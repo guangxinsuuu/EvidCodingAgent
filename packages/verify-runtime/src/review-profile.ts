@@ -181,7 +181,8 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
   const selected = currentSelection(bundle,state);
   const contracts = (bundle.planning_contracts ?? []).filter(c=>!capabilityFirst(state) || c.capability_ref === selected?.capability_ref);
   delete draft.selection_ref; delete draft.selection_digest;
-  // 约束拼写和机械类型，不提供针对当前变化的输入取值、预期或标准实验。
+  // 默认只约束真实接口的拼写和类型；下方另行绑定已登记的规则不变量，
+  // 不提供当前候选的执行结果、预测或针对某个 diff 的标准实验。
   if (contracts.length) {
     const inputs = [...new Map(contracts.flatMap(c => c.inputs as Json[]).map(i => [String(i.name), i])).values()];
     defs.checkInput = { oneOf: inputs.map(input => ({ type: "object", additionalProperties: false,

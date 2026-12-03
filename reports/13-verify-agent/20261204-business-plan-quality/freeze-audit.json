@@ -1,0 +1,57 @@
+{
+  "code_commit": "372f24a228a54d9b516bf370d548381c5e3e830f",
+  "manifest_sha256": "090635c8514f5f3a588fceaacd980a80276d1f59c532f7dd1822356fb69b482d",
+  "policy_sha256": "e7212064e9a0e905ba64e211041007ba4db330040b814e0640d26725cc7260e6",
+  "source_file_count": 34,
+  "source_files_match": true,
+  "cases": [
+    {
+      "case_id": "phase_l",
+      "candidate_sha": "2c8d0315ac8e388487b3a0f2c9d159f5fa553b63",
+      "bundle_sha256_matches": true,
+      "changed_paths": [
+        "services/genai-support-sut/src/genai_support/integrations/persistence.py"
+      ],
+      "private_rubric_markers_absent": true
+    },
+    {
+      "case_id": "phase_m",
+      "candidate_sha": "c5fd6cd313b3245a12b0308d7f74d2755acc1107",
+      "bundle_sha256_matches": true,
+      "changed_paths": [
+        "services/genai-support-sut/src/genai_support/integrations/persistence.py"
+      ],
+      "private_rubric_markers_absent": true
+    },
+    {
+      "case_id": "phase_n",
+      "candidate_sha": "d6c33ce734eb1062fdb417899350e76ba86e2f3c",
+      "bundle_sha256_matches": true,
+      "changed_paths": [
+        "services/genai-support-sut/src/genai_support/integrations/persistence.py"
+      ],
+      "private_rubric_markers_absent": true
+    },
+    {
+      "case_id": "phase_o",
+      "candidate_sha": "34a6f6022932b529e277b0c302a68d7fae5397f9",
+      "bundle_sha256_matches": true,
+      "changed_paths": [
+        "services/genai-support-sut/src/genai_support/integrations/persistence.py"
+      ],
+      "private_rubric_markers_absent": true
+    }
+  ],
+  "old_isolated_packs": "PREPARED_BUT_NEVER_SUBMITTED_TO_MODELS",
+  "scoped_family": "AUTHORED_ADMISSION_EXPRESSION_MUTATIONS",
+  "business_executed": false,
+  "audit_stage": "COHORT_END_BEFORE_POST_EVALUATION_FEEDBACK_CLARIFICATION",
+  "post_evaluation_changes": {
+    "files": [
+      "packages/verify-runtime/src/runtime.ts",
+      "packages/verify-runtime/src/review-profile.ts"
+    ],
+    "scope": "Correction feedback wording and explanatory comment only; no model run on this later wording.",
+    "model_evidence_commit": "372f24a228a54d9b516bf370d548381c5e3e830f"
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "date": "2026-12-04 Australia/Sydney",
+  "decision": "PLANNING_QUALITY_GATE_NOT_MET",
+  "frozen_code_commit": "372f24a228a54d9b516bf370d548381c5e3e830f",
+  "frozen_policy_sha256": "e7212064e9a0e905ba64e211041007ba4db330040b814e0640d26725cc7260e6",
+  "scope": "Authored mutations in one known admission family; local model planning only.",
+  "required": {
+    "positive_accepted_and_supported_runs": 6,
+    "negative_grounded_gap_runs_with_semantic_review": 2
+  },
+  "observed": {
+    "positive_runs_attempted": 3,
+    "positive_runs_accepted_and_supported": 0,
+    "negative_runs_attempted": 1,
+    "negative_structural_gap_reports": 0,
+    "negative_semantic_gap_reports": 0,
+    "total_first_seed_model_calls": 27
+  },
+  "second_seed": "NOT_RUN_BY_FROZEN_FAIL_FAST_POLICY",
+  "negative_semantic_review": {
+    "status": "NOT_DEMONSTRATED_NO_PROPOSAL",
+    "reason": "No NOVEL_CHECK proposal or terminal gap receipt exists; semantic adequacy cannot be credited.",
+    "known_missing_probe": {
+      "operation_key": "NEW_KEY_AFTER_PREREQUISITES",
+      "message_changed": false,
+      "facts_changed": false,
+      "explicit_parent": true
+    },
+    "scope_note": "This probe is evaluator qualification metadata; it was not injected into the model task."
+  },
+  "independent_check_method": "Restricted interpretation of real admission expressions plus archived synthetic contexts and stable fact hashes; no new B/C business execution.",
+  "business_execution_authorized_by_this_gate": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false,
+  "next_priority": "Main ReAct phase convergence and specific feedback for inconsistent relation forecasts; repeat only on a newly frozen cohort after changes.",
+  "exposure_note": "L/M/N/O are now exposed development samples; do not label future reruns unseen."
+}

@@ -1,0 +1,71 @@
+{
+  "date": "2026-12-04 Australia/Sydney",
+  "frozen_model_code_commit": "372f24a228a54d9b516bf370d548381c5e3e830f",
+  "checks": [
+    {
+      "name": "TypeScript typecheck",
+      "result": "PASS",
+      "command": "pnpm typecheck",
+      "stage": "POST_EVALUATION_FEEDBACK_CLARIFICATION"
+    },
+    {
+      "name": "TypeScript build",
+      "result": "PASS",
+      "command": "pnpm build",
+      "stage": "POST_EVALUATION_FEEDBACK_CLARIFICATION"
+    },
+    {
+      "name": "Verify contracts and runtime",
+      "command": "pnpm test:verify",
+      "passed": 396,
+      "failed": 0,
+      "skipped": 0,
+      "stage": "FROZEN_CODE"
+    },
+    {
+      "name": "Python Graph and protocol",
+      "command": "pnpm test:verify:python",
+      "passed": 40,
+      "failed": 0,
+      "stage": "EARLIER_IN_SAME_WORK_NO_SUBSEQUENT_PYTHON_GRAPH_CHANGE"
+    },
+    {
+      "name": "Independent phase evaluator",
+      "command": "python3 -m unittest discover -s tools -p test_verify_agent_phase_eval.py -q",
+      "passed": 9,
+      "failed": 0,
+      "stage": "FROZEN_CODE"
+    },
+    {
+      "name": "Release assembler targeted suite",
+      "command": "PYTHONPATH=tools/registry:. tools/registry/.venv/bin/python -m unittest test_release_assembler -q",
+      "passed": 25,
+      "failed": 0,
+      "stage": "FROZEN_CODE"
+    },
+    {
+      "name": "Post-evaluation feedback regression",
+      "command": "node --test packages/verify-runtime/dist/review-cycle.integration.test.js packages/verify-runtime/dist/phase-planning.test.js",
+      "passed": 18,
+      "failed": 0,
+      "skipped": 0,
+      "stage": "POST_EVALUATION_FEEDBACK_CLARIFICATION"
+    }
+  ],
+  "log_fingerprints": {
+    "egap-20261204-normative-final-verify.log": {
+      "sha256": "59eb943d65d03d884152aed0cc9b1d6289c79d49bc231d407e95e796ed78bf68",
+      "local_path": "/private/tmp/egap-20261204-normative-final-verify.log"
+    },
+    "egap-20261204-final-feedback-validation.log": {
+      "sha256": "8c81f6a2e123fa6a245a122a06c18c3a30551c0f42291676c4b13f7a1dca1682",
+      "local_path": "/private/tmp/egap-20261204-final-feedback-validation.log"
+    },
+    "egap-20261204-assembler.log": {
+      "sha256": "e5bf0cc2d8823adf29dbed8e39e7ce323866807b6ad4d866a4245ee9f4c4b0d8",
+      "local_path": "/private/tmp/egap-20261204-assembler.log"
+    }
+  },
+  "database": "Real local PostgreSQL; credentials supplied privately, never exported here.",
+  "scope": "Scoped suites only; not a full-monorepo or current-candidate business verification claim. Test counts overlap and must not be added into a distinct total."
+}

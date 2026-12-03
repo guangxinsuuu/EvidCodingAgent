@@ -586,7 +586,7 @@ export class Runtime {
           status = "REJECTED";
           result = { status: "NEEDS_REVISION", draft_ref: record.ref, draft_digest: planDigest,
             issues: compilation.issues, quality: "quality" in compilation ? compilation.quality ?? null : null, binding: "binding" in compilation ? compilation.binding ?? null : null,
-            correction: "Submit a COMPLETE replacement draft, not a field-only patch. Fix the fields listed in issues and retain all other applicable fields. Inputs, control and assertions are your decisions; the compiler does not supply business answers." };
+            correction: "Submit a COMPLETE replacement draft, not a field-only patch. Fix the fields listed in issues and retain all other applicable fields. Propose inputs, controls and B/C forecasts; assertions must follow the read rules and any registered normative_assertions. Do not relax a registered assertion to match a predicted failure. The compiler never fabricates candidate observations." };
         } else {
           if (s.review_repair) { s.review_repair.status = "SATISFIED"; s.review_repair.latest_proposal_id = p.proposal_id; }
           result = { status: "BOUND_PLAN", draft_ref: record.ref, draft_digest: planDigest, compiled_check: compilation.proposal?.payload ?? null, compiled_phase_plan: phase ?? null,
