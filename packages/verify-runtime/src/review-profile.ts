@@ -53,7 +53,9 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
     review_basis: basis, review_cycle: state.review_cycle ?? { directions: [] },
     // 调用预留会增加 attempts_used；它不能改变同次请求的 context_ref。
     review_repair: state.review_repair ? { status: state.review_repair.status,
-      root_proposal_id: state.review_repair.root_proposal_id, attempts_limit: state.review_repair.attempts_limit } : null,
+      root_proposal_id: state.review_repair.root_proposal_id, attempts_limit: state.review_repair.attempts_limit,
+      ...(state.review_repair.hypothesis_grounding ? { hypothesis_grounding: { ...state.review_repair.hypothesis_grounding,
+        purpose: "UPDATE_DIRECTION may update only this existing OPEN hypothesis to cite this observed diff, using the same repair allowance." } } : {}) } : null,
     allowed_actions: allowedReviewActions(bundle, state, grounded),
     epistemic_rules: [
       "Zero/empty is an observation within a query scope, not proof of absence or complete event delivery.",
@@ -99,6 +101,12 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
     if (capabilityFirst(state)) {
       if (maySelect) repairActions.push("SELECT_CAPABILITY");
       if (selected) repairActions.push("PLAN_DRAFT");
+      // 只针对选择门禁已指出的缺失关联，开放原修正池内的一次方向更新。
+      // 不把所有规划错误当成新调查依据；已补齐关联后也不能靠改写措辞反复更新。
+      const grounding = state.review_repair.hypothesis_grounding;
+      const hypothesis = grounding && state.hypotheses.find(h => h.id === grounding.hypothesis_ref);
+      if (grounding && hypothesis?.status === "OPEN" && !hypothesis.evidence_refs.includes(grounding.diff_ref))
+        repairActions.push("UPDATE_DIRECTION");
     } else if (basis.local_planning_ready) repairActions.push("PLAN_DRAFT");
     if (state.read_receipts.length) repairActions.push("NOVEL_CHECK");
     return repairActions;
@@ -351,6 +359,14 @@ export function reviewProposalError(bundle: ReleaseBundle, state: RunState, p: R
       frame.outcome_branches.some(b => !actions.includes(b.next_action))) return "OUTCOME_BRANCHES_INVALID";
   if (p.action_kind === "UPDATE_DIRECTION" && (!p.hypothesis_updates.length ||
       !p.hypothesis_updates.some(h => h.evidence_refs.some(ref => bundle.changes.some(c => c.diff_material_ref === ref))))) return "CHANGE_IMPACT_GROUNDING_REQUIRED";
+  if (p.action_kind === "UPDATE_DIRECTION" && capabilityFirst(state) && state.review_repair?.status === "PENDING") {
+    const target = state.review_repair.hypothesis_grounding, update = p.hypothesis_updates[0];
+    // 这是修补一个既有假设的来源关联，不是重新分配业务要求或批量重写其他假设。
+    // allowedReviewActions 已保证旧假设缺少目标 diff，因此合格更新必然改变 plan basis。
+    if (!target || p.hypothesis_updates.length !== 1 || update?.id !== target.hypothesis_ref ||
+        update.status !== "OPEN" || !update.evidence_refs.includes(target.diff_ref))
+      return "HYPOTHESIS_GROUNDING_REPAIR_SCOPE_INVALID";
+  }
   if (p.action_kind === "PLAN_DRAFT") {
     if (capabilityFirst(state)) {
       const selection=currentSelection(bundle,state), d=p.payload.draft;

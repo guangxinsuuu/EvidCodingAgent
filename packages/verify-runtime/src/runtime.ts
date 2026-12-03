@@ -510,6 +510,9 @@ export class Runtime {
         // 有新依据/实质假设变化才算进展；重复解释不会无限刷新 no_progress。
         reviewProgress = p.hypothesis_updates.some(h => digest(s.hypotheses.find(old => old.id === h.id) ?? null) !== digest(h));
         cycle.directions = [...cycle.directions, { proposal_id: p.proposal_id, focus: p.payload.focus, evidence_refs: p.evidence_refs, observation_basis_digest: reviewObservationBasis(row.bundle, s) }].slice(-8);
+        // 定向补齐假设只消费本次已预留的修正调用；不返还次数，也不把选择问题标成已解决。
+        // 后面的统一假设更新会改变 basis，旧 selection/draft 随即失效；需用剩余额度重新选择。
+        if (s.review_repair?.status === "PENDING") delete s.review_repair.hypothesis_grounding;
         result = { status: "DIRECTION_UPDATED", focus: p.payload.focus, hypothesis_status: "PROPOSED_NOT_VERIFIED",
           review_basis: assessReviewBasis(row.bundle, s.planning_confirmation), business_executed: false };
       }
@@ -517,8 +520,15 @@ export class Runtime {
         const assessment=assessCapabilitySelection(row.bundle,s,p,groundedRequirements(row.bundle,s),new Set(evidenceRefs(row.bundle,s)));
         if (assessment.status === "NEEDS_REVISION") {
           this.beginReviewRepair(s,p.proposal_id);status="REJECTED";
+          // 只有这个单一缺项允许先改方向：其余门槛均已核验，目标是受信回执中的既有 OPEN 假设与实际 diff。
+          // 标记写入 repair 账本而非 latest_feedback，后续 READ 或进程重启不会丢失，也不能扩充预算。
+          if (assessment.issues.length === 1 && assessment.issues[0]!.code === "SELECTION_HYPOTHESIS_NOT_CHANGE_GROUNDED")
+            s.review_repair!.hypothesis_grounding = { hypothesis_ref:p.payload.selection.hypothesis_ref, diff_ref:p.payload.selection.diff_ref };
           result={status:"NEEDS_REVISION",issues:assessment.issues,
-            correction:"Submit a complete capability selection using an existing OPEN hypothesis, a fully-read eligible rule, observed diff and actual capability output. Fix the reported paths; do not invent inputs, tools or authority."};
+            ...(s.review_repair!.hypothesis_grounding ? { hypothesis_grounding:s.review_repair!.hypothesis_grounding } : {}),
+            correction:s.review_repair!.hypothesis_grounding
+              ? "Use UPDATE_DIRECTION to update only hypothesis_grounding.hypothesis_ref as OPEN and cite hypothesis_grounding.diff_ref. This consumes the same repair allowance; then SELECT_CAPABILITY again. Do not modify unrelated hypotheses or claim verification."
+              : "Submit a complete capability selection using an existing OPEN hypothesis, a fully-read eligible rule, observed diff and actual capability output. Fix the reported paths; do not invent inputs, tools or authority."};
         } else {
           const binding=assessment.binding!,basis=reviewPlanBasis(row.bundle,s);
           const selectionDigest=digest({basis,selection:p.payload.selection,contract_digest:binding.contract_digest});
@@ -527,7 +537,11 @@ export class Runtime {
             proposal:structuredClone(p),capability_ref:binding.capability_ref,requirement_ref:binding.requirement_ref,
             hypothesis_ref:binding.hypothesis_ref,diff_ref:binding.diff_ref,observation_field:binding.observation_field,contract_digest:binding.contract_digest};
           s.review_cycle!.selection=selection;
-          if(s.review_repair){s.review_repair.status="SATISFIED";s.review_repair.latest_proposal_id=p.proposal_id;}
+          if(s.review_repair){
+            s.review_repair.status="SATISFIED";s.review_repair.latest_proposal_id=p.proposal_id;
+            // 改选另一个已有关联的假设也能修复选择；成功后旧定向修正目标不再适用。
+            delete s.review_repair.hypothesis_grounding;
+          }
           reviewProgress=previous?.digest!==selectionDigest;
           result={status:"CAPABILITY_SELECTED",selection_ref:selection.ref,selection_digest:selection.digest,selection,
             semantic_correctness:"NOT_ESTABLISHED",execution_authorized:false,current_candidate_coverage:[],next_step:"PLAN_SELECTED_CAPABILITY"};

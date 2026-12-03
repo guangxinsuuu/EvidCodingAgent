@@ -82,7 +82,9 @@ export interface RunState {
     accepted_plan_ref?: string;
   };
   review_repair?: { status: "PENDING" | "SATISFIED" | "EXHAUSTED"; root_proposal_id: string;
-    latest_proposal_id: string; attempts_used: number; attempts_limit: number };
+    latest_proposal_id: string; attempts_used: number; attempts_limit: number;
+    /** 只有已登记选择的唯一缺项是“假设未关联该 diff”才开放；READ/重启不能丢失此受信修正范围。 */
+    hypothesis_grounding?: { hypothesis_ref: string; diff_ref: string } };
   /** 总额内独立预留的最后一次主图审阅调用；未知或无效也不释放额度。 */
   review_close_calls_reserved?: number;
 }

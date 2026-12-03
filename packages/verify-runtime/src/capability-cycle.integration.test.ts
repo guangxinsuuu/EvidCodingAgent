@@ -7,7 +7,8 @@ import { test, type TestContext } from "node:test";
 import type { ReviewRequest } from "@egap/contracts";
 import { capabilityContract } from "./capability-authority.js";
 import { Runtime } from "./runtime.js";
-import { sha, type Json, type Limits, type ReleaseBundle, type RuntimeConfig } from "./types.js";
+import { allowedReviewActions, currentPlanReady, currentSelection } from "./review-profile.js";
+import { sha, type Json, type Limits, type ReleaseBundle, type RuntimeConfig, type RunState } from "./types.js";
 
 const databaseUrl = process.env["EGAP_VERIFY_TEST_DATABASE_URL"];
 const pgTest = (name: string, fn: (t: TestContext) => Promise<void>) => test(name, { skip: !databaseUrl, timeout: 20_000 }, fn);
@@ -264,4 +265,155 @@ pgTest("能力优先PG：默认模式不可被 Bundle/模型改写，可信配�
   await assert.rejects(comparator.decide(h.runId, command(after)), /CONFIG_DRIFT/);
   await assert.rejects(comparator.acceptRun(h.input, h.token, h.limits, h.runId), /RUN_IDENTITY_CONFLICT/);
   assert.equal(h.requests.length, 1); assert.equal((await h.runtime.projection(h.runId)).model_calls_used, 1);
+});
+
+
+/** 两处本地合成变化分别形成假设；不借评测样本或候选执行结果决定哪个实验正确。 */
+function groundingFixture(): { input: ReviewBundle; initial: Json } {
+  const input = bundle(), path = "services/genai-support-sut/src/genai_support/handoff.py";
+  const content = `--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-cutoff = renewed\n+cutoff = claimed\n`;
+  input.changes.push({ path, diff_material_ref:"diff:handoff.py" });
+  input.materials.push({ material_ref:"diff:handoff.py",kind:"UNTRUSTED_DIFF",title:"本地协议夹具的第二处变化",
+    git_commit:input.candidate_sha,path,content,sha256:sha(content) });
+  const initial = direction();
+  (initial.hypothesis_updates as Json[]).push({ id:"H:handoff",status:"OPEN",
+    statement:"调用方的截止点变化可能影响传递给商业模块的事实。",evidence_refs:["diff:handoff.py"] });
+  return { input, initial };
+}
+function groundHandoff(overrides: Json = {}): Json {
+  return { ...direction(),hypothesis_refs:["H:handoff"],hypothesis_updates:[{
+    id:"H:handoff",status:"OPEN",statement:"需同时检验调用方截止点及商业模块接受时间边界的关联。",
+    evidence_refs:["diff:handoff.py","diff:commercial.py"],...overrides }] };
+}
+const projectionState = (projection: Json): RunState => projection as unknown as RunState;
+
+pgTest("能力优先PG：定向假设修正跨重启保留原额度，并使旧选择与草案失效", async t => {
+  const f = groundingFixture();
+  const replies: Reply[] = [f.initial,readRule(),select(),draft(),select({ hypothesis_ref:"H:handoff" }),
+    groundHandoff(),select({ hypothesis_ref:"H:handoff" }),draft(),context=>({...accept(context),hypothesis_refs:["H:handoff"]})];
+  const h = await harness(t,replies,{model_calls:12,reads:3,no_progress:3,plan_repairs:2},f.input);
+  for (let i=0;i<4;i++) await step(h.runtime,h.runId);
+  const before = await h.runtime.projection(h.runId);
+  const oldSelection = cycle(before).selection as Json, oldDraft = cycle(before).draft as Json;
+  const rejected = await step(h.runtime,h.runId), root = (rejected.call.proposal as Json).proposal_id;
+  assert.deepEqual((rejected.result.issues as Json[]).map(issue=>issue.code),["SELECTION_HYPOTHESIS_NOT_CHANGE_GROUNDED"]);
+  assert.deepEqual(rejected.result.hypothesis_grounding,{hypothesis_ref:"H:handoff",diff_ref:"diff:commercial.py"});
+  await h.close(h.runtime);const resumed=await h.open();
+  const pending=await resumed.projection(h.runId), repair=pending.review_repair as Json;
+  assert.equal(repair.root_proposal_id,root);assert.equal(repair.attempts_used,0);
+  assert.deepEqual(repair.hypothesis_grounding,rejected.result.hypothesis_grounding);
+  assert.ok(allowedReviewActions(h.input,projectionState(pending),["R4"]).includes("UPDATE_DIRECTION"));
+  const updated=await step(resumed,h.runId);
+  assert.equal(updated.result.status,"DIRECTION_UPDATED");
+  assert.equal((updated.call.proposal as Json).context_view_ref,pending.context_view_ref,"修正预留递增次数不能改变同次 context 身份");
+  const requestContext=JSON.parse((h.requests[5]!.messages as Json[])[1]!.content as string).context_view as Json;
+  const target=(requestContext.review_repair as Json).hypothesis_grounding as Json;
+  assert.equal(target.hypothesis_ref,"H:handoff");assert.equal(target.diff_ref,"diff:commercial.py");
+  assert.ok(String(target.purpose).includes("same repair allowance"),"恢复目标来自持续账本，不能只依赖临时反馈");
+  const after=await resumed.projection(h.runId), afterRepair=after.review_repair as Json;
+  assert.equal(afterRepair.status,"PENDING");assert.equal(afterRepair.root_proposal_id,root);assert.equal(afterRepair.attempts_used,1);
+  assert.equal(afterRepair.hypothesis_grounding,undefined,"一次定向更新后入口关闭，不给重复改写假设留循环");
+  assert.equal(currentSelection(h.input,projectionState(after)),undefined);
+  assert.equal(currentPlanReady(h.input,projectionState(after)),false);
+  assert.equal(cycle(after).selection && (cycle(after).selection as Json).ref,oldSelection.ref,"保留旧工作产物供审计，而不是删除以掩盖过期");
+  assert.equal((cycle(after).draft as Json).ref,oldDraft.ref);
+  assert.ok(!allowedReviewActions(h.input,projectionState(after),["R4"]).includes("UPDATE_DIRECTION"));
+  assert.ok(!allowedReviewActions(h.input,projectionState(after),["R4"]).includes("ACCEPT_PLAN"));
+  await h.close(resumed);const restarted=await h.open();
+  assert.equal(((await restarted.projection(h.runId)).review_repair as Json).attempts_used,1);
+  assert.equal((await step(restarted,h.runId)).result.status,"CAPABILITY_SELECTED");
+  const selected=await restarted.projection(h.runId), satisfied=selected.review_repair as Json;
+  assert.equal(satisfied.status,"SATISFIED");assert.equal(satisfied.attempts_used,2);assert.equal(satisfied.root_proposal_id,root);
+  assert.notEqual((cycle(selected).selection as Json).ref,oldSelection.ref);
+  assert.equal((await step(restarted,h.runId)).result.status,"BOUND_PLAN");
+  assert.equal((await step(restarted,h.runId)).result.status,"PLAN_ACCEPTED_FOR_REVIEW");
+  const final=await restarted.projection(h.runId);
+  assert.equal(final.model_calls_used,9);assert.equal((final.review_repair as Json).attempts_used,2);
+  assert.equal((final.review_repair as Json).root_proposal_id,root);assert.deepEqual(final.current_candidate_coverage,[]);
+  assert.equal((final.final_eligibility as Json).eligible,false);
+});
+
+pgTest("能力优先PG：定向修正不能改其他假设、漏掉目标diff或关闭假设；拒绝也扣同一额度", async t => {
+  const cases: [string,Json][] = [["其他假设",groundHandoff({id:"H:acceptance"})],
+    ["缺少目标差异",groundHandoff({evidence_refs:["diff:handoff.py"]})],
+    ["擅自确认假设",groundHandoff({status:"SUPPORTED"})]];
+  for (const [name,invalid] of cases) await t.test(name,async sub=>{
+    const f=groundingFixture();
+    const h=await harness(sub,[f.initial,readRule(),select({hypothesis_ref:"H:handoff"}),invalid,invalid],
+      {model_calls:10,reads:3,no_progress:3,plan_repairs:2},f.input);
+    await step(h.runtime,h.runId);await step(h.runtime,h.runId);
+    const rejection=await step(h.runtime,h.runId), root=(rejection.call.proposal as Json).proposal_id;
+    const original=(await h.runtime.projection(h.runId)).hypotheses;
+    const wrong=await step(h.runtime,h.runId);
+    assert.equal(wrong.operation.status,"REJECTED");assert.equal(wrong.result.error_code,"HYPOTHESIS_GROUNDING_REPAIR_SCOPE_INVALID");
+    assert.deepEqual((await h.runtime.projection(h.runId)).hypotheses,original,"拒绝的更新不得进入假设账本");
+    await h.close(h.runtime);const resumed=await h.open();
+    assert.equal(((await resumed.projection(h.runId)).review_repair as Json).attempts_used,1);
+    await step(resumed,h.runId);
+    const stopped=await resumed.projection(h.runId), repair=stopped.review_repair as Json;
+    assert.equal(stopped.status,"STOPPED");assert.equal(stopped.stop_reason,"CHECK_REPAIR_LIMIT");
+    assert.equal(repair.root_proposal_id,root);assert.equal(repair.attempts_used,2);assert.equal(stopped.model_calls_used,5);
+    assert.deepEqual(stopped.hypotheses,original);
+    await assert.rejects(resumed.decide(h.runId,command(stopped)),/RUN_NOT_ACTIVE/);
+    assert.equal(h.requests.length,5);
+  });
+});
+
+pgTest("能力优先PG：其他选择错误不开放方向更新，不能借修正状态重新解释假设", async t=>{
+  const h=await harness(t,[direction(),readRule(),select({hypothesis_ref:"rule:R4"}),direction()]);
+  await step(h.runtime,h.runId);await step(h.runtime,h.runId);await step(h.runtime,h.runId);
+  const pending=await h.runtime.projection(h.runId);
+  assert.equal((pending.review_repair as Json).hypothesis_grounding,undefined);
+  assert.ok(!allowedReviewActions(h.input,projectionState(pending),["R4"]).includes("UPDATE_DIRECTION"));
+  const refused=await step(h.runtime,h.runId);
+  assert.equal(refused.operation.status,"REJECTED");assert.equal(refused.result.error_code,"REVIEW_ACTION_NOT_AVAILABLE");
+  const after=await h.runtime.projection(h.runId);
+  assert.equal((after.review_repair as Json).attempts_used,1);assert.deepEqual(after.hypotheses,pending.hypotheses);
+});
+
+
+pgTest("能力优先PG：READ覆盖临时反馈后仍保留定向修正范围，读取继续消耗原池", async t=>{
+  const f=groundingFixture();
+  const h=await harness(t,[f.initial,readRule(),select({hypothesis_ref:"H:handoff"}),
+    decision("READ",{material_ref:"baseline:commercial.py",start_line:1,end_line:1}),groundHandoff()],
+    {model_calls:10,reads:3,no_progress:3,plan_repairs:2},f.input);
+  await step(h.runtime,h.runId);await step(h.runtime,h.runId);
+  const rejected=await step(h.runtime,h.runId),root=(rejected.call.proposal as Json).proposal_id;
+  await step(h.runtime,h.runId);
+  const read=await h.runtime.projection(h.runId), repair=read.review_repair as Json;
+  assert.equal(repair.root_proposal_id,root);assert.equal(repair.attempts_used,1);
+  assert.equal((read.latest_feedback as Json).hypothesis_grounding,undefined,"READ回执已经覆盖临时选择反馈");
+  assert.deepEqual(repair.hypothesis_grounding,{hypothesis_ref:"H:handoff",diff_ref:"diff:commercial.py"});
+  await h.close(h.runtime);const resumed=await h.open();
+  assert.ok(allowedReviewActions(h.input,projectionState(await resumed.projection(h.runId)),["R4"]).includes("UPDATE_DIRECTION"));
+  assert.equal((await step(resumed,h.runId)).result.status,"DIRECTION_UPDATED");
+  const after=await resumed.projection(h.runId);
+  assert.equal((after.review_repair as Json).root_proposal_id,root);assert.equal((after.review_repair as Json).attempts_used,2);
+  assert.equal((after.review_repair as Json).hypothesis_grounding,undefined);
+  assert.equal(after.status,"STOPPED");assert.equal(after.stop_reason,"CHECK_REPAIR_LIMIT");
+  assert.equal(after.model_calls_used,5,"READ与方向修正用完两次额度，不能再免费补一次选择");
+  await assert.rejects(resumed.decide(h.runId,command(after)),/RUN_NOT_ACTIVE/);
+});
+
+pgTest("能力优先PG：改选已有合格假设会清除旧修正目标，后续草案错误不能重新开放它", async t=>{
+  const f=groundingFixture();
+  const h=await harness(t,[f.initial,readRule(),select({hypothesis_ref:"H:handoff"}),select(),draft({control_inputs:[]}),groundHandoff()],
+    {model_calls:10,reads:3,no_progress:3,plan_repairs:2},f.input);
+  await step(h.runtime,h.runId);await step(h.runtime,h.runId);
+  const rejected=await step(h.runtime,h.runId),root=(rejected.call.proposal as Json).proposal_id;
+  assert.ok(rejected.result.hypothesis_grounding);
+  assert.equal((await step(h.runtime,h.runId)).result.status,"CAPABILITY_SELECTED");
+  const selected=await h.runtime.projection(h.runId), satisfied=selected.review_repair as Json;
+  assert.equal(satisfied.status,"SATISFIED");assert.equal(satisfied.root_proposal_id,root);assert.equal(satisfied.attempts_used,1);
+  assert.equal(satisfied.hypothesis_grounding,undefined);
+  assert.equal((await step(h.runtime,h.runId)).result.status,"NEEDS_REVISION");
+  const pending=await h.runtime.projection(h.runId), repair=pending.review_repair as Json;
+  assert.equal(repair.status,"PENDING");assert.equal(repair.root_proposal_id,root);assert.equal(repair.attempts_used,1);
+  assert.equal(repair.hypothesis_grounding,undefined);
+  assert.ok(!allowedReviewActions(h.input,projectionState(pending),["R4"]).includes("UPDATE_DIRECTION"));
+  const refused=await step(h.runtime,h.runId);
+  assert.equal(refused.result.error_code,"REVIEW_ACTION_NOT_AVAILABLE");
+  const stopped=await h.runtime.projection(h.runId);
+  assert.equal(stopped.stop_reason,"CHECK_REPAIR_LIMIT");assert.equal((stopped.review_repair as Json).attempts_used,2);
+  assert.equal((stopped.review_repair as Json).root_proposal_id,root);
 });
