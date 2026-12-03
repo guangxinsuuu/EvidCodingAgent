@@ -119,7 +119,11 @@ pgTest("阶段计划实际PG循环：独立确认、缺项修正、重启、主�
     inputs:[{name:"case",value:"late_usage"}],control_inputs:[{name:"case",value:"post_claim_usage"}],
     observation_field:"new_job_created",operator:"EQUALS",expected_value:"true",expected_baseline:"true",expected_candidate:"true",
     control_relation:"SAME",control_reason:"两种事件时序都需要完整封存后再重新评估。",change_reason:"协议测试只证明机械关联，不把本例计划当语义正确实验。"};
-  const propose=(complete:boolean)=>phaseDecision({...decision("PLAN_DRAFT",{draft:{...draft,...(complete?{phase_stages:phaseContract.stages}:{})}}),evidence_refs:["diff:commercial.py","rule:R6"]});
+  const propose=(complete:boolean)=>{
+    const body=phaseDecision({...decision("PLAN_DRAFT",{draft:{...draft,...(complete?{phase_stages:phaseContract.stages}:{})}}),evidence_refs:["diff:commercial.py","rule:R6"]});
+    // 模拟原生生成接口：模型只选择 draft.requirement_ref，Runtime 展开外层重复引用。
+    delete body.requirement_refs;return body;
+  };
   const h=await harness(t,[phaseDecision(direction()),phaseDecision(readRule()),propose(false),propose(true),ctx=>phaseDecision(accept(ctx))],input,
     {model_calls:5,reads:2,no_progress:3,plan_repairs:1},confirmation);
   await step(h.runtime,h.runId);await step(h.runtime,h.runId);
@@ -135,6 +139,12 @@ pgTest("阶段计划实际PG循环：独立确认、缺项修正、重启、主�
   assert.deepEqual(stored.state.planning_confirmation,confirmation);
   assert.equal(stored.state.model_calls_used,5);assert.deepEqual((await resumed.projection(h.runId)).current_candidate_coverage,[]);
   assert.equal(stored.state.review_repair.attempts_used,1);
+  const calls=(await resumed.store.pool.query("SELECT raw_response,proposal FROM verify_runtime.calls WHERE run_id=$1 AND proposal->>'action_kind'='PLAN_DRAFT'",[h.runId])).rows;
+  assert.equal(calls.length,2);
+  for(const call of calls){
+    assert.equal(JSON.parse(JSON.parse(call.raw_response).message.content).requirement_refs,undefined);
+    assert.deepEqual(call.proposal.requirement_refs,["R6"],"已解析提案绑定模型自己选择的要求，原文不变");
+  }
 });
 
 async function step(runtime: Runtime, runId: string) {

@@ -5,7 +5,7 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import { parseReviewDecisionProposal, reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
 import { contextRef } from "./context.js";
 import { phaseContract } from "./capability-authority.js";
-import { allowedReviewActions, reviewModelSchema, reviewObservationBasis, reviewPlanBasis, reviewProposalError } from "./review-profile.js";
+import { expandReviewModelBody, allowedReviewActions, reviewModelSchema, reviewObservationBasis, reviewPlanBasis, reviewProposalError } from "./review-profile.js";
 import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 const authority = JSON.parse(readFileSync(new URL("../../../protocols/verify-agent/capabilities/commercial-decision.v1.json", import.meta.url), "utf8")) as Json;
@@ -54,12 +54,26 @@ function proposal(action_kind: ReviewDecisionProposal["action_kind"], payload: J
 }
 function body(value: ReviewDecisionProposal): Json {
   const transport = new Set(["schema_version", "proposal_id", "based_on_decision_revision", "candidate_epoch", "context_view_ref"]);
-  return Object.fromEntries(Object.entries(value).filter(([key]) => !transport.has(key)));
+  return Object.fromEntries(Object.entries(value).filter(([key]) => !transport.has(key) &&
+    (value.action_kind !== "PLAN_DRAFT" || key !== "requirement_refs")));
 }
 function validator(b: ReleaseBundle, s: RunState, grounded: readonly string[] = []) {
   return new Ajv2020({ strict: true, allErrors: true }).compile(reviewModelSchema(b, s, grounded));
 }
 const observed = new Set(["diff:change"]);
+
+test("PLAN 只复制模型选择的单项要求，不能改写显式范围或生成缺失规则", () => {
+  const raw = body(proposal("PLAN_DRAFT", { draft: { objective: "要求引用机械展开", requirement_ref: "R4" } }));
+  const expanded = expandReviewModelBody(raw);
+  assert.deepEqual(expanded.requirement_refs, ["R4"]);
+  assert.equal(raw.requirement_refs, undefined, "原模型响应不改写");
+  const explicit = { ...raw, requirement_refs: ["R4", "R6"] };
+  assert.equal(expandReviewModelBody(explicit), explicit, "错误范围交给门禁拒绝，不静默修好");
+  const missing = { action_kind: "PLAN_DRAFT", payload: { draft: { objective: "没有规则" } } };
+  assert.equal(expandReviewModelBody(missing).requirement_refs, undefined);
+  const read = { action_kind: "READ", payload: { draft: { requirement_ref: "R4" } } };
+  assert.equal(expandReviewModelBody(read).requirement_refs, undefined);
+});
 
 test("多能力生成Schema包含真实阶段输入与观察，未知工具/字段仍被拒绝", () => {
   const b=bundle(),s=state(true);b.planning_contracts=[authority,phaseContract];

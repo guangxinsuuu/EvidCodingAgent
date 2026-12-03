@@ -80,11 +80,16 @@
     "late_usage": "Selected metric event occurs before original claim and arrives after J1.",
     "post_claim_usage": "Selected metric event occurs after original claim and arrives after J1."
   },
+  "operation_semantics": {
+    "retry": "Resubmits the original operation key and request body. This checks operation replay, not new-key content deduplication.",
+    "reevaluate": "Uses a new operation key, explicit parent Job, same message and invoice, and a changed facts snapshot after sealing.",
+    "control": "Profiles differ in event time relative to the original claim; both deliver new facts. There is no unchanged-facts or changed-message profile."
+  },
   "cost": {
     "sut_model_calls_per_candidate": 4,
     "candidate_executions": 2,
     "sut_model_calls_for_B_C": 8,
-    "note": "Known runner always executes both profiles and full stages; this is a planning estimate, not a reservation."
+    "note": "Known runner always executes both profiles and full stages; normal-path estimate, not an upper bound or a budget reservation. Faulty behavior can create additional work."
   },
   "limitations": [
     "Fixed known phase runner, not arbitrary experimental DSL",

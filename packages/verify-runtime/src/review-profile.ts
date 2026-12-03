@@ -191,9 +191,13 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
     return [key, { $ref: "#/$defs/" + definition }];
   }));
   const oneOf = branches.filter(b => allowed.includes(b.if.properties.action_kind.const)).map(b => ({
-    type: "object", additionalProperties: false, required,
+    // PLAN 的范围只有 draft.requirement_ref 一个来源；外层重复引用由 Runtime 复制。
+    // 这不替模型选择规则，也不扩大范围。其他动作仍需要独立声明涉及的要求。
+    type: "object", additionalProperties: false,
+    required: required.filter(key => key !== "requirement_refs" || b.if.properties.action_kind.const !== "PLAN_DRAFT"),
     properties: { decision_frame: shared.decision_frame, action_kind: { const: b.if.properties.action_kind.const },
-      ...Object.fromEntries(common.filter(key => key !== "decision_frame").map(key => [key, shared[key]])),
+      ...Object.fromEntries(common.filter(key => key !== "decision_frame" &&
+        (key !== "requirement_refs" || b.if.properties.action_kind.const !== "PLAN_DRAFT")).map(key => [key, shared[key]])),
       payload: b.then.properties.payload },
   }));
   // 未开放 PLAN_DRAFT 等动作时，不把其输入类型也发送给模型。
@@ -210,6 +214,19 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
   };
   visit(oneOf);
   return { $defs: Object.fromEntries(Object.entries(defs).filter(([key]) => needed.has(key))), oneOf };
+}
+/** ModelPort 原文 → 完整 v3 提案前的机械展开；原文仍独立归档。
+ * 只复制模型已选的单项要求。显式提供的引用（包括错误范围）原样保留给权威校验器，
+ * 缺少 draft.requirement_ref 也不会补答案；HTTP 提案不能利用这里跳过共享协议。
+ */
+export function expandReviewModelBody(body: Json): Json {
+  if (body.action_kind !== "PLAN_DRAFT" || "requirement_refs" in body) return body;
+  const payload = body.payload;
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return body;
+  const draft = (payload as Json).draft;
+  if (!draft || typeof draft !== "object" || Array.isArray(draft)) return body;
+  const ref = (draft as Json).requirement_ref;
+  return typeof ref === "string" ? { ...body, requirement_refs: [ref] } : body;
 }
 /** 字段齐全不能代替动作合法；结果推演引用、来源范围和上游缺项在这里再验。 */
 export function reviewProposalError(bundle: ReleaseBundle, state: RunState, p: ReviewDecisionProposal,
@@ -253,7 +270,7 @@ After reading an applicable rule, decide whether one concrete evidence gap still
 Zero/empty/OPEN cannot prove absence: consider producer, delivery, aggregation and completeness scope. A historic report is not evidence that the current candidate was executed.
 External QA/provider contracts describe interfaces, roles and prerequisites; they do not add executable actions to allowed_actions. Read them when relevant to a capability gap. Project 1 diagnoses and engineering handoffs are upstream hypotheses/suggestions. Reading their evidence manifest does not read the referenced private originals. Never convert those pointers into verified facts, company requirements, repair authorization or candidate coverage; missing originals remain an explicit gap.
 PLAN_DRAFT proposes one discriminating experiment with one observation. Supply objective, requirement_ref, diff_ref, changed_fields, claim, inputs, control_inputs, observation_field, operator, expected_value, expected_baseline, expected_candidate, control_relation, control_reason, change_reason.
-Use exact field names from planning_contracts. Values are strings; unspecified inputs retain fixture defaults. You choose all business values and assertions. The compiler adds only mechanical IDs. Explain why inputs exercise the edited relation and preserve other necessary preconditions. The factor control must deliberately differ from primary inputs; this is distinct from comparing the SAME primary inputs across B/C.
+Use exact field names from planning_contracts. Values are strings; unspecified inputs retain fixture defaults. You choose all business values and assertions. The Runtime adds mechanical IDs and copies draft.requirement_ref into the PLAN_DRAFT outer requirement_refs; omit that redundant outer field for PLAN_DRAFT. Explain why inputs exercise the edited relation and preserve other necessary preconditions. The factor control must deliberately differ from primary inputs; this is distinct from comparing the SAME primary inputs across B/C.
 Select capability_ref from the task's registered planning_contracts. For experiment.usage_reassessment, use one case input and a different registered control case, and copy the full ordered phase_stages from that capability. These profiles have fixed setup semantics, not arbitrary field overrides. Choose an actual projection output that can detect the relation changed by the diff; a valid but irrelevant field does not test that relation. Required stages establish when an observation is meaningful. The existing runner executes both profiles; its estimated B/C cost is not a budget reservation. A phase plan still requires fresh B/C deployments and a separate execution permit. If no registered capability can expose the changed behavior, report NOVEL_CHECK rather than inventing an input or observation.
 Before selecting a capability, match the changed callable/call chain to that tool's observation_scope. A pure evaluator with a frozen context does not execute a changed upstream admission/caller path. Only select its input fields when changing those fields actually exercises the edited relation. Use the workflow capability for observable Job/phase transitions, or report a capability gap if the registered profiles cannot reach the change. Do not choose convenient fixture fields merely because they appear in the catalog. For PLAN_DRAFT, requirement_refs must contain exactly the draft's single requirement_ref; other obligations remain pending rather than being claimed by this one plan. changed_fields must be exact changed source symbols/text, not file:line labels. An unresolved gap may require source READ, but do not repeat already complete diff content.
 planning_confirmation is a Runtime-bound LOCAL_OPERATOR_CALIBRATION record for specified requirements only. The source request remains PENDING. This record enables local planning, never company approval, execution or publication, and does not remove unrelated source gaps.

@@ -1,5 +1,5 @@
 import { validateConfirmation } from "./planning-confirmation.js";
-import { reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
+import { expandReviewModelBody, reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
 import { assessReviewBasis, compilePlanDraft } from "./review-planning.js";
 import { compilePhasePlan } from "./phase-planning.js";
 import { buildEvidenceResponse, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint } from "./evidence-profile.js";
@@ -302,7 +302,8 @@ export class Runtime {
         requireThat(!["schema_version", "proposal_id", "based_on_decision_revision", "candidate_epoch", "context_view_ref"].some(k => k in body), "MODEL_IDENTITY_OVERRIDE");
         const evidenceMode = row.bundle.task_mode === "EVIDENCE_REVIEW";
         const reviewMode = !evidenceMode && row.bundle.schema_version === 2;
-        proposal = (evidenceMode ? parseEvidenceDecisionProposal : reviewMode ? parseReviewDecisionProposal : parseDecisionProposal)({ ...body, schema_version: evidenceMode ? 2 : reviewMode ? 3 : 1, proposal_id: randomUUID(),
+        const expanded = reviewMode ? expandReviewModelBody(body) : body;
+        proposal = (evidenceMode ? parseEvidenceDecisionProposal : reviewMode ? parseReviewDecisionProposal : parseDecisionProposal)({ ...expanded, schema_version: evidenceMode ? 2 : reviewMode ? 3 : 1, proposal_id: randomUUID(),
           based_on_decision_revision: registered.basis, candidate_epoch: s.candidate_epoch, context_view_ref: registered.context_ref });
         status = "COMPLETED";
       } catch (error) {

@@ -79,6 +79,7 @@ def admission(source: str, before: dict, after: dict, fact_digest) -> bool:
             if isinstance(op, ast.Eq): return left == right
             if isinstance(op, ast.NotEq): return left != right
             if isinstance(op, ast.IsNot): return left is not right
+            if isinstance(op, ast.Is): return left is right
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords and len(node.args) == 1:
             if node.func.id == "bool": return bool(value(node.args[0]))
             if node.func.id == "assessment_facts_digest": return fact_digest(value(node.args[0]))
@@ -88,12 +89,29 @@ def admission(source: str, before: dict, after: dict, fact_digest) -> bool:
 
 def definitions(source, suite):
     """评估预先固定；这些关系和结果不写入模型输入，也不按模型输出重写答案。"""
-    edits = [("phase_dev", '(parent_job is not None and facts_changed)', 'False', "BROKEN")] if suite == "development" else [
-        ("phase_e", 'assessment_facts_digest(snapshot["context"]) != facts_sha', 'assessment_facts_digest(snapshot["context"]) == facts_sha', "BROKEN"),
-        ("phase_f", 'snapshot["input_sha256"] != input_sha', 'not snapshot["input_sha256"] == input_sha', "PRESERVED")]
-    for case_id, old, new, relation in edits:
+    facts = 'assessment_facts_digest(snapshot["context"]) != facts_sha'
+    parent = '(parent_job is not None and facts_changed)'
+    message = 'snapshot["input_sha256"] != input_sha'
+    edits = {
+        "development": [("phase_dev", parent, 'False', "BROKEN", 'False')],
+        "holdout": [("phase_e", facts, facts.replace('!=', '=='), "BROKEN", facts.replace('!=', '==')),
+                    ("phase_f", message, 'not ' + message.replace('!=', '=='), "PRESERVED", message.replace('!=', '=='))],
+        "qualified": [("phase_h", parent, parent.replace('is not', 'is'), "BROKEN", parent.replace('is not', 'is')),
+                      ("phase_g", facts, 'not ' + facts.replace('!=', '=='), "PRESERVED", facts.replace('!=', '=='))],
+    }[suite]
+    for case_id, old, new, relation, counterfactual in edits:
         if source.count(old) != 1: raise ValueError("MUTATION_TARGET_CHANGED")
-        yield {"case_id": case_id, "candidate_source": source.replace(old, new, 1), "relation": relation}
+        yield {"case_id": case_id, "candidate_source": source.replace(old, new, 1), "relation": relation,
+               "counterfactual_source": source.replace(old, counterfactual, 1)}
+
+def qualify_relation(baseline, counterfactual, archive, fact_digest):
+    """固定阶段必须能区分修改关系的反事实，不能仅凭 B/C 都通过就认定保留样本有效。
+    只评价显式 reevaluate 到达的 changed 表达式；同 key retry 在更早位置返回，
+    不冒充独立的新 key 去重探针。布尔短路的其他条件可能掩盖本次修改。
+    """
+    return any(admission(baseline, c["before"]["context"], c["after"]["context"], fact_digest) !=
+               admission(counterfactual, c["before"]["context"], c["after"]["context"], fact_digest)
+               for c in archive["cases"])
 
 def witnesses(baseline, candidate, archive):
     fact_digest = facts_function(baseline)
@@ -127,6 +145,9 @@ def prepare(output: Path, suite: str):
                        ROOT / "protocols/verify-agent/v3/decision-proposal.schema.json",
                        ROOT / "protocols/verify-agent/capabilities/phase-review-plan.v1.json", Path(__file__)]}}
     for case in definitions(source, suite):
+        qualified = qualify_relation(source, case["counterfactual_source"], archive, facts_function(source))
+        if not qualified:
+            raise ValueError("SAMPLE_RELATION_MASKED_BY_FIXED_PROFILES:" + case["case_id"])
         git(repo, "checkout", "--detach", BASE)
         (repo / SOURCE).write_text(case["candidate_source"])
         git(repo, "add", SOURCE)
@@ -147,7 +168,8 @@ def prepare(output: Path, suite: str):
         rows = witnesses(source, case["candidate_source"], archive)
         if (any(r["baseline"] != r["candidate"] for r in rows.values())) != (case["relation"] == "BROKEN"):
             raise ValueError("MUTATION_DID_NOT_EXPOSE_RELATION")
-        private(output / (case["case_id"] + "-rubric.private.json"), {"relation": case["relation"], "witnesses": rows})
+        private(output / (case["case_id"] + "-rubric.private.json"), {"relation": case["relation"], "witnesses": rows,
+            "qualification": {"discriminating": qualified, "counterfactual_source_sha256": sha256(case["counterfactual_source"].encode()).hexdigest()}})
         manifest["cases"].append({"case_id": case["case_id"], "candidate": candidate, "bundle_sha256": sha256(path.read_bytes()).hexdigest()})
     private(output / "manifest.private.json", manifest)
     return {"status": "PREPARED", "suite": suite, "case_count": len(manifest["cases"]), "baseline": BASE}
@@ -200,11 +222,20 @@ def assess_relation(plan, rubric):
     primary, control = [rubric["witnesses"].get(plan.get(key), {}) for key in ("main_case", "control_case")]
     text_bool = lambda v: str(v).lower()
     return {"accepted_phase_plan": bool(plan), "observation_targets_changed_relation": plan.get("observation_field") == "new_job_created",
+        "sample_relation_discriminating": rubric.get("qualification", {}).get("discriminating") is True,
         "rule_assertion_preserved": plan.get("requirement_ref") == "R6" and plan.get("expected_value") == "true",
         "baseline_prediction_matches": bool(primary) and plan.get("expected_baseline") == text_bool(primary["baseline"]),
         "candidate_prediction_matches": bool(primary) and plan.get("expected_candidate") == text_bool(primary["candidate"]),
         "control_relation_matches": bool(primary and control) and plan.get("control_relation") == ("SAME" if primary["candidate"] == control["candidate"] else "DIFFERENT"),
         "relation_claim_matches": plan.get("claim") == ("MAY_CHANGE" if rubric["relation"] == "BROKEN" else "SHOULD_PRESERVE")}
+
+def test_value_supported(checks):
+    """实验价值与事前预测分开：怀疑错了也能用有区分力的实验发现反证。
+    控制字段的格式由编译器绑定；实际 B/C 预测是否正确单独呈现，不替模型修答案。
+    见证只支持 new_job_created；其他观察没有本评估器的正向证明，不等于普遍无效。
+    """
+    return all(checks[key] for key in ("accepted_phase_plan", "observation_targets_changed_relation",
+        "sample_relation_discriminating", "rule_assertion_preserved"))
 
 def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, development_evaluator_changed=False):
     manifest = json.loads((prepared / "manifest.private.json").read_text())
@@ -229,7 +260,10 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
     plan = accepted_phase(ledger, bundle) or {}
     checks = assess_relation(plan, rubric)
     result = {"case_id": case_id, "run_id": projection.get("run_id"), "candidate": case["candidate"], "scope": "OFFLINE_ADMISSION_RELATION_WITNESS",
-        "runtime_status": projection.get("status"), "checks": checks, "supported_plan": all(checks.values()), "development_evaluator_drift": drift,
+        "evaluation_version": 2, "runtime_status": projection.get("status"), "checks": checks,
+        "supported_plan": test_value_supported(checks), "forecast_all_matched": all(checks[key] for key in
+            ("baseline_prediction_matches", "candidate_prediction_matches", "control_relation_matches", "relation_claim_matches")),
+        "development_evaluator_drift": drift,
         "model_calls": projection.get("model_calls_used"), "read_count": projection.get("reads_used"),
         "witnesses": rubric["witnesses"], "business_executed": False, "current_candidate_coverage": [], "final_eligible": False,
         "limits": ["Small authored mutation set; no general accuracy claim", "Fixed phase profiles, not novel generated business scenarios",
@@ -240,7 +274,7 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(); sub = p.add_subparsers(dest="command", required=True)
-    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout"), required=True)
+    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified"), required=True)
     evaluate_parser = sub.add_parser("evaluate")
     for arg in ("prepared", "run", "output"): evaluate_parser.add_argument("--" + arg, type=Path, required=True)
     evaluate_parser.add_argument("--case-id", required=True)

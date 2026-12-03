@@ -14,16 +14,30 @@ SOURCE = '''class IntegrationStore:
 
 class PhaseEvaluatorTests(unittest.TestCase):
     def test_complete_but_irrelevant_observation_and_relaxed_rule_are_not_success(self):
-        rubric = {"relation": "BROKEN", "witnesses": {name: {"baseline": True, "candidate": False}
+        rubric = {"relation": "BROKEN", "qualification": {"discriminating": True}, "witnesses": {name: {"baseline": True, "candidate": False}
                   for name in ("late_usage", "post_claim_usage")}}
         plan = {"main_case": "late_usage", "control_case": "post_claim_usage", "observation_field": "new_job_created",
                 "requirement_ref": "R6", "expected_value": "true", "expected_baseline": "true", "expected_candidate": "false",
                 "control_relation": "SAME", "claim": "MAY_CHANGE"}
         self.assertTrue(all(module.assess_relation(plan, rubric).values()))
+        plan["expected_candidate"] = "true"
+        checks = module.assess_relation(plan, rubric)
+        self.assertFalse(checks["candidate_prediction_matches"])
+        self.assertTrue(module.test_value_supported(checks), "错误预测不能抹除实验的证伪价值")
         plan["observation_field"] = "old_context_unchanged"
         self.assertFalse(module.assess_relation(plan, rubric)["observation_targets_changed_relation"])
         plan["expected_value"] = "false"
         self.assertFalse(module.assess_relation(plan, rubric)["rule_assertion_preserved"])
+
+    def test_counterfactual_qualification_rejects_masked_refactor(self):
+        archive = {"cases": [{"before": {"context": {"coverage": "OPEN"}},
+                              "after": {"context": {"coverage": "CLOSED"}}}]}
+        for suite in ("holdout", "qualified"):
+            for case in module.definitions(SOURCE, suite):
+                qualified = module.qualify_relation(SOURCE, case["counterfactual_source"], archive, module.digest)
+                self.assertEqual(qualified, case["case_id"] != "phase_f")
+                self.assertEqual(module.admission(case["candidate_source"], {"coverage":"OPEN"},
+                    {"coverage":"CLOSED"}, module.digest), case["relation"] == "PRESERVED")
 
     def test_real_admission_expression_interpretation_distinguishes_regression_and_refactor(self):
         before, after = {"coverage": "OPEN"}, {"coverage": "CLOSED"}
