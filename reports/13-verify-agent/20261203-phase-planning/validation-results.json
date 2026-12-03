@@ -1,0 +1,558 @@
+{
+  "schema_version": 1,
+  "scope": "LOCAL_PLANNING_CALIBRATION",
+  "runs": [
+    {
+      "name": "20261203-phase-dev-run01",
+      "run_id": "7bd8166f-1b65-4937-bb9e-8c7db3e20a50",
+      "status": "BLOCKED",
+      "stop_reason": "MODEL_EXECUTION_UNCERTAIN",
+      "model": "qwen2.5:14b",
+      "model_digest": "7cdf5a0187d5c58cc5d369b255592f7841d1c4696d45a8c8a9489440385b22f6",
+      "calls": 3,
+      "reads": 1,
+      "prompt_tokens_known": 16563,
+      "output_tokens_known": 948,
+      "unknown_usage_calls": 1,
+      "wall_seconds": 425.9,
+      "actions": [
+        "UPDATE_DIRECTION",
+        "READ"
+      ],
+      "draft_feedback": [],
+      "repair": null,
+      "cleanup": [
+        {
+          "name": "graph",
+          "status": "ALREADY_EXITED"
+        },
+        {
+          "name": "runtime",
+          "status": "STOPPED_OWNED_PROCESS"
+        }
+      ],
+      "candidate": "a51df269f38351fcf22c280972f19eaebfc0aa89",
+      "identities": {
+        "runtime_build_sha256": "127352b8c38cd84074b32631c2f5c6d9ed8f48a0bf22545de40772cc457cf847",
+        "review_prompt_sha256": "d4517ad2dca147d330b2dc1f6f424612d952243e6449ffe915039995ea4c0490",
+        "review_action_schema_sha256": "525b613ce404e473ef0f8cc82739dcb21dbd687ac7b2e093624f1b9ce3faab37",
+        "phase_contract_sha256": "317029f12356f1535cc58aaab74f932a181199996ffa472dc84044ea9190f31a",
+        "planning_confirmation_sha256": "df9139b6784ac80430f20568ea3e77d63e9afefc1826b10eafc1ab8faf793dbb"
+      },
+      "business_executed": false,
+      "current_candidate_coverage": [],
+      "final_eligible": false,
+      "relationship_evaluation": {
+        "checks": {
+          "accepted_phase_plan": false,
+          "observation_targets_changed_relation": false,
+          "rule_assertion_preserved": false,
+          "baseline_prediction_matches": false,
+          "candidate_prediction_matches": false,
+          "control_relation_matches": false,
+          "relation_claim_matches": false
+        },
+        "supported_plan": false,
+        "scope": "OFFLINE_ADMISSION_RELATION_WITNESS"
+      },
+      "qualification": "DEVELOPMENT",
+      "cohort": "DEVELOPMENT_UNFROZEN"
+    },
+    {
+      "name": "20261203-phase-dev-run02",
+      "run_id": "7b304d2a-c269-49b9-b13d-43306b6af967",
+      "status": "STOPPED",
+      "stop_reason": "CHECK_REPAIR_LIMIT",
+      "model": "qwen2.5:7b",
+      "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+      "calls": 9,
+      "reads": 4,
+      "prompt_tokens_known": 103656,
+      "output_tokens_known": 4638,
+      "unknown_usage_calls": 0,
+      "wall_seconds": 737.2,
+      "actions": [
+        "UPDATE_DIRECTION",
+        "READ",
+        "UPDATE_DIRECTION",
+        "READ",
+        "UPDATE_DIRECTION",
+        "READ",
+        "PLAN_DRAFT",
+        "READ",
+        "PLAN_DRAFT"
+      ],
+      "draft_feedback": [
+        {
+          "status": "REJECTED",
+          "issues": [
+            "DRAFT_REQUIREMENT_SCOPE_MISMATCH"
+          ]
+        },
+        {
+          "status": "REJECTED",
+          "issues": [
+            "PLAN_CAPABILITY_MISMATCH",
+            "PLAN_DRAFT_FIELD_REQUIRED",
+            "PLAN_DRAFT_FIELD_REQUIRED",
+            "PLAN_DRAFT_FIELD_REQUIRED",
+            "PLAN_DRAFT_FIELD_REQUIRED",
+            "PLAN_DRAFT_FIELD_REQUIRED",
+            "PLAN_DRAFT_FIELD_REQUIRED",
+            "PLAN_DRAFT_FIELD_REQUIRED",
+            "PLAN_DRAFT_FIELD_REQUIRED",
+            "PLAN_DRAFT_FIELD_REQUIRED",
+            "PLAN_DRAFT_FIELD_REQUIRED",
+            "PLAN_DRAFT_FIELD_REQUIRED",
+            "PLAN_DRAFT_FIELD_REQUIRED",
+            "PLAN_DRAFT_FIELD_REQUIRED"
+          ]
+        }
+      ],
+      "repair": {
+        "status": "EXHAUSTED",
+        "attempts_used": 2,
+        "attempts_limit": 2,
+        "root_proposal_id": "0c1e0a99-8796-4e0f-87cb-c7c8c33e782e",
+        "latest_proposal_id": "befa14d8-08a7-4297-a391-1eb1a098e632"
+      },
+      "cleanup": [
+        {
+          "name": "graph",
+          "status": "ALREADY_EXITED"
+        },
+        {
+          "name": "runtime",
+          "status": "STOPPED_OWNED_PROCESS"
+        }
+      ],
+      "candidate": "a51df269f38351fcf22c280972f19eaebfc0aa89",
+      "identities": {
+        "runtime_build_sha256": "127352b8c38cd84074b32631c2f5c6d9ed8f48a0bf22545de40772cc457cf847",
+        "review_prompt_sha256": "d4517ad2dca147d330b2dc1f6f424612d952243e6449ffe915039995ea4c0490",
+        "review_action_schema_sha256": "525b613ce404e473ef0f8cc82739dcb21dbd687ac7b2e093624f1b9ce3faab37",
+        "phase_contract_sha256": "317029f12356f1535cc58aaab74f932a181199996ffa472dc84044ea9190f31a",
+        "planning_confirmation_sha256": "df9139b6784ac80430f20568ea3e77d63e9afefc1826b10eafc1ab8faf793dbb"
+      },
+      "business_executed": false,
+      "current_candidate_coverage": [],
+      "final_eligible": false,
+      "qualification": "DEVELOPMENT",
+      "cohort": "DEVELOPMENT_UNFROZEN"
+    },
+    {
+      "name": "20261203-phase-dev-run03",
+      "run_id": "a44bbfb4-6291-46b1-8d0f-4a5154edd36a",
+      "status": "STOPPED",
+      "stop_reason": "DISCOVERY_BUDGET_EXHAUSTED",
+      "model": "qwen2.5:7b",
+      "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+      "calls": 7,
+      "reads": 3,
+      "prompt_tokens_known": 68822,
+      "output_tokens_known": 3636,
+      "unknown_usage_calls": 0,
+      "wall_seconds": 440.9,
+      "actions": [
+        "UPDATE_DIRECTION",
+        "READ",
+        "UPDATE_DIRECTION",
+        "READ",
+        "UPDATE_DIRECTION",
+        "READ"
+      ],
+      "draft_feedback": [],
+      "repair": null,
+      "cleanup": [
+        {
+          "name": "graph",
+          "status": "ALREADY_EXITED"
+        },
+        {
+          "name": "runtime",
+          "status": "STOPPED_OWNED_PROCESS"
+        }
+      ],
+      "candidate": "a6e7694e95b80f493d86f1c0a9d67c2b047e390f",
+      "identities": {
+        "runtime_build_sha256": "48dc027c9ac2eac44cbf670e48c009e32c18b99ee6c243ef65623015720f42d9",
+        "review_prompt_sha256": "843dbeb52d5c4b964f514ffa151377124b2835bd5742bf9043c459bec26ffb06",
+        "review_action_schema_sha256": "525b613ce404e473ef0f8cc82739dcb21dbd687ac7b2e093624f1b9ce3faab37",
+        "phase_contract_sha256": "317029f12356f1535cc58aaab74f932a181199996ffa472dc84044ea9190f31a",
+        "planning_confirmation_sha256": "080431cee20a0e00db65e4b570d407b957d7edd333a93680899cd8899b3fdd8d"
+      },
+      "business_executed": false,
+      "current_candidate_coverage": [],
+      "final_eligible": false,
+      "relationship_evaluation": {
+        "checks": {
+          "accepted_phase_plan": false,
+          "observation_targets_changed_relation": false,
+          "rule_assertion_preserved": false,
+          "baseline_prediction_matches": false,
+          "candidate_prediction_matches": false,
+          "control_relation_matches": false,
+          "relation_claim_matches": false
+        },
+        "supported_plan": false,
+        "scope": "OFFLINE_ADMISSION_RELATION_WITNESS"
+      },
+      "qualification": "DEVELOPMENT",
+      "cohort": "DEVELOPMENT_UNFROZEN"
+    },
+    {
+      "name": "20261203-phase_e-run01",
+      "run_id": "1c740454-eac0-48b1-a64d-a7a0e995034a",
+      "status": "BLOCKED",
+      "stop_reason": "CAPABILITY_GAP",
+      "model": "qwen2.5:7b",
+      "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+      "calls": 9,
+      "reads": 4,
+      "prompt_tokens_known": 101844,
+      "output_tokens_known": 5496,
+      "unknown_usage_calls": 0,
+      "wall_seconds": 703.7,
+      "actions": [
+        "UPDATE_DIRECTION",
+        "READ",
+        "UPDATE_DIRECTION",
+        "READ",
+        "UPDATE_DIRECTION",
+        "READ",
+        "PLAN_DRAFT",
+        "READ",
+        "NOVEL_CHECK"
+      ],
+      "draft_feedback": [
+        {
+          "status": "REJECTED",
+          "issues": [
+            "DRAFT_REQUIREMENT_SCOPE_MISMATCH"
+          ]
+        }
+      ],
+      "repair": {
+        "status": "PENDING",
+        "attempts_used": 2,
+        "attempts_limit": 2,
+        "root_proposal_id": "7beb847c-10ce-4f36-b8ec-071128e8984f",
+        "latest_proposal_id": "7beb847c-10ce-4f36-b8ec-071128e8984f"
+      },
+      "cleanup": [
+        {
+          "name": "graph",
+          "status": "ALREADY_EXITED"
+        },
+        {
+          "name": "runtime",
+          "status": "STOPPED_OWNED_PROCESS"
+        }
+      ],
+      "candidate": "677e66bf1e5f3f5dbfe2b738ddca1902a7fc2af0",
+      "identities": {
+        "runtime_build_sha256": "a6c6ed3ab0a3f20862fed71afd40bbe992cbd9f4e7ff042600f60d857f0d1244",
+        "review_prompt_sha256": "d9ee61179305650e5a6fddeaee01ee07bed97290d57fe3e00b66a79c6951a113",
+        "review_action_schema_sha256": "525b613ce404e473ef0f8cc82739dcb21dbd687ac7b2e093624f1b9ce3faab37",
+        "phase_contract_sha256": "9294ea62ff40bd2a44141e267d5c54612fe9dc9735eae1bc1e0cf8908f236ff3",
+        "planning_confirmation_sha256": "cbc4e59bab787f6fb4556f4e05b2ccb5db27ecd6d9f704fdf7aa63075e5f3947"
+      },
+      "business_executed": false,
+      "current_candidate_coverage": [],
+      "final_eligible": false,
+      "relationship_evaluation": {
+        "checks": {
+          "accepted_phase_plan": false,
+          "observation_targets_changed_relation": false,
+          "rule_assertion_preserved": false,
+          "baseline_prediction_matches": false,
+          "candidate_prediction_matches": false,
+          "control_relation_matches": false,
+          "relation_claim_matches": false
+        },
+        "supported_plan": false,
+        "scope": "OFFLINE_ADMISSION_RELATION_WITNESS"
+      },
+      "qualification": "DISCRIMINATING_AUTHORED_SAMPLE",
+      "cohort": "cf4687e"
+    },
+    {
+      "name": "20261203-phase_f-run01",
+      "run_id": "80685adf-6254-428e-965a-c49b536c7c46",
+      "status": "STOPPED",
+      "stop_reason": "CHECK_REPAIR_LIMIT",
+      "model": "qwen2.5:7b",
+      "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+      "calls": 9,
+      "reads": 3,
+      "prompt_tokens_known": 88403,
+      "output_tokens_known": 5704,
+      "unknown_usage_calls": 0,
+      "wall_seconds": 652.2,
+      "actions": [
+        "UPDATE_DIRECTION",
+        "PLAN_DRAFT",
+        "READ",
+        "UPDATE_DIRECTION",
+        "READ",
+        "UPDATE_DIRECTION",
+        "PLAN_DRAFT",
+        "READ",
+        "PLAN_DRAFT"
+      ],
+      "draft_feedback": [
+        {
+          "status": "REJECTED",
+          "issues": []
+        },
+        {
+          "status": "REJECTED",
+          "issues": [
+            "DRAFT_REQUIREMENT_SCOPE_MISMATCH"
+          ]
+        },
+        {
+          "status": "REJECTED",
+          "issues": [
+            "DRAFT_REQUIREMENT_SCOPE_MISMATCH"
+          ]
+        }
+      ],
+      "repair": {
+        "status": "EXHAUSTED",
+        "attempts_used": 2,
+        "attempts_limit": 2,
+        "root_proposal_id": "5a7a76fc-c32d-49bd-9ff4-06c6163d469a",
+        "latest_proposal_id": "c6c9a611-73e5-4845-b7d6-5b1c9f098f2d"
+      },
+      "cleanup": [
+        {
+          "name": "graph",
+          "status": "ALREADY_EXITED"
+        },
+        {
+          "name": "runtime",
+          "status": "STOPPED_OWNED_PROCESS"
+        }
+      ],
+      "candidate": "a02de44cde3aa330482df81845f1e529f48e7205",
+      "identities": {
+        "runtime_build_sha256": "a6c6ed3ab0a3f20862fed71afd40bbe992cbd9f4e7ff042600f60d857f0d1244",
+        "review_prompt_sha256": "d9ee61179305650e5a6fddeaee01ee07bed97290d57fe3e00b66a79c6951a113",
+        "review_action_schema_sha256": "525b613ce404e473ef0f8cc82739dcb21dbd687ac7b2e093624f1b9ce3faab37",
+        "phase_contract_sha256": "9294ea62ff40bd2a44141e267d5c54612fe9dc9735eae1bc1e0cf8908f236ff3",
+        "planning_confirmation_sha256": "5ccdbb87962abad3f826d9cd57333af23423d5fd3640f33d783e4db5aa3d68f8"
+      },
+      "business_executed": false,
+      "current_candidate_coverage": [],
+      "final_eligible": false,
+      "relationship_evaluation": {
+        "checks": {
+          "accepted_phase_plan": false,
+          "observation_targets_changed_relation": false,
+          "rule_assertion_preserved": false,
+          "baseline_prediction_matches": false,
+          "candidate_prediction_matches": false,
+          "control_relation_matches": false,
+          "relation_claim_matches": false
+        },
+        "supported_plan": false,
+        "scope": "OFFLINE_ADMISSION_RELATION_WITNESS"
+      },
+      "qualification": "EXCLUDED_MASKED_RELATION",
+      "cohort": "cf4687e"
+    },
+    {
+      "name": "20261203-phase_h-run01",
+      "run_id": "87e62f4d-df69-43a7-a106-fb91ecbaafe7",
+      "status": "STOPPED",
+      "stop_reason": "CHECK_REPAIR_LIMIT",
+      "model": "qwen2.5:7b",
+      "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+      "calls": 9,
+      "reads": 3,
+      "prompt_tokens_known": 102139,
+      "output_tokens_known": 4730,
+      "unknown_usage_calls": 0,
+      "wall_seconds": 723.0,
+      "actions": [
+        "UPDATE_DIRECTION",
+        "READ",
+        "UPDATE_DIRECTION",
+        "READ",
+        "UPDATE_DIRECTION",
+        "READ",
+        "PLAN_DRAFT",
+        "PLAN_DRAFT",
+        "PLAN_DRAFT"
+      ],
+      "draft_feedback": [
+        {
+          "status": "REJECTED",
+          "issues": [
+            "INPUTS_REQUIRED",
+            "INPUTS_REQUIRED",
+            "CONTROL_NOT_DISTINGUISHABLE",
+            "BINDING_CONTRACT_NOT_IN_BUNDLE",
+            "BASELINE_CONTRACT_SOURCE_MISMATCH",
+            "BOUND_CONTROL_NOT_DISTINGUISHABLE",
+            "ASSERTION_REQUIREMENT_NOT_SUPPORTED",
+            "REQUIREMENT_WITHOUT_ASSERTION",
+            "CHANGED_FIELD_NOT_IN_DIFF",
+            "CHANGE_INPUT_NOT_BOUND",
+            "CHANGE_REQUIREMENT_NOT_BOUND"
+          ]
+        },
+        {
+          "status": "REJECTED",
+          "issues": [
+            "INPUTS_REQUIRED",
+            "INPUTS_REQUIRED",
+            "CONTROL_NOT_DISTINGUISHABLE",
+            "BINDING_CONTRACT_NOT_IN_BUNDLE",
+            "BASELINE_CONTRACT_SOURCE_MISMATCH",
+            "BOUND_CONTROL_NOT_DISTINGUISHABLE",
+            "ASSERTION_REQUIREMENT_NOT_SUPPORTED",
+            "REQUIREMENT_WITHOUT_ASSERTION",
+            "CHANGED_FIELD_NOT_IN_DIFF",
+            "CHANGE_INPUT_NOT_BOUND",
+            "CHANGE_REQUIREMENT_NOT_BOUND"
+          ]
+        },
+        {
+          "status": "REJECTED",
+          "issues": [
+            "INPUTS_REQUIRED",
+            "INPUTS_REQUIRED",
+            "CONTROL_NOT_DISTINGUISHABLE",
+            "BINDING_CONTRACT_NOT_IN_BUNDLE",
+            "BASELINE_CONTRACT_SOURCE_MISMATCH",
+            "BOUND_CONTROL_NOT_DISTINGUISHABLE",
+            "ASSERTION_REQUIREMENT_NOT_SUPPORTED",
+            "REQUIREMENT_WITHOUT_ASSERTION",
+            "CHANGED_FIELD_NOT_IN_DIFF",
+            "CHANGE_INPUT_NOT_BOUND",
+            "CHANGE_REQUIREMENT_NOT_BOUND"
+          ]
+        }
+      ],
+      "repair": {
+        "status": "EXHAUSTED",
+        "attempts_used": 2,
+        "attempts_limit": 2,
+        "root_proposal_id": "2429c36b-1f7d-4b10-8102-0596c3ba72d0",
+        "latest_proposal_id": "65f596f2-a836-4d09-b8dd-991aaaf47a2e"
+      },
+      "cleanup": [
+        {
+          "name": "graph",
+          "status": "ALREADY_EXITED"
+        },
+        {
+          "name": "runtime",
+          "status": "STOPPED_OWNED_PROCESS"
+        }
+      ],
+      "candidate": "7a58dbebe27ba1dae85dca1fbebc6724c0d6f771",
+      "identities": {
+        "runtime_build_sha256": "457c31018ec76086ad5c07b2ca46c70cb0e6348fbf6daaa124a284b4c4f04341",
+        "review_prompt_sha256": "cd07de350189af870dc669464f5c5b2485cc2e074c185da3f9de43993a0ea56f",
+        "review_action_schema_sha256": "525b613ce404e473ef0f8cc82739dcb21dbd687ac7b2e093624f1b9ce3faab37",
+        "phase_contract_sha256": "cc6d7764a2314b577e21982b8c7a96b446bcfc7a9fc46dfd382dc106abcf6991",
+        "planning_confirmation_sha256": "c00aad04ffcfaad0a125795152fdd9c404cbec267904344652cbee26e115a40d"
+      },
+      "business_executed": false,
+      "current_candidate_coverage": [],
+      "final_eligible": false,
+      "relationship_evaluation": {
+        "checks": {
+          "accepted_phase_plan": false,
+          "observation_targets_changed_relation": false,
+          "sample_relation_discriminating": true,
+          "rule_assertion_preserved": false,
+          "baseline_prediction_matches": false,
+          "candidate_prediction_matches": false,
+          "control_relation_matches": false,
+          "relation_claim_matches": false
+        },
+        "supported_plan": false,
+        "scope": "OFFLINE_ADMISSION_RELATION_WITNESS",
+        "forecast_all_matched": false,
+        "evaluation_version": 2
+      },
+      "qualification": "DISCRIMINATING_AUTHORED_SAMPLE",
+      "cohort": "e2003bc"
+    },
+    {
+      "name": "20261203-phase_g-run01",
+      "run_id": "04198858-d12b-4937-bb00-6397f4cbb3d6",
+      "status": "STOPPED",
+      "stop_reason": "DISCOVERY_BUDGET_EXHAUSTED",
+      "model": "qwen2.5:7b",
+      "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+      "calls": 7,
+      "reads": 3,
+      "prompt_tokens_known": 70109,
+      "output_tokens_known": 3680,
+      "unknown_usage_calls": 0,
+      "wall_seconds": 508.9,
+      "actions": [
+        "UPDATE_DIRECTION",
+        "READ",
+        "UPDATE_DIRECTION",
+        "READ",
+        "UPDATE_DIRECTION",
+        "READ",
+        "PLAN_DRAFT"
+      ],
+      "draft_feedback": [
+        {
+          "status": "REJECTED",
+          "issues": []
+        }
+      ],
+      "repair": null,
+      "cleanup": [
+        {
+          "name": "graph",
+          "status": "ALREADY_EXITED"
+        },
+        {
+          "name": "runtime",
+          "status": "STOPPED_OWNED_PROCESS"
+        }
+      ],
+      "candidate": "a8ac3f38284abf77ea15e69c3e3ef00c90a55985",
+      "identities": {
+        "runtime_build_sha256": "457c31018ec76086ad5c07b2ca46c70cb0e6348fbf6daaa124a284b4c4f04341",
+        "review_prompt_sha256": "cd07de350189af870dc669464f5c5b2485cc2e074c185da3f9de43993a0ea56f",
+        "review_action_schema_sha256": "525b613ce404e473ef0f8cc82739dcb21dbd687ac7b2e093624f1b9ce3faab37",
+        "phase_contract_sha256": "cc6d7764a2314b577e21982b8c7a96b446bcfc7a9fc46dfd382dc106abcf6991",
+        "planning_confirmation_sha256": "a970e44e10ae0392b6d07ce575163b9527aa95b28d9adfe86921eda8d6443984"
+      },
+      "business_executed": false,
+      "current_candidate_coverage": [],
+      "final_eligible": false,
+      "relationship_evaluation": {
+        "checks": {
+          "accepted_phase_plan": false,
+          "observation_targets_changed_relation": false,
+          "sample_relation_discriminating": true,
+          "rule_assertion_preserved": false,
+          "baseline_prediction_matches": false,
+          "candidate_prediction_matches": false,
+          "control_relation_matches": false,
+          "relation_claim_matches": false
+        },
+        "supported_plan": false,
+        "scope": "OFFLINE_ADMISSION_RELATION_WITNESS",
+        "forecast_all_matched": false,
+        "evaluation_version": 2
+      },
+      "qualification": "DISCRIMINATING_AUTHORED_SAMPLE",
+      "cohort": "e2003bc"
+    }
+  ],
+  "provider_bill": "LOCAL_NO_PROVIDER_BILL",
+  "accuracy_claim": false
+}

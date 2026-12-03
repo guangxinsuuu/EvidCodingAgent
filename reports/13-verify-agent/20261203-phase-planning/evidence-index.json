@@ -1,0 +1,196 @@
+{
+  "schema_version": 1,
+  "private_originals_not_published": true,
+  "files": [
+    {
+      "path": "artifacts/verify-agent/20261203-phase-dev-run01/summary.json",
+      "sha256": "88aea299cf38cc1321bc91f8945425d439462c1bbb91a31e3e3832759d09cf27",
+      "bytes": 3283
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase-dev-run01/release-bundle.json",
+      "sha256": "b17da2eb6bf1262867fd6f4feec3a5cc6a7e290641874f08a4d52d28c5ac9469",
+      "bytes": 219564
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase-dev-run01/full-evidence.json",
+      "sha256": "73379df5fcee27e3ce97ef14508359b0f99c4a3be4448e93bf8d90508b7048ba",
+      "bytes": 704339
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase-dev-run01/final-projection.json",
+      "sha256": "ac79520a136a41919ba44eff24a8eace12a0f05d7cb734aef09ded5ae191b900",
+      "bytes": 53938
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase-dev-run01/relation-evaluation.private.json",
+      "sha256": "18cfeec0481db1e8e08098d1d1a2514a5c7471c5f9edbb93c7d6dd65b54e897b",
+      "bytes": 1807
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase-dev-run02/summary.json",
+      "sha256": "a106e2a1dfeec7eaa0144b1e9b6f465f51484b15bdfd4bb5676fdb4904880cc6",
+      "bytes": 3282
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase-dev-run02/release-bundle.json",
+      "sha256": "b17da2eb6bf1262867fd6f4feec3a5cc6a7e290641874f08a4d52d28c5ac9469",
+      "bytes": 219564
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase-dev-run02/full-evidence.json",
+      "sha256": "92762140aee4fb0b91266b122678f2d13b7c664fef87c6f89c62e9f946378bde",
+      "bytes": 1753142
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase-dev-run02/final-projection.json",
+      "sha256": "217f1484a75f97a862b66128cfc065abd065f01a9e3320bd8ede2babb7861646",
+      "bytes": 62146
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase-dev-run03/summary.json",
+      "sha256": "9d9c4193405c605ed235796596bc2e1399797efa166e538fe58ee89f0ed96bce",
+      "bytes": 3281
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase-dev-run03/release-bundle.json",
+      "sha256": "3c1b3e389108d36247db6069025d5c464bc38cbc8830627145b0916d09b23ca9",
+      "bytes": 219567
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase-dev-run03/full-evidence.json",
+      "sha256": "d47071daec331632c6b35f8d6700a3799b23165c6cfc8018131a9fe3d51ab4f3",
+      "bytes": 1295791
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase-dev-run03/final-projection.json",
+      "sha256": "353b22f39f09a4ef649b234bbc31fca367e87a65be0e50c94bb2c3f064627062",
+      "bytes": 47140
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase-dev-run03/relation-evaluation.private.json",
+      "sha256": "b59d7292a3001c123d89425f12e942dd3938ce7d6e5e2ce75ef8a0e74f1ccd9a",
+      "bytes": 1765
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_e-run01/summary.json",
+      "sha256": "9cd40cf4dcde34c2a9cde33cefbc0a23a0a52ea5a6f91d8f9247f2bf47de3046",
+      "bytes": 3279
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_e-run01/release-bundle.json",
+      "sha256": "e434f6926d8905b937a0d5144a3ef66e727e491bb75514ff5fdf05db03bf5b84",
+      "bytes": 219972
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_e-run01/full-evidence.json",
+      "sha256": "31e14fac10c679682865d2672455bacd27b5ea98e75f5bb4de252c2fe7a7c2fc",
+      "bytes": 1793775
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_e-run01/final-projection.json",
+      "sha256": "068f81383327f7f56d744dcf74171bc6a32794fdedc459cb2fdd7e174f633534",
+      "bytes": 65767
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_e-run01/relation-evaluation.private.json",
+      "sha256": "802ac85dfd0b1bc47900f0bc07f6f0245cb65f4e033c2b64a4b917b44bd5a3ab",
+      "bytes": 1761
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_f-run01/summary.json",
+      "sha256": "38340a3ef0f4e5c1705e7ea174fa02dfb78c78f7394cf18d14aac09058867a35",
+      "bytes": 3283
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_f-run01/release-bundle.json",
+      "sha256": "353e01ce11ae55b3df6a3c978115a8497bee9e35d1cf42524f69f1655a2cc614",
+      "bytes": 219881
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_f-run01/full-evidence.json",
+      "sha256": "1cbbc7f7ce00a5c9e07aaddf839ad3ac94bab6ac787cebd0fec6683830b0be16",
+      "bytes": 1673095
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_f-run01/final-projection.json",
+      "sha256": "792cc7c8ced31bacdf46a0d673ad2665f4e0f94fc6bd1a596ce327995ef05615",
+      "bytes": 57818
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_f-run01/relation-evaluation.private.json",
+      "sha256": "4d22495d03400c01a059a81d13a7f06708284f24e5b0630f4c7f6c53de9402b4",
+      "bytes": 1761
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_h-run01/summary.json",
+      "sha256": "81b4e7498c2dbc987ef7b1652ed70e233bb72b8dc81cd75213af9c942b4b2ee4",
+      "bytes": 3285
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_h-run01/release-bundle.json",
+      "sha256": "ff3f7efa5f2fc3156eab31e901049314028fe4e67eb7df3650fde18eef5ac070",
+      "bytes": 220414
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_h-run01/full-evidence.json",
+      "sha256": "69263032ad214330c45c92d6676db50bb54ea126893ea63472ec22d2d13fa147",
+      "bytes": 1839152
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_h-run01/final-projection.json",
+      "sha256": "9e8f61fa6612b7721db123dc728ad67a5d1deef29aa34ffb9eb3d2b9837a3728",
+      "bytes": 82799
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_h-run01/relation-evaluation.private.json",
+      "sha256": "c466e0e33be2bb95d752237bbd0e7e65b1f412b447698f5ce48de3d2c18a3daa",
+      "bytes": 1867
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_g-run01/summary.json",
+      "sha256": "e8884d2e52aad41e83b61eb350c4839f3ca14d67d715aaa86ecbdbbcda72d71c",
+      "bytes": 3285
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_g-run01/release-bundle.json",
+      "sha256": "9370b679a65352f9c3956b958ff9e9cdd82cf8500a83cc108e71f452f3bcf04d",
+      "bytes": 220529
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_g-run01/full-evidence.json",
+      "sha256": "458ce4a83d9375e000897ff1c915e573fb52da110f424122b1e79baea3f4f82f",
+      "bytes": 1343101
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_g-run01/final-projection.json",
+      "sha256": "c855faad327b2fd8b956091068f4cc3ec1c8c3e20c1bb001f74f2ae023e4b0d2",
+      "bytes": 49951
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase_g-run01/relation-evaluation.private.json",
+      "sha256": "ae5b8e5f01f05d38d2a7afaed09885b0864cb1c1f57516540b4c5e11be6c823f",
+      "bytes": 1865
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase-holdout-frozen/manifest.private.json",
+      "sha256": "a38565c76a0abe2cbc13356af48e837c8cf01aa36aacf4ce14f651b8fb4df5d5",
+      "bytes": 3537
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase-holdout-frozen/phase_f-qualification-audit.private.json",
+      "sha256": "3b095fa5bd0a53b2cf87316a37ea9d36c9e2d39395e3672280221048aec99025",
+      "bytes": 822
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-phase-qualified-frozen/manifest.private.json",
+      "sha256": "f74d575864d0af3ef5e1afd0eabeb23d7baf45bb40627f50e0325d2055f6cb1c",
+      "bytes": 3539
+    },
+    {
+      "path": "artifacts/verify-agent/20261203-source-confirmation/result.private.json",
+      "sha256": "17fb2f5ace494ddc15416d6ee9546ba203e5627cf7743255984211202baec189",
+      "bytes": 2402
+    }
+  ]
+}
