@@ -93,7 +93,8 @@ async function harness(t: TestContext, responses: Reply[], input = bundle(), lim
     res.end(JSON.stringify({ model: "review-cycle-stub", done: true, message: { content: JSON.stringify(body) }, prompt_eval_count: 100 + index, eval_count: 40 + index }));
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const config = { databaseUrl: databaseUrl!, plannerPrompt: "unused-v1-prompt", ...(confirmation ? {planningConfirmation:confirmation} : {}), model: {
+  // 这些既有协议夹具明确保留旧接口；新默认流程在 capability-cycle.integration.test.ts 覆盖。
+  const config = { databaseUrl: databaseUrl!, plannerPrompt: "unused-v1-prompt", reviewPlanningMode:"DIRECT_DRAFT" as const, ...(confirmation ? {planningConfirmation:confirmation} : {}), model: {
     endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, name: "review-cycle-stub", digest: "e".repeat(64), timeoutMs: 3000, maxOutputTokens: 2000 } };
   const opened = new Set<Runtime>();
   const open = async () => { const runtime = new Runtime(config); opened.add(runtime); await runtime.store.migrate(); return runtime; };

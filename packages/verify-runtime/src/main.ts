@@ -18,9 +18,11 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     database_url: string; model: RuntimeConfig["model"]; prompt_path: string;
     bundle_path: string; run_id: string; planner_token: string; limits: Limits; port?: number; ready_path: string;
     source_reader_config?: string; source_reader_configs?: string[]; planning_confirmation_file?: string;
+    review_planning_mode?: RuntimeConfig["reviewPlanningMode"];
   };
   requireThat(!(c.source_reader_config && c.source_reader_configs), "AMBIGUOUS_SOURCE_READER_CONFIG", 400);
   const runtime = new Runtime({
+    ...(c.review_planning_mode !== undefined ? { reviewPlanningMode: c.review_planning_mode } : {}),
     ...(c.planning_confirmation_file ? { planningConfirmation: readPlanningConfirmation(c.planning_confirmation_file) } : {}), databaseUrl: c.database_url, model: c.model, plannerPrompt: await readFile(c.prompt_path, "utf8"),
     ...(c.source_reader_config ? { sourceReader: SimulatedSourceReader.fromFile(c.source_reader_config) } :
       c.source_reader_configs ? { sourceReader: SourceReaderSet.fromFiles(c.source_reader_configs) } : {}) });

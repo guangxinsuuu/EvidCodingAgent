@@ -1,0 +1,267 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { test, type TestContext } from "node:test";
+import type { ReviewRequest } from "@egap/contracts";
+import { capabilityContract } from "./capability-authority.js";
+import { Runtime } from "./runtime.js";
+import { sha, type Json, type Limits, type ReleaseBundle, type RuntimeConfig } from "./types.js";
+
+const databaseUrl = process.env["EGAP_VERIFY_TEST_DATABASE_URL"];
+const pgTest = (name: string, fn: (t: TestContext) => Promise<void>) => test(name, { skip: !databaseUrl, timeout: 20_000 }, fn);
+type ReviewBundle = ReleaseBundle & { review_request: ReviewRequest };
+type Reply = Json | ((context: Json) => Json);
+
+/**
+ * 真实 PostgreSQL + 本机 Provider stub → Runtime。只证明选择、绑定和恢复协议，
+ * 不把固定的模型回答当作模型选测能力，也不运行候选或改变企业业务事实。
+ */
+function bundle(): ReviewBundle {
+  const path = (capabilityContract.entrypoint as { path: string }).path;
+  const baseline = readFileSync(new URL("../../../" + path, import.meta.url), "utf8");
+  const candidate = baseline.replace('instant(acceptance["accepted_at"]) > renewed', 'instant(acceptance["accepted_at"]) > claimed');
+  assert.notEqual(candidate, baseline);
+  const diff = `--- a/${path}\n+++ b/${path}\n@@ -270 +270 @@\n-            or instant(acceptance["accepted_at"]) > renewed:\n+            or instant(acceptance["accepted_at"]) > claimed:\n`;
+  const rule = "本地校准：合同应在续费前接受；保留已确认付款及客户绑定的前提。";
+  const goal = "确认合同接受时间变化的可观察能力，再设计主组与对照";
+  const baselineSha = "a".repeat(40), candidateSha = "b".repeat(40), rulesSha = "d".repeat(40);
+  return {
+    schema_version: 2, task_mode: "RELEASE_VERIFICATION", scope: "LOCAL_SYNTHETIC_PLANNING", input_provenance: "CALIBRATION_SYNTHETIC",
+    goal, baseline_sha: baselineSha, candidate_sha: candidateSha, catalog_commit: "c".repeat(40), catalog_basis_commit: rulesSha,
+    requirement_refs: ["R4"], changes: [{ path, diff_material_ref: "diff:commercial.py" }],
+    materials: [
+      { material_ref: "rule:R4", kind: "REGISTERED_RULE_EXCERPT", title: "本地规则", git_commit: rulesSha, path: "business-source-pack/v1/policies/rules.md", content: rule, sha256: sha(rule) },
+      { material_ref: "baseline:commercial.py", kind: "BASELINE_SOURCE", title: "基线", git_commit: baselineSha, path, content: baseline, sha256: sha(baseline) },
+      { material_ref: "candidate:commercial.py", kind: "CANDIDATE_SOURCE", title: "候选", git_commit: candidateSha, path, content: candidate, sha256: sha(candidate) },
+      { material_ref: "diff:commercial.py", kind: "UNTRUSTED_DIFF", title: "实际条件差异", git_commit: candidateSha, path, content: diff, sha256: sha(diff) },
+    ],
+    catalog: { status: "DRAFT", dispatch_authorized: false,
+      requirements: [{ id: "R4", material_ref: "rule:R4", source_ref: "rules" }],
+      sources: [{ id: "sut_runtime", kind: "PRODUCT_EXECUTION" }, { id: "rules", kind: "BUSINESS_RULE" }],
+      capabilities: [{ id: "probe.commercial_decision", requirement_refs: ["R4"], dispatch_enabled: false }],
+      scenarios: [{ id: "commercial_unit", stages: [{ stage_ref: "commercial_unit.evaluate" }] }] },
+    planning_contracts: [capabilityContract], gaps: [], current_candidate_coverage: [], evaluation_status: "NOT_RUN",
+    review_request: { schema_version: 1, request_id: "review:" + randomUUID(), revision: 1,
+      requester_ref: "operator:capability-integration", owner_ref: "owner:local", goal,
+      non_goals: ["不执行业务、不产生发布决定"], baseline: { commit: baselineSha, reason: "协议夹具基线", source_ref: "git:baseline" },
+      candidate: { commit: candidateSha, source_ref: "git:candidate" }, requirements: [{ id: "R4", kind: "PRESERVE",
+        statement: "保留合同接受时点语义", material_ref: "rule:R4", authority: "LOCAL_CALIBRATION", status: "CONFIRMED_LOCAL", owner_ref: "owner:local" }],
+      known_gaps: [], predecessor_run_id: null },
+  };
+}
+
+function decision(action_kind: string, payload: Json): Json {
+  return { action_kind, payload, requirement_refs: ["R4"], hypothesis_refs: ["H:acceptance"], evidence_refs: ["diff:commercial.py"],
+    expected_information: "核对接受时间关系所需的材料或实验。", rationale: "按未决假设选择有界工作。", hypothesis_updates: [],
+    decision_frame: { unresolved_questions: [{ id: "q:acceptance", question: "新的接受时间上界是否改变资格？",
+      why_unresolved: "目前只有差异与规则，尚无候选执行结果。", evidence_refs: ["diff:commercial.py"] }],
+      selected_question_id: "q:acceptance", outcome_branches: [
+        { observation: "工具确能观察该关系", implication: "形成该能力的具体实验", next_action: "PLAN_DRAFT" },
+        { observation: "缺少适用工具或规则依据", implication: "保留能力缺口并补证", next_action: "READ" },
+      ] } };
+}
+function direction(statement = "接受上界放宽可能允许续费后接受的合同。"): Json {
+  return { ...decision("UPDATE_DIRECTION", { focus: "接受时间边界" }), hypothesis_refs: [],
+    hypothesis_updates: [{ id: "H:acceptance", statement, status: "OPEN", evidence_refs: ["diff:commercial.py"] }] };
+}
+const readRule = () => decision("READ", { material_ref: "rule:R4", start_line: 1, end_line: 1 });
+function select(overrides: Json = {}): Json {
+  const body = decision("SELECT_CAPABILITY", { selection: { capability_ref: "probe.commercial_decision", requirement_ref: "R4",
+    hypothesis_ref: "H:acceptance", diff_ref: "diff:commercial.py", changed_fields: ["accepted_at"], observation_field: "decision.eligibility",
+    reachability_reason: "工具执行已冻结商业模块中的合同接受时间条件，传入的合同事实能触及该分支。",
+    discrimination_reason: "比较续费前与续费后接受合同的资格，区分上界放宽是否改变业务行为。", ...overrides } });
+  // 对原生模型接口只提交一次引用；重复的外层范围由 Runtime 从已选项展开。
+  delete body.requirement_refs; delete body.hypothesis_refs;
+  return body;
+}
+function draft(overrides: Json = {}): Json {
+  const body = decision("PLAN_DRAFT", { draft: { objective: "比较续费后、申请前接受合同的资格", claim: "MAY_CHANGE",
+    inputs: [{ name: "commercial_source.contracts.0.acceptance.accepted_at", value: "2026-11-05T00:00:00Z" }],
+    control_inputs: [{ name: "commercial_source.contracts.0.acceptance.accepted_at", value: "2026-11-01T00:00:00Z" }],
+    operator: "EQUALS", expected_value: "NEEDS_MORE_EVIDENCE", expected_baseline: "NEEDS_MORE_EVIDENCE", expected_candidate: "ELIGIBLE",
+    control_relation: "DIFFERENT", control_reason: "只改变接受时间，其余输入沿用同一固定夹具。",
+    change_reason: "续费上界改为申请时间，可能放宽两个时点之间接受的合同。", ...overrides } });
+  // 草案不复制选择身份或不变量；原件与 Runtime 展开的提案须分别保留。
+  delete body.requirement_refs; delete body.hypothesis_refs;
+  return body;
+}
+function accept(context: Json): Json {
+  const plan = (context.review_cycle as Json).draft as Json;
+  return decision("ACCEPT_PLAN", { draft_ref: plan.ref, draft_digest: plan.digest });
+}
+const command = (projection: Json) => ({ command_id: projection.next_command_id as string,
+  based_on_decision_revision: projection.decision_basis_revision as number });
+
+/** 模型可故意不遵守原生 Schema；权威接收协议仍须拒绝，不信任 stub 或客户端。 */
+async function harness(t: TestContext, responses: Reply[], limits: Limits = { model_calls: 7, reads: 3, no_progress: 3, plan_repairs: 2 }, input = bundle()) {
+  const requests: Json[] = [];
+  const server = createServer(async (req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/api/tags") { res.end(JSON.stringify({ models: [{ name: "capability-cycle-stub", digest: "e".repeat(64) }] })); return; }
+    let bytes = ""; for await (const chunk of req) bytes += String(chunk);
+    const request = JSON.parse(bytes) as Json, index = requests.length; requests.push(request);
+    const context = JSON.parse((request.messages as Json[])[1]!.content as string).context_view as Json;
+    const reply = responses[index];
+    const body = typeof reply === "function" ? reply(context) : reply ?? { action_kind: "UNEXPECTED_EXTRA_CALL" };
+    res.end(JSON.stringify({ model: "capability-cycle-stub", done: true, message: { content: JSON.stringify(body) }, prompt_eval_count: 100, eval_count: 40 }));
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const config: RuntimeConfig = { databaseUrl: databaseUrl!, plannerPrompt: "unused-v1-prompt", model: {
+    endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, name: "capability-cycle-stub", digest: "e".repeat(64), timeoutMs: 3000, maxOutputTokens: 2000 } };
+  const opened = new Set<Runtime>();
+  const open = async (overrides: Partial<RuntimeConfig> = {}) => {
+    const runtime = new Runtime({ ...config, ...overrides }); opened.add(runtime); await runtime.store.migrate(); return runtime;
+  };
+  const close = async (runtime: Runtime) => { if (opened.delete(runtime)) await runtime.close(); };
+  t.after(async () => { for (const runtime of opened) await close(runtime); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
+  const runtime = await open(), token = randomUUID() + randomUUID();
+  const runId = await runtime.acceptRun(input, token, limits);
+  return { runtime, runId, input, limits, token, requests, open, close };
+}
+async function step(runtime: Runtime, runId: string) {
+  const call = await runtime.decide(runId, command(await runtime.projection(runId)));
+  assert.equal(call.status, "COMPLETED");
+  const operation = await runtime.submit(runId, call.proposal);
+  return { call, operation, result: operation.result as Json };
+}
+const cycle = (projection: Json) => projection.review_cycle as Json;
+
+pgTest("能力优先PG：选择→草案→重启后接受；原响应不含的身份仅在提案中展开", async t => {
+  const h = await harness(t, [direction(), readRule(), select(), draft(), accept]);
+  await step(h.runtime, h.runId); await step(h.runtime, h.runId);
+  const chosen = await step(h.runtime, h.runId);
+  assert.equal(chosen.result.status, "CAPABILITY_SELECTED");
+  const selected = cycle(await h.runtime.projection(h.runId)).selection as Json;
+  assert.equal(selected.ref, chosen.result.selection_ref); assert.equal(selected.digest, chosen.result.selection_digest);
+  assert.equal((await step(h.runtime, h.runId)).result.status, "BOUND_PLAN");
+  await h.close(h.runtime); const resumed = await h.open();
+  const before = await resumed.projection(h.runId);
+  assert.equal(before.review_planning_mode, "CAPABILITY_FIRST");
+  assert.deepEqual(cycle(before).selection, selected);
+  const accepted = await step(resumed, h.runId);
+  assert.equal(accepted.result.status, "PLAN_ACCEPTED_FOR_REVIEW");
+  assert.equal((accepted.call.proposal as Json).context_view_ref, before.context_view_ref, "收口预留不能改变本次选择与草案依据");
+  const final = await resumed.projection(h.runId);
+  assert.equal(final.status, "PLANNED"); assert.equal(final.model_calls_used, 5); assert.equal(final.review_close_calls_reserved, 1);
+  assert.deepEqual(final.current_candidate_coverage, []); assert.equal((final.final_eligibility as Json).eligible, false);
+  const rows = (await resumed.store.pool.query("SELECT raw_response,proposal,usage FROM verify_runtime.calls WHERE run_id=$1 AND proposal->>'action_kind' IN ('SELECT_CAPABILITY','PLAN_DRAFT') ORDER BY created_at,id", [h.runId])).rows;
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    const raw = JSON.parse(JSON.parse(row.raw_response).message.content) as Json;
+    assert.equal(raw.requirement_refs, undefined); assert.equal(raw.hypothesis_refs, undefined);
+    assert.deepEqual(row.proposal.requirement_refs, ["R4"]); assert.deepEqual(row.proposal.hypothesis_refs, ["H:acceptance"]);
+    assert.deepEqual(row.usage, { prompt_tokens: 100, output_tokens: 40, cost: null, cost_basis: "LOCAL_NO_PROVIDER_BILL" });
+    if (row.proposal.action_kind === "PLAN_DRAFT") {
+      const original = (raw.payload as Json).draft as Json, expanded = row.proposal.payload.draft;
+      for (const key of ["selection_ref", "selection_digest", "capability_ref", "requirement_ref", "diff_ref", "changed_fields", "observation_field"])
+        assert.equal(original[key], undefined, key);
+      assert.equal(expanded.selection_ref, selected.ref); assert.equal(expanded.selection_digest, selected.digest);
+      assert.equal(expanded.observation_field, "decision.eligibility");
+    }
+  }
+});
+
+pgTest("能力优先PG：引用错误与草案缺项共用修正根，选择成功不重置已用次数", async t => {
+  const h = await harness(t, [direction(), readRule(), select({ hypothesis_ref: "rule:R4" }), select(), draft({ control_inputs: [] }), draft(), accept]);
+  await step(h.runtime, h.runId); await step(h.runtime, h.runId);
+  const rejected = await step(h.runtime, h.runId);
+  assert.equal(rejected.operation.status, "REJECTED");
+  assert.equal(rejected.result.error_code, "HYPOTHESIS_REFERENCE_INVALID");
+  const root = (rejected.call.proposal as Json).proposal_id;
+  let repair = (await h.runtime.projection(h.runId)).review_repair as Json;
+  assert.equal(repair.root_proposal_id, root); assert.equal(repair.attempts_used, 0);
+  assert.equal((await step(h.runtime, h.runId)).result.status, "CAPABILITY_SELECTED");
+  repair = (await h.runtime.projection(h.runId)).review_repair as Json;
+  assert.equal(repair.status, "SATISFIED"); assert.equal(repair.attempts_used, 1); assert.equal(repair.root_proposal_id, root);
+  assert.equal((await step(h.runtime, h.runId)).result.status, "NEEDS_REVISION");
+  repair = (await h.runtime.projection(h.runId)).review_repair as Json;
+  assert.equal(repair.status, "PENDING"); assert.equal(repair.attempts_used, 1); assert.equal(repair.root_proposal_id, root);
+  assert.equal((await step(h.runtime, h.runId)).result.status, "BOUND_PLAN");
+  assert.equal((await step(h.runtime, h.runId)).result.status, "PLAN_ACCEPTED_FOR_REVIEW");
+  const final = await h.runtime.projection(h.runId);
+  assert.equal(final.model_calls_used, 7); assert.equal(final.review_close_calls_reserved, 1);
+  assert.equal((final.review_repair as Json).attempts_used, 2); assert.equal((final.review_repair as Json).root_proposal_id, root);
+});
+
+pgTest("能力优先PG：用完修正后重选、重启不能续杯，传输重放仍返回原拒绝", async t => {
+  const wrong = () => select({ hypothesis_ref: "rule:R4" });
+  const h = await harness(t, [direction(), readRule(), wrong(), wrong(), wrong()]);
+  await step(h.runtime, h.runId); await step(h.runtime, h.runId); await step(h.runtime, h.runId); await step(h.runtime, h.runId);
+  const last = await step(h.runtime, h.runId);
+  const stopped = await h.runtime.projection(h.runId);
+  assert.equal(stopped.status, "STOPPED"); assert.equal(stopped.stop_reason, "CHECK_REPAIR_LIMIT");
+  assert.equal((stopped.review_repair as Json).attempts_used, 2);
+  await h.close(h.runtime); const resumed = await h.open();
+  const repeated = await resumed.submit(h.runId, last.call.proposal);
+  assert.equal(repeated.operation_id, last.operation.operation_id);
+  assert.equal(repeated.status, "REJECTED");
+  await assert.rejects(resumed.decide(h.runId, command(await resumed.projection(h.runId))), /RUN_NOT_ACTIVE/);
+  assert.equal(h.requests.length, 5); assert.equal((await resumed.projection(h.runId)).model_calls_used, 5);
+});
+
+pgTest("能力优先PG：新读取或假设变化都使选择与旧草案失效", async t => {
+  for (const cause of ["READ", "UPDATE_DIRECTION"] as const) await t.test(cause, async sub => {
+    const replies: Reply[] = [direction(), readRule(), select(), draft()];
+    const h = await harness(sub, replies, { model_calls: 12, reads: 4, no_progress: 3, plan_repairs: 2 });
+    for (let i = 0; i < 4; i++) await step(h.runtime, h.runId);
+    const old = cycle(await h.runtime.projection(h.runId)).draft as Json;
+    replies.push(cause === "READ" ? decision("READ", { material_ref: "baseline:commercial.py", start_line: 1, end_line: 1 })
+      : direction("新的解释仍需检验接受时点，但原选择依据中的假设已经改变。"));
+    replies.push(decision("ACCEPT_PLAN", { draft_ref: old.ref, draft_digest: old.digest }));
+    await step(h.runtime, h.runId);
+    const rejected = await step(h.runtime, h.runId);
+    assert.equal(rejected.operation.status, "REJECTED"); assert.equal(rejected.result.error_code, "PLAN_BASIS_STALE");
+    const after = await h.runtime.projection(h.runId);
+    assert.equal(after.status, "ACTIVE"); assert.equal(after.review_repair, undefined, "过期依据不是可续杯的格式修正");
+    assert.deepEqual(after.current_candidate_coverage, []);
+  });
+});
+
+pgTest("能力优先PG：相同证据下重选产生新身份，旧草案也不能接受", async t => {
+  const replies: Reply[] = [direction(), readRule(), select(), draft(), select()];
+  const h = await harness(t, replies, { model_calls: 10, reads: 3, no_progress: 3, plan_repairs: 2 });
+  await step(h.runtime, h.runId); await step(h.runtime, h.runId); await step(h.runtime, h.runId); await step(h.runtime, h.runId);
+  const before = await h.runtime.projection(h.runId), oldSelection = cycle(before).selection as Json, oldPlan = cycle(before).draft as Json;
+  await step(h.runtime, h.runId);
+  const replaced = cycle(await h.runtime.projection(h.runId)).selection as Json;
+  assert.equal(replaced.basis_digest, oldSelection.basis_digest, "该反例不能依赖来源/假设变化使旧计划自然过期");
+  assert.notEqual(replaced.ref, oldSelection.ref);
+  replies.push(decision("ACCEPT_PLAN", { draft_ref: oldPlan.ref, draft_digest: oldPlan.digest }), draft(), accept);
+  const rejected = await step(h.runtime, h.runId);
+  assert.equal(rejected.operation.status, "REJECTED");
+  assert.ok(["PLAN_SELECTION_STALE", "PLAN_REFERENCE_INVALID", "REVIEW_ACTION_NOT_AVAILABLE"].includes(String(rejected.result.error_code)));
+  assert.equal((await step(h.runtime, h.runId)).result.status, "BOUND_PLAN");
+  assert.equal((await step(h.runtime, h.runId)).result.status, "PLAN_ACCEPTED_FOR_REVIEW");
+  const final = await h.runtime.projection(h.runId), currentPlan = cycle(final).draft as Json;
+  assert.notEqual(currentPlan.digest, oldPlan.digest);
+  assert.equal((((currentPlan.proposal as Json).payload as Json).draft as Json).selection_ref, replaced.ref);
+});
+
+pgTest("能力优先PG：显式改写选择字段保留原文并拒绝，不能静默修成合法值", async t => {
+  const h = await harness(t, [direction(), readRule(), select(), draft({ observation_field: "decision.reason_codes" }), draft(), accept]);
+  await step(h.runtime, h.runId); await step(h.runtime, h.runId); await step(h.runtime, h.runId);
+  const rejected = await step(h.runtime, h.runId);
+  assert.equal(rejected.operation.status, "REJECTED"); assert.equal(rejected.result.error_code, "PLAN_SELECTION_BINDING_MISMATCH");
+  assert.equal((((rejected.call.proposal as Json).payload as Json).draft as Json).observation_field, "decision.reason_codes");
+  const saved = (await h.runtime.store.pool.query("SELECT raw_response FROM verify_runtime.calls WHERE id=$1", [rejected.call.model_call_id])).rows[0];
+  assert.equal(JSON.parse(JSON.parse(saved.raw_response).message.content).payload.draft.observation_field, "decision.reason_codes");
+  assert.equal((await step(h.runtime, h.runId)).result.status, "BOUND_PLAN");
+  assert.equal((await step(h.runtime, h.runId)).result.status, "PLAN_ACCEPTED_FOR_REVIEW");
+});
+
+pgTest("能力优先PG：默认模式不可被 Bundle/模型改写，可信配置切换也不能继续原 Run", async t => {
+  const input = Object.assign(bundle(), { review_planning_mode: "DIRECT_DRAFT" });
+  const h = await harness(t, [{ ...direction(), review_planning_mode: "DIRECT_DRAFT" }], undefined, input);
+  const before = await h.runtime.projection(h.runId);
+  assert.equal(before.review_planning_mode, "CAPABILITY_FIRST");
+  const invalid = await h.runtime.decide(h.runId, command(before));
+  assert.equal(invalid.status, "INVALID");
+  const after = await h.runtime.projection(h.runId);
+  assert.equal(after.review_planning_mode, "CAPABILITY_FIRST");
+  const comparator = await h.open({ reviewPlanningMode: "DIRECT_DRAFT" });
+  await assert.rejects(comparator.decide(h.runId, command(after)), /CONFIG_DRIFT/);
+  await assert.rejects(comparator.acceptRun(h.input, h.token, h.limits, h.runId), /RUN_IDENTITY_CONFLICT/);
+  assert.equal(h.requests.length, 1); assert.equal((await h.runtime.projection(h.runId)).model_calls_used, 1);
+});

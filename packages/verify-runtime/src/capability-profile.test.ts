@@ -1,0 +1,260 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Ajv2020 } from "ajv/dist/2020.js";
+import { parseReviewDecisionProposal, reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
+import { capabilityContract, phaseContract } from "./capability-authority.js";
+import { contextRef, contextView } from "./context.js";
+import { allowedReviewActions, capabilityFirst, currentPlanReady, currentSelection, expandReviewModelBody,
+  reviewModelSchema, reviewObservationBasis, reviewPlanBasis, reviewProposalError } from "./review-profile.js";
+import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
+
+type SelectionProposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
+type PlanProposal = Extract<ReviewDecisionProposal, { action_kind: "PLAN_DRAFT" }>;
+interface Fixture { bundle: ReleaseBundle; state: RunState; grounded: string[] }
+
+/** 使用真实安装侧合同测试生成接口与状态身份；本文件不执行 SUT，也不评价模型能力。 */
+function fixture(purePath = false): Fixture {
+  const path = purePath ? String((capabilityContract.entrypoint as Json).path)
+    : "services/genai-support-sut/src/genai_support/integrations/persistence.py";
+  const diff = "- changed = input_changed or facts_changed\n+ changed = input_changed\n";
+  const requirements = ["R3", "R6"];
+  const bundle: ReleaseBundle = {
+    schema_version: 2, task_mode: "RELEASE_VERIFICATION", scope: "LOCAL_SYNTHETIC_PLANNING", input_provenance: "CALIBRATION_SYNTHETIC",
+    goal: "为变化选择实际可用的实验能力", baseline_sha: "a".repeat(40), candidate_sha: "b".repeat(40),
+    catalog_commit: "c".repeat(40), catalog_basis_commit: "d".repeat(40), requirement_refs: requirements,
+    changes: [{ path, diff_material_ref: "diff:changed" }], planning_contracts: [structuredClone(capabilityContract), structuredClone(phaseContract)],
+    materials: [
+      { material_ref: "diff:changed", kind: "UNTRUSTED_DIFF", title: "实际差异", git_commit: "b".repeat(40), path, content: diff, sha256: sha(diff) },
+      ...requirements.map(ref => ({ material_ref: "rule:" + ref, kind: "REGISTERED_RULE_EXCERPT", title: "本地规则 " + ref,
+        git_commit: "d".repeat(40), path: "rules.md", content: "本地规则 " + ref, sha256: sha("本地规则 " + ref) })),
+      { material_ref: "source:changed", kind: "CANDIDATE_SOURCE", title: "待查询的源码", git_commit: "b".repeat(40), path,
+        content: "def example():\n    return changed", sha256: sha("def example():\n    return changed") },
+    ],
+    catalog: { status: "DRAFT", dispatch_authorized: false, requirements: requirements.map(ref => ({ id: ref, material_ref: "rule:" + ref })),
+      capabilities: [], sources: [], scenarios: [] }, gaps: [], current_candidate_coverage: [], evaluation_status: "NOT_RUN",
+    review_request: { schema_version: 1, request_id: "review:capability-profile", revision: 1, requester_ref: "operator:test", owner_ref: "owner:test",
+      goal: "为变化选择实际可用的实验能力", non_goals: [], predecessor_run_id: null,
+      baseline: { commit: "a".repeat(40), reason: "准确本地基线", source_ref: "git:baseline" }, candidate: { commit: "b".repeat(40), source_ref: "git:candidate" },
+      requirements: requirements.map(ref => ({ id: ref, kind: "PRESERVE", statement: "保留已确认规则 " + ref, material_ref: "rule:" + ref,
+        authority: "LOCAL_CALIBRATION", status: "CONFIRMED_LOCAL", owner_ref: "owner:test" })), known_gaps: [] },
+  };
+  const state: RunState = { run_id: "11111111-1111-4111-8111-111111111111", status: "ACTIVE", candidate_epoch: 1,
+    decision_basis_revision: 1, event_seq: 0, config_digest: "config:test", limits: { model_calls: 10, reads: 6, no_progress: 3, plan_repairs: 2 },
+    model_calls_used: 3, reads_used: 2, no_progress: 0, review_planning_mode: "CAPABILITY_FIRST",
+    hypotheses: [{ id: "H:changed", status: "OPEN", statement: "修改可能影响既定业务关系", evidence_refs: ["diff:changed"] }],
+    read_receipts: requirements.map(ref => ({ material_ref: "rule:" + ref, start_line: 1, end_line: 1, receipt_ref: "read:" + ref })),
+    latest_feedback: null, stop_reason: null, review_cycle: { directions: [], decisions_completed: 3, closure_calls_used: 0 } };
+  state.review_cycle!.directions.push({ proposal_id: "direction:first", focus: "比较修改关系", evidence_refs: ["diff:changed"],
+    observation_basis_digest: reviewObservationBasis(bundle, state) });
+  return { bundle, state, grounded: requirements };
+}
+
+function body(action: ReviewDecisionProposal["action_kind"], payload: Json): Json {
+  return { action_kind: action, payload, requirement_refs: ["R6"], hypothesis_refs: ["H:changed"], evidence_refs: ["diff:changed", "rule:R6"],
+    hypothesis_updates: [], expected_information: "核实本次修改可以通过什么观察判断。", rationale: "按未决问题选择有限动作。",
+    decision_frame: { unresolved_questions: [{ id: "q:changed", question: "怎样区分本次变化的业务影响？", why_unresolved: "目前只有源码和规则，尚未执行候选。", evidence_refs: ["diff:changed"] }],
+      selected_question_id: "q:changed", outcome_branches: [{ observation: "接口与观察适用", implication: "继续形成具体实验", next_action: "PLAN_DRAFT" },
+        { observation: "接口无法观察该变化", implication: "保留能力缺口", next_action: "NOVEL_CHECK" }] } };
+}
+function selectionBody(pure = false): Json {
+  const value = body("SELECT_CAPABILITY", { selection: { capability_ref: pure ? capabilityContract.capability_ref : phaseContract.capability_ref,
+    requirement_ref: pure ? "R3" : "R6", hypothesis_ref: "H:changed", diff_ref: "diff:changed", changed_fields: ["facts_changed"],
+    observation_field: pure ? "decision.usage_within_limit" : "new_job_created",
+    reachability_reason: "经登记的调用入口观察此修改关系涉及的状态变化。", discrimination_reason: "比较同输入下基线与候选结果以区分假设。" } });
+  delete value.requirement_refs; delete value.hypothesis_refs;
+  return value;
+}
+function planBody(pure = false): Json {
+  const value = body("PLAN_DRAFT", { draft: { objective: "为选定观察形成主实验及对照", claim: "MAY_CHANGE",
+    inputs: pure ? [{ name: "billing.total_amount_cents", value: "100" }] : [{ name: "case", value: "late_usage" }],
+    control_inputs: pure ? [{ name: "billing.total_amount_cents", value: "101" }] : [{ name: "case", value: "post_claim_usage" }],
+    ...(pure ? {} : { phase_stages: phaseContract.stages }), operator: "EQUALS", expected_value: "true", expected_baseline: "true", expected_candidate: "false",
+    control_relation: "SAME", control_reason: "两组前提固定，明确区分实验所控制的因素。", change_reason: "按已选择的关系比较基线与候选并保留相反观察。" } });
+  delete value.requirement_refs; delete value.hypothesis_refs;
+  return value;
+}
+function full(f: Fixture, value: Json): ReviewDecisionProposal {
+  return parseReviewDecisionProposal({ ...expandReviewModelBody(value, f.bundle, f.state), schema_version: 3,
+    proposal_id: "22222222-2222-4222-8222-222222222222", based_on_decision_revision: f.state.decision_basis_revision,
+    candidate_epoch: f.state.candidate_epoch, context_view_ref: contextRef(f.bundle, f.state) });
+}
+function select(f: Fixture, pure = false): void {
+  const proposal = full(f, selectionBody(pure)) as SelectionProposal;
+  const contract = pure ? capabilityContract : phaseContract;
+  const value = proposal.payload.selection;
+  f.state.review_cycle!.selection = { ref: "selection:first", digest: digest(value), basis_digest: reviewPlanBasis(f.bundle, f.state),
+    status: "BOUND_CAPABILITY", proposal, capability_ref: value.capability_ref, requirement_ref: value.requirement_ref,
+    hypothesis_ref: value.hypothesis_ref, diff_ref: value.diff_ref, observation_field: value.observation_field, contract_digest: digest(contract) };
+}
+function boundPlan(f: Fixture, pure = false): void {
+  const proposal = full(f, planBody(pure)) as PlanProposal;
+  f.state.review_cycle!.draft = { ref: "plan:first", digest: digest(proposal.payload.draft), basis_digest: reviewPlanBasis(f.bundle, f.state),
+    status: "BOUND_PLAN", proposal, compiled: null, issues: [] };
+}
+function schema(f: Fixture): Json { return reviewModelSchema(f.bundle, f.state, f.grounded); }
+function validate(f: Fixture) { return new Ajv2020({ strict: true, allErrors: true }).compile(schema(f)); }
+function actionBranch(value: Json, action: string): Json | undefined {
+  return (value.oneOf as Json[]).find(branch => ((branch.properties as Json).action_kind as Json).const === action);
+}
+function selectionVariants(value: Json): Json[] {
+  const branch = actionBranch(value, "SELECT_CAPABILITY")!;
+  return (((((branch.properties as Json).payload as Json).properties as Json).selection as Json).oneOf as Json[]);
+}
+
+test("没有结构可用能力时上下文与原生动作一致，保留调查和缺口出口", () => {
+  const f=fixture();f.bundle.planning_contracts=[capabilityContract];
+  assert.equal(allowedReviewActions(f.bundle,f.state,f.grounded).includes("SELECT_CAPABILITY"),false);
+  assert.equal(actionBranch(schema(f),"SELECT_CAPABILITY"),undefined);
+  assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("NOVEL_CHECK"));
+  assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("READ"));
+});
+
+test("能力优先生成只暴露真实可选组合：入口边界、适用规则、既有假设与观察", () => {
+  const f = fixture(), original = digest(reviewDecisionProposalSchema), native = schema(f);
+  const variants = selectionVariants(native);
+  assert.equal(variants.length, 1, "caller diff 排除纯函数入口，不替模型证明阶段实验有价值");
+  const properties = variants[0]!.properties as Json;
+  assert.equal(Object.keys(properties)[0], "capability_ref", "先选择能力，再生成依赖它的引用与观察");
+  assert.equal((properties.capability_ref as Json).const, phaseContract.capability_ref);
+  assert.deepEqual((properties.requirement_ref as Json).enum, ["R3", "R6"]);
+  const check = validate(f); assert.equal(check(selectionBody()), true, JSON.stringify(check.errors));
+  for (const fields of [{ capability_ref: capabilityContract.capability_ref }, { requirement_ref: "R999" },
+    { hypothesis_ref: "rule:R3" }, { observation_field: "refund_authorized" }, { diff_ref: "source:changed" }]) {
+    const invalid = selectionBody(); Object.assign((invalid.payload as Json).selection as Json, fields);
+    assert.equal(check(invalid), false);
+  }
+  const pure = fixture(true), branches = selectionVariants(schema(pure));
+  const pureBranch = branches.find(branch => ((branch.properties as Json).capability_ref as Json).const === capabilityContract.capability_ref)!;
+  assert.deepEqual(((pureBranch.properties as Json).requirement_ref as Json).enum, ["R3"], "R6 不在纯函数支持范围");
+  pure.grounded = ["R6"];
+  assert.equal(selectionVariants(schema(pure)).length, 1, "只有已读且支持的要求可进入选择");
+  assert.equal(digest(reviewDecisionProposalSchema), original, "动态生成不能改写共享协议");
+});
+
+test("SELECT 不重复生成外层范围；规则不能充当假设，选择与草案不能自改假设", () => {
+  const f = fixture(), check = validate(f), native = actionBranch(schema(f), "SELECT_CAPABILITY")!;
+  for (const key of ["requirement_refs", "hypothesis_refs"]) {
+    assert.equal((native.properties as Json)[key], undefined);
+    assert.equal((native.required as string[]).includes(key), false);
+    const invalid = selectionBody(); invalid[key] = [key === "hypothesis_refs" ? "H:changed" : "R6"];
+    assert.equal(check(invalid), false);
+  }
+  const selfUpdate = selectionBody(); selfUpdate.hypothesis_updates = f.state.hypotheses;
+  assert.equal(check(selfUpdate), false);
+  const read = body("READ", { material_ref: "source:changed", start_line: 1, end_line: 2 });
+  assert.equal(check(read), true, JSON.stringify(check.errors));
+  read.hypothesis_refs = ["rule:R3"];
+  assert.equal(check(read), false, "已读规则与已登记假设是不同引用类型");
+  select(f);
+  const plan = planBody(); plan.hypothesis_updates = f.state.hypotheses;
+  assert.equal(validate(f)(plan), false);
+});
+
+test("单能力草案只生成该工具的业务参数，阶段顺序和预期类型来自选定观察", () => {
+  const f = fixture(); select(f);
+  const check = validate(f), good = planBody(); assert.equal(check(good), true, JSON.stringify(check.errors));
+  const plan = ((schema(f).$defs as Json).planDraft as Json).oneOf as Json[];
+  assert.equal(plan.length, 1);
+  for (const key of ["selection_ref", "selection_digest", "capability_ref", "requirement_ref", "diff_ref", "changed_fields", "observation_field"])
+    assert.equal((plan[0]!.properties as Json)[key], undefined, key);
+  for (const mutation of [{ inputs: [{ name: "billing.total_amount_cents", value: "100" }] },
+    { inputs: [] }, { inputs: [{ name: "case", value: "late_usage" }, { name: "case", value: "post_claim_usage" }] },
+    { control_inputs: [] }, { phase_stages: [...(phaseContract.stages as string[])].reverse() },
+    { expected_value: "ELIGIBLE" }, { expected_baseline: "True" }, { observation_field: "new_job_created" }]) {
+    const invalid = planBody(); Object.assign((invalid.payload as Json).draft as Json, mutation);
+    assert.equal(check(invalid), false, JSON.stringify(mutation));
+  }
+  const pure = fixture(true); select(pure, true); const pureCheck = validate(pure);
+  assert.equal(pureCheck(planBody(true)), true, JSON.stringify(pureCheck.errors));
+  const incomplete = planBody(true); delete ((incomplete.payload as Json).draft as Json).control_inputs;
+  assert.equal(pureCheck(incomplete), false, "首次选择纯函数也应要求完整草案");
+});
+
+test("机械展开引用保留原文和显式错误，不替模型更换规则、工具或观察", () => {
+  const f = fixture(), raw = selectionBody(), before = digest(raw);
+  const expanded = expandReviewModelBody(raw, f.bundle, f.state);
+  assert.deepEqual(expanded.requirement_refs, ["R6"]); assert.deepEqual(expanded.hypothesis_refs, ["H:changed"]);
+  assert.equal(digest(raw), before);
+  const incorrectSelection = { ...raw, requirement_refs: ["R3"], hypothesis_refs: ["rule:R3"] };
+  const untouched = expandReviewModelBody(incorrectSelection, f.bundle, f.state);
+  assert.deepEqual(untouched.requirement_refs, ["R3"]); assert.deepEqual(untouched.hypothesis_refs, ["rule:R3"]);
+  select(f);
+  const draft = planBody(), old = digest(draft), result = expandReviewModelBody(draft, f.bundle, f.state);
+  const fields = (result.payload as Json).draft as Json, selected = currentSelection(f.bundle, f.state)!;
+  assert.equal(fields.selection_ref, selected.ref); assert.equal(fields.selection_digest, selected.digest);
+  assert.equal(fields.capability_ref, selected.capability_ref); assert.equal(fields.observation_field, selected.observation_field);
+  assert.deepEqual(fields.changed_fields, selected.proposal.payload.selection.changed_fields);
+  assert.equal(digest(draft), old);
+  const wrong = planBody(); Object.assign((wrong.payload as Json).draft as Json, { capability_ref: capabilityContract.capability_ref });
+  wrong.requirement_refs = ["R3"]; wrong.hypothesis_refs = ["rule:R3"];
+  const preserved = expandReviewModelBody(wrong, f.bundle, f.state);
+  assert.equal(((preserved.payload as Json).draft as Json).capability_ref, capabilityContract.capability_ref);
+  assert.deepEqual(preserved.requirement_refs, ["R3"]); assert.deepEqual(preserved.hypothesis_refs, ["rule:R3"]);
+  assert.equal(reviewProposalError(f.bundle, f.state, full(f, wrong), new Set(["diff:changed", "rule:R6"]), f.grounded), "PLAN_SELECTION_BINDING_MISMATCH");
+});
+
+test("DIRECT_DRAFT 不开放 SELECT，未读规则或没有OPEN假设也不能提前选择", () => {
+  const f = fixture(); f.state.review_planning_mode = "DIRECT_DRAFT";
+  assert.equal(capabilityFirst(f.state), false);
+  assert.equal(allowedReviewActions(f.bundle, f.state, f.grounded).includes("SELECT_CAPABILITY"), false);
+  assert.equal(actionBranch(schema(f), "SELECT_CAPABILITY"), undefined);
+  assert.equal(validate(f)(selectionBody()), false);
+  delete f.state.review_planning_mode;
+  assert.equal(capabilityFirst(f.state), false, "旧持久状态缺少模式时保持历史语义");
+  const unread = fixture(); unread.grounded = [];
+  assert.equal(actionBranch(schema(unread), "SELECT_CAPABILITY"), undefined);
+  const closed = fixture(); Object.assign(closed.state.hypotheses[0]!, { status: "SUPPORTED" });
+  assert.equal(actionBranch(schema(closed), "SELECT_CAPABILITY"), undefined);
+});
+
+test("最后两次探索留给选择和草案，接受额度不被重选或探索使用", () => {
+  const f = fixture(); f.state.review_cycle!.decisions_completed = 5; f.state.model_calls_used = 5;
+  let actions = allowedReviewActions(f.bundle, f.state, f.grounded);
+  assert.equal(actions.includes("SELECT_CAPABILITY"), true); assert.equal(actions.includes("PLAN_DRAFT"), false);
+  assert.equal(actions.includes("READ"), false); assert.equal(actions.includes("UPDATE_DIRECTION"), false);
+  select(f); f.state.review_cycle!.decisions_completed = 6; f.state.model_calls_used = 6;
+  actions = allowedReviewActions(f.bundle, f.state, f.grounded);
+  assert.equal(actions.includes("PLAN_DRAFT"), true); assert.equal(actions.includes("SELECT_CAPABILITY"), false);
+  assert.equal(actions.includes("READ"), false);
+  boundPlan(f); f.state.review_cycle!.decisions_completed = 7; f.state.model_calls_used = 7;
+  assert.deepEqual(allowedReviewActions(f.bundle, f.state, f.grounded), ["ACCEPT_PLAN", "CLARIFY", "STOP"]);
+  assert.equal(actionBranch(schema(f), "PLAN_DRAFT"), undefined);
+  const context = contextRef(f.bundle, f.state);
+  f.state.model_calls_used += 1; f.state.review_close_calls_reserved = 1;
+  assert.equal(contextRef(f.bundle, f.state), context, "收尾调用预留不能使自己的上下文过期");
+});
+
+test("新READ和假设变化使选择失效，同依据重选也不能接受旧计划", () => {
+  const f = fixture(); select(f); boundPlan(f);
+  assert.ok(currentSelection(f.bundle, f.state)); assert.equal(currentPlanReady(f.bundle, f.state), true);
+  const oldBasis = reviewPlanBasis(f.bundle, f.state), oldRef = f.state.review_cycle!.selection!.ref;
+  f.state.review_cycle!.selection = { ...f.state.review_cycle!.selection!, ref: "selection:replacement" };
+  assert.equal(reviewPlanBasis(f.bundle, f.state), oldBasis); assert.notEqual(currentSelection(f.bundle, f.state)!.ref, oldRef);
+  assert.equal(currentPlanReady(f.bundle, f.state), false);
+  assert.equal(allowedReviewActions(f.bundle, f.state, f.grounded).includes("ACCEPT_PLAN"), false);
+  f.state.read_receipts.push({ material_ref: "source:changed", start_line: 1, end_line: 2, receipt_ref: "read:new" });
+  assert.equal(currentSelection(f.bundle, f.state), undefined);
+  assert.equal(allowedReviewActions(f.bundle, f.state, f.grounded).includes("PLAN_DRAFT"), false);
+  const view = contextView(f.bundle, f.state);
+  assert.deepEqual(view.planning_contracts, []); assert.equal(view.selection_status, "STALE_RESELECT_REQUIRED");
+  const hypothesis = fixture(); select(hypothesis);
+  Object.assign(hypothesis.state.hypotheses[0]!, { statement: "新证据下更精确的未决关系" });
+  assert.equal(currentSelection(hypothesis.bundle, hypothesis.state), undefined);
+});
+
+test("选前只有能力导航，选后只展开一个合同；预算预留不改变选择身份和contextRef", () => {
+  const f = fixture();
+  const before = contextView(f.bundle, f.state);
+  assert.deepEqual(before.planning_contracts, []); assert.equal((before.capability_catalog as Json[]).length, 2);
+  select(f);
+  const selected = contextView(f.bundle, f.state);
+  assert.equal((selected.planning_contracts as Json[]).length, 1);
+  assert.equal((selected.planning_contracts as Json[])[0]!.capability_ref, phaseContract.capability_ref);
+  assert.equal(selected.selection_status, "CURRENT");
+  f.state.review_repair = { status: "PENDING", root_proposal_id: "root:selection", latest_proposal_id: "latest:selection",
+    attempts_used: 0, attempts_limit: 2 };
+  const context = contextRef(f.bundle, f.state), basis = reviewPlanBasis(f.bundle, f.state), selection = currentSelection(f.bundle, f.state);
+  f.state.model_calls_used += 1; f.state.review_repair.attempts_used += 1;
+  assert.equal(contextRef(f.bundle, f.state), context); assert.equal(reviewPlanBasis(f.bundle, f.state), basis);
+  assert.equal(currentSelection(f.bundle, f.state), selection);
+});

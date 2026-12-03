@@ -166,7 +166,10 @@ max_iterations 只是进程保护，不增加模型/读取预算，也不把暂�
         if action == "UPDATE_DIRECTION":
             directions = (state["projection"].get("review_cycle") or {}).get("directions", [])
             return "analyze_change_impact" if not directions else "update_review_direction"
-        return {"READ": "investigate_evidence", "PLAN_DRAFT": "plan_experiment"}.get(action, "update_review_direction")
+        # 选能力与填计划保留不同的职责节点，恢复时仍按 Runtime 的原提案身份交接。
+        # 选择节点不偷偷执行工具；其适用性、失效与预算均由 Runtime 处理。
+        return {"READ": "investigate_evidence", "SELECT_CAPABILITY": "select_capability",
+                "PLAN_DRAFT": "plan_experiment"}.get(action, "update_review_direction")
 
     def review_branch(name: str):
         """逻辑职责节点共用一个 ReAct 决策者；分支只交接提案，Runtime 才能登记/读取/编译。"""
@@ -194,7 +197,7 @@ max_iterations 只是进程保护，不增加模型/读取预算，也不把暂�
     graph.add_node("register_action", register_action)
     graph.add_node("ingest_and_update", ingest_and_update)
     graph.add_node("finish", finish)
-    review_nodes = ["analyze_change_impact", "investigate_evidence", "plan_experiment", "update_review_direction"]
+    review_nodes = ["analyze_change_impact", "investigate_evidence", "select_capability", "plan_experiment", "update_review_direction"]
     for name in review_nodes:
         graph.add_node(name, review_branch(name))
         graph.add_edge(name, "register_action")

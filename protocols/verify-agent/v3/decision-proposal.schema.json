@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:egap:verify-agent:decision-proposal:3",
-  "$comment": "本地ReAct审查决策工作产物。计划提案与主图接受分别登记；ACCEPT_PLAN只封存已绑定提案，不能产生实验结果、覆盖或PASS。",
+  "$comment": "本地ReAct审查决策工作产物。能力选择、计划提案与主图接受分别登记；选择或ACCEPT_PLAN不能产生执行许可、实验结果、覆盖或PASS。",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -52,6 +52,7 @@
         "NOVEL_CHECK",
         "STOP",
         "UPDATE_DIRECTION",
+        "SELECT_CAPABILITY",
         "PLAN_DRAFT",
         "ACCEPT_PLAN"
       ]
@@ -187,6 +188,7 @@
                   "NOVEL_CHECK",
                   "STOP",
                   "UPDATE_DIRECTION",
+                  "SELECT_CAPABILITY",
                   "PLAN_DRAFT",
                   "ACCEPT_PLAN"
                 ]
@@ -246,6 +248,13 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 2000
+        },
+        "selection_ref": {
+          "$ref": "#/$defs/reference"
+        },
+        "selection_digest": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
         },
         "requirement_ref": {
           "$ref": "#/$defs/reference"
@@ -339,6 +348,54 @@
           "items": {
             "$ref": "#/$defs/reference"
           }
+        }
+      }
+    },
+    "capabilitySelection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "capability_ref",
+        "requirement_ref",
+        "hypothesis_ref",
+        "diff_ref",
+        "changed_fields",
+        "observation_field",
+        "reachability_reason",
+        "discrimination_reason"
+      ],
+      "properties": {
+        "capability_ref": {
+          "$ref": "#/$defs/reference"
+        },
+        "requirement_ref": {
+          "$ref": "#/$defs/reference"
+        },
+        "hypothesis_ref": {
+          "$ref": "#/$defs/reference"
+        },
+        "diff_ref": {
+          "$ref": "#/$defs/reference"
+        },
+        "changed_fields": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        },
+        "observation_field": {
+          "$ref": "#/$defs/reference"
+        },
+        "reachability_reason": {
+          "$ref": "#/$defs/text"
+        },
+        "discrimination_reason": {
+          "$ref": "#/$defs/text"
         }
       }
     }
@@ -496,6 +553,34 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 2000
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action_kind": {
+            "const": "SELECT_CAPABILITY"
+          }
+        },
+        "required": [
+          "action_kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "selection"
+            ],
+            "properties": {
+              "selection": {
+                "$ref": "#/$defs/capabilitySelection"
               }
             }
           }

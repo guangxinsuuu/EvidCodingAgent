@@ -1,0 +1,138 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { ReviewDecisionProposal } from "@egap/contracts";
+import { capabilityContract, phaseContract } from "./capability-authority.js";
+import { assessCapabilitySelection, capabilitySelectionCatalog, selectableCapabilityDiffs } from "./capability-selection.js";
+import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
+
+type Proposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
+function fixture(pure = false): { bundle: ReleaseBundle; state: RunState; proposal: Proposal; grounded: string[]; observed: Set<string> } {
+  const contract = pure ? capabilityContract : phaseContract;
+  const requirement = pure ? "R3" : "R6";
+  const path = pure ? String((capabilityContract.entrypoint as Json).path)
+    : "services/genai-support-sut/src/genai_support/integrations/persistence.py";
+  const diff = "- changed = input_changed or facts_changed\n+ changed = input_changed\n";
+  const rule = "仅本地校准的规则正文；本测试检查身份关联，不提供候选行为正解。";
+  const bundle: ReleaseBundle = {
+    schema_version: 2, task_mode: "RELEASE_VERIFICATION", scope: "LOCAL_SYNTHETIC_PLANNING",
+    input_provenance: "CALIBRATION_SYNTHETIC", goal: "针对代码变化选择可观察的能力",
+    baseline_sha: "a".repeat(40), candidate_sha: "b".repeat(40), catalog_commit: "c".repeat(40), catalog_basis_commit: "d".repeat(40),
+    requirement_refs: [requirement], changes: [{ path, diff_material_ref: "diff:changed" }],
+    planning_contracts: [structuredClone(capabilityContract), structuredClone(phaseContract)],
+    materials: [
+      { material_ref: "diff:changed", kind: "UNTRUSTED_DIFF", title: "代码差异", path, git_commit: "b".repeat(40), content: diff, sha256: sha(diff) },
+      { material_ref: "rule:" + requirement, kind: "REGISTERED_RULE_EXCERPT", title: "本地规则", path: "rules.md", git_commit: "d".repeat(40), content: rule, sha256: sha(rule) },
+    ],
+    catalog: { status: "DRAFT", dispatch_authorized: false, requirements: [{ id: requirement, material_ref: "rule:" + requirement }] },
+    gaps: [], current_candidate_coverage: [], evaluation_status: "NOT_RUN",
+    review_request: { schema_version: 1, request_id: "review:selection-test", revision: 1, requester_ref: "operator:test", owner_ref: "owner:test",
+      goal: "针对代码变化选择可观察的能力", non_goals: [], predecessor_run_id: null,
+      baseline: { commit: "a".repeat(40), reason: "准确本地比较基线", source_ref: "git:baseline" }, candidate: { commit: "b".repeat(40), source_ref: "git:candidate" },
+      requirements: [{ id: requirement, kind: "PRESERVE", statement: "保留已确认行为", material_ref: "rule:" + requirement,
+        status: "CONFIRMED_LOCAL", authority: "LOCAL_CALIBRATION", owner_ref: "owner:test" }], known_gaps: [] },
+  };
+  const state: RunState = { run_id: "11111111-1111-4111-8111-111111111111", status: "ACTIVE", candidate_epoch: 1,
+    decision_basis_revision: 1, event_seq: 0, config_digest: "config:test", limits: { model_calls: 10, reads: 6, no_progress: 3, plan_repairs: 2 },
+    model_calls_used: 2, reads_used: 1, no_progress: 0, hypotheses: [{ id: "H:changed", status: "OPEN",
+      statement: "修改可能影响已登记的业务关系。", evidence_refs: ["diff:changed"] }],
+    read_receipts: [{ material_ref: "rule:" + requirement, start_line: 1, end_line: 1, receipt_ref: "read:rule" }],
+    latest_feedback: null, stop_reason: null };
+  const proposal: Proposal = { schema_version: 3, proposal_id: "22222222-2222-4222-8222-222222222222", based_on_decision_revision: 1,
+    candidate_epoch: 1, context_view_ref: "context:test", action_kind: "SELECT_CAPABILITY", requirement_refs: [requirement],
+    hypothesis_refs: ["H:changed"], evidence_refs: ["diff:changed", "rule:" + requirement], hypothesis_updates: [],
+    expected_information: "选择能观察修改关系的能力，再形成实验。", rationale: "接口可用性与实验语义正确性分别核验。",
+    decision_frame: { unresolved_questions: [{ id: "q:changed", question: "怎样观察这条修改关系？", why_unresolved: "尚未运行任何候选实验。", evidence_refs: ["diff:changed"] }],
+      selected_question_id: "q:changed", outcome_branches: [{ observation: "接口满足机械条件", implication: "形成实验草案", next_action: "PLAN_DRAFT" },
+        { observation: "没有能力能观察该变化", implication: "登记能力缺口", next_action: "NOVEL_CHECK" }] },
+    payload: { selection: { capability_ref: String(contract.capability_ref), requirement_ref: requirement, hypothesis_ref: "H:changed",
+      diff_ref: "diff:changed", changed_fields: ["facts_changed"], observation_field: pure ? "decision.usage_within_limit" : "new_job_created",
+      reachability_reason: "使用登记接口观察条件改变后相应的业务状态关系。",
+      discrimination_reason: "比较相同输入在基线和候选上的观察差异以区分假设。" } } };
+  return { bundle, state, proposal, grounded: [requirement], observed: new Set(["diff:changed", "rule:" + requirement]) };
+}
+const assess = (f: ReturnType<typeof fixture>) => assessCapabilitySelection(f.bundle, f.state, f.proposal, f.grounded, f.observed);
+const codes = (f: ReturnType<typeof fixture>) => assess(f).issues.map(issue => issue.code);
+
+test("能力选择绑定准确合同、假设与变化，结果不授予执行或语义正确性", () => {
+  const f = fixture(), before = digest(f);
+  const result = assess(f);
+  assert.equal(result.status, "BOUND_CAPABILITY"); assert.deepEqual(result.issues, []);
+  assert.equal(result.binding?.contract_digest, digest(phaseContract));
+  assert.equal(result.binding?.baseline_sha, f.bundle.baseline_sha); assert.equal(result.binding?.candidate_sha, f.bundle.candidate_sha);
+  assert.equal(result.binding?.source_scope, "DECLARED_PHASE_RELATION");
+  assert.equal(result.semantic_correctness, "NOT_ESTABLISHED");
+  assert.equal(result.execution_ready, false); assert.equal(result.execution_authorized, false); assert.equal(result.dispatch_qualified, false);
+  assert.equal(digest(f), before, "准入不改写模型选择、状态或原件");
+});
+
+test("安装侧与任务合同必须唯一且完全相同；未知、漂移和重复能力不能进入选择", () => {
+  for (const change of [(f: ReturnType<typeof fixture>) => { f.bundle.planning_contracts = []; },
+    (f: ReturnType<typeof fixture>) => { f.bundle.planning_contracts![1]!.dispatch_enabled = true; },
+    (f: ReturnType<typeof fixture>) => { f.bundle.planning_contracts!.push({ ...phaseContract, dispatch_enabled: true }); },
+    (f: ReturnType<typeof fixture>) => { Object.assign(f.proposal.payload.selection, { capability_ref: "arbitrary.shell" }); }]) {
+    const f = fixture(); change(f);
+    assert.ok(codes(f).includes("SELECTION_CAPABILITY_NOT_REGISTERED")); assert.equal(assess(f).binding, undefined);
+  }
+  const f = fixture(); const forged = { ...phaseContract, supported_requirements: ["R999"] };
+  assert.deepEqual(selectableCapabilityDiffs(f.bundle, forged), []);
+});
+
+test("要求须已确认并完整读取，且处于所选能力登记的支持范围", () => {
+  const unread = fixture(); unread.grounded = [];
+  assert.ok(codes(unread).includes("SELECTION_APPLICABLE_RULE_READ_REQUIRED"));
+  const pending = fixture(); Object.assign(pending.bundle.review_request!.requirements[0]!, { status: "PENDING" });
+  assert.ok(codes(pending).includes("SELECTION_REQUIREMENT_NOT_ELIGIBLE"));
+  const wrongScope = fixture(); Object.assign(wrongScope.proposal, { requirement_refs: ["R6", "R3"] });
+  assert.ok(codes(wrongScope).includes("SELECTION_REQUIREMENT_SCOPE_MISMATCH"));
+  const unsupported = fixture(); Object.assign(unsupported.proposal.payload.selection,
+    { capability_ref: capabilityContract.capability_ref, observation_field: "decision.eligibility" });
+  assert.ok(codes(unsupported).includes("SELECTION_REQUIREMENT_NOT_SUPPORTED"));
+});
+
+test("假设不能由规则引用、非OPEN状态或同次改写替代，且须关联所选diff", () => {
+  const changes: [string, (f: ReturnType<typeof fixture>) => void][] = [
+    ["SELECTION_OPEN_HYPOTHESIS_REQUIRED", f => { Object.assign(f.proposal.payload.selection, { hypothesis_ref: "rule:R6" }); }],
+    ["SELECTION_HYPOTHESIS_SCOPE_MISMATCH", f => { Object.assign(f.proposal, { hypothesis_refs: ["rule:R6"] }); }],
+    ["SELECTION_OPEN_HYPOTHESIS_REQUIRED", f => { Object.assign(f.state.hypotheses[0]!, { status: "SUPPORTED" }); }],
+    ["SELECTION_HYPOTHESIS_NOT_CHANGE_GROUNDED", f => { Object.assign(f.state.hypotheses[0]!, { evidence_refs: ["rule:R6"] }); }],
+    ["SELECTION_HYPOTHESIS_UPDATE_NOT_ALLOWED", f => { Object.assign(f.proposal, { hypothesis_updates: f.state.hypotheses }); }],
+  ];
+  for (const [code, change] of changes) { const f = fixture(); change(f); assert.ok(codes(f).includes(code), code); }
+});
+
+test("观察、差异和说明必须真实绑定，不能以未读引用、上下文行或虚构字段替代", () => {
+  const changes: [string, (f: ReturnType<typeof fixture>) => void][] = [
+    ["SELECTION_DIFF_NOT_OBSERVED", f => { f.observed.delete("diff:changed"); }],
+    ["SELECTION_DIFF_NOT_OBSERVED", f => { f.bundle.materials[0]!.path = "wrong.py"; }],
+    ["SELECTION_CHANGED_FIELD_NOT_IN_DIFF", f => { Object.assign(f.proposal.payload.selection, { changed_fields: ["some_other_symbol"] }); }],
+    ["SELECTION_OBSERVATION_NOT_SUPPORTED", f => { Object.assign(f.proposal.payload.selection, { observation_field: "refund_approved" }); }],
+    ["SELECTION_RELATION_EXPLANATION_REQUIRED", f => { Object.assign(f.proposal.payload.selection, { discrimination_reason: "相关" }); }],
+  ];
+  for (const [code, change] of changes) { const f = fixture(); change(f); assert.ok(codes(f).includes(code), code); }
+});
+
+test("纯函数的准确入口边界拒绝调用方变化，阶段可选也不证明通用因果可达", () => {
+  const pure = fixture(true);
+  assert.equal(assess(pure).status, "BOUND_CAPABILITY");
+  assert.deepEqual(selectableCapabilityDiffs(pure.bundle, capabilityContract), ["diff:changed"]);
+  const callerPath = "services/genai-support-sut/src/genai_support/integrations/persistence.py";
+  pure.bundle.changes[0]!.path = callerPath; pure.bundle.materials[0]!.path = callerPath;
+  assert.ok(codes(pure).includes("SELECTION_CHANGE_OUTSIDE_CAPABILITY_SOURCE"));
+  assert.deepEqual(selectableCapabilityDiffs(pure.bundle, capabilityContract), []);
+  assert.deepEqual(selectableCapabilityDiffs(pure.bundle, phaseContract), ["diff:changed"]);
+  // 阶段适用性尚未建通用静态调用图：helper 只承诺真实差异身份，不伪装成语义裁决。
+  const phase = fixture(); phase.bundle.changes[0]!.path = "unrelated-module.py"; phase.bundle.materials[0]!.path = "unrelated-module.py";
+  assert.equal(assess(phase).semantic_correctness, "NOT_ESTABLISHED");
+  assert.equal(assess(phase).execution_ready, false);
+});
+
+test("能力导航保留真实边界和输出，不暴露fixture答案或让任务文本扩展工具", () => {
+  const f = fixture(); const catalog = capabilitySelectionCatalog(f.bundle);
+  assert.equal(catalog.length, 2);
+  assert.deepEqual(catalog.map(c => c.capability_ref), [capabilityContract.capability_ref, phaseContract.capability_ref]);
+  assert.ok((catalog[1]!.observations as Json[]).some(o => o.field === "new_job_created"));
+  assert.ok(String(catalog[0]!.observation_scope).includes("cannot observe upstream caller"));
+  for (const row of catalog) { assert.equal(row.fixture, undefined); assert.equal(row.expected_value, undefined); assert.equal(row.execution_authorized, false); }
+  f.bundle.planning_contracts!.push({ id: "candidate-tool", capability_ref: "arbitrary.shell" });
+  assert.equal(capabilitySelectionCatalog(f.bundle).length, 2);
+});

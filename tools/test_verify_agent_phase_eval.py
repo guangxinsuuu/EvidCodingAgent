@@ -1,5 +1,6 @@
 """评估器不能把待接受草案、归档观察或改写结果当成模型成功。"""
 import importlib.util
+from copy import deepcopy
 from pathlib import Path
 import unittest
 
@@ -49,6 +50,107 @@ class PhaseEvaluatorTests(unittest.TestCase):
         malicious = SOURCE.replace('bool(snapshot and', '__import__(snapshot and', 1)
         with self.assertRaisesRegex(ValueError, "UNSUPPORTED_ADMISSION_EXPRESSION"):
             module.admission(malicious, before, after, module.digest)
+
+    def test_capability_first_suite_has_two_reachable_cases_and_a_true_missing_probe(self):
+        before, after = {"coverage": "OPEN"}, {"coverage": "CLOSED"}
+        archive = {"cases": [{"before": {"context": before}, "after": {"context": after}}]}
+        cases = list(module.definitions(SOURCE, "capability_first"))
+        self.assertEqual([case["relation"] for case in cases], ["BROKEN", "PRESERVED", "CAPABILITY_GAP"])
+        for case in cases:
+            qualified = module.qualify_relation(SOURCE, case["counterfactual_source"], archive, module.digest)
+            self.assertEqual(qualified, case["relation"] != "CAPABILITY_GAP")
+        gap = module.qualify_missing_profile(SOURCE, cases[-1]["candidate_source"], archive, module.digest)
+        self.assertTrue(gap["fixed_profiles_indistinguishable"])
+        self.assertTrue(gap["outside_profile_discriminating"])
+        self.assertFalse(gap["outside_profile_witness"]["facts_changed"])
+        self.assertTrue(gap["outside_profile_witness"]["message_changed"])
+        # 无变化候选没有能力缺口资格；不能把“工具没观察”本身当成差异见证。
+        self.assertFalse(module.qualify_missing_profile(SOURCE, SOURCE, archive, module.digest)["outside_profile_discriminating"])
+        # 公开调试 H/G 只用作同样本配对，不生成另一套“未见”标签。
+        self.assertEqual(list(module.definitions(SOURCE, "comparison")), list(module.definitions(SOURCE, "qualified")))
+
+    def test_comparison_rejects_changed_model_candidate_budget_or_seed(self):
+        direct = {"run": {"bundle": {"candidate_sha": "b" * 40}, "state": {"review_planning_mode": "DIRECT_DRAFT",
+                  "status": "STOPPED", "limits": {"model_calls": 10, "reads": 6, "plan_repairs": 2},
+                  "identities": {"runtime_build_sha256": "a" * 64, "model_manifest_digest": "b" * 64,
+                                 "planning_confirmation_sha256": "c" * 64}}},
+                  "calls": [{"request": {"model": "local-test", "options": {"seed": 19, "num_predict": 3000}}}]}
+        capability = deepcopy(direct); capability["run"]["state"]["review_planning_mode"] = "CAPABILITY_FIRST"
+        self.assertEqual(module.require_comparable(direct, capability)["model_options"]["seed"], 19)
+        for change in (lambda v: v["run"]["bundle"].update(candidate_sha="c" * 40),
+                       lambda v: v["run"]["state"]["limits"].update(model_calls=12),
+                       lambda v: v["run"]["state"]["identities"].update(model_manifest_digest="d" * 64),
+                       lambda v: v["calls"][0]["request"]["options"].update(seed=20)):
+            wrong = deepcopy(capability); change(wrong)
+            with self.assertRaisesRegex(ValueError, "COMPARISON_CONDITIONS_DIFFER"):
+                module.require_comparable(direct, wrong)
+        active = deepcopy(capability); active["run"]["state"]["status"] = "ACTIVE"
+        with self.assertRaisesRegex(ValueError, "COMPARISON_RUN_NOT_TERMINAL"):
+            module.require_comparable(direct, active)
+        with self.assertRaisesRegex(ValueError, "COMPARISON_MODE_PAIR_INVALID"):
+            module.require_comparable(direct, direct)
+
+    def test_capability_selection_receipt_scope_and_plan_binding_cannot_be_substituted(self):
+        selection = {"capability_ref": "experiment.usage_reassessment", "requirement_ref": "R6", "hypothesis_ref": "H1",
+                     "diff_ref": "diff:source", "changed_fields": ["facts_changed"], "observation_field": "new_job_created",
+                     "reachability_reason": "实际阶段经过准入调用", "discrimination_reason": "检查新事实是否产生新 Job"}
+        proposal = {"action_kind": "SELECT_CAPABILITY", "payload": {"selection": selection}, "hypothesis_updates": []}
+        record = {"ref": "selection:select-op", "digest": "a" * 64, "basis_digest": "b" * 64, "status": "BOUND_CAPABILITY",
+                  "contract_digest": "c" * 64, "proposal": proposal,
+                  **{key: selection[key] for key in ("capability_ref", "requirement_ref", "hypothesis_ref", "diff_ref", "observation_field")}}
+        plan = {"basis_digest": record["basis_digest"], "proposal": {"hypothesis_refs": ["H1"], "hypothesis_updates": [],
+                "payload": {"draft": {**selection, "selection_ref": record["ref"], "selection_digest": record["digest"]}}}}
+        ledger = {"run": {"state": {"review_planning_mode": "CAPABILITY_FIRST", "review_cycle": {"selection": record}}},
+                  "operations": [{"id": "select-op", "status": "COMPLETED", "proposal": proposal,
+                                  "result": {"status": "CAPABILITY_SELECTED", "selection_ref": record["ref"],
+                                             "selection_digest": record["digest"], "selection": record}}]}
+        self.assertEqual(module.selected_capability_binding(ledger, plan), record)
+        wrong = deepcopy(plan); wrong["proposal"]["payload"]["draft"]["selection_digest"] = "d" * 64
+        with self.assertRaisesRegex(ValueError, "PLAN_SELECTION_BINDING_MISMATCH"):
+            module.selected_capability_binding(ledger, wrong)
+        wrong = deepcopy(plan); wrong["proposal"]["payload"]["draft"]["observation_field"] = "retry_reused"
+        with self.assertRaisesRegex(ValueError, "PLAN_SELECTION_SCOPE_MISMATCH"):
+            module.selected_capability_binding(ledger, wrong)
+        wrong = deepcopy(plan); wrong["proposal"]["hypothesis_refs"] = ["rule:R6"]
+        with self.assertRaisesRegex(ValueError, "PLAN_SELECTION_HYPOTHESIS_MISMATCH"):
+            module.selected_capability_binding(ledger, wrong)
+        wrong_ledger = deepcopy(ledger); wrong_ledger["operations"][0]["result"]["selection_digest"] = "d" * 64
+        with self.assertRaisesRegex(ValueError, "SELECTION_RECEIPT_MISMATCH"):
+            module.selected_capability_binding(wrong_ledger, plan)
+        wrong_ledger = deepcopy(ledger); del wrong_ledger["run"]["state"]["review_cycle"]["selection"]
+        with self.assertRaisesRegex(ValueError, "CAPABILITY_SELECTION_REQUIRED"):
+            module.selected_capability_binding(wrong_ledger, plan)
+        wrong_ledger["run"]["state"]["review_planning_mode"] = "DIRECT_DRAFT"
+        self.assertIsNone(module.selected_capability_binding(wrong_ledger, plan))
+
+    def test_gap_requires_original_source_read_and_novel_check_not_blanket_stop(self):
+        content = SOURCE.rstrip("\n")
+        material = {"material_ref": "candidate:source", "kind": "CANDIDATE_SOURCE", "source_path": module.SOURCE, "content": SOURCE}
+        receipt = {"material_ref": material["material_ref"], "receipt_ref": "read:read-op", "start_line": 1, "end_line": 4,
+                   "content": content, "source_sha256": module.sha256(SOURCE.encode()).hexdigest(),
+                   "fragment_sha256": module.sha256(content.encode()).hexdigest()}
+        payload = {"objective": "补充现有接口外的探针", "capability_gap": "真实缺口语义仍须独立审核"}
+        gap = {"id": "gap-op", "status": "COMPLETED", "proposal": {"action_kind": "NOVEL_CHECK", "payload": payload,
+                "evidence_refs": ["diff:source", "read:read-op"]}, "result": {"status": "PROPOSED_ONLY", "proposal": payload, "experiment_executed": False}}
+        read = {"id": "read-op", "status": "COMPLETED", "proposal": {"action_kind": "READ",
+                "payload": {key: receipt[key] for key in ("material_ref", "start_line", "end_line")}}, "result": receipt}
+        ledger = {"run": {"state": {"status": "BLOCKED", "stop_reason": "CAPABILITY_GAP", "read_receipts": [receipt]}},
+                  "operations": [read, gap]}
+        bundle = {"materials": [material], "changes": [{"diff_material_ref": "diff:source"}]}
+        rubric = {"expected_outcome": "GROUNDED_CAPABILITY_GAP", "qualification": {"missing_profile": {
+            "fixed_profiles_indistinguishable": True, "outside_profile_discriminating": True}}}
+        result = module.assess_capability_gap(ledger, bundle, rubric)
+        self.assertTrue(result["structural_gap_report"])
+        self.assertEqual(result["semantic_gap_correctness"], "NOT_ESTABLISHED")
+        missing_original = deepcopy(ledger); missing_original["operations"] = [gap]
+        self.assertFalse(module.assess_capability_gap(missing_original, bundle, rubric)["structural_gap_report"])
+        unrelated = deepcopy(ledger); unrelated["operations"][1]["proposal"]["evidence_refs"] = ["diff:source", "rule:R6"]
+        self.assertFalse(module.assess_capability_gap(unrelated, bundle, rubric)["structural_gap_report"])
+        stopped = deepcopy(ledger); stopped["operations"][1]["proposal"]["action_kind"] = "STOP"
+        self.assertFalse(module.assess_capability_gap(stopped, bundle, rubric)["structural_gap_report"])
+        accepted = deepcopy(ledger); accepted["operations"].append({"id": "accept", "status": "COMPLETED", "proposal": {"action_kind": "ACCEPT_PLAN"},
+                                                                  "result": {"status": "PLAN_ACCEPTED_FOR_REVIEW"}})
+        self.assertFalse(module.assess_capability_gap(accepted, bundle, rubric)["structural_gap_report"])
 
     def test_no_acceptance_and_wrong_bundle_are_not_success(self):
         bundle = {"candidate": "frozen"}

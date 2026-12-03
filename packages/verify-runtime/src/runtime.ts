@@ -1,5 +1,6 @@
 import { validateConfirmation } from "./planning-confirmation.js";
-import { expandReviewModelBody, reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
+import { capabilityFirst, capabilityFirstPrompt, currentSelection, currentPlanReady, expandReviewModelBody, reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
+import { assessCapabilitySelection } from "./capability-selection.js";
 import { assessReviewBasis, compilePlanDraft } from "./review-planning.js";
 import { compilePhasePlan } from "./phase-planning.js";
 import { buildEvidenceResponse, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint } from "./evidence-profile.js";
@@ -34,13 +35,15 @@ export class Runtime {
   constructor(readonly config: RuntimeConfig) {
     validateModelConfig(config.model);
     verifyCapabilitySource();
+    requireThat(config.reviewPlanningMode === undefined || ["CAPABILITY_FIRST","DIRECT_DRAFT"].includes(config.reviewPlanningMode),"INVALID_REVIEW_PLANNING_MODE",400);
     requireThat(config.model.seed === undefined || Number.isSafeInteger(config.model.seed) && config.model.seed >= 0 && config.model.seed <= 2147483647, "INVALID_MODEL_SEED", 400);
     this.store = new Store(config.databaseUrl);
     const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
-      "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
+      "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "capability-selection.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
     this.identities = { runtime_build_sha256: digest(modules), module_sha256: modules,
       planner_prompt_sha256: sha(config.plannerPrompt), action_schema_sha256: digest(decisionProposalSchema), evidence_action_schema_sha256: digest(evidenceDecisionProposalSchema),
-      review_prompt_sha256: sha(reviewPrompt), review_action_schema_sha256: digest(reviewDecisionProposalSchema), review_request_schema_sha256: digest(reviewRequestSchema),
+      review_planning_mode: config.reviewPlanningMode ?? "CAPABILITY_FIRST",
+      review_prompt_sha256: sha(config.reviewPlanningMode === "DIRECT_DRAFT" ? reviewPrompt : capabilityFirstPrompt), review_action_schema_sha256: digest(reviewDecisionProposalSchema), review_request_schema_sha256: digest(reviewRequestSchema),
       evidence_prompt_sha256: sha(evidenceProfilePrompt), evidence_read_transport: config.evidenceReadPort ? "MCP_ARCHIVE" : "PINNED_MEMORY",
       evidence_dispatch_fence: Boolean(config.assertEvidenceDispatchAllowed),
       capability_contract_sha256: capabilityContractDigest,
@@ -77,7 +80,10 @@ export class Runtime {
       requireThat(bundle.task_mode === "RELEASE_VERIFICATION", "PLANNING_CONFIRMATION_PROFILE_INVALID");
       state.planning_confirmation = validateConfirmation(bundle, this.config.planningConfirmation);
     }
-    if (bundle.task_mode === "RELEASE_VERIFICATION" && bundle.schema_version === 2) state.review_cycle = { directions: [], decisions_completed: 0, closure_calls_used: 0 };
+    if (bundle.task_mode === "RELEASE_VERIFICATION" && bundle.schema_version === 2) {
+      state.review_cycle = { directions: [], decisions_completed: 0, closure_calls_used: 0 };
+      state.review_planning_mode = this.config.reviewPlanningMode ?? "CAPABILITY_FIRST";
+    }
     await this.store.transaction(async c => {
       if (bundle.task_mode === "RELEASE_VERIFICATION" && bundle.review_request) {
         const request = bundle.review_request;
@@ -201,8 +207,7 @@ export class Runtime {
       const discoveryUsed = s.model_calls_used - (reviewMode ? (s.review_repair?.attempts_used ?? 0) + (s.review_close_calls_reserved ?? 0) : 0);
       // 接受池只在探索用完且已有当前依据的绑定计划时开启；不让探索/修正挪用。
       const closing = reviewMode && !pendingRepair && discoveryUsed >= discoveryLimit &&
-        (s.review_close_calls_reserved ?? 0) === 0 && s.review_cycle?.draft?.status === "BOUND_PLAN" &&
-        s.review_cycle.draft.basis_digest === reviewPlanBasis(row.bundle as ReleaseBundle, s);
+        (s.review_close_calls_reserved ?? 0) === 0 && currentPlanReady(row.bundle as ReleaseBundle,s);
       const exhausted = pendingRepair ? pendingRepair.attempts_used >= pendingRepair.attempts_limit : discoveryUsed >= discoveryLimit && !closing;
       if (exhausted) {
         s.status = "STOPPED"; s.stop_reason = pendingRepair ? "CHECK_REPAIR_LIMIT" : "DISCOVERY_BUDGET_EXHAUSTED";
@@ -217,7 +222,7 @@ export class Runtime {
       const request = { model: this.config.model.name, stream: false, format: modelBodySchema(row.bundle, s),
         options: { temperature: 0, seed: this.config.model.seed ?? 19, num_ctx: 16384, num_predict: this.config.model.maxOutputTokens },
         keep_alive: "5m", messages: [
-          { role: "system", content: (row.bundle.task_mode === "EVIDENCE_REVIEW" ? evidenceProfilePrompt + "\n" + evidenceShapeHint() : row.bundle.schema_version === 2 ? reviewPrompt : this.config.plannerPrompt + "\n" + modelShapeHint()) },
+          { role: "system", content: (row.bundle.task_mode === "EVIDENCE_REVIEW" ? evidenceProfilePrompt + "\n" + evidenceShapeHint() : row.bundle.schema_version === 2 ? (capabilityFirst(s) ? capabilityFirstPrompt : reviewPrompt) : this.config.plannerPrompt + "\n" + modelShapeHint()) },
           { role: "user", content: JSON.stringify({ context_view: contextView(row.bundle, s),
             execution_limits: { model_calls_remaining_after_this: s.limits.model_calls - s.model_calls_used,
               discovery_calls_remaining_after_this: pendingRepair || closing ? 0 : Math.max(0, discoveryLimit - discoveryUsed - 1),
@@ -302,7 +307,7 @@ export class Runtime {
         requireThat(!["schema_version", "proposal_id", "based_on_decision_revision", "candidate_epoch", "context_view_ref"].some(k => k in body), "MODEL_IDENTITY_OVERRIDE");
         const evidenceMode = row.bundle.task_mode === "EVIDENCE_REVIEW";
         const reviewMode = !evidenceMode && row.bundle.schema_version === 2;
-        const expanded = reviewMode ? expandReviewModelBody(body) : body;
+        const expanded = reviewMode ? expandReviewModelBody(body,row.bundle as ReleaseBundle,s) : body;
         proposal = (evidenceMode ? parseEvidenceDecisionProposal : reviewMode ? parseReviewDecisionProposal : parseDecisionProposal)({ ...expanded, schema_version: evidenceMode ? 2 : reviewMode ? 3 : 1, proposal_id: randomUUID(),
           based_on_decision_revision: registered.basis, candidate_epoch: s.candidate_epoch, context_view_ref: registered.context_ref });
         status = "COMPLETED";
@@ -407,6 +412,8 @@ export class Runtime {
     if (p.evidence_refs.some(ref => !evidence.has(ref)) || p.hypothesis_updates.some(h => h.evidence_refs.some(ref => !evidence.has(ref)))) return "EVIDENCE_NOT_OBSERVED";
     const hypotheses = new Set([...s.hypotheses.map(h => h.id), ...p.hypothesis_updates.map(h => h.id)]);
     if (p.hypothesis_refs.some(ref => !hypotheses.has(ref)) || new Set(p.hypothesis_updates.map(h => h.id)).size !== p.hypothesis_updates.length) return "HYPOTHESIS_REFERENCE_INVALID";
+    if (p.schema_version === 3 && capabilityFirst(s) && p.hypothesis_updates.some(h=>b.requirement_refs.includes(h.id) || b.materials.some(m=>m.material_ref === h.id)))
+      return "HYPOTHESIS_REFERENCE_NAMESPACE_COLLISION";
     if (p.action_kind === "READ") {
       const m = b.materials.find(m => m.material_ref === p.payload.material_ref);
       if (!m) return "MATERIAL_ACCESS_DENIED";
@@ -421,6 +428,28 @@ export class Runtime {
     }
     if (p.schema_version === 3) return reviewProposalError(b, s, p, evidence, groundedRequirements(b, s));
     return null;
+  }
+  /** 引用拒绝、能力选择缺项与计划缺项共用同一有限修正账本，成功和重选都不返还次数。 */
+  private beginReviewRepair(state: RunState, proposalId: string): void {
+    const previous=state.review_repair;
+    state.review_repair={status:"PENDING",root_proposal_id:previous?.root_proposal_id ?? proposalId,
+      latest_proposal_id:proposalId,attempts_used:previous?.attempts_used ?? 0,
+      attempts_limit:previous?.attempts_limit ?? state.limits.plan_repairs ?? 0};
+  }
+  /** 仅可修的规划工作产物错误开放修正；候选过期、访问拒绝、权限和来源故障不在此白名单。 */
+  private reviewReferenceRepair(row: RunRow, p: RuntimeProposal, error: string): Json | undefined {
+    if (row.bundle.task_mode !== "RELEASE_VERIFICATION" || p.schema_version !== 3 || !capabilityFirst(row.state) ||
+        !["SELECT_CAPABILITY","PLAN_DRAFT"].includes(p.action_kind)) return;
+    const paths:Record<string,string>={HYPOTHESIS_REFERENCE_INVALID:"/hypothesis_refs",REQUIREMENT_OUT_OF_SCOPE:"/requirement_refs",
+      EVIDENCE_NOT_OBSERVED:"/evidence_refs",PLAN_SELECTION_BINDING_MISMATCH:"/payload/draft",PLAN_CAPABILITY_SELECTION_REQUIRED:"/payload/draft/selection_ref",
+      PLAN_HYPOTHESIS_UPDATE_NOT_ALLOWED:"/hypothesis_updates",SELECTION_HYPOTHESIS_UPDATE_NOT_ALLOWED:"/hypothesis_updates"};
+    const path=paths[error];if(!path)return;
+    this.beginReviewRepair(row.state,p.proposal_id);
+    const selected=currentSelection(row.bundle,row.state);
+    return {status:"NEEDS_REVISION",error_code:error,issues:[{code:error,path,message:"修正当前规划引用或绑定；不要修改要求、伪造假设或复用过期选择。"}],
+      allowed_references:{hypothesis_refs:row.state.hypotheses.map(h=>({ref:h.id,status:h.status})),requirement_refs:row.bundle.requirement_refs,
+        evidence_refs:evidenceRefs(row.bundle,row.state),selection:selected ? {ref:selected.ref,digest:selected.digest} : null},
+      correction:"Keep reference types separate. Use registered hypothesis IDs, not rule/material IDs. Select a current capability before drafting. Return a complete corrected action; all repairs share the same finite allowance."};
   }
   /** 模型提案、假设更新、预算与 READ outbox 原子登记；假设只能保留为模型判断。 */
   async submit(id: string, input: unknown): Promise<Json> {
@@ -472,7 +501,8 @@ export class Runtime {
           result.correction = "Read the complete applicable rule excerpt before proposing assertions. A rule title or a baseline behavior is not the contract text.";
         }
         if (error === "CAPABILITY_GAP_GROUNDING_REQUIRED") result.correction = "Read a relevant rule or implementation material before claiming a capability gap. Inspect the registered planning contract; an unexecuted prerequisite is not a missing interface.";
-        if (p.schema_version === 3) result.correction = "Inspect review_basis, allowed_actions and the exact plan reference. Resolve missing/conflicting requirements by READ or CLARIFY; a new observation or changed hypothesis requires a freshly compiled plan.";
+        if (p.schema_version === 3 && !result.correction) result.correction = "Inspect review_basis, allowed_actions and the exact plan reference. Resolve missing/conflicting requirements by READ or CLARIFY; a new observation or changed hypothesis requires a freshly compiled plan.";
+        const repair=this.reviewReferenceRepair(row,p,error);if(repair)result={...result,...repair};
       }
       else if (p.action_kind === "READ") { status = "QUEUED"; result = null; s.reads_used += 1; }
       else if (p.schema_version === 3 && row.bundle.task_mode === "RELEASE_VERIFICATION" && p.action_kind === "UPDATE_DIRECTION") {
@@ -482,6 +512,26 @@ export class Runtime {
         cycle.directions = [...cycle.directions, { proposal_id: p.proposal_id, focus: p.payload.focus, evidence_refs: p.evidence_refs, observation_basis_digest: reviewObservationBasis(row.bundle, s) }].slice(-8);
         result = { status: "DIRECTION_UPDATED", focus: p.payload.focus, hypothesis_status: "PROPOSED_NOT_VERIFIED",
           review_basis: assessReviewBasis(row.bundle, s.planning_confirmation), business_executed: false };
+      }
+      else if (p.schema_version === 3 && row.bundle.task_mode === "RELEASE_VERIFICATION" && p.action_kind === "SELECT_CAPABILITY") {
+        const assessment=assessCapabilitySelection(row.bundle,s,p,groundedRequirements(row.bundle,s),new Set(evidenceRefs(row.bundle,s)));
+        if (assessment.status === "NEEDS_REVISION") {
+          this.beginReviewRepair(s,p.proposal_id);status="REJECTED";
+          result={status:"NEEDS_REVISION",issues:assessment.issues,
+            correction:"Submit a complete capability selection using an existing OPEN hypothesis, a fully-read eligible rule, observed diff and actual capability output. Fix the reported paths; do not invent inputs, tools or authority."};
+        } else {
+          const binding=assessment.binding!,basis=reviewPlanBasis(row.bundle,s);
+          const selectionDigest=digest({basis,selection:p.payload.selection,contract_digest:binding.contract_digest});
+          const previous=s.review_cycle!.selection;
+          const selection={ref:"selection:"+opId,digest:selectionDigest,basis_digest:basis,status:"BOUND_CAPABILITY" as const,
+            proposal:structuredClone(p),capability_ref:binding.capability_ref,requirement_ref:binding.requirement_ref,
+            hypothesis_ref:binding.hypothesis_ref,diff_ref:binding.diff_ref,observation_field:binding.observation_field,contract_digest:binding.contract_digest};
+          s.review_cycle!.selection=selection;
+          if(s.review_repair){s.review_repair.status="SATISFIED";s.review_repair.latest_proposal_id=p.proposal_id;}
+          reviewProgress=previous?.digest!==selectionDigest;
+          result={status:"CAPABILITY_SELECTED",selection_ref:selection.ref,selection_digest:selection.digest,selection,
+            semantic_correctness:"NOT_ESTABLISHED",execution_authorized:false,current_candidate_coverage:[],next_step:"PLAN_SELECTED_CAPABILITY"};
+        }
       }
       else if (p.schema_version === 3 && row.bundle.task_mode === "RELEASE_VERIFICATION" && p.action_kind === "PLAN_DRAFT") {
         // 阶段计划与纯函数计划分别编译。未知能力不能悄悄回退为另一种实验。
@@ -496,16 +546,15 @@ export class Runtime {
         const nextHypotheses = [...s.hypotheses.filter(h => !p.hypothesis_updates.some(next => next.id === h.id)), ...p.hypothesis_updates];
         const basis = reviewPlanBasis(row.bundle, { ...s, hypotheses: nextHypotheses });
         const phase = "phase_plan" in compilation ? compilation.phase_plan : undefined;
-        const planDigest = digest({ basis, draft: p.payload.draft, compiled: compilation.proposal?.payload ?? null, phase: phase ?? null });
+        const selected=currentSelection(row.bundle,s);
+        const planDigest = digest({ basis, draft: p.payload.draft, compiled: compilation.proposal?.payload ?? null, phase: phase ?? null,
+          ...(capabilityFirst(s) ? {selection:selected ? {ref:selected.ref,digest:selected.digest} : null} : {}) });
         const record = { ref: "plan:" + opId, digest: planDigest, basis_digest: basis, status: compilation.status,
           proposal: structuredClone(p), compiled: compilation.proposal, ...(phase ? { phase_plan: phase } : {}), issues: compilation.issues };
         s.review_cycle!.draft = record;
         reviewProgress = previous?.digest !== planDigest;
         if (compilation.status === "NEEDS_REVISION") {
-          const previousRepair = s.review_repair;
-          s.review_repair = { status: "PENDING", root_proposal_id: previousRepair?.root_proposal_id ?? p.proposal_id,
-            latest_proposal_id: p.proposal_id, attempts_used: previousRepair?.attempts_used ?? 0,
-            attempts_limit: previousRepair?.attempts_limit ?? s.limits.plan_repairs ?? 0 };
+          this.beginReviewRepair(s,p.proposal_id);
           status = "REJECTED";
           result = { status: "NEEDS_REVISION", draft_ref: record.ref, draft_digest: planDigest,
             issues: compilation.issues, quality: "quality" in compilation ? compilation.quality ?? null : null, binding: "binding" in compilation ? compilation.binding ?? null : null,

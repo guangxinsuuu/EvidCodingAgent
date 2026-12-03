@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { DecisionProposalError, type CheckExpectation, type CheckInput, type HypothesisUpdate } from "./verify.js";
 
-export type ReviewAction = "READ" | "CLARIFY" | "NOVEL_CHECK" | "STOP" | "UPDATE_DIRECTION" | "PLAN_DRAFT" | "ACCEPT_PLAN";
+export type ReviewAction = "READ" | "CLARIFY" | "NOVEL_CHECK" | "STOP" | "UPDATE_DIRECTION" | "SELECT_CAPABILITY" | "PLAN_DRAFT" | "ACCEPT_PLAN";
 /** 简短、可核验的决策工作产物；不是要求模型披露隐藏推理过程。 */
 export interface DecisionFrame {
   readonly unresolved_questions: readonly {
@@ -12,11 +12,29 @@ export interface DecisionFrame {
   readonly outcome_branches: readonly { readonly observation: string; readonly implication: string; readonly next_action: ReviewAction }[];
 }
 /**
+ * 主图先提交能力适用性判断，再由 Runtime 绑定选择身份并开放单能力规划。
+ * 这里保存的是模型的可核验主张：真实引用、可达性与区分力仍须受信组件检查，
+ * 接受选择不等于执行许可、实验成功或业务要求已经覆盖。
+ */
+export interface CapabilitySelection {
+  readonly capability_ref: string;
+  readonly requirement_ref: string;
+  readonly hypothesis_ref: string;
+  readonly diff_ref: string;
+  readonly changed_fields: readonly string[];
+  readonly observation_field: string;
+  readonly reachability_reason: string;
+  readonly discrimination_reason: string;
+}
+/**
  * Planner 提交业务选择，可信编译器填入固定能力/阶段/观察身份。
  * 部分草案合法，缺项由 Runtime 一次反馈；编译器不得替模型猜输入、断言和对照。
  */
 export interface PlanDraft {
   readonly objective: string;
+  /** 受信选择回执的绑定；共享协议允许旧/部分草案，具体模式由 Runtime 强制。 */
+  readonly selection_ref?: string;
+  readonly selection_digest?: string;
   readonly capability_ref?: string;
   readonly phase_stages?: readonly string[];
   readonly requirement_ref?: string;
@@ -54,6 +72,7 @@ export type ReviewDecisionProposal = ReviewDecisionBasis & (
   | { readonly action_kind: "NOVEL_CHECK"; readonly payload: { readonly objective: string; readonly capability_gap: string } }
   | { readonly action_kind: "STOP"; readonly payload: { readonly reason: string } }
   | { readonly action_kind: "UPDATE_DIRECTION"; readonly payload: { readonly focus: string } }
+  | { readonly action_kind: "SELECT_CAPABILITY"; readonly payload: { readonly selection: CapabilitySelection } }
   | { readonly action_kind: "PLAN_DRAFT"; readonly payload: { readonly draft: PlanDraft } }
   | { readonly action_kind: "ACCEPT_PLAN"; readonly payload: { readonly draft_ref: string; readonly draft_digest: string } }
 );

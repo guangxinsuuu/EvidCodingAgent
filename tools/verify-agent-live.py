@@ -204,6 +204,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--database-url-file", type=Path, required=True, help="0600 专用数据库连接文件")
     parser.add_argument("--planning-confirmation-file", type=Path, help="操作员为准确冻结包生成的私有校准确认；非执行许可")
     parser.add_argument("--source-reader-config", type=Path, action="append", default=[], help="真实来源 reader 配置，可重复；不进入模型材料")
+    parser.add_argument("--planning-mode", choices=("CAPABILITY_FIRST", "DIRECT_DRAFT"), default="CAPABILITY_FIRST",
+                        help="受信启动器固定规划模式；DIRECT_DRAFT 用于同条件接口对比，模型不可修改")
     parser.add_argument("--model", default="qwen2:7b")
     parser.add_argument("--model-endpoint", help="借用既有回环 Ollama；本工具不会停止它")
     parser.add_argument("--max-model-calls", type=int, default=6)
@@ -220,6 +222,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     directory = args.output_directory.resolve()
     summary: dict = {"schema_version": 1, "run_id": str(uuid4()), "started_at": now(), "status": "PREPARING",
+                     "planning_mode": args.planning_mode,
                      "scope": "LOCAL_SYNTHETIC_PLANNING", "business_verdict": "NOT_EVALUATED",
                      "ledger_export": "NOT_ATTEMPTED", "cleanup": [], "processes": {}}
     owned: list[tuple[str, subprocess.Popen]] = []
@@ -282,7 +285,7 @@ def main(argv: list[str] | None = None) -> int:
         private_write(directory / "model-observation.json", summary["model"])
         token = secrets.token_urlsafe(32)
         private_write(directory / "planner-token", token + "\n", text=True)
-        config = {"database_url": database_url,
+        config = {"database_url": database_url, "review_planning_mode": args.planning_mode,
                   "model": {"endpoint": endpoint, "name": args.model, "digest": selected["digest"],
                             "timeoutMs": args.model_timeout_seconds * 1000, "maxOutputTokens": args.max_output_tokens, "seed": args.seed},
                   "prompt_path": str(VERIFY_SERVICE / "planner-prompt.txt"),

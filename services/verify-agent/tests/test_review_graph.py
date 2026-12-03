@@ -55,6 +55,30 @@ class ReviewGraphTests(unittest.TestCase):
         self.assertEqual(nodes.count("decide_next_action"), 5)
         self.assertFalse(report["projection"]["final_eligibility"]["eligible"])
 
+    def test_capability_selection_returns_to_main_and_resumes_without_reselection(self):
+        runtime = ReviewRuntime()
+        select = deepcopy(runtime.queue[0])
+        select.update(action_kind="SELECT_CAPABILITY", hypothesis_updates=[], payload={"selection": {
+            "capability_ref": "experiment.usage_reassessment", "requirement_ref": "R6",
+            "hypothesis_ref": "hypothesis:new-job", "diff_ref": "diff:admission",
+            "changed_fields": ["facts_changed"], "observation_field": "new_job_created",
+            "reachability_reason": "重新评估将经过被修改的准入条件。",
+            "discrimination_reason": "观察新事实是否产生新 Job，区分复用旧快照的可能。",
+        }})
+        runtime.queue.insert(2, select)
+        first = run_agent(runtime, RUN_ID, max_iterations=3)
+        self.assertEqual(first["outcome"], "LOCAL_STEP_LIMIT")
+        self.assertIn("select_capability", [row["node"] for row in first["trace"]])
+        self.assertEqual(runtime.submissions[-1]["action_kind"], "SELECT_CAPABILITY")
+        self.assertEqual(first["projection"]["current_candidate_coverage"], [])
+        self.assertFalse(first["projection"]["final_eligibility"]["eligible"])
+        resumed = run_agent(runtime, RUN_ID)
+        self.assertEqual(resumed["outcome"], "PLANNED")
+        self.assertEqual([p["action_kind"] for p in runtime.submissions],
+                         ["UPDATE_DIRECTION", "READ", "SELECT_CAPABILITY", "PLAN_DRAFT", "PLAN_DRAFT", "ACCEPT_PLAN"])
+        self.assertEqual(resumed["iterations_this_process"], 3)
+        self.assertEqual(resumed["business_verdict"], "NOT_EVALUATED")
+
 
 if __name__ == "__main__":
     unittest.main()

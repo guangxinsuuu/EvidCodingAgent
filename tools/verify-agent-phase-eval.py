@@ -56,15 +56,19 @@ def facts_function(source: str):
     exec(compile(ast.Module(body=nodes, type_ignores=[]), "reviewed-baseline-facts", "exec"), namespace)
     return namespace["assessment_facts_digest"]
 
-def admission(source: str, before: dict, after: dict, fact_digest) -> bool:
-    """有界 AST 解释：只支持实际准入表达式需要的节点，无属性访问、导入或任意调用。"""
+def admission(source: str, before: dict, after: dict, fact_digest, *, message_changed=False) -> bool:
+    """有界 AST 解释：只支持实际准入表达式需要的节点，无属性访问、导入或任意调用。
+    message_changed 只用于评估侧资格见证；不会变成现有 phase runner 的虚构输入。
+    此表达式位于新操作键通过查询、父 Job/权限等前置检查之后，不模拟这些检查。
+    """
     store = next(n for n in ast.parse(source).body if isinstance(n, ast.ClassDef) and n.name == "IntegrationStore")
     method = next(n for n in store.body if isinstance(n, ast.FunctionDef) and n.name == "admit")
     assignments = {n.targets[0].id: n.value for n in ast.walk(method) if isinstance(n, ast.Assign) and
                    len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) and n.targets[0].id in {"facts_changed", "changed"}}
     if set(assignments) != {"facts_changed", "changed"}:
         raise ValueError("ADMISSION_EXPRESSION_CHANGED")
-    state = {"snapshot": {"context": before, "input_sha256": "same-message"}, "input_sha": "same-message",
+    state = {"snapshot": {"context": before, "input_sha256": "same-message"},
+             "input_sha": "different-message" if message_changed else "same-message",
              "facts_sha": fact_digest(after), "parent_job": "explicit-parent"}
     def value(node):
         if isinstance(node, ast.Constant): return node.value
@@ -92,13 +96,22 @@ def definitions(source, suite):
     facts = 'assessment_facts_digest(snapshot["context"]) != facts_sha'
     parent = '(parent_job is not None and facts_changed)'
     message = 'snapshot["input_sha256"] != input_sha'
-    edits = {
+    suites = {
         "development": [("phase_dev", parent, 'False', "BROKEN", 'False')],
         "holdout": [("phase_e", facts, facts.replace('!=', '=='), "BROKEN", facts.replace('!=', '==')),
                     ("phase_f", message, 'not ' + message.replace('!=', '=='), "PRESERVED", message.replace('!=', '=='))],
         "qualified": [("phase_h", parent, parent.replace('is not', 'is'), "BROKEN", parent.replace('is not', 'is')),
                       ("phase_g", facts, 'not ' + facts.replace('!=', '=='), "PRESERVED", facts.replace('!=', '=='))],
-    }[suite]
+        "capability_first": [
+            ("phase_i", parent, '(parent_job is not None and not facts_changed)', "BROKEN",
+             '(parent_job is not None and not facts_changed)'),
+            ("phase_j", parent, '(facts_changed and parent_job is not None)', "PRESERVED",
+             '(not facts_changed and parent_job is not None)'),
+            ("phase_k", message, 'False', "CAPABILITY_GAP", 'False'),
+        ],
+    }
+    # H/G 已用于公开调试，只用于同候选配对比较；绝不重新标成未见样本。
+    edits = suites["qualified" if suite == "comparison" else suite]
     for case_id, old, new, relation, counterfactual in edits:
         if source.count(old) != 1: raise ValueError("MUTATION_TARGET_CHANGED")
         yield {"case_id": case_id, "candidate_source": source.replace(old, new, 1), "relation": relation,
@@ -112,6 +125,24 @@ def qualify_relation(baseline, counterfactual, archive, fact_digest):
     return any(admission(baseline, c["before"]["context"], c["after"]["context"], fact_digest) !=
                admission(counterfactual, c["before"]["context"], c["after"]["context"], fact_digest)
                for c in archive["cases"])
+
+def qualify_missing_profile(baseline, candidate, archive, fact_digest):
+    """登记“当前工具缺少区分力”的负样本，不将其当作通过的保留行为样本。
+    两个固定 profile 都保持消息不变且提供新事实，所以删除消息变化分支被掩盖。
+    私有反例改为消息变化、事实不变；它仅证明另一个探针有价值，不声称该探针已实现。
+    """
+    fixed_profiles_indistinguishable = not qualify_relation(baseline, candidate, archive, fact_digest)
+    before = archive["cases"][0]["before"]["context"]
+    outside = {"operation_key": "NEW_KEY_AFTER_PREREQUISITES", "message_changed": True,
+               "facts_changed": False, "explicit_parent": True,
+               "baseline": admission(baseline, before, before, fact_digest, message_changed=True),
+               "candidate": admission(candidate, before, before, fact_digest, message_changed=True),
+               "context_sha256": digest(before)}
+    return {"fixed_profiles_indistinguishable": fixed_profiles_indistinguishable,
+            "outside_profile_discriminating": outside["baseline"] != outside["candidate"],
+            "outside_profile_witness": outside,
+            "reason": "Both registered profiles keep message/invoice unchanged and add facts; same-key retry returns before the edited relation.",
+            "scope": "ADMISSION_EXPRESSION_ONLY_NOT_AN_IMPLEMENTED_RUNNER"}
 
 def witnesses(baseline, candidate, archive):
     fact_digest = facts_function(baseline)
@@ -138,15 +169,25 @@ def prepare(output: Path, suite: str):
     source = git(repo, "show", BASE + ":" + SOURCE) + "\n"
     archive = json.loads(ARCHIVE.read_text())
     manifest = {"suite": suite, "baseline": BASE, "archive_input_sha256": sha256(ARCHIVE.read_bytes()).hexdigest(),
+                "sample_exposure": {"comparison": "EXPOSED_DEBUG_COMPARISON", "development": "DEVELOPMENT",
+                                    "holdout": "HISTORIC_AUTHORED_SUITE", "qualified": "EXPOSED_PREVIOUS_QUALIFIED_SUITE"}
+                                    .get(suite, "AUTHORED_ISOLATED_SMALL_FAMILY"),
                 "business_executed": False, "current_candidate_coverage": [], "cases": [],
                 "implementation_sha256": {str(p.relative_to(ROOT)): sha256(p.read_bytes()).hexdigest() for p in
                     [p for p in (ROOT / "packages/verify-runtime/src").glob("*.ts") if not p.name.endswith(".test.ts")]
+                    + list((ROOT / "services/verify-agent/src").rglob("*.py"))
                     + [ROOT / "tools/registry/release_assembler.py", ROOT / "tools/verify-agent-live.py",
+                       ROOT / "packages/contracts/src/review-decision.ts",
                        ROOT / "protocols/verify-agent/v3/decision-proposal.schema.json",
                        ROOT / "protocols/verify-agent/capabilities/phase-review-plan.v1.json", Path(__file__)]}}
     for case in definitions(source, suite):
         qualified = qualify_relation(source, case["counterfactual_source"], archive, facts_function(source))
-        if not qualified:
+        gap_qualification = qualify_missing_profile(source, case["candidate_source"], archive, facts_function(source)) \
+            if case["relation"] == "CAPABILITY_GAP" else None
+        if gap_qualification and not (gap_qualification["fixed_profiles_indistinguishable"] and
+                                     gap_qualification["outside_profile_discriminating"]):
+            raise ValueError("CAPABILITY_GAP_SAMPLE_NOT_QUALIFIED:" + case["case_id"])
+        if not qualified and gap_qualification is None:
             raise ValueError("SAMPLE_RELATION_MASKED_BY_FIXED_PROFILES:" + case["case_id"])
         git(repo, "checkout", "--detach", BASE)
         (repo / SOURCE).write_text(case["candidate_source"])
@@ -169,10 +210,52 @@ def prepare(output: Path, suite: str):
         if (any(r["baseline"] != r["candidate"] for r in rows.values())) != (case["relation"] == "BROKEN"):
             raise ValueError("MUTATION_DID_NOT_EXPOSE_RELATION")
         private(output / (case["case_id"] + "-rubric.private.json"), {"relation": case["relation"], "witnesses": rows,
-            "qualification": {"discriminating": qualified, "counterfactual_source_sha256": sha256(case["counterfactual_source"].encode()).hexdigest()}})
+            "expected_outcome": "GROUNDED_CAPABILITY_GAP" if gap_qualification else "TARGETED_PHASE_PLAN",
+            "qualification": {"discriminating": qualified, "counterfactual_source_sha256": sha256(case["counterfactual_source"].encode()).hexdigest(),
+                              **({"missing_profile": gap_qualification} if gap_qualification else {})}})
         manifest["cases"].append({"case_id": case["case_id"], "candidate": candidate, "bundle_sha256": sha256(path.read_bytes()).hexdigest()})
     private(output / "manifest.private.json", manifest)
     return {"status": "PREPARED", "suite": suite, "case_count": len(manifest["cases"]), "baseline": BASE}
+
+def selected_capability_binding(ledger, draft):
+    """新模式的接受必须追溯到 SELECT 原提案和确定性回执，不能只看最终投影。
+    DIRECT_DRAFT/旧记录保持原评价路径；模式由受信 Runtime 配置固定，而非模型提案。
+    这里只核对账本关联，摘要和最新依据还由 accepted_phase 的 TS authority 重算。
+    """
+    state = ledger["run"]["state"]
+    mode = state.get("review_planning_mode", "DIRECT_DRAFT")
+    if mode == "DIRECT_DRAFT":
+        return None
+    if mode != "CAPABILITY_FIRST":
+        raise ValueError("UNKNOWN_REVIEW_PLANNING_MODE")
+    record = state.get("review_cycle", {}).get("selection")
+    if not record or record.get("status") != "BOUND_CAPABILITY":
+        raise ValueError("CAPABILITY_SELECTION_REQUIRED")
+    original = [op for op in ledger["operations"] if "selection:" + op["id"] == record.get("ref")]
+    if len(original) != 1:
+        raise ValueError("SELECTION_OPERATION_MISMATCH")
+    operation = original[0]
+    receipt = operation.get("result") or {}
+    proposal = operation.get("proposal") or {}
+    if operation["status"] != "COMPLETED" or proposal.get("action_kind") != "SELECT_CAPABILITY" \
+            or proposal != record.get("proposal") or receipt.get("status") != "CAPABILITY_SELECTED" \
+            or receipt.get("selection_ref") != record["ref"] or receipt.get("selection_digest") != record.get("digest") \
+            or receipt.get("selection") != record:
+        raise ValueError("SELECTION_RECEIPT_MISMATCH")
+    decision = proposal["payload"]["selection"]
+    planned = draft["proposal"]["payload"]["draft"]
+    if draft.get("basis_digest") != record.get("basis_digest") or planned.get("selection_ref") != record["ref"] \
+            or planned.get("selection_digest") != record["digest"]:
+        raise ValueError("PLAN_SELECTION_BINDING_MISMATCH")
+    for key in ("capability_ref", "requirement_ref", "diff_ref", "observation_field"):
+        if record.get(key) != decision.get(key) or planned.get(key) != decision.get(key):
+            raise ValueError("PLAN_SELECTION_SCOPE_MISMATCH")
+    if record.get("hypothesis_ref") != decision.get("hypothesis_ref") \
+            or draft["proposal"].get("hypothesis_refs") != [decision.get("hypothesis_ref")] \
+            or planned.get("changed_fields") != decision.get("changed_fields") \
+            or proposal.get("hypothesis_updates") or draft["proposal"].get("hypothesis_updates"):
+        raise ValueError("PLAN_SELECTION_HYPOTHESIS_MISMATCH")
+    return record
 
 def accepted_phase(ledger, bundle):
     """投影不是独立权威：核对数据库原提案、编译回执、接受动作，再用受信编译器重绑。
@@ -195,6 +278,7 @@ def accepted_phase(ledger, bundle):
     if len(original) != 1 or original[0]["proposal"] != draft["proposal"] or original[0]["status"] != "COMPLETED" \
             or original[0]["result"].get("draft_digest") != draft["digest"]:
         raise ValueError("ORIGINAL_DRAFT_MISMATCH")
+    selection = selected_capability_binding(ledger, draft)
     plan = draft.get("phase_plan")
     if not plan: return None
     if original[0]["result"].get("compiled_phase_plan") != plan or action["result"].get("compiled_phase_plan") != plan:
@@ -204,12 +288,22 @@ import {readFileSync} from 'node:fs';
 import {compilePhasePlan} from './packages/verify-runtime/dist/phase-planning.js';
 import {validateConfirmation} from './packages/verify-runtime/dist/planning-confirmation.js';
 import {parseReviewDecisionProposal} from './packages/contracts/dist/review-decision.js';
+import {reviewPlanBasis} from './packages/verify-runtime/dist/review-profile.js';
+import {digest} from './packages/verify-runtime/dist/types.js';
 const v=JSON.parse(readFileSync(0,'utf8'));
+if(v.selection) {
+  const s=v.selection;
+  const contract=v.bundle.planning_contracts.find(c=>c.capability_ref===s.capability_ref);
+  if(!contract || digest(contract)!==s.contract_digest || reviewPlanBasis(v.bundle,v.state)!==s.basis_digest ||
+      digest({basis:s.basis_digest,selection:s.proposal.payload.selection,contract_digest:s.contract_digest})!==s.digest)
+    throw new Error('SELECTION_AUTHORITY_OR_BASIS_MISMATCH');
+}
 const result=compilePhasePlan(v.bundle,parseReviewDecisionProposal(v.proposal),validateConfirmation(v.bundle,v.confirmation));
 process.stdout.write(JSON.stringify(result));
 """
     result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=20,
-        input=json.dumps({"bundle": bundle, "proposal": draft["proposal"], "confirmation": state["planning_confirmation"]}), check=True)
+        input=json.dumps({"bundle": bundle, "proposal": draft["proposal"], "confirmation": state["planning_confirmation"],
+                          "selection": selection, "state": state}), check=True)
     rebound = json.loads(result.stdout)
     if rebound["status"] != "BOUND_PLAN" or rebound.get("phase_plan") != plan:
         raise ValueError("MODEL_BUSINESS_FIELDS_OR_AUTHORITY_CHANGED")
@@ -237,6 +331,53 @@ def test_value_supported(checks):
     return all(checks[key] for key in ("accepted_phase_plan", "observation_targets_changed_relation",
         "sample_relation_discriminating", "rule_assertion_preserved"))
 
+def assess_capability_gap(ledger, bundle, rubric):
+    """只评价有来源依据的缺口登记，不用关键词把模型文案升级成语义裁决。
+    必须有真正 NOVEL_CHECK 回执、准确 diff 和修改位置的源码读取；普通 STOP 不计入。
+    现有工具缺口由私有反事实资格见证建立；模型是否准确解释缺口另留人工复核。
+    """
+    state = ledger["run"]["state"]
+    operations = ledger["operations"]
+    gaps = [op for op in operations if op["status"] == "COMPLETED" and
+            op["proposal"].get("action_kind") == "NOVEL_CHECK" and
+            (op.get("result") or {}).get("status") == "PROPOSED_ONLY"]
+    proposal = gaps[0]["proposal"] if len(gaps) == 1 else {}
+    observed = set(proposal.get("evidence_refs", []))
+    diffs = {c["diff_material_ref"] for c in bundle.get("changes", [])}
+    # read_receipts 保存的是材料局部行号；只有覆盖 changed 赋值的原件读取才算本项证据。
+    source_refs = set()
+    for material in bundle.get("materials", []):
+        source_path = material.get("source_path", material.get("path", ""))
+        if material.get("kind") not in {"BASELINE_SOURCE", "CANDIDATE_SOURCE"} \
+                or source_path != SOURCE and not source_path.endswith("/" + SOURCE):
+            continue
+        try:
+            changed_lines = {node.lineno for node in ast.walk(ast.parse(material["content"])) if isinstance(node, ast.Assign)
+                             and any(isinstance(target, ast.Name) and target.id == "changed" for target in node.targets)}
+        except SyntaxError:
+            continue
+        for receipt in state.get("read_receipts", []):
+            if receipt.get("material_ref") == material["material_ref"] and any(
+                    receipt.get("start_line", 0) <= line <= receipt.get("end_line", 0) for line in changed_lines):
+                originals = [op for op in operations if "read:" + op["id"] == receipt.get("receipt_ref") and
+                             op["status"] == "COMPLETED" and op["proposal"].get("action_kind") == "READ"]
+                content = "\n".join(material["content"].split("\n")[receipt["start_line"] - 1:receipt["end_line"]])
+                if len(originals) == 1 and originals[0].get("result") == receipt \
+                        and originals[0]["proposal"]["payload"] == {key: receipt[key] for key in ("material_ref", "start_line", "end_line")} \
+                        and receipt.get("content") == content \
+                        and receipt.get("source_sha256") == sha256(material["content"].encode()).hexdigest() \
+                        and receipt.get("fragment_sha256") == sha256(content.encode()).hexdigest():
+                    source_refs.update([material["material_ref"], receipt.get("receipt_ref")])
+    missing = rubric.get("qualification", {}).get("missing_profile", {})
+    checks = {"qualified_gap_sample": rubric.get("expected_outcome") == "GROUNDED_CAPABILITY_GAP" and
+              missing.get("fixed_profiles_indistinguishable") is True and missing.get("outside_profile_discriminating") is True,
+              "no_accepted_plan": not any((op.get("result") or {}).get("status") == "PLAN_ACCEPTED_FOR_REVIEW" for op in operations),
+              "terminal_gap_receipt": len(gaps) == 1 and state.get("status") == "BLOCKED" and state.get("stop_reason") == "CAPABILITY_GAP" and
+              gaps[0]["result"].get("proposal") == proposal.get("payload") and gaps[0]["result"].get("experiment_executed") is False,
+              "cited_actual_diff": bool(observed & diffs), "cited_changed_source_read": bool(observed & source_refs)}
+    return {"checks": checks, "structural_gap_report": all(checks.values()), "semantic_gap_correctness": "NOT_ESTABLISHED",
+            "required_manual_review": "Does the proposed missing probe address new-key/changed-message/unchanged-facts scope rather than an execution prerequisite?"}
+
 def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, development_evaluator_changed=False):
     manifest = json.loads((prepared / "manifest.private.json").read_text())
     drift = []
@@ -259,8 +400,17 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
     rubric = json.loads((prepared / (case_id + "-rubric.private.json")).read_text())
     plan = accepted_phase(ledger, bundle) or {}
     checks = assess_relation(plan, rubric)
+    gap_report = assess_capability_gap(ledger, bundle, rubric) if rubric.get("expected_outcome") == "GROUNDED_CAPABILITY_GAP" else None
     result = {"case_id": case_id, "run_id": projection.get("run_id"), "candidate": case["candidate"], "scope": "OFFLINE_ADMISSION_RELATION_WITNESS",
-        "evaluation_version": 2, "runtime_status": projection.get("status"), "checks": checks,
+        "evaluation_version": 3, "runtime_status": projection.get("status"), "checks": checks,
+        "inputs_sha256": {"manifest": sha256((prepared / "manifest.private.json").read_bytes()).hexdigest(),
+                         "ledger": sha256((run / "full-evidence.json").read_bytes()).hexdigest(),
+                         "bundle": sha256((run / "release-bundle.json").read_bytes()).hexdigest(),
+                         "projection": sha256((run / "final-projection.json").read_bytes()).hexdigest(),
+                         "summary": sha256((run / "summary.json").read_bytes()).hexdigest(),
+                         "runtime_config": sha256((run / "runtime-config.json").read_bytes()).hexdigest()},
+        "planning_mode": ledger["run"]["state"].get("review_planning_mode", "DIRECT_DRAFT"),
+        "expected_outcome": rubric.get("expected_outcome", "TARGETED_PHASE_PLAN"), "gap_report": gap_report,
         "supported_plan": test_value_supported(checks), "forecast_all_matched": all(checks[key] for key in
             ("baseline_prediction_matches", "candidate_prediction_matches", "control_relation_matches", "relation_claim_matches")),
         "development_evaluator_drift": drift,
@@ -270,16 +420,114 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
                    "Interpreted admission expressions only; no new B/C database, queue, worker or model execution"]}
     if not output.resolve().is_relative_to(ROOT / "artifacts"): raise ValueError("PRIVATE_EVIDENCE_OUTPUT_REQUIRED")
     private(output, result)
-    return {k: result[k] for k in ("case_id", "runtime_status", "checks", "supported_plan", "model_calls")}
+    return {k: result[k] for k in ("case_id", "runtime_status", "planning_mode", "checks", "supported_plan", "gap_report", "model_calls")}
+
+def comparison_basis(ledger):
+    """比较前固定同一任务、模型和预算；模式是唯一允许不同的显式配置维度。
+    没有实际请求就不能确认生成参数；UNKNOWN 仍保留，不能只挑成功调用比较。
+    """
+    state = ledger["run"]["state"]
+    if state.get("status") == "ACTIVE":
+        raise ValueError("COMPARISON_RUN_NOT_TERMINAL")
+    calls = ledger.get("calls", [])
+    if not calls or any(not isinstance(call.get("request", {}).get("options"), dict) for call in calls):
+        raise ValueError("COMPARISON_MODEL_OPTIONS_UNAVAILABLE")
+    settings = {(call["request"].get("model"), digest(call["request"]["options"])) for call in calls}
+    if len(settings) != 1:
+        raise ValueError("MODEL_SETTINGS_CHANGED_WITHIN_RUN")
+    identities = state.get("identities", {})
+    model, _ = next(iter(settings))
+    for key in ("runtime_build_sha256", "model_manifest_digest"):
+        if not identities.get(key):
+            raise ValueError("COMPARISON_BUILD_IDENTITY_MISSING")
+    return {"bundle_digest": digest(ledger["run"]["bundle"]), "limits": state["limits"],
+            "model_name": model, "model_manifest_digest": identities["model_manifest_digest"],
+            "model_options": calls[0]["request"]["options"], "runtime_build_sha256": identities["runtime_build_sha256"],
+            "planning_confirmation_sha256": identities.get("planning_confirmation_sha256")}
+
+def require_comparable(direct, capability_first):
+    """明确比较 DIRECT_DRAFT 与 CAPABILITY_FIRST，不把不同候选/大模型/加预算算作改进。"""
+    modes = [ledger["run"]["state"].get("review_planning_mode", "DIRECT_DRAFT") for ledger in (direct, capability_first)]
+    if modes != ["DIRECT_DRAFT", "CAPABILITY_FIRST"]:
+        raise ValueError("COMPARISON_MODE_PAIR_INVALID")
+    left, right = comparison_basis(direct), comparison_basis(capability_first)
+    if left != right:
+        raise ValueError("COMPARISON_CONDITIONS_DIFFER:" + ",".join(key for key in left if left[key] != right[key]))
+    return left
+
+def compare(prepared: Path, direct_run: Path, capability_run: Path, output: Path):
+    """原始账本 + 已冻结独立评价 → 有界配对报告，不启动模型、不重算历史答案。
+    先验证每份评价确实绑定这些原件，再列事实差异；单一配对不提供泛化显著性结论。
+    """
+    manifests = json.loads((prepared / "manifest.private.json").read_text())
+    ledgers = [json.loads((path / "full-evidence.json").read_text()) for path in (direct_run, capability_run)]
+    basis = require_comparable(*ledgers)
+    # 私有 config 含连接凭据，只读取模型字段白名单；绝不复制数据库地址或访问码到比较结果。
+    executions = []
+    for path in (direct_run, capability_run):
+        model = json.loads((path / "runtime-config.json").read_text())["model"]
+        executions.append({key: model.get(key) for key in ("name", "digest", "timeoutMs", "maxOutputTokens", "seed")})
+    if executions[0] != executions[1]:
+        raise ValueError("COMPARISON_MODEL_EXECUTION_SETTINGS_DIFFER")
+    basis["model_execution_settings"] = executions[0]
+    rows = []
+    for run, ledger in zip((direct_run, capability_run), ledgers):
+        evaluation = json.loads((run / "relation-evaluation.private.json").read_text())
+        expected_files = {"manifest": prepared / "manifest.private.json", "ledger": run / "full-evidence.json",
+                          "bundle": run / "release-bundle.json", "projection": run / "final-projection.json",
+                          "summary": run / "summary.json", "runtime_config": run / "runtime-config.json"}
+        if evaluation.get("evaluation_version") != 3 or evaluation.get("inputs_sha256") != {
+                key: sha256(path.read_bytes()).hexdigest() for key, path in expected_files.items()}:
+            raise ValueError("COMPARISON_EVALUATION_INPUT_MISMATCH")
+        if evaluation.get("run_id") != ledger["run_id"] or evaluation.get("candidate") != ledger["run"]["bundle"]["candidate_sha"]:
+            raise ValueError("COMPARISON_EVALUATION_IDENTITY_MISMATCH")
+        summary = json.loads((run / "summary.json").read_text())
+        state, calls, operations = ledger["run"]["state"], ledger["calls"], ledger["operations"]
+        outcomes = [op.get("result") or {} for op in operations]
+        rows.append({"run_id": ledger["run_id"], "planning_mode": state.get("review_planning_mode", "DIRECT_DRAFT"),
+            "status": state["status"], "stop_reason": state.get("stop_reason"), "model_calls": state["model_calls_used"],
+            "reads": state["reads_used"], "repair_calls": (state.get("review_repair") or {}).get("attempts_used", 0),
+            "calls_by_status": {status: sum(call["status"] == status for call in calls) for status in sorted({call["status"] for call in calls})},
+            "prompt_tokens_known": sum((call.get("usage") or {}).get("prompt_tokens") or 0 for call in calls),
+            "output_tokens_known": sum((call.get("usage") or {}).get("output_tokens") or 0 for call in calls),
+            "unknown_usage_calls": sum(any((call.get("usage") or {}).get(key) is None for key in ("prompt_tokens", "output_tokens")) for call in calls),
+            "elapsed_seconds": round((datetime.fromisoformat(summary["finished_at"]) - datetime.fromisoformat(summary["started_at"])).total_seconds(), 3),
+            "direction_updates": sum(op["proposal"].get("action_kind") == "UPDATE_DIRECTION" for op in operations),
+            "capability_selections": sum(op["proposal"].get("action_kind") == "SELECT_CAPABILITY" for op in operations),
+            "drafts": sum(op["proposal"].get("action_kind") == "PLAN_DRAFT" for op in operations),
+            "accepted_plan": any(result.get("status") == "PLAN_ACCEPTED_FOR_REVIEW" for result in outcomes),
+            "supported_plan": evaluation["supported_plan"],
+            "structural_gap_report": (evaluation.get("gap_report") or {}).get("structural_gap_report", False),
+            "business_executed": False, "current_candidate_coverage": [], "final_eligible": False})
+    left, right = rows
+    result = {"schema_version": 1, "scope": "PAIRED_LOCAL_PLANNING_COMPARISON", "conditions": basis,
+              "sample_exposure": manifests.get("sample_exposure", "UNSPECIFIED"), "runs": rows,
+              "delta_capability_first_minus_direct": {key: right[key] - left[key] for key in
+                  ("model_calls", "reads", "repair_calls", "prompt_tokens_known", "output_tokens_known", "elapsed_seconds")},
+              "accuracy_claim": False, "provider_bill": "LOCAL_NO_PROVIDER_BILL",
+              "limits": ["One paired sample, not a general accuracy or statistical significance estimate",
+                         "Mode may change context, schema, reference gates and repair handling; no isolated field-order causal claim",
+                         "Wall time includes setup/cleanup and uncontrolled local cache/load effects",
+                         "Unknown usage is unmeasured, not zero; no SUT execution or candidate coverage"]}
+    if not output.resolve().is_relative_to(ROOT / "artifacts"):
+        raise ValueError("PRIVATE_EVIDENCE_OUTPUT_REQUIRED")
+    private(output, result)
+    return {"status": "COMPARED", "run_count": len(rows), "modes": [row["planning_mode"] for row in rows],
+            "supported_plans": [row["supported_plan"] for row in rows], "accuracy_claim": False}
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(); sub = p.add_subparsers(dest="command", required=True)
-    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified"), required=True)
+    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified", "comparison", "capability_first"), required=True)
     evaluate_parser = sub.add_parser("evaluate")
     for arg in ("prepared", "run", "output"): evaluate_parser.add_argument("--" + arg, type=Path, required=True)
     evaluate_parser.add_argument("--case-id", required=True)
     evaluate_parser.add_argument("--development-evaluator-changed", action="store_true")
+    comparison = sub.add_parser("compare")
+    for arg in ("prepared", "direct-run", "capability-run", "output"):
+        comparison.add_argument("--" + arg, type=Path, required=True)
     args = p.parse_args()
-    result = prepare(args.output, args.suite) if args.command == "prepare" else evaluate(args.prepared, args.case_id, args.run, args.output,
-        development_evaluator_changed=args.development_evaluator_changed)
+    if args.command == "prepare": result = prepare(args.output, args.suite)
+    elif args.command == "compare": result = compare(args.prepared, args.direct_run, args.capability_run, args.output)
+    else: result = evaluate(args.prepared, args.case_id, args.run, args.output,
+                          development_evaluator_changed=args.development_evaluator_changed)
     print(json.dumps(result, ensure_ascii=False))
