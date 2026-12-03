@@ -1,0 +1,720 @@
+{
+  "schema_version": 1,
+  "code_commits": [
+    "d3f85c1",
+    "1ebaf05"
+  ],
+  "scope": "LOCAL_PLANNING_ONLY",
+  "runs": [
+    {
+      "name": "20261204-compare-h-direct",
+      "run_id": "9fd2aee4-f668-494f-8988-80bd3f06990b",
+      "mode": "DIRECT_DRAFT",
+      "code_commit": "d3f85c1",
+      "candidate": "f3414e5ff11449a8b914f214fe97eecad62afc98",
+      "model_name": "qwen2.5:7b",
+      "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+      "status": "STOPPED",
+      "stop_reason": "CHECK_REPAIR_LIMIT",
+      "calls": 9,
+      "reads": 3,
+      "prompt_tokens_known": 102743,
+      "output_tokens_known": 5330,
+      "unknown_usage_calls": 0,
+      "elapsed_seconds": 740.811,
+      "model_calls_by_status": {
+        "COMPLETED": 9
+      },
+      "model_error_codes": [],
+      "actions": [
+        "UPDATE_DIRECTION",
+        "READ",
+        "UPDATE_DIRECTION",
+        "READ",
+        "UPDATE_DIRECTION",
+        "READ",
+        "PLAN_DRAFT",
+        "PLAN_DRAFT",
+        "PLAN_DRAFT"
+      ],
+      "feedback": [
+        {
+          "action": "UPDATE_DIRECTION",
+          "status": "COMPLETED",
+          "result_status": "DIRECTION_UPDATED",
+          "error_code": null,
+          "issue_codes": []
+        },
+        {
+          "action": "READ",
+          "status": "COMPLETED",
+          "result_status": "COMPLETED",
+          "error_code": null,
+          "issue_codes": []
+        },
+        {
+          "action": "UPDATE_DIRECTION",
+          "status": "COMPLETED",
+          "result_status": "DIRECTION_UPDATED",
+          "error_code": null,
+          "issue_codes": []
+        },
+        {
+          "action": "READ",
+          "status": "COMPLETED",
+          "result_status": "COMPLETED",
+          "error_code": null,
+          "issue_codes": []
+        },
+        {
+          "action": "UPDATE_DIRECTION",
+          "status": "COMPLETED",
+          "result_status": "DIRECTION_UPDATED",
+          "error_code": null,
+          "issue_codes": []
+        },
+        {
+          "action": "READ",
+          "status": "COMPLETED",
+          "result_status": "COMPLETED",
+          "error_code": null,
+          "issue_codes": []
+        },
+        {
+          "action": "PLAN_DRAFT",
+          "status": "REJECTED",
+          "result_status": "NEEDS_REVISION",
+          "error_code": null,
+          "issue_codes": [
+            "INPUTS_REQUIRED",
+            "INPUTS_REQUIRED",
+            "CONTROL_NOT_DISTINGUISHABLE",
+            "BINDING_CONTRACT_NOT_IN_BUNDLE",
+            "BASELINE_CONTRACT_SOURCE_MISMATCH",
+            "BOUND_CONTROL_NOT_DISTINGUISHABLE",
+            "ASSERTION_REQUIREMENT_NOT_SUPPORTED",
+            "REQUIREMENT_WITHOUT_ASSERTION",
+            "CHANGED_FIELD_NOT_IN_DIFF",
+            "CHANGE_INPUT_NOT_BOUND",
+            "CHANGE_REQUIREMENT_NOT_BOUND"
+          ]
+        },
+        {
+          "action": "PLAN_DRAFT",
+          "status": "REJECTED",
+          "result_status": "NEEDS_REVISION",
+          "error_code": null,
+          "issue_codes": [
+            "INPUTS_REQUIRED",
+            "INPUTS_REQUIRED",
+            "CONTROL_NOT_DISTINGUISHABLE",
+            "BINDING_CONTRACT_NOT_IN_BUNDLE",
+            "BASELINE_CONTRACT_SOURCE_MISMATCH",
+            "BOUND_CONTROL_NOT_DISTINGUISHABLE",
+            "ASSERTION_REQUIREMENT_NOT_SUPPORTED",
+            "REQUIREMENT_WITHOUT_ASSERTION",
+            "CHANGED_FIELD_NOT_IN_DIFF",
+            "CHANGE_INPUT_NOT_BOUND",
+            "CHANGE_REQUIREMENT_NOT_BOUND"
+          ]
+        },
+        {
+          "action": "PLAN_DRAFT",
+          "status": "REJECTED",
+          "result_status": "NEEDS_REVISION",
+          "error_code": null,
+          "issue_codes": [
+            "INPUTS_REQUIRED",
+            "INPUTS_REQUIRED",
+            "CONTROL_NOT_DISTINGUISHABLE",
+            "BINDING_CONTRACT_NOT_IN_BUNDLE",
+            "BASELINE_CONTRACT_SOURCE_MISMATCH",
+            "BOUND_CONTROL_NOT_DISTINGUISHABLE",
+            "ASSERTION_REQUIREMENT_NOT_SUPPORTED",
+            "REQUIREMENT_WITHOUT_ASSERTION",
+            "CHANGED_FIELD_NOT_IN_DIFF",
+            "CHANGE_INPUT_NOT_BOUND",
+            "CHANGE_REQUIREMENT_NOT_BOUND"
+          ]
+        }
+      ],
+      "repair": {
+        "status": "EXHAUSTED",
+        "attempts_used": 2,
+        "attempts_limit": 2
+      },
+      "selection": {
+        "ref": null,
+        "digest": null,
+        "capability_ref": null,
+        "requirement_ref": null,
+        "observation_field": null
+      },
+      "plan": {
+        "main_case": null,
+        "control_case": null,
+        "observation_field": null,
+        "requirement_ref": null,
+        "expected_value": null,
+        "expected_baseline": null,
+        "expected_candidate": null,
+        "claim": null,
+        "control_relation": null
+      },
+      "cleanup": [
+        {
+          "name": "graph",
+          "status": "ALREADY_EXITED"
+        },
+        {
+          "name": "runtime",
+          "status": "STOPPED_OWNED_PROCESS"
+        }
+      ],
+      "business_executed": false,
+      "current_candidate_coverage": [],
+      "final_eligible": false,
+      "evaluation": {
+        "evaluation_version": 3,
+        "checks": {
+          "accepted_phase_plan": false,
+          "observation_targets_changed_relation": false,
+          "sample_relation_discriminating": true,
+          "rule_assertion_preserved": false,
+          "baseline_prediction_matches": false,
+          "candidate_prediction_matches": false,
+          "control_relation_matches": false,
+          "relation_claim_matches": false
+        },
+        "supported_plan": false,
+        "forecast_all_matched": false,
+        "gap_report": null,
+        "scope": "OFFLINE_ADMISSION_RELATION_WITNESS"
+      }
+    },
+    {
+      "name": "20261204-compare-h-capability",
+      "run_id": "3709618b-e470-4be1-8ab9-3938fed8cb96",
+      "mode": "CAPABILITY_FIRST",
+      "code_commit": "d3f85c1",
+      "candidate": "f3414e5ff11449a8b914f214fe97eecad62afc98",
+      "model_name": "qwen2.5:7b",
+      "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+      "status": "STOPPED",
+      "stop_reason": "NO_PROGRESS_LIMIT",
+      "calls": 2,
+      "reads": 0,
+      "prompt_tokens_known": 11025,
+      "output_tokens_known": 809,
+      "unknown_usage_calls": 0,
+      "elapsed_seconds": 75.793,
+      "model_calls_by_status": {
+        "COMPLETED": 2
+      },
+      "model_error_codes": [],
+      "actions": [
+        "UPDATE_DIRECTION",
+        "UPDATE_DIRECTION"
+      ],
+      "feedback": [
+        {
+          "action": "UPDATE_DIRECTION",
+          "status": "REJECTED",
+          "result_status": "REJECTED",
+          "error_code": "CHANGE_IMPACT_GROUNDING_REQUIRED",
+          "issue_codes": []
+        },
+        {
+          "action": "UPDATE_DIRECTION",
+          "status": "REJECTED",
+          "result_status": "REJECTED",
+          "error_code": "CHANGE_IMPACT_GROUNDING_REQUIRED",
+          "issue_codes": []
+        }
+      ],
+      "repair": {
+        "status": null,
+        "attempts_used": null,
+        "attempts_limit": null
+      },
+      "selection": {
+        "ref": null,
+        "digest": null,
+        "capability_ref": null,
+        "requirement_ref": null,
+        "observation_field": null
+      },
+      "plan": {
+        "main_case": null,
+        "control_case": null,
+        "observation_field": null,
+        "requirement_ref": null,
+        "expected_value": null,
+        "expected_baseline": null,
+        "expected_candidate": null,
+        "claim": null,
+        "control_relation": null
+      },
+      "cleanup": [
+        {
+          "name": "graph",
+          "status": "ALREADY_EXITED"
+        },
+        {
+          "name": "runtime",
+          "status": "STOPPED_OWNED_PROCESS"
+        }
+      ],
+      "business_executed": false,
+      "current_candidate_coverage": [],
+      "final_eligible": false,
+      "evaluation": {
+        "evaluation_version": 3,
+        "checks": {
+          "accepted_phase_plan": false,
+          "observation_targets_changed_relation": false,
+          "sample_relation_discriminating": true,
+          "rule_assertion_preserved": false,
+          "baseline_prediction_matches": false,
+          "candidate_prediction_matches": false,
+          "control_relation_matches": false,
+          "relation_claim_matches": false
+        },
+        "supported_plan": false,
+        "forecast_all_matched": false,
+        "gap_report": null,
+        "scope": "OFFLINE_ADMISSION_RELATION_WITNESS"
+      }
+    },
+    {
+      "name": "20261204-compare-h-capability-r2-run",
+      "run_id": "0fca4d47-2574-4f64-8b4c-118c314d73fc",
+      "mode": "CAPABILITY_FIRST",
+      "code_commit": "1ebaf05",
+      "candidate": "02d6ae53644bb9f623543d02b5169adc4b371027",
+      "model_name": "qwen2.5:7b",
+      "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+      "status": "STOPPED",
+      "stop_reason": "NO_PROGRESS_LIMIT",
+      "calls": 4,
+      "reads": 1,
+      "prompt_tokens_known": 26543,
+      "output_tokens_known": 2045,
+      "unknown_usage_calls": 0,
+      "elapsed_seconds": 199.791,
+      "model_calls_by_status": {
+        "COMPLETED": 2,
+        "INVALID": 2
+      },
+      "model_error_codes": [
+        "MODEL_OUTPUT_INVALID",
+        "MODEL_OUTPUT_INVALID"
+      ],
+      "actions": [
+        "UPDATE_DIRECTION",
+        "READ"
+      ],
+      "feedback": [
+        {
+          "action": "UPDATE_DIRECTION",
+          "status": "COMPLETED",
+          "result_status": "DIRECTION_UPDATED",
+          "error_code": null,
+          "issue_codes": []
+        },
+        {
+          "action": "READ",
+          "status": "COMPLETED",
+          "result_status": "COMPLETED",
+          "error_code": null,
+          "issue_codes": []
+        }
+      ],
+      "repair": {
+        "status": null,
+        "attempts_used": null,
+        "attempts_limit": null
+      },
+      "selection": {
+        "ref": null,
+        "digest": null,
+        "capability_ref": null,
+        "requirement_ref": null,
+        "observation_field": null
+      },
+      "plan": {
+        "main_case": null,
+        "control_case": null,
+        "observation_field": null,
+        "requirement_ref": null,
+        "expected_value": null,
+        "expected_baseline": null,
+        "expected_candidate": null,
+        "claim": null,
+        "control_relation": null
+      },
+      "cleanup": [
+        {
+          "name": "graph",
+          "status": "ALREADY_EXITED"
+        },
+        {
+          "name": "runtime",
+          "status": "STOPPED_OWNED_PROCESS"
+        }
+      ],
+      "business_executed": false,
+      "current_candidate_coverage": [],
+      "final_eligible": false,
+      "evaluation": {
+        "evaluation_version": 3,
+        "checks": {
+          "accepted_phase_plan": false,
+          "observation_targets_changed_relation": false,
+          "sample_relation_discriminating": true,
+          "rule_assertion_preserved": false,
+          "baseline_prediction_matches": false,
+          "candidate_prediction_matches": false,
+          "control_relation_matches": false,
+          "relation_claim_matches": false
+        },
+        "supported_plan": false,
+        "forecast_all_matched": false,
+        "gap_report": null,
+        "scope": "OFFLINE_ADMISSION_RELATION_WITNESS"
+      }
+    },
+    {
+      "name": "20261204-fresh-phase_i-run",
+      "run_id": "e667e9c0-b7c9-4809-8511-1d17628a55c1",
+      "mode": "CAPABILITY_FIRST",
+      "code_commit": "1ebaf05",
+      "candidate": "18e7329048375a5844ba7deffcc7f39eb3eaf138",
+      "model_name": "qwen2.5:7b",
+      "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+      "status": "STOPPED",
+      "stop_reason": "NO_PROGRESS_LIMIT",
+      "calls": 4,
+      "reads": 1,
+      "prompt_tokens_known": 26855,
+      "output_tokens_known": 2284,
+      "unknown_usage_calls": 0,
+      "elapsed_seconds": 218.375,
+      "model_calls_by_status": {
+        "COMPLETED": 2,
+        "INVALID": 2
+      },
+      "model_error_codes": [
+        "MODEL_OUTPUT_INVALID",
+        "MODEL_OUTPUT_INVALID"
+      ],
+      "actions": [
+        "UPDATE_DIRECTION",
+        "READ"
+      ],
+      "feedback": [
+        {
+          "action": "UPDATE_DIRECTION",
+          "status": "COMPLETED",
+          "result_status": "DIRECTION_UPDATED",
+          "error_code": null,
+          "issue_codes": []
+        },
+        {
+          "action": "READ",
+          "status": "COMPLETED",
+          "result_status": "COMPLETED",
+          "error_code": null,
+          "issue_codes": []
+        }
+      ],
+      "repair": {
+        "status": null,
+        "attempts_used": null,
+        "attempts_limit": null
+      },
+      "selection": {
+        "ref": null,
+        "digest": null,
+        "capability_ref": null,
+        "requirement_ref": null,
+        "observation_field": null
+      },
+      "plan": {
+        "main_case": null,
+        "control_case": null,
+        "observation_field": null,
+        "requirement_ref": null,
+        "expected_value": null,
+        "expected_baseline": null,
+        "expected_candidate": null,
+        "claim": null,
+        "control_relation": null
+      },
+      "cleanup": [
+        {
+          "name": "graph",
+          "status": "ALREADY_EXITED"
+        },
+        {
+          "name": "runtime",
+          "status": "STOPPED_OWNED_PROCESS"
+        }
+      ],
+      "business_executed": false,
+      "current_candidate_coverage": [],
+      "final_eligible": false,
+      "evaluation": {
+        "evaluation_version": 3,
+        "checks": {
+          "accepted_phase_plan": false,
+          "observation_targets_changed_relation": false,
+          "sample_relation_discriminating": true,
+          "rule_assertion_preserved": false,
+          "baseline_prediction_matches": false,
+          "candidate_prediction_matches": false,
+          "control_relation_matches": false,
+          "relation_claim_matches": false
+        },
+        "supported_plan": false,
+        "forecast_all_matched": false,
+        "gap_report": null,
+        "scope": "OFFLINE_ADMISSION_RELATION_WITNESS"
+      }
+    },
+    {
+      "name": "20261204-fresh-phase_j-run",
+      "run_id": "d2c99bed-7565-4b3e-bfe9-5f62f3aff1f9",
+      "mode": "CAPABILITY_FIRST",
+      "code_commit": "1ebaf05",
+      "candidate": "1b9ddda79fee04980029a437fb1f75ba354d1898",
+      "model_name": "qwen2.5:7b",
+      "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+      "status": "STOPPED",
+      "stop_reason": "NO_PROGRESS_LIMIT",
+      "calls": 4,
+      "reads": 1,
+      "prompt_tokens_known": 26660,
+      "output_tokens_known": 2189,
+      "unknown_usage_calls": 0,
+      "elapsed_seconds": 205.431,
+      "model_calls_by_status": {
+        "COMPLETED": 2,
+        "INVALID": 2
+      },
+      "model_error_codes": [
+        "MODEL_OUTPUT_INVALID",
+        "MODEL_OUTPUT_INVALID"
+      ],
+      "actions": [
+        "UPDATE_DIRECTION",
+        "READ"
+      ],
+      "feedback": [
+        {
+          "action": "UPDATE_DIRECTION",
+          "status": "COMPLETED",
+          "result_status": "DIRECTION_UPDATED",
+          "error_code": null,
+          "issue_codes": []
+        },
+        {
+          "action": "READ",
+          "status": "COMPLETED",
+          "result_status": "COMPLETED",
+          "error_code": null,
+          "issue_codes": []
+        }
+      ],
+      "repair": {
+        "status": null,
+        "attempts_used": null,
+        "attempts_limit": null
+      },
+      "selection": {
+        "ref": null,
+        "digest": null,
+        "capability_ref": null,
+        "requirement_ref": null,
+        "observation_field": null
+      },
+      "plan": {
+        "main_case": null,
+        "control_case": null,
+        "observation_field": null,
+        "requirement_ref": null,
+        "expected_value": null,
+        "expected_baseline": null,
+        "expected_candidate": null,
+        "claim": null,
+        "control_relation": null
+      },
+      "cleanup": [
+        {
+          "name": "graph",
+          "status": "ALREADY_EXITED"
+        },
+        {
+          "name": "runtime",
+          "status": "STOPPED_OWNED_PROCESS"
+        }
+      ],
+      "business_executed": false,
+      "current_candidate_coverage": [],
+      "final_eligible": false,
+      "evaluation": {
+        "evaluation_version": 3,
+        "checks": {
+          "accepted_phase_plan": false,
+          "observation_targets_changed_relation": false,
+          "sample_relation_discriminating": true,
+          "rule_assertion_preserved": false,
+          "baseline_prediction_matches": false,
+          "candidate_prediction_matches": false,
+          "control_relation_matches": false,
+          "relation_claim_matches": false
+        },
+        "supported_plan": false,
+        "forecast_all_matched": false,
+        "gap_report": null,
+        "scope": "OFFLINE_ADMISSION_RELATION_WITNESS"
+      }
+    },
+    {
+      "name": "20261204-fresh-phase_k-run",
+      "run_id": "baf66ed5-d48c-414d-857c-67ef36dbdcc2",
+      "mode": "CAPABILITY_FIRST",
+      "code_commit": "1ebaf05",
+      "candidate": "d2bf4bd04174747e405cbad662b15f96700d20a0",
+      "model_name": "qwen2.5:7b",
+      "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+      "status": "STOPPED",
+      "stop_reason": "NO_PROGRESS_LIMIT",
+      "calls": 4,
+      "reads": 1,
+      "prompt_tokens_known": 26593,
+      "output_tokens_known": 2213,
+      "unknown_usage_calls": 0,
+      "elapsed_seconds": 205.386,
+      "model_calls_by_status": {
+        "COMPLETED": 2,
+        "INVALID": 2
+      },
+      "model_error_codes": [
+        "MODEL_OUTPUT_INVALID",
+        "MODEL_OUTPUT_INVALID"
+      ],
+      "actions": [
+        "UPDATE_DIRECTION",
+        "READ"
+      ],
+      "feedback": [
+        {
+          "action": "UPDATE_DIRECTION",
+          "status": "COMPLETED",
+          "result_status": "DIRECTION_UPDATED",
+          "error_code": null,
+          "issue_codes": []
+        },
+        {
+          "action": "READ",
+          "status": "COMPLETED",
+          "result_status": "COMPLETED",
+          "error_code": null,
+          "issue_codes": []
+        }
+      ],
+      "repair": {
+        "status": null,
+        "attempts_used": null,
+        "attempts_limit": null
+      },
+      "selection": {
+        "ref": null,
+        "digest": null,
+        "capability_ref": null,
+        "requirement_ref": null,
+        "observation_field": null
+      },
+      "plan": {
+        "main_case": null,
+        "control_case": null,
+        "observation_field": null,
+        "requirement_ref": null,
+        "expected_value": null,
+        "expected_baseline": null,
+        "expected_candidate": null,
+        "claim": null,
+        "control_relation": null
+      },
+      "cleanup": [
+        {
+          "name": "graph",
+          "status": "ALREADY_EXITED"
+        },
+        {
+          "name": "runtime",
+          "status": "STOPPED_OWNED_PROCESS"
+        }
+      ],
+      "business_executed": false,
+      "current_candidate_coverage": [],
+      "final_eligible": false,
+      "evaluation": {
+        "evaluation_version": 3,
+        "checks": {
+          "accepted_phase_plan": false,
+          "observation_targets_changed_relation": false,
+          "sample_relation_discriminating": false,
+          "rule_assertion_preserved": false,
+          "baseline_prediction_matches": false,
+          "candidate_prediction_matches": false,
+          "control_relation_matches": false,
+          "relation_claim_matches": false
+        },
+        "supported_plan": false,
+        "forecast_all_matched": false,
+        "gap_report": {
+          "checks": {
+            "qualified_gap_sample": true,
+            "no_accepted_plan": true,
+            "terminal_gap_receipt": false,
+            "cited_actual_diff": false,
+            "cited_changed_source_read": false
+          },
+          "structural_gap_report": false,
+          "semantic_gap_correctness": "NOT_ESTABLISHED",
+          "required_manual_review": "Does the proposed missing probe address new-key/changed-message/unchanged-facts scope rather than an execution prerequisite?"
+        },
+        "scope": "OFFLINE_ADMISSION_RELATION_WITNESS"
+      }
+    }
+  ],
+  "totals": {
+    "calls": 27,
+    "reads": 7,
+    "prompt_tokens_known": 220419,
+    "output_tokens_known": 14870,
+    "unknown_usage_calls": 0
+  },
+  "provider_bill": "LOCAL_NO_PROVIDER_BILL",
+  "accuracy_claim": false,
+  "stable_execution_gate_satisfied": false,
+  "post_cohort_recovery_fix": {
+    "code_commit": "5eb87ef2c29f7761b2e041a054853113434511bd",
+    "basis": "INDEPENDENT_MULTI_DIFF_PROTOCOL_TESTS",
+    "model_rerun": false,
+    "typecheck": "PASSED",
+    "verify_tests": {
+      "passed": 386,
+      "failed": 0,
+      "skipped": 0
+    },
+    "python_graph_tests": {
+      "passed": 40
+    },
+    "evaluation_tests": {
+      "passed": 8
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "code_commit": "5eb87ef2c29f7761b2e041a054853113434511bd",
+  "checks": {
+    "typecheck": "PASSED",
+    "verify": {
+      "passed": 386,
+      "failed": 0,
+      "skipped": 0
+    },
+    "python_graph": {
+      "passed": 40
+    },
+    "phase_evaluator": {
+      "passed": 8
+    },
+    "diff_check": "PASSED",
+    "docs_and_readme_changed": false
+  },
+  "private_test_log": "artifacts/verify-agent/20261204-capability-validation/verify-final.log",
+  "private_test_log_sha256": "63144c77dd8d1eb10ce41b467cf822625cd2207717810ccfa13be105c2957eab"
+}

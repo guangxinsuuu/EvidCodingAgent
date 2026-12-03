@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "phase": "AFTER_ALL_FROZEN_MODEL_RUNS_BEFORE_RECOVERY_FIX",
+  "head": "1ebaf05fd9a58660ccb27df520ffdc6d02d32e34",
+  "manifest_sha256": "15c544cd451ceb467b5ce4c141db7a3981d5648a1081cfd1dbe2230ce730972b",
+  "frozen_source_files": 31,
+  "drift": [],
+  "model_cohort_complete": true,
+  "business_execution": false
+}

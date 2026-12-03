@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "scope": "PAIRED_LOCAL_PLANNING_COMPARISON",
+  "conditions": {
+    "bundle_digest": "3b8bd4ea15d6ed18f95ea015d9d639d9bc08770981551a980dd109501938fa0a",
+    "limits": {
+      "reads": 6,
+      "model_calls": 10,
+      "no_progress": 2,
+      "plan_repairs": 2
+    },
+    "model_name": "qwen2.5:7b",
+    "model_manifest_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+    "model_options": {
+      "seed": 19,
+      "num_ctx": 16384,
+      "num_predict": 3000,
+      "temperature": 0
+    },
+    "runtime_build_sha256": "e97bea27d776adf75aab45be96226d9995c045d569d367a2625e5452abceaf4d",
+    "planning_confirmation_sha256": "d686bd6b37f706bca9b5bf09fe371f6869046e9c140d49f8cc6c48ab2786b9b9",
+    "model_execution_settings": {
+      "name": "qwen2.5:7b",
+      "digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+      "timeoutMs": 180000,
+      "maxOutputTokens": 3000,
+      "seed": 19
+    }
+  },
+  "sample_exposure": "EXPOSED_DEBUG_COMPARISON",
+  "runs": [
+    {
+      "run_id": "9fd2aee4-f668-494f-8988-80bd3f06990b",
+      "planning_mode": "DIRECT_DRAFT",
+      "status": "STOPPED",
+      "stop_reason": "CHECK_REPAIR_LIMIT",
+      "model_calls": 9,
+      "reads": 3,
+      "repair_calls": 2,
+      "calls_by_status": {
+        "COMPLETED": 9
+      },
+      "prompt_tokens_known": 102743,
+      "output_tokens_known": 5330,
+      "unknown_usage_calls": 0,
+      "elapsed_seconds": 740.811,
+      "direction_updates": 3,
+      "capability_selections": 0,
+      "drafts": 3,
+      "accepted_plan": false,
+      "supported_plan": false,
+      "structural_gap_report": false,
+      "business_executed": false,
+      "current_candidate_coverage": [],
+      "final_eligible": false
+    },
+    {
+      "run_id": "3709618b-e470-4be1-8ab9-3938fed8cb96",
+      "planning_mode": "CAPABILITY_FIRST",
+      "status": "STOPPED",
+      "stop_reason": "NO_PROGRESS_LIMIT",
+      "model_calls": 2,
+      "reads": 0,
+      "repair_calls": 0,
+      "calls_by_status": {
+        "COMPLETED": 2
+      },
+      "prompt_tokens_known": 11025,
+      "output_tokens_known": 809,
+      "unknown_usage_calls": 0,
+      "elapsed_seconds": 75.793,
+      "direction_updates": 2,
+      "capability_selections": 0,
+      "drafts": 0,
+      "accepted_plan": false,
+      "supported_plan": false,
+      "structural_gap_report": false,
+      "business_executed": false,
+      "current_candidate_coverage": [],
+      "final_eligible": false
+    }
+  ],
+  "delta_capability_first_minus_direct": {
+    "model_calls": -7,
+    "reads": -3,
+    "repair_calls": -2,
+    "prompt_tokens_known": -91718,
+    "output_tokens_known": -4521,
+    "elapsed_seconds": -665.018
+  },
+  "accuracy_claim": false,
+  "provider_bill": "LOCAL_NO_PROVIDER_BILL",
+  "limits": [
+    "One paired sample, not a general accuracy or statistical significance estimate",
+    "Mode may change context, schema, reference gates and repair handling; no isolated field-order causal claim",
+    "Wall time includes setup/cleanup and uncontrolled local cache/load effects",
+    "Unknown usage is unmeasured, not zero; no SUT execution or candidate coverage"
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "attempts": [
+    {
+      "name": "20261204-compare-h-capability-r2",
+      "run_id": "de205761-9d53-47df-a420-410b95cd73e4",
+      "status": "FAILED",
+      "error_code": "RUNTIME_START_FAILED",
+      "registered_runs": 0,
+      "model_calls": 0,
+      "cleanup": [
+        {
+          "name": "runtime",
+          "status": "ALREADY_EXITED"
+        }
+      ],
+      "cause": "missing local planning confirmation after invalid preparation flag; corrected before model cohort"
+    },
+    {
+      "name": "20261204-fresh-phase_i",
+      "run_id": "d893aa58-1fd0-4f26-956f-dd20558cf311",
+      "status": "FAILED",
+      "error_code": "RUNTIME_START_FAILED",
+      "registered_runs": 0,
+      "model_calls": 0,
+      "cleanup": [
+        {
+          "name": "runtime",
+          "status": "ALREADY_EXITED"
+        }
+      ],
+      "cause": "missing local planning confirmation after invalid preparation flag; corrected before model cohort"
+    },
+    {
+      "name": "20261204-fresh-phase_j",
+      "run_id": "fca80c35-d5d1-4f6b-a556-667b98b06ff7",
+      "status": "FAILED",
+      "error_code": "RUNTIME_START_FAILED",
+      "registered_runs": 0,
+      "model_calls": 0,
+      "cleanup": [
+        {
+          "name": "runtime",
+          "status": "ALREADY_EXITED"
+        }
+      ],
+      "cause": "missing local planning confirmation after invalid preparation flag; corrected before model cohort"
+    },
+    {
+      "name": "20261204-fresh-phase_k",
+      "run_id": "ed43af2c-9d05-42ca-bcd6-ac86f354ea2d",
+      "status": "FAILED",
+      "error_code": "RUNTIME_START_FAILED",
+      "registered_runs": 0,
+      "model_calls": 0,
+      "cleanup": [
+        {
+          "name": "runtime",
+          "status": "ALREADY_EXITED"
+        }
+      ],
+      "cause": "missing local planning confirmation after invalid preparation flag; corrected before model cohort"
+    }
+  ]
+}
