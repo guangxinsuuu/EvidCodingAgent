@@ -272,6 +272,10 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
     defs[definition] = props[key];
     return [key, { $ref: "#/$defs/" + definition }];
   }));
+  // UPDATE_DIRECTION 必须登记假设，只有外层引用/问题描述不足以更新假设账本。
+  // 在生成端镜像既有非空门槛，避免合法 JSON 连续浪费探索额度；假设是否引用
+  // 实际 diff 仍由 reviewProposalError 独立核验，不在这里替模型填写业务判断。
+  if (capabilityFirst(state)) defs.reviewDirectionHypothesisUpdates = { ...(props.hypothesis_updates as Json), minItems: 1 };
   const omit = (action: string, key: string): boolean => key === "requirement_refs" && action === "PLAN_DRAFT" || capabilityFirst(state) &&
     ["SELECT_CAPABILITY","PLAN_DRAFT"].includes(action) && ["requirement_refs","hypothesis_refs"].includes(key);
   const oneOf = branches.filter(b => allowed.includes(b.if.properties.action_kind.const)).map(b => ({
@@ -282,7 +286,9 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
     properties: { decision_frame: shared.decision_frame, action_kind: { const: b.if.properties.action_kind.const },
       ...Object.fromEntries(common.filter(key => key !== "decision_frame" && !omit(b.if.properties.action_kind.const,key)).map(key =>
         [key, key === "hypothesis_updates" && capabilityFirst(state) && ["SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN"].includes(b.if.properties.action_kind.const)
-          ? {type:"array",maxItems:0} : shared[key]])),
+          ? {type:"array",maxItems:0}
+          : key === "hypothesis_updates" && capabilityFirst(state) && b.if.properties.action_kind.const === "UPDATE_DIRECTION"
+            ? {$ref:"#/$defs/reviewDirectionHypothesisUpdates"} : shared[key]])),
       payload: b.then.properties.payload },
   }));
   // 未开放 PLAN_DRAFT 等动作时，不把其输入类型也发送给模型。

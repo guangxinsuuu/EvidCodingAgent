@@ -101,6 +101,33 @@ function selectionVariants(value: Json): Json[] {
   return (((((branch.properties as Json).payload as Json).properties as Json).selection as Json).oneOf as Json[]);
 }
 
+test("能力优先的方向动作必须登记假设；生成端不代替来源绑定门禁，也不改旧接口", () => {
+  const f = fixture(), original = digest(reviewDecisionProposalSchema);
+  f.state.hypotheses = []; f.state.read_receipts = []; f.grounded = [];
+  f.state.review_cycle = { directions: [], decisions_completed: 0, closure_calls_used: 0 };
+  const direction = body("UPDATE_DIRECTION", { focus: "检查实际变化触及的业务关系" });
+  direction.hypothesis_refs = []; direction.evidence_refs = ["diff:changed"];
+  const check = validate(f);
+  assert.equal(check(direction), false, "仅外层引用实际 diff、但没有假设更新，不能成为合法生成结果");
+  assert.ok(check.errors?.some(error => error.instancePath === "/hypothesis_updates" && error.keyword === "minItems"));
+
+  direction.hypothesis_updates = [{ id: "H:new", status: "OPEN", statement: "变化可能影响既定关系，需要进一步读取规则。", evidence_refs: ["diff:changed"] }];
+  assert.equal(check(direction), true, JSON.stringify(check.errors));
+  const parsed = full(f, direction);
+  assert.equal(parsed.hypothesis_updates.length, 1, "新生成结果仍能通过共享传输协议");
+  assert.equal(reviewProposalError(f.bundle, f.state, parsed, new Set(["diff:changed"]), []), null);
+
+  // 非空不等于有依据：清空假设自己的来源后，原接收门禁继续拒绝。
+  const ungrounded = structuredClone(direction);
+  (ungrounded.hypothesis_updates as Json[])[0]!.evidence_refs = [];
+  assert.equal(reviewProposalError(f.bundle, f.state, full(f, ungrounded), new Set(["diff:changed"]), []), "CHANGE_IMPACT_GROUNDING_REQUIRED");
+  f.state.review_planning_mode = "DIRECT_DRAFT";
+  direction.hypothesis_updates = [];
+  assert.equal(validate(f)(direction), true, "直接草案对照接口保留原生成约束");
+  assert.equal(reviewProposalError(f.bundle, f.state, full(f, direction), new Set(["diff:changed"]), []), "CHANGE_IMPACT_GROUNDING_REQUIRED");
+  assert.equal(digest(reviewDecisionProposalSchema), original, "不修改全局共享协议");
+});
+
 test("没有结构可用能力时上下文与原生动作一致，保留调查和缺口出口", () => {
   const f=fixture();f.bundle.planning_contracts=[capabilityContract];
   assert.equal(allowedReviewActions(f.bundle,f.state,f.grounded).includes("SELECT_CAPABILITY"),false);
