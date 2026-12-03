@@ -5,7 +5,7 @@ import { digest, sha, requireThat, type Json } from "./types.js";
 const contractFile = new URL("../../../protocols/verify-agent/capabilities/commercial-decision.v1.json", import.meta.url);
 export const capabilityContract = JSON.parse(readFileSync(contractFile, "utf8")) as Json;
 export const capabilityContractDigest = digest(capabilityContract);
-export const phaseContract = JSON.parse(readFileSync(new URL("../../../protocols/verify-agent/capabilities/phase-review-plan.v1.json", import.meta.url), "utf8")) as Json;
+export const phaseContract = JSON.parse(readFileSync(new URL("../../../protocols/verify-agent/capabilities/phase-review-plan.v2.json", import.meta.url), "utf8")) as Json;
 
 /** 装配投影必须与本构建的真实契约逐字义相等；缺失仍可读材料，但 CHECK 会拒绝。 */
 export function validatePlanningAuthority(contracts: Json[] | undefined): void {

@@ -65,6 +65,14 @@ test("能力选择绑定准确合同、假设与变化，结果不授予执行�
   assert.equal(digest(f), before, "准入不改写模型选择、状态或原件");
 });
 
+test("真实观察不能跨规则冒领：Job 身份不证明用量，资格枚举不证明重试",()=>{
+  const f=fixture(); Object.assign(f.proposal.payload.selection,{requirement_ref:"R3",observation_field:"new_job_created"});
+  assert.ok(codes(f).includes("SELECTION_OBSERVATION_REQUIREMENT_MISMATCH"));
+  Object.assign(f.proposal.payload.selection,{requirement_ref:"R6",observation_field:"final_eligibility"});
+  assert.ok(codes(f).includes("SELECTION_OBSERVATION_REQUIREMENT_MISMATCH"));
+  assert.equal(assess(f).binding,undefined);
+});
+
 test("安装侧与任务合同必须唯一且完全相同；未知、漂移和重复能力不能进入选择", () => {
   for (const change of [(f: ReturnType<typeof fixture>) => { f.bundle.planning_contracts = []; },
     (f: ReturnType<typeof fixture>) => { f.bundle.planning_contracts![1]!.dispatch_enabled = true; },

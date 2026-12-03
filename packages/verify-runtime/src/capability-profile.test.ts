@@ -61,7 +61,7 @@ function selectionBody(pure = false): Json {
     requirement_ref: pure ? "R3" : "R6", hypothesis_ref: "H:changed", diff_ref: "diff:changed", changed_fields: ["facts_changed"],
     observation_field: pure ? "decision.usage_within_limit" : "new_job_created",
     reachability_reason: "经登记的调用入口观察此修改关系涉及的状态变化。", discrimination_reason: "比较同输入下基线与候选结果以区分假设。" } });
-  delete value.requirement_refs; delete value.hypothesis_refs;
+  delete value.requirement_refs; delete value.hypothesis_refs; delete value.hypothesis_updates;
   return value;
 }
 function planBody(pure = false): Json {
@@ -70,7 +70,7 @@ function planBody(pure = false): Json {
     control_inputs: pure ? [{ name: "billing.total_amount_cents", value: "101" }] : [{ name: "case", value: "post_claim_usage" }],
     ...(pure ? {} : { phase_stages: phaseContract.stages }), operator: "EQUALS", expected_value: "true", expected_baseline: "true", expected_candidate: "false",
     control_relation: "SAME", control_reason: "两组前提固定，明确区分实验所控制的因素。", change_reason: "按已选择的关系比较基线与候选并保留相反观察。" } });
-  delete value.requirement_refs; delete value.hypothesis_refs;
+  delete value.requirement_refs; delete value.hypothesis_refs; delete value.hypothesis_updates;
   return value;
 }
 function full(f: Fixture, value: Json): ReviewDecisionProposal {
@@ -106,7 +106,7 @@ test("能力优先的方向动作必须登记假设；生成端不代替来源�
   f.state.hypotheses = []; f.state.read_receipts = []; f.grounded = [];
   f.state.review_cycle = { directions: [], decisions_completed: 0, closure_calls_used: 0 };
   const direction = body("UPDATE_DIRECTION", { focus: "检查实际变化触及的业务关系" });
-  direction.hypothesis_refs = []; direction.evidence_refs = ["diff:changed"];
+  delete direction.hypothesis_refs; direction.evidence_refs = ["diff:changed"];
   const check = validate(f);
   assert.equal(check(direction), false, "仅外层引用实际 diff、但没有假设更新，不能成为合法生成结果");
   assert.ok(check.errors?.some(error => error.instancePath === "/hypothesis_updates" && error.keyword === "minItems"));
@@ -122,7 +122,7 @@ test("能力优先的方向动作必须登记假设；生成端不代替来源�
   (ungrounded.hypothesis_updates as Json[])[0]!.evidence_refs = [];
   assert.equal(reviewProposalError(f.bundle, f.state, full(f, ungrounded), new Set(["diff:changed"]), []), "CHANGE_IMPACT_GROUNDING_REQUIRED");
   f.state.review_planning_mode = "DIRECT_DRAFT";
-  direction.hypothesis_updates = [];
+  direction.hypothesis_updates = []; direction.hypothesis_refs = [];
   assert.equal(validate(f)(direction), true, "直接草案对照接口保留原生成约束");
   assert.equal(reviewProposalError(f.bundle, f.state, full(f, direction), new Set(["diff:changed"]), []), "CHANGE_IMPACT_GROUNDING_REQUIRED");
   assert.equal(digest(reviewDecisionProposalSchema), original, "不修改全局共享协议");
@@ -139,14 +139,14 @@ test("没有结构可用能力时上下文与原生动作一致，保留调查�
 test("能力优先生成只暴露真实可选组合：入口边界、适用规则、既有假设与观察", () => {
   const f = fixture(), original = digest(reviewDecisionProposalSchema), native = schema(f);
   const variants = selectionVariants(native);
-  assert.equal(variants.length, 1, "caller diff 排除纯函数入口，不替模型证明阶段实验有价值");
+  assert.equal(variants.length, 2, "阶段观察按 R6 与 R3 分组；caller diff 排除纯函数入口");
   const properties = variants[0]!.properties as Json;
   assert.equal(Object.keys(properties)[0], "capability_ref", "先选择能力，再生成依赖它的引用与观察");
   assert.equal((properties.capability_ref as Json).const, phaseContract.capability_ref);
-  assert.deepEqual((properties.requirement_ref as Json).enum, ["R3", "R6"]);
+  assert.deepEqual((properties.requirement_ref as Json).enum, ["R6"]);
   const check = validate(f); assert.equal(check(selectionBody()), true, JSON.stringify(check.errors));
   for (const fields of [{ capability_ref: capabilityContract.capability_ref }, { requirement_ref: "R999" },
-    { hypothesis_ref: "rule:R3" }, { observation_field: "refund_authorized" }, { diff_ref: "source:changed" }]) {
+    { requirement_ref: "R3", observation_field: "new_job_created" }, { hypothesis_ref: "rule:R3" }, { observation_field: "refund_authorized" }, { diff_ref: "source:changed" }]) {
     const invalid = selectionBody(); Object.assign((invalid.payload as Json).selection as Json, fields);
     assert.equal(check(invalid), false);
   }
@@ -187,7 +187,7 @@ test("单能力草案只生成该工具的业务参数，阶段顺序和预期�
   for (const mutation of [{ inputs: [{ name: "billing.total_amount_cents", value: "100" }] },
     { inputs: [] }, { inputs: [{ name: "case", value: "late_usage" }, { name: "case", value: "post_claim_usage" }] },
     { control_inputs: [] }, { phase_stages: [...(phaseContract.stages as string[])].reverse() },
-    { expected_value: "ELIGIBLE" }, { expected_baseline: "True" }, { observation_field: "new_job_created" }]) {
+    { operator: "UNCHANGED" }, { operator: "NOT_EQUALS" }, { expected_value: "ELIGIBLE" }, { expected_baseline: "True" }, { observation_field: "new_job_created" }]) {
     const invalid = planBody(); Object.assign((invalid.payload as Json).draft as Json, mutation);
     assert.equal(check(invalid), false, JSON.stringify(mutation));
   }

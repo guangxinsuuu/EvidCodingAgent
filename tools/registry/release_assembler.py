@@ -386,10 +386,10 @@ def assemble_review_request(root: Path, request: object, *, candidate_root: Path
     if phase_planning:
         # 安装侧受保护能力覆盖；路径不来自候选/请求。它只声明已实现 runner 的接口，
         # 不把 EGAP runner 当作被测产品源码，也不把本地覆盖写回冻结业务目录。
-        path = Path(__file__).resolve().parents[2] / "protocols/verify-agent/capabilities/phase-review-plan.v1.json"
+        path = Path(__file__).resolve().parents[2] / "protocols/verify-agent/capabilities/phase-review-plan.v2.json"
         _require(not path.is_symlink(), "PHASE_CONTRACT_SYMLINK")
         phase = json.loads(path.read_text(encoding="utf-8"))
-        _require(phase["id"] == "phase-review-plan.v1" and phase["dispatch_enabled"] is False, "PHASE_CONTRACT_INVALID")
+        _require(phase["id"] == "phase-review-plan.v2" and phase["dispatch_enabled"] is False, "PHASE_CONTRACT_INVALID")
         bundle["planning_contracts"].append(phase)
         bundle["catalog"]["capabilities"].append({"id": phase["capability_ref"], "name": "用量重新评估阶段实验",
             "kind": "PHASE_PLAN", "requirement_refs": phase["supported_requirements"], "dispatch_enabled": False,

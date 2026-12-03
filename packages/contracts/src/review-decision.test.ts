@@ -28,6 +28,20 @@ function capabilityProposal(): Record<string, unknown> {
   } } };
 }
 
+test("结构反馈指出缺少字段和预期类型，不回显取值或无关条件分支", () => {
+  const body = capabilityProposal();
+  const selection = (body.payload as {selection: Record<string, unknown>}).selection;
+  delete selection.reachability_reason; selection.changed_fields = "private-business-value";
+  assert.throws(()=>parseReviewDecisionProposal(body), (error: unknown)=>{
+    assert.ok(error instanceof DecisionProposalError);
+    assert.ok(error.issues.some(i=>i.path === "/payload/selection" && i.missing_field === "reachability_reason"));
+    assert.ok(error.issues.some(i=>i.path === "/payload/selection/changed_fields" && i.expected_type === "array"));
+    assert.equal(error.issues.some(i=>i.keyword === "if"),false);
+    assert.equal(JSON.stringify(error).includes("private-business-value"),false);
+    return true;
+  });
+});
+
 test("能力选择是独立的完整工作产物，所有关联与解释均须明确提供", () => {
   const input = capabilityProposal();
   const parsed = parseReviewDecisionProposal(input);

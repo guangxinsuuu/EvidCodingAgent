@@ -1,5 +1,5 @@
 import { validateConfirmation } from "./planning-confirmation.js";
-import { capabilityFirst, capabilityFirstPrompt, currentSelection, currentPlanReady, expandReviewModelBody, reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
+import { allowedReviewActions, capabilityFirst, capabilityFirstPrompt, currentSelection, currentPlanReady, expandReviewModelBody, reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
 import { assessCapabilitySelection } from "./capability-selection.js";
 import { assessReviewBasis, compilePlanDraft } from "./review-planning.js";
 import { compilePhasePlan } from "./phase-planning.js";
@@ -296,7 +296,8 @@ export class Runtime {
     await this.store.transaction(async c => {
       const row = await this.store.lock(c, id); const s = row.state;
       let proposal: RuntimeProposal | null = null; let usage: Json | null = null;
-      let validationIssues: readonly { keyword: string; path: string }[] = [];
+      let validationIssues: DecisionProposalError["issues"] = [];
+      let repairAction: string | undefined;
       let status = "INVALID";
       try {
         const response = JSON.parse(raw) as Json;
@@ -307,6 +308,11 @@ export class Runtime {
         requireThat(!["schema_version", "proposal_id", "based_on_decision_revision", "candidate_epoch", "context_view_ref"].some(k => k in body), "MODEL_IDENTITY_OVERRIDE");
         const evidenceMode = row.bundle.task_mode === "EVIDENCE_REVIEW";
         const reviewMode = !evidenceMode && row.bundle.schema_version === 2;
+        // 仅为本轮已开放的规划动作修正结构错误。身份覆盖、错误模型回执、
+        // 不可解析 JSON 和 UNKNOWN 都不能借此获得新的探索/修复授权。
+        if (reviewMode && capabilityFirst(s) && ["SELECT_CAPABILITY","PLAN_DRAFT"].includes(String(body.action_kind)) &&
+            allowedReviewActions(row.bundle as ReleaseBundle,s,groundedRequirements(row.bundle as ReleaseBundle,s)).includes(String(body.action_kind)))
+          repairAction = String(body.action_kind);
         const expanded = reviewMode ? expandReviewModelBody(body,row.bundle as ReleaseBundle,s) : body;
         proposal = (evidenceMode ? parseEvidenceDecisionProposal : reviewMode ? parseReviewDecisionProposal : parseDecisionProposal)({ ...expanded, schema_version: evidenceMode ? 2 : reviewMode ? 3 : 1, proposal_id: randomUUID(),
           based_on_decision_revision: registered.basis, candidate_epoch: s.candidate_epoch, context_view_ref: registered.context_ref });
@@ -321,8 +327,13 @@ export class Runtime {
       await c.query("UPDATE verify_runtime.outbox SET status='DONE' WHERE id=$1", [registered.id]);
       // 迟到响应只追加旧调用，不改变 STOP/CANCELLED/BLOCKED 的终态。
       if (status === "INVALID" && s.status === "ACTIVE") {
+        if (repairAction && validationIssues.length && s.review_repair?.status !== "PENDING")
+          this.beginReviewRepair(s,"model-call:" + registered.id);
         this.feedback(s, { status: "INVALID", error_code: "MODEL_OUTPUT_INVALID", validation_issues: validationIssues,
-          correction: "Follow the reported schema constraints. uniqueItems means remove duplicate references; type means use the required JSON type. Return one corrected decision body, without identity fields." }, false);
+          ...(repairAction && validationIssues.length ? { repair_action:repairAction, repair_root_ref:s.review_repair?.root_proposal_id } : {}),
+          correction: row.bundle.task_mode === "RELEASE_VERIFICATION" && row.bundle.schema_version === 2 && capabilityFirst(s)
+            ? "Correct each field at path: missing_field names a required property; expected_type is the required JSON type. uniqueItems requires distinct references. Omit hypothesis_updates on SELECT_CAPABILITY, PLAN_DRAFT and ACCEPT_PLAN; Runtime supplies the fixed empty array. Return one complete corrected action, without identity fields. The same finite repair allowance covers schema, selection and plan errors."
+            : "Follow the reported schema constraints. uniqueItems means remove duplicate references; type means use the required JSON type. Return one corrected decision body, without identity fields." }, false);
       }
       await this.store.event(c, s, "MODEL_RECEIPT", { model_call_id: registered.id, status, raw_sha256: sha(raw) });
       await this.store.save(c, s);
@@ -429,7 +440,7 @@ export class Runtime {
     if (p.schema_version === 3) return reviewProposalError(b, s, p, evidence, groundedRequirements(b, s));
     return null;
   }
-  /** 引用拒绝、能力选择缺项与计划缺项共用同一有限修正账本，成功和重选都不返还次数。 */
+  /** 结构、引用、选择与计划缺项共用有限账本；结构错误以已存 model-call 为根，成功不返还次数。 */
   private beginReviewRepair(state: RunState, proposalId: string): void {
     const previous=state.review_repair;
     state.review_repair={status:"PENDING",root_proposal_id:previous?.root_proposal_id ?? proposalId,

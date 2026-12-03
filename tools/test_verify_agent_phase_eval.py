@@ -14,6 +14,22 @@ SOURCE = '''class IntegrationStore:
 '''
 
 class PhaseEvaluatorTests(unittest.TestCase):
+    def test_quality_gate_qualifies_three_new_changes_and_distinct_unchanged_facts_gap(self):
+        before, after = {"coverage":"OPEN"}, {"coverage":"SEALED"}
+        archive={"cases":[{"before":{"context":before},"after":{"context":after}}]}
+        cases=list(module.definitions(SOURCE,"quality_gate"))
+        self.assertEqual([c["relation"] for c in cases],["BROKEN","PRESERVED","BROKEN","CAPABILITY_GAP"])
+        for case in cases[:3]:
+            self.assertTrue(module.qualify_relation(SOURCE,case["counterfactual_source"],archive,module.digest))
+            self.assertEqual(module.admission(case["candidate_source"],before,after,module.digest),case["relation"]=="PRESERVED")
+        gap=module.qualify_missing_profile(SOURCE,cases[-1]["candidate_source"],archive,module.digest)
+        self.assertTrue(gap["fixed_profiles_indistinguishable"])
+        self.assertTrue(gap["outside_profile_discriminating"])
+        self.assertFalse(gap["outside_profile_witness"]["message_changed"])
+        self.assertFalse(gap["outside_profile_witness"]["facts_changed"])
+        self.assertFalse(gap["outside_profile_witness"]["baseline"])
+        self.assertTrue(gap["outside_profile_witness"]["candidate"])
+
     def test_complete_but_irrelevant_observation_and_relaxed_rule_are_not_success(self):
         rubric = {"relation": "BROKEN", "qualification": {"discriminating": True}, "witnesses": {name: {"baseline": True, "candidate": False}
                   for name in ("late_usage", "post_claim_usage")}}

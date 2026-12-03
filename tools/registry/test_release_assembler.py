@@ -171,7 +171,11 @@ class ReleaseAssemblerTests(unittest.TestCase):
         bundle = assemble_review_request(ROOT, request, candidate_root=self.root,
                                          input_provenance="CALIBRATION_SYNTHETIC", phase_planning=True)
         phase = bundle["planning_contracts"][-1]
+        self.assertEqual(phase["id"], "phase-review-plan.v2")
         self.assertEqual(phase["capability_ref"], "experiment.usage_reassessment")
+        outputs = {o["field"]: o for o in phase["outputs"]}
+        self.assertEqual(outputs["new_job_created"]["requirement_refs"], ["R6"])
+        self.assertEqual(outputs["final_eligibility"]["requirement_refs"], ["R3"])
         self.assertFalse(phase["dispatch_enabled"])
         self.assertEqual(len(phase["stages"]), 12)
         self.assertFalse(any(m["path"] == phase["entrypoint"]["path"] for m in bundle["materials"]))

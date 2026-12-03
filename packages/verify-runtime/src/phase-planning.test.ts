@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
 import type { ReviewDecisionProposal, ReviewRequest } from "@egap/contracts";
 import { compilePhasePlan } from "./phase-planning.js";
 import { phaseContract, verifyCapabilitySource, validatePlanningAuthority } from "./capability-authority.js";
@@ -9,6 +10,13 @@ import { digest, sha, type ReleaseBundle } from "./types.js";
 
 type B = ReleaseBundle & { review_request: ReviewRequest };
 type P = Extract<ReviewDecisionProposal, {action_kind:"PLAN_DRAFT"}>;
+test("阶段 v2 显式升级；历史 v1 和篡改观察归属不得静默取得新资格",()=>{
+  const old=JSON.parse(readFileSync(new URL("../../../protocols/verify-agent/capabilities/phase-review-plan.v1.json",import.meta.url),"utf8"));
+  assert.throws(()=>validatePlanningAuthority([old]),/PLANNING_CONTRACT_AUTHORITY_MISMATCH/);
+  const forged=structuredClone(phaseContract);
+  (forged.outputs as {requirement_refs:string[]}[])[0]!.requirement_refs=["R3"];
+  assert.throws(()=>validatePlanningAuthority([forged]),/PLANNING_CONTRACT_AUTHORITY_MISMATCH/);
+});
 function fixture(): { b:B; p:P; confirmation:PlanningConfirmation } {
   const diff = '-changed = input_changed or facts_changed\n+changed = input_changed\n';
   const b = { schema_version:2, task_mode:"RELEASE_VERIFICATION", scope:"LOCAL_SYNTHETIC_PLANNING",
@@ -40,6 +48,8 @@ test("阶段计划：真实源文件指纹、断言与缺陷预测分离，绝�
   const result=compilePhasePlan(b,p,validateConfirmation(b,confirmation));
   assert.equal(result.status,"BOUND_PLAN"); assert.deepEqual(result.issues,[]);
   assert.equal(result.phase_plan?.expected_value,"true"); assert.equal(result.phase_plan?.expected_candidate,"false");
+  assert.equal(result.phase_plan?.obligation_ref,"R6:NEW_FACTS_NEW_ASSESSMENT");
+  assert.equal(result.phase_plan?.coverage_claim,"SCOPED_OBSERVATION_ONLY");
   assert.equal(result.execution_ready,false);assert.equal(result.semantic_correctness,"NOT_ESTABLISHED");
   assert.equal(JSON.stringify({b,p,confirmation}),before);
 });
@@ -51,6 +61,7 @@ test("阶段编译一次列全缺项；拒绝跳阶段、错字段、无区分�
   const checks:[string,unknown,string][]=[
     ["phase_stages",["initial","seal"],"PHASE_PRECONDITION_SEQUENCE_INVALID"],
     ["observation_field","refund_approved","PHASE_OBSERVATION_NOT_BOUND"],
+    ["observation_field","final_eligibility","PHASE_OBSERVATION_REQUIREMENT_MISMATCH"],
     ["inputs",[{name:"context.usage",value:"0"}],"PHASE_INPUT_NOT_BOUND"],
     ["control_inputs",[{name:"case",value:"late_usage"}],"PHASE_CONTROL_NOT_DISTINGUISHING"],
     ["changed_fields",["not_in_diff"],"PHASE_CHANGE_NOT_GROUNDED"],

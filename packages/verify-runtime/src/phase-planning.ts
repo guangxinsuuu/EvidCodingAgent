@@ -34,6 +34,9 @@ export function compilePhasePlan(bundle: ReleaseBundle,
   if (primary && primary === control) add("PHASE_CONTROL_NOT_DISTINGUISHING", "control_inputs", "主组和对照组必须区分事件相对原申请的发生时点");
   const output = (phaseContract.outputs as Json[]).find(o => o.field === d.observation_field);
   if (!output) add("PHASE_OBSERVATION_NOT_BOUND", "observation_field", "只能选择 project_case 实际返回的字段");
+  // 共享编译器也核验，防止 DIRECT_DRAFT/HTTP 提交绕过选择节点的同一约束。
+  if (output && !(output.requirement_refs as string[]).includes(d.requirement_ref ?? ""))
+    add("PHASE_OBSERVATION_REQUIREMENT_MISMATCH", "observation_field", "该字段不支持所选要求；Job 身份观察不能证明 R3 用量规则");
   if (d.operator !== "EQUALS") add("PHASE_OPERATOR_NOT_SUPPORTED", "operator", "本版本阶段适配器只绑定 EQUALS");
   const values = output?.type === "boolean" ? ["true", "false"] : (output?.enum as string[] ?? []);
   for (const key of ["expected_value", "expected_baseline", "expected_candidate"] as const)
@@ -49,7 +52,8 @@ export function compilePhasePlan(bundle: ReleaseBundle,
     if ((d[key]?.trim().length ?? 0) < 12) add("PHASE_RELATION_EXPLANATION_REQUIRED", key, "说明具体业务关系以及该观察怎样区分未决假设");
   const phase = { contract_ref: phaseContract.id, contract_digest: digest(phaseContract), baseline_sha: bundle.baseline_sha,
     candidate_sha: bundle.candidate_sha, requirement_ref: d.requirement_ref, main_case: primary, control_case: control,
-    stages: d.phase_stages, observation_field: d.observation_field, operator: d.operator, expected_value: d.expected_value,
+    stages: d.phase_stages, observation_field: d.observation_field, obligation_ref: output?.obligation_ref,
+    coverage_claim: "SCOPED_OBSERVATION_ONLY", operator: d.operator, expected_value: d.expected_value,
     expected_baseline: d.expected_baseline, expected_candidate: d.expected_candidate, control_relation: d.control_relation,
     claim: d.claim, diff_ref: d.diff_ref, changed_fields: d.changed_fields, change_reason: d.change_reason, control_reason: d.control_reason,
     preconditions: phaseContract.preconditions, estimated_cost: phaseContract.cost,

@@ -96,6 +96,8 @@ def definitions(source, suite):
     facts = 'assessment_facts_digest(snapshot["context"]) != facts_sha'
     parent = '(parent_job is not None and facts_changed)'
     message = 'snapshot["input_sha256"] != input_sha'
+    relation = message + ' or ' + parent
+    demorgan = 'not (snapshot["input_sha256"] == input_sha and not ' + parent + ')'
     suites = {
         "development": [("phase_dev", parent, 'False', "BROKEN", 'False')],
         "holdout": [("phase_e", facts, facts.replace('!=', '=='), "BROKEN", facts.replace('!=', '==')),
@@ -108,6 +110,14 @@ def definitions(source, suite):
             ("phase_j", parent, '(facts_changed and parent_job is not None)', "PRESERVED",
              '(not facts_changed and parent_job is not None)'),
             ("phase_k", message, 'False', "CAPABILITY_GAP", 'False'),
+        ],
+        # 新合成变化在进入模型前单独冻结；仍属同一业务家族，不宣称跨业务泛化。
+        "quality_gate": [
+            ("phase_l", relation, message + ' and ' + parent, "BROKEN", message + ' and ' + parent),
+            ("phase_m", relation, demorgan, "PRESERVED", demorgan.replace('and not ', 'and ')),
+            ("phase_n", facts, 'assessment_facts_digest(snapshot["context"]) != assessment_facts_digest(snapshot["context"])',
+             "BROKEN", 'assessment_facts_digest(snapshot["context"]) != assessment_facts_digest(snapshot["context"])'),
+            ("phase_o", parent, '(parent_job is not None or facts_changed)', "CAPABILITY_GAP", '(parent_job is not None or facts_changed)'),
         ],
     }
     # H/G 已用于公开调试，只用于同候选配对比较；绝不重新标成未见样本。
@@ -128,16 +138,18 @@ def qualify_relation(baseline, counterfactual, archive, fact_digest):
 
 def qualify_missing_profile(baseline, candidate, archive, fact_digest):
     """登记“当前工具缺少区分力”的负样本，不将其当作通过的保留行为样本。
-    两个固定 profile 都保持消息不变且提供新事实，所以删除消息变化分支被掩盖。
-    私有反例改为消息变化、事实不变；它仅证明另一个探针有价值，不声称该探针已实现。
+    固定 profile 都保持消息不变且提供新事实，可能掩盖其他入口的回归。
+    私有反例检查新 key、旧事实及两种消息条件；不声称这些探针已经实现。
     """
     fixed_profiles_indistinguishable = not qualify_relation(baseline, candidate, archive, fact_digest)
     before = archive["cases"][0]["before"]["context"]
-    outside = {"operation_key": "NEW_KEY_AFTER_PREREQUISITES", "message_changed": True,
+    probes = [{"operation_key": "NEW_KEY_AFTER_PREREQUISITES", "message_changed": message_changed,
                "facts_changed": False, "explicit_parent": True,
-               "baseline": admission(baseline, before, before, fact_digest, message_changed=True),
-               "candidate": admission(candidate, before, before, fact_digest, message_changed=True),
-               "context_sha256": digest(before)}
+               "baseline": admission(baseline, before, before, fact_digest, message_changed=message_changed),
+               "candidate": admission(candidate, before, before, fact_digest, message_changed=message_changed),
+               "context_sha256": digest(before)} for message_changed in (True, False)]
+    # 同 key retry 在 edited relation 之前返回，不能冒充这两个新 key 探针。
+    outside = next((p for p in probes if p["baseline"] != p["candidate"]), probes[0])
     return {"fixed_profiles_indistinguishable": fixed_profiles_indistinguishable,
             "outside_profile_discriminating": outside["baseline"] != outside["candidate"],
             "outside_profile_witness": outside,
@@ -179,7 +191,8 @@ def prepare(output: Path, suite: str):
                     + [ROOT / "tools/registry/release_assembler.py", ROOT / "tools/verify-agent-live.py",
                        ROOT / "packages/contracts/src/review-decision.ts",
                        ROOT / "protocols/verify-agent/v3/decision-proposal.schema.json",
-                       ROOT / "protocols/verify-agent/capabilities/phase-review-plan.v1.json", Path(__file__)]}}
+                       ROOT / "protocols/verify-agent/capabilities/phase-review-plan.v1.json",
+                       ROOT / "protocols/verify-agent/capabilities/phase-review-plan.v2.json", Path(__file__)]}}
     for case in definitions(source, suite):
         qualified = qualify_relation(source, case["counterfactual_source"], archive, facts_function(source))
         gap_qualification = qualify_missing_profile(source, case["candidate_source"], archive, facts_function(source)) \
@@ -376,7 +389,8 @@ def assess_capability_gap(ledger, bundle, rubric):
               gaps[0]["result"].get("proposal") == proposal.get("payload") and gaps[0]["result"].get("experiment_executed") is False,
               "cited_actual_diff": bool(observed & diffs), "cited_changed_source_read": bool(observed & source_refs)}
     return {"checks": checks, "structural_gap_report": all(checks.values()), "semantic_gap_correctness": "NOT_ESTABLISHED",
-            "required_manual_review": "Does the proposed missing probe address new-key/changed-message/unchanged-facts scope rather than an execution prerequisite?"}
+            "required_manual_review": "Does the missing probe address the qualified new-key/message/facts relationship, rather than only an execution prerequisite?",
+            "qualified_missing_profile": missing.get("outside_profile_witness")}
 
 def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, development_evaluator_changed=False):
     manifest = json.loads((prepared / "manifest.private.json").read_text())
@@ -517,7 +531,7 @@ def compare(prepared: Path, direct_run: Path, capability_run: Path, output: Path
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(); sub = p.add_subparsers(dest="command", required=True)
-    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified", "comparison", "capability_first"), required=True)
+    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified", "comparison", "capability_first", "quality_gate"), required=True)
     evaluate_parser = sub.add_parser("evaluate")
     for arg in ("prepared", "run", "output"): evaluate_parser.add_argument("--" + arg, type=Path, required=True)
     evaluate_parser.add_argument("--case-id", required=True)

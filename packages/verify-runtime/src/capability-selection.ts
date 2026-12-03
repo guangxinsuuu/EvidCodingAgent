@@ -57,7 +57,8 @@ export function capabilitySelectionCatalog(bundle: ReleaseBundle): Json[] {
   return registeredContracts(bundle).map(contract => ({
     capability_ref: contract.capability_ref, contract_ref: contract.id, contract_digest: digest(contract),
     execution_mode: contract.execution_mode, supported_requirements: strings(contract.supported_requirements),
-    observations: objects(contract.outputs).map(({ field, type }) => ({ field, type })),
+    observations: objects(contract.outputs).map(({ field, type, requirement_refs, obligation_ref, observation_meaning }) =>
+      ({ field, type, ...(requirement_refs ? {requirement_refs,obligation_ref,observation_meaning} : {}) })),
     entrypoint: contract.entrypoint,
     observation_scope: contract.execution_mode === "PURE_FIXTURE"
       ? "Calls the frozen commercial_decision module with a supplied context; cannot observe upstream caller, Job admission or queue transitions."
@@ -123,6 +124,11 @@ export function assessCapabilitySelection(bundle: ReleaseBundle, state: RunState
 
   if (contract && !objects(contract.outputs).some(output => output.field === selection.observation_field))
     add("SELECTION_OBSERVATION_NOT_SUPPORTED", "observation_field", "选择能力实际返回的观察字段；工具名称正确不代表能够观察任意业务结果。");
+  const output = contract && objects(contract.outputs).find(o=>o.field === selection.observation_field);
+  // v2 阶段合同按观察字段限制要求范围。创建 Job 只能检查重新评估关系，
+  // 不能借其布尔结果宣称已核实用量；纯函数旧合同没有此细分，不推造映射。
+  if (output?.requirement_refs && !strings(output.requirement_refs).includes(selection.requirement_ref))
+    add("SELECTION_OBSERVATION_REQUIREMENT_MISMATCH", "observation_field", "该观察不支持所选规则；按目录中的 requirement_refs 与 obligation_ref 重新关联。");
   for (const field of ["reachability_reason", "discrimination_reason"] as const)
     if (selection[field].trim().length < 12)
       add("SELECTION_RELATION_EXPLANATION_REQUIRED", field, "简述修改如何到达该工具，以及什么不同观察能区分假设；文字本身不是验证证据。");

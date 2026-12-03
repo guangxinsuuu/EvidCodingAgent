@@ -211,6 +211,9 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
         observation_field:{enum:(c.outputs as Json[]).map(o=>o.field)} };
       if (phase) {
         const outputs=(c.outputs as Json[]).filter(o=>!capabilityFirst(state) || !selected || o.field === selected.observation_field);
+        // Phase adapter 只实现合同声明的比较操作。通用 CHECK 的 UNCHANGED 等
+        // 操作不能流入此接口，再靠模型反复支付修正成本。
+        (properties as Json).operator={type:"string",enum:[...new Set(outputs.flatMap(o=>o.operators as string[]))]};
         const values = [...new Set(outputs.flatMap(o=>o.type === "boolean" ? ["true","false"] : (o.enum as string[] ?? [])))];
         for (const key of ["expected_value","expected_baseline","expected_candidate"]) (properties as Json)[key]={type:"string",enum:values};
         if (capabilityFirst(state)) {
@@ -242,11 +245,20 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
         const requirements = (c.supported_requirements as string[]).filter(ref=>eligible.includes(ref));
         if (!diffs.length || !requirements.length || !hypotheses.length) return [];
         const fields = structuredClone(((defs.capabilitySelection as Json).properties ?? {})) as Json;
-        return [{type:"object",additionalProperties:false,required:(defs.capabilitySelection as Json).required,
-          properties:{capability_ref:{const:c.capability_ref}, requirement_ref:{enum:requirements},
+        // 生成端按同一观察义务分组，避免合法枚举的笛卡尔积产生错误规则关联。
+        // 这里只限制真实接口范围，不提供任何 diff 的推荐工具、输入或预期答案。
+        const groups = new Map<string,{requirements:string[];fields:unknown[]}>();
+        for (const output of c.outputs as Json[]) {
+          const refs = requirements.filter(ref=>!Array.isArray(output.requirement_refs) || output.requirement_refs.includes(ref));
+          if (!refs.length) continue;
+          const key = JSON.stringify(refs), group = groups.get(key) ?? {requirements:refs,fields:[]};
+          group.fields.push(output.field); groups.set(key,group);
+        }
+        return [...groups.values()].map(group=>({type:"object",additionalProperties:false,required:(defs.capabilitySelection as Json).required,
+          properties:{capability_ref:{const:c.capability_ref}, requirement_ref:{enum:group.requirements},
             hypothesis_ref:{enum:hypotheses.map(h=>h.id)},diff_ref:{enum:diffs},
-            observation_field:{enum:(c.outputs as Json[]).map(o=>o.field)},
-            changed_fields:fields.changed_fields,reachability_reason:fields.reachability_reason,discrimination_reason:fields.discrimination_reason}}];
+            observation_field:{enum:group.fields},
+            changed_fields:fields.changed_fields,reachability_reason:fields.reachability_reason,discrimination_reason:fields.discrimination_reason}}));
       });
       branch.then.properties.payload = {type:"object",additionalProperties:false,required:["selection"],properties:{selection:{oneOf:selectionVariants}}};
       if (!capabilityFirst(state) || !selectionVariants.length) {
@@ -284,8 +296,12 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
   // 在生成端镜像既有非空门槛，避免合法 JSON 连续浪费探索额度；假设是否引用
   // 实际 diff 仍由 reviewProposalError 独立核验，不在这里替模型填写业务判断。
   if (capabilityFirst(state)) defs.reviewDirectionHypothesisUpdates = { ...(props.hypothesis_updates as Json), minItems: 1 };
-  const omit = (action: string, key: string): boolean => key === "requirement_refs" && action === "PLAN_DRAFT" || capabilityFirst(state) &&
-    ["SELECT_CAPABILITY","PLAN_DRAFT"].includes(action) && ["requirement_refs","hypothesis_refs"].includes(key);
+  // 固定空值不交给 Provider 生成。部分 grammar 对 maxItems:0 支持不完整，
+  // 曾把既有假设 ID 写进更新数组。接收端只补缺失的 []，显式错误仍原样拒绝。
+  const omit = (action: string, key: string): boolean => key === "requirement_refs" && action === "PLAN_DRAFT" || capabilityFirst(state) && (
+    ["SELECT_CAPABILITY","PLAN_DRAFT"].includes(action) && ["requirement_refs","hypothesis_refs"].includes(key) ||
+    ["SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN"].includes(action) && key === "hypothesis_updates" ||
+    state.hypotheses.length === 0 && key === "hypothesis_refs");
   const oneOf = branches.filter(b => allowed.includes(b.if.properties.action_kind.const)).map(b => ({
     // PLAN 的范围只有 draft.requirement_ref 一个来源；外层重复引用由 Runtime 复制。
     // 这不替模型选择规则，也不扩大范围。其他动作仍需要独立声明涉及的要求。
@@ -293,9 +309,7 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
     required: required.filter(key => !omit(b.if.properties.action_kind.const,key)),
     properties: { decision_frame: shared.decision_frame, action_kind: { const: b.if.properties.action_kind.const },
       ...Object.fromEntries(common.filter(key => key !== "decision_frame" && !omit(b.if.properties.action_kind.const,key)).map(key =>
-        [key, key === "hypothesis_updates" && capabilityFirst(state) && ["SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN"].includes(b.if.properties.action_kind.const)
-          ? {type:"array",maxItems:0}
-          : key === "hypothesis_updates" && capabilityFirst(state) && b.if.properties.action_kind.const === "UPDATE_DIRECTION"
+        [key, key === "hypothesis_updates" && capabilityFirst(state) && b.if.properties.action_kind.const === "UPDATE_DIRECTION"
             ? {$ref:"#/$defs/reviewDirectionHypothesisUpdates"} : shared[key]])),
       payload: b.then.properties.payload },
   }));
@@ -319,6 +333,9 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
  * 缺少 draft.requirement_ref 也不会补答案；HTTP 提案不能利用这里跳过共享协议。
  */
 export function expandReviewModelBody(body: Json, bundle?: ReleaseBundle, state?: RunState): Json {
+  if (state && capabilityFirst(state)) body = {...body,
+    ...(!("hypothesis_updates" in body) && ["SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN"].includes(String(body.action_kind)) ? {hypothesis_updates:[]} : {}),
+    ...(!("hypothesis_refs" in body) && state.hypotheses.length === 0 ? {hypothesis_refs:[]} : {})};
   const payload = body.payload;
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return body;
   if (body.action_kind === "SELECT_CAPABILITY" && state && capabilityFirst(state)) {
@@ -400,7 +417,7 @@ Use the actual B/C diff, registered requirements, observations and allowed_actio
 Start UPDATE_DIRECTION: register a falsifiable OPEN hypothesis about the changed business relationship and cite its diff. New hypothesis IDs go in hypothesis_updates; hypothesis_refs refer only to already registered IDs. A rule reference is never a hypothesis ID. Keep reference classes separate using reference_catalog.
 READ the applicable rule fully. Read further source only for a concrete unresolved gap; do not read every rule or restate direction after every read. Material-local line numbers differ from diff source coordinates. Existing requirements are not approved by baseline behavior or an upstream incident summary. planning_confirmation is local calibration only.
 After grounding a rule, SELECT_CAPABILITY: choose an existing OPEN hypothesis, an applicable requirement, actual diff symbols and a registered capability/observation. Explain briefly how its real operation reaches the changed relationship and which observations could distinguish the hypothesis. Capability navigation is not evidence that an experiment can expose this change. Consider fixed profile conditions, short circuits, retry keys, actual call order, and what the tool cannot observe. If profiles cannot distinguish the change, READ needed source and report NOVEL_CHECK with the missing operation/observation. Do not substitute a convenient but unrelated test.
-For SELECT_CAPABILITY omit outer requirement_refs/hypothesis_refs: Runtime copies your selected references. Do not modify hypotheses in selection or draft actions; use UPDATE_DIRECTION separately when new evidence warrants it. Selection errors return concrete issue paths and allowed references.
+For SELECT_CAPABILITY omit outer requirement_refs/hypothesis_refs: Runtime copies your selected references. Omit hypothesis_updates on SELECT_CAPABILITY, PLAN_DRAFT and ACCEPT_PLAN: Runtime supplies the fixed empty array. Use UPDATE_DIRECTION separately when new evidence warrants a hypothesis change. If no hypotheses exist yet, omit outer hypothesis_refs. Selection errors return concrete issue paths and allowed references.
 After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planning_contracts. Runtime copies the selected capability, requirement, hypothesis, diff, changed_fields, observation and selection identity. Do not repeat or replace those fields. Choose objective, main/control inputs, rule-backed expected_value, B/C predictions, claim and control/change reasons. Values are strings. For a phase capability copy its full ordered phase_stages; use only its registered case profiles. Different main/control inputs must answer a business question, not merely fill columns. Equal outcomes may be meaningful if the design tests a required invariant. expected_value is the unchanged rule assertion; predictions can be wrong. SHOULD_PRESERVE requires equal B/C predictions.
 A new READ receipt or hypothesis change invalidates the selection and draft. Selecting again also invalidates an older draft even with the same evidence. ACCEPT_PLAN refers to the current bound draft only; inspect its feedback and remaining obligations. Acceptance is scoped planning, not coverage, business correctness or release permission.
 Use decision_frame to name the current evidence gap, select its question and give two distinguishable possible observations with their implications/next actions. Explanations are brief auditable work products, not evidence.

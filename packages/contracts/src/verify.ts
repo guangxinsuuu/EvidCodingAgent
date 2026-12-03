@@ -91,10 +91,16 @@ export type DecisionProposal = DecisionBasis & (
   | { readonly action_kind: "STOP"; readonly payload: { readonly reason: string } }
 );
 
-/** 不携带原始模型文本或 Ajv 详情，避免错误响应外泄上下文。 */
+/** 只携带白名单化的结构要求，不携带原始值或 Ajv 的任意 params。 */
+export interface DecisionValidationIssue {
+  readonly keyword: string;
+  readonly path: string;
+  readonly missing_field?: string;
+  readonly expected_type?: string;
+}
 export class DecisionProposalError extends Error {
   readonly error_code = "INVALID_DECISION_PROPOSAL";
-  constructor(readonly issues: readonly { keyword: string; path: string }[] = []) {
+  constructor(readonly issues: readonly DecisionValidationIssue[] = []) {
     super("验证动作提案不符合当前协议。");
     this.name = "DecisionProposalError";
   }
