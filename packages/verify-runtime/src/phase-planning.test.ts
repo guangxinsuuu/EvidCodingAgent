@@ -1,0 +1,77 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { ReviewDecisionProposal, ReviewRequest } from "@egap/contracts";
+import { compilePhasePlan } from "./phase-planning.js";
+import { phaseContract, verifyCapabilitySource, validatePlanningAuthority } from "./capability-authority.js";
+import { validateConfirmation, type PlanningConfirmation } from "./planning-confirmation.js";
+import { assessReviewBasis } from "./review-planning.js";
+import { digest, sha, type ReleaseBundle } from "./types.js";
+
+type B = ReleaseBundle & { review_request: ReviewRequest };
+type P = Extract<ReviewDecisionProposal, {action_kind:"PLAN_DRAFT"}>;
+function fixture(): { b:B; p:P; confirmation:PlanningConfirmation } {
+  const diff = '-changed = input_changed or facts_changed\n+changed = input_changed\n';
+  const b = { schema_version:2, task_mode:"RELEASE_VERIFICATION", scope:"LOCAL_SYNTHETIC_PLANNING",
+    baseline_sha:"a".repeat(40), candidate_sha:"b".repeat(40), requirement_refs:["R6"],
+    changes:[{path:"persistence.py",diff_material_ref:"diff:persistence"}], planning_contracts:[phaseContract],
+    materials:[{material_ref:"diff:persistence",kind:"UNTRUSTED_DIFF",content:diff,sha256:sha(diff)},
+      {material_ref:"rule:R6",kind:"REGISTERED_RULE_EXCERPT",content:"新业务事实显式重新评估应创建新 Job，普通重试保留旧 Job。"}],
+    catalog:{requirements:[{id:"R6",material_ref:"rule:R6"}]},
+    review_request:{requirements:[{id:"R6",status:"PENDING",authority:"LOCAL_CALIBRATION",material_ref:"rule:R6"}],
+      known_gaps:[{id:"source:pending-review",requirement_refs:["R6"],description:"来源待本地确认"}]},
+  } as unknown as B;
+  const p = {requirement_refs:["R6"],evidence_refs:["diff:persistence","rule:R6"],payload:{draft:{
+    objective:"检查新事实触发重新评估，旧 Job 不变", capability_ref:phaseContract.capability_ref,
+    requirement_ref:"R6",diff_ref:"diff:persistence",changed_fields:["facts_changed"],claim:"MAY_CHANGE",
+    inputs:[{name:"case",value:"late_usage"}],control_inputs:[{name:"case",value:"post_claim_usage"}],
+    phase_stages:phaseContract.stages,observation_field:"new_job_created",operator:"EQUALS",
+    expected_value:"true",expected_baseline:"true",expected_candidate:"false",control_relation:"SAME",
+    control_reason:"两组都补充真实事实，但事件相对原申请时点不同。",change_reason:"新事实判断被删除可能阻止显式重新评估创建新 Job。",
+  }}} as unknown as P;
+  const confirmation:PlanningConfirmation={schema_version:1,authority:"LOCAL_OPERATOR_CALIBRATION",operator_ref:"lab:test",
+    purpose:"仅协议测试",bundle_digest:digest(b),requirement_refs:["R6"],acknowledged_gap_ids:["source:pending-review"],
+    execution_authorized:false,release_authorized:false};
+  return {b,p,confirmation};
+}
+test("阶段计划：真实源文件指纹、断言与缺陷预测分离，绝不授予执行",()=>{
+  verifyCapabilitySource(); validatePlanningAuthority([phaseContract]);
+  const {b,p,confirmation}=fixture(); const before=JSON.stringify({b,p,confirmation});
+  assert.deepEqual(assessReviewBasis(b).eligible_requirement_refs,[]);
+  const result=compilePhasePlan(b,p,validateConfirmation(b,confirmation));
+  assert.equal(result.status,"BOUND_PLAN"); assert.deepEqual(result.issues,[]);
+  assert.equal(result.phase_plan?.expected_value,"true"); assert.equal(result.phase_plan?.expected_candidate,"false");
+  assert.equal(result.execution_ready,false);assert.equal(result.semantic_correctness,"NOT_ESTABLISHED");
+  assert.equal(JSON.stringify({b,p,confirmation}),before);
+});
+test("阶段编译一次列全缺项；拒绝跳阶段、错字段、无区分对照及脱离diff",()=>{
+  const {b,p,confirmation}=fixture();Object.assign(p.payload,{draft:{objective:"过于笼统",capability_ref:"experiment.usage_reassessment"}});
+  const issues=compilePhasePlan(b,p,confirmation).issues;
+  for (const field of ["phase_stages","observation_field","inputs","control_inputs","expected_value","changed_fields"])
+    assert.ok(issues.some(i=>i.path==="/payload/draft/"+field));
+  const checks:[string,unknown,string][]=[
+    ["phase_stages",["initial","seal"],"PHASE_PRECONDITION_SEQUENCE_INVALID"],
+    ["observation_field","refund_approved","PHASE_OBSERVATION_NOT_BOUND"],
+    ["inputs",[{name:"context.usage",value:"0"}],"PHASE_INPUT_NOT_BOUND"],
+    ["control_inputs",[{name:"case",value:"late_usage"}],"PHASE_CONTROL_NOT_DISTINGUISHING"],
+    ["changed_fields",["not_in_diff"],"PHASE_CHANGE_NOT_GROUNDED"],
+    ["claim","SHOULD_PRESERVE","PHASE_PRESERVATION_CONFLICT"],
+    ["requirement_ref","R5","PHASE_REQUIREMENT_NOT_ELIGIBLE"],
+  ];
+  for(const [key,value,code] of checks){const f=fixture();Object.assign(f.p.payload.draft,{[key]:value});
+    const result=compilePhasePlan(f.b,f.p,f.confirmation);assert.equal(result.status,"NEEDS_REVISION");assert.ok(result.issues.some(i=>i.code===code),key);}
+});
+test("本地确认只覆盖准确包：拒绝漂移、冲突、全局缺项和越权字段",()=>{
+  const {b,confirmation}=fixture();
+  for(const mutate of [(v:B)=>{v.candidate_sha="c".repeat(40);},(v:B)=>{v.materials[1]!.content+="changed";}]){
+    const changed=structuredClone(b);mutate(changed);assert.throws(()=>validateConfirmation(changed,confirmation),/BINDING_INVALID/);}
+  const conflict=structuredClone(b);Object.assign(conflict.review_request.requirements[0]!,{status:"CONFLICT"});
+  assert.throws(()=>validateConfirmation(conflict,{...confirmation,bundle_digest:digest(conflict)}),/REQUIREMENT_INVALID/);
+  const global=structuredClone(b);Object.assign(global.review_request.known_gaps[0]!,{requirement_refs:[]});
+  assert.throws(()=>validateConfirmation(global,{...confirmation,bundle_digest:digest(global)}),/GAP_INVALID/);
+  assert.throws(()=>validateConfirmation(b,{...confirmation,execution_authorized:true} as unknown as PlanningConfirmation),/BINDING_INVALID/);
+  const extra=structuredClone(b);Object.assign(extra.review_request,{known_gaps:[...extra.review_request.known_gaps,{id:"gap:missing",requirement_refs:[],description:"缺适用客户范围"}]});
+  const valid=validateConfirmation(extra,{...confirmation,bundle_digest:digest(extra)});
+  assert.equal(assessReviewBasis(extra,valid).local_planning_ready,false);
+  // 同一个包中的伪造确认字段没有配置权限；只有 RuntimeConfig 才能输入确认。
+  Object.assign(b,{planning_confirmation:confirmation});assert.equal(assessReviewBasis(b).local_planning_ready,false);
+});

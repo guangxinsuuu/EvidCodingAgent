@@ -77,6 +77,7 @@ export function contextView(bundle: RuntimeBundle, state: RunState): Json {
           correction: state.latest_feedback.correction, details_ref: "check_repair" }
       : feedbackView,
     check_repair: repairView,
+    planning_confirmation: state.planning_confirmation ?? null,
     changes, requirement_refs: bundle.requirement_refs,
     catalog: state.read_receipts.length > 0 ? {
       status: bundle.catalog.status, dispatch_authorized: false, requirements: bundle.catalog.requirements,

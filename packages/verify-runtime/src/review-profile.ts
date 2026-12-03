@@ -8,8 +8,26 @@ const actions = ["UPDATE_DIRECTION", "READ", "PLAN_DRAFT", "ACCEPT_PLAN", "CLARI
  * 主图假设、条件推演和计划都标作工作产物，不能冒充来源事实或执行结果。
  */
 export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json, grounded: readonly string[] = []): Json {
-  const basis = assessReviewBasis(bundle);
-  return { ...base, profile: "LOCAL_REACT_REVIEW_V3", review_request: bundle.review_request,
+  const basis = assessReviewBasis(bundle, state.planning_confirmation);
+  // 目录是资产导航，真实可规划接口在 planning_contracts。不要把二十个尚不可派发
+  // 的目录条目正文全部塞入每轮决策，掩盖两个实际接口的观察边界。原包/账本不变。
+  const index = (value: unknown, keys: string[]): Json[] => Array.isArray(value) ? value.map(row =>
+    Object.fromEntries(keys.filter(key => Object.hasOwn(row, key)).map(key => [key, row[key]]))) : [];
+  const catalog = base.catalog as Json;
+  const contracts = base.planning_contracts as Json[];
+  return { ...base, catalog: { ...catalog,
+    ...(state.read_receipts.length ? {
+      capabilities: index(catalog.capabilities, ["id", "kind", "requirement_refs", "dispatch_enabled", "planning_contract_ref"]),
+      scenarios: index(catalog.scenarios, ["id", "requirement_refs"]),
+      sources: index(catalog.sources, ["id", "kind", "authority_scope"]),
+      navigation_only: true, executable_action_authority: "allowed_actions",
+    } : {}) },
+    planning_contracts: grounded.length ? contracts : contracts.map(c => ({ id:c.id, capability_ref:c.capability_ref,
+      supported_requirements:c.supported_requirements, execution_mode:c.execution_mode, entrypoint:c.entrypoint,
+      observation_scope:c.observation_scope ?? "Observes before/after Job and context relationships through the registered phase runner.",
+      does_not_observe:c.does_not_observe ?? ["arbitrary unregistered scenarios"], dispatch_enabled:false,
+      interface_details:"AVAILABLE_AFTER_APPLICABLE_RULE_READ" })),
+    profile: "LOCAL_REACT_REVIEW_V3", review_request: bundle.review_request,
     review_basis: basis, review_cycle: state.review_cycle ?? { directions: [] },
     // 调用预留会增加 attempts_used；它不能改变同次请求的 context_ref。
     review_repair: state.review_repair ? { status: state.review_repair.status,
@@ -26,7 +44,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
 /** 候选、材料与假设变化后草案须重新编译；纯记账或主图解释不会使自身失效。 */
 export function reviewPlanBasis(bundle: ReleaseBundle, state: RunState): string {
   return digest({ request: bundle.review_request, baseline: bundle.baseline_sha, candidate: bundle.candidate_sha,
-    receipts: state.read_receipts, hypotheses: state.hypotheses });
+    confirmation: state.planning_confirmation ?? null, receipts: state.read_receipts, hypotheses: state.hypotheses });
 }
 
 /**
@@ -46,7 +64,7 @@ export function reviewObservationBasis(bundle: ReleaseBundle, state: RunState): 
  */
 export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, grounded: readonly string[] = []): string[] {
   const cycle = state.review_cycle;
-  const basis = assessReviewBasis(bundle);
+  const basis = assessReviewBasis(bundle, state.planning_confirmation);
   const planReady = cycle?.draft?.status === "BOUND_PLAN" && cycle.draft.basis_digest === reviewPlanBasis(bundle, state);
   const terminal = planReady ? ["ACCEPT_PLAN", "CLARIFY", "STOP"] : ["CLARIFY", "STOP"];
   if (state.review_repair?.status === "PENDING") {
@@ -86,10 +104,12 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
   const required = (schema.required as string[]).filter(key => !identity.includes(key));
   const allowed = allowedReviewActions(bundle, state, grounded);
   let remainingDiff = 12_000;
+  const completeDiffs = new Set<string>();
   const visibleDiffs = bundle.changes.flatMap(change => {
     const material = bundle.materials.find(m => m.material_ref === change.diff_material_ref);
     const size = Math.min(material?.content.length ?? 0, 4000, remainingDiff);
     remainingDiff -= size;
+    if (material && material.content.length <= size) completeDiffs.add(material.material_ref);
     return size > 0 && material ? [material.material_ref] : [];
   });
   const observed = [...new Set([...visibleDiffs, ...state.read_receipts.flatMap(r => [String(r.receipt_ref), String(r.material_ref)])])];
@@ -102,23 +122,50 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
   ((questions.items as Json).properties as Json).evidence_refs = references(observed);
   const defs = schema.$defs as Json;
   const draft = (defs.planDraft as Json).properties as Json;
-  const contract = bundle.planning_contracts?.[0];
+  const contracts = bundle.planning_contracts ?? [];
   // 约束拼写和机械类型，不提供针对当前变化的输入取值、预期或标准实验。
-  if (contract) {
-    defs.checkInput = { oneOf: (contract.inputs as Json[]).map(input => ({ type: "object", additionalProperties: false,
+  if (contracts.length) {
+    const inputs = [...new Map(contracts.flatMap(c => c.inputs as Json[]).map(i => [String(i.name), i])).values()];
+    defs.checkInput = { oneOf: inputs.map(input => ({ type: "object", additionalProperties: false,
       required: ["name", "value"], properties: { name: { const: input.name }, value: input.enum
         ? { type: "string", enum: (input.enum as unknown[]).map(String) }
         : input.type === "boolean" ? { enum: ["true", "false"] }
         : input.type === "integer" ? { type: "string", pattern: "^-?[0-9]+$", maxLength: 18 }
         : { type: "string", maxLength: 2000 } } })) };
-    draft.observation_field = { enum: (contract.outputs as Json[]).map(output => output.field) };
+    draft.observation_field = { enum: [...new Set(contracts.flatMap(c => (c.outputs as Json[]).map(o => o.field)))] };
+    draft.capability_ref = { enum: contracts.map(c => c.capability_ref) };
+    const stages = contracts.flatMap(c => Array.isArray(c.stages) ? c.stages : []);
+    if (stages.length) draft.phase_stages = { type: "array", maxItems: 16, uniqueItems: true, items: { type: "string", enum: [...new Set(stages)] } };
   }
   if (bundle.requirement_refs.length) draft.requirement_ref = { enum: bundle.requirement_refs };
   draft.diff_ref = { enum: bundle.changes.map(change => change.diff_material_ref) };
+  if (contracts.length && (contracts.length > 1 || contracts.some(c=>c.execution_mode === "DECLARED_PHASE_SEQUENCE") || state.review_repair?.status === "PENDING")) {
+    // 一些 Provider 的 grammar 转换器不会把 oneOf 父层的 properties/required 合并
+    // 到子分支。每个分支必须自包含，不能只靠 AJV 认可“继承式”Schema 就认为线上可用。
+    // 生成端要求完整草案；共享传输仍允许缺项，由 Runtime 给非原生响应返回修正回执。
+    const complete = ["objective", "capability_ref", "requirement_ref", "diff_ref", "changed_fields", "claim", "inputs", "control_inputs",
+      "observation_field", "operator", "expected_value", "expected_baseline", "expected_candidate", "control_relation", "control_reason", "change_reason"];
+    defs.planDraft = { oneOf: contracts.map((c, index) => {
+      const inputRef = "capabilityInput" + index;
+      const names = new Set((c.inputs as Json[]).map(i => i.name));
+      defs[inputRef] = {oneOf: ((defs.checkInput as Json).oneOf as Json[]).filter(i => names.has(((i.properties as Json).name as Json).const))};
+      const phase = c.execution_mode === "DECLARED_PHASE_SEQUENCE";
+      const properties = { ...draft, capability_ref:{const:c.capability_ref},
+        inputs:{...(draft.inputs as Json),items:{$ref:"#/$defs/"+inputRef}},
+        control_inputs:{...(draft.control_inputs as Json),items:{$ref:"#/$defs/"+inputRef}},
+        observation_field:{enum:(c.outputs as Json[]).map(o=>o.field)} };
+      if (phase) {
+        const values = [...new Set((c.outputs as Json[]).flatMap(o=>o.type === "boolean" ? ["true","false"] : (o.enum as string[] ?? [])))];
+        for (const key of ["expected_value","expected_baseline","expected_candidate"]) (properties as Json)[key]={type:"string",enum:values};
+      } else delete (properties as Json).phase_stages;
+      return {type:"object",additionalProperties:false,required:phase ? [...complete,"phase_stages"] : complete, properties};
+    }) };
+  }
   const branches = schema.allOf as { if: { properties: { action_kind: { const: string } } }; then: { properties: { payload: Json } } }[];
   for (const branch of branches) {
     if (branch.if.properties.action_kind.const === "READ") {
       branch.then.properties.payload = { oneOf: bundle.materials.flatMap(material => {
+        if (completeDiffs.has(material.material_ref)) return [];
         const lines = material.content.split("\n").length;
         let start = 1;
         const receipts = state.read_receipts.filter(r => r.material_ref === material.material_ref)
@@ -181,7 +228,7 @@ export function reviewProposalError(bundle: ReleaseBundle, state: RunState, p: R
   if (p.action_kind === "PLAN_DRAFT") {
     if (!p.hypothesis_refs.length) return "PLAN_HYPOTHESIS_REQUIRED";
     const req = p.payload.draft.requirement_ref;
-    if (req && (!p.requirement_refs.includes(req) || !assessReviewBasis(bundle).eligible_requirement_refs.includes(req))) return "REVIEW_REQUIREMENT_NOT_READY";
+    if (req && (!p.requirement_refs.includes(req) || !assessReviewBasis(bundle, state.planning_confirmation).eligible_requirement_refs.includes(req))) return "REVIEW_REQUIREMENT_NOT_READY";
     if (req && !grounded.includes(req)) return "APPLICABLE_RULE_READ_REQUIRED";
   }
   if (p.action_kind === "ACCEPT_PLAN") {
@@ -207,7 +254,10 @@ Zero/empty/OPEN cannot prove absence: consider producer, delivery, aggregation a
 External QA/provider contracts describe interfaces, roles and prerequisites; they do not add executable actions to allowed_actions. Read them when relevant to a capability gap. Project 1 diagnoses and engineering handoffs are upstream hypotheses/suggestions. Reading their evidence manifest does not read the referenced private originals. Never convert those pointers into verified facts, company requirements, repair authorization or candidate coverage; missing originals remain an explicit gap.
 PLAN_DRAFT proposes one discriminating experiment with one observation. Supply objective, requirement_ref, diff_ref, changed_fields, claim, inputs, control_inputs, observation_field, operator, expected_value, expected_baseline, expected_candidate, control_relation, control_reason, change_reason.
 Use exact field names from planning_contracts. Values are strings; unspecified inputs retain fixture defaults. You choose all business values and assertions. The compiler adds only mechanical IDs. Explain why inputs exercise the edited relation and preserve other necessary preconditions. The factor control must deliberately differ from primary inputs; this is distinct from comparing the SAME primary inputs across B/C.
+Select capability_ref from the task's registered planning_contracts. For experiment.usage_reassessment, use one case input and a different registered control case, and copy the full ordered phase_stages from that capability. These profiles have fixed setup semantics, not arbitrary field overrides. Choose an actual projection output that can detect the relation changed by the diff; a valid but irrelevant field does not test that relation. Required stages establish when an observation is meaningful. The existing runner executes both profiles; its estimated B/C cost is not a budget reservation. A phase plan still requires fresh B/C deployments and a separate execution permit. If no registered capability can expose the changed behavior, report NOVEL_CHECK rather than inventing an input or observation.
+Before selecting a capability, match the changed callable/call chain to that tool's observation_scope. A pure evaluator with a frozen context does not execute a changed upstream admission/caller path. Only select its input fields when changing those fields actually exercises the edited relation. Use the workflow capability for observable Job/phase transitions, or report a capability gap if the registered profiles cannot reach the change. Do not choose convenient fixture fields merely because they appear in the catalog. For PLAN_DRAFT, requirement_refs must contain exactly the draft's single requirement_ref; other obligations remain pending rather than being claimed by this one plan. changed_fields must be exact changed source symbols/text, not file:line labels. An unresolved gap may require source READ, but do not repeat already complete diff content.
+planning_confirmation is a Runtime-bound LOCAL_OPERATOR_CALIBRATION record for specified requirements only. The source request remains PENDING. This record enables local planning, never company approval, execution or publication, and does not remove unrelated source gaps.
 expected_value is the rule-backed assertion; expected_baseline/expected_candidate are falsifiable predictions, not permission to change the rule. For SHOULD_PRESERVE predict equal B/C outcomes. The present compiler checks structure and binding, not semantic correctness.
-An incomplete draft returns all missing fields and a bounded repair allowance. A BOUND_PLAN returns to you; inspect feedback and residual obligations, then ACCEPT_PLAN using its exact ref/digest, READ more evidence, update direction, or submit a revised draft. New evidence/hypotheses invalidate the old plan basis. Accepting a plan ends only this scoped planning slice, not the overall review or candidate verification.
+An incomplete draft returns all missing fields and a bounded repair allowance. Every repair must submit a COMPLETE replacement draft, retaining all still-applicable fields, not a field-only patch. A BOUND_PLAN returns to you; inspect feedback and residual obligations, then ACCEPT_PLAN using its exact ref/digest, READ more evidence, update direction, or submit a revised draft. New evidence/hypotheses invalidate the old plan basis. Accepting a plan ends only this scoped planning slice, not the overall review or candidate verification.
 The total model budget includes separate discovery, bounded repair and one reserved REVIEW_CLOSE decision. REVIEW_CLOSE can accept an already bound current plan or record a scoped stop/clarification; it cannot fund more exploration or create a new plan. Repairs cannot reset their allowance. Never use a budget reservation as proof that a check ran or passed.
 CLARIFY records a request for a person; no message is sent externally. STOP records limits/unresolved work. Neither is PASS. Do not invent source facts, tool names, execution observations or company approval.`;

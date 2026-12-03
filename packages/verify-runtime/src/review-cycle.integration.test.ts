@@ -6,8 +6,9 @@ import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
 import type { PlanDraft, ReviewRequest } from "@egap/contracts";
 import { Runtime } from "./runtime.js";
-import { capabilityContract } from "./capability-authority.js";
-import { sha, type Json, type Limits, type ReleaseBundle } from "./types.js";
+import { capabilityContract, phaseContract } from "./capability-authority.js";
+import { digest, sha, type Json, type Limits, type ReleaseBundle } from "./types.js";
+import type { PlanningConfirmation } from "./planning-confirmation.js";
 
 const databaseUrl = process.env["EGAP_VERIFY_TEST_DATABASE_URL"];
 const pgTest = (name: string, fn: (t: TestContext) => Promise<void>) => test(name, { skip: !databaseUrl, timeout: 20_000 }, fn);
@@ -79,7 +80,7 @@ function accept(context: Json): Json {
 }
 
 /** Stub 可以故意越过生成语法；真正的协议和动作校验仍必须拒绝无效响应。 */
-async function harness(t: TestContext, responses: Reply[], input = bundle(), limits: Limits = { model_calls: 7, reads: 3, no_progress: 3, plan_repairs: 1 }) {
+async function harness(t: TestContext, responses: Reply[], input = bundle(), limits: Limits = { model_calls: 7, reads: 3, no_progress: 3, plan_repairs: 1 }, confirmation?: PlanningConfirmation) {
   const requests: Json[] = [];
   const server = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
@@ -92,7 +93,7 @@ async function harness(t: TestContext, responses: Reply[], input = bundle(), lim
     res.end(JSON.stringify({ model: "review-cycle-stub", done: true, message: { content: JSON.stringify(body) }, prompt_eval_count: 100 + index, eval_count: 40 + index }));
   });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
-  const config = { databaseUrl: databaseUrl!, plannerPrompt: "unused-v1-prompt", model: {
+  const config = { databaseUrl: databaseUrl!, plannerPrompt: "unused-v1-prompt", ...(confirmation ? {planningConfirmation:confirmation} : {}), model: {
     endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, name: "review-cycle-stub", digest: "e".repeat(64), timeoutMs: 3000, maxOutputTokens: 2000 } };
   const opened = new Set<Runtime>();
   const open = async () => { const runtime = new Runtime(config); opened.add(runtime); await runtime.store.migrate(); return runtime; };
@@ -102,6 +103,40 @@ async function harness(t: TestContext, responses: Reply[], input = bundle(), lim
   return { runtime, runId, token, input, requests, open, close };
 }
 const command = (projection: Json) => ({ command_id: projection["next_command_id"] as string, based_on_decision_revision: projection["decision_basis_revision"] as number });
+
+pgTest("阶段计划实际PG循环：独立确认、缺项修正、重启、主图接受，原请求仍PENDING", async t => {
+  // 这是协议 stub；故意让第一份计划缺阶段，验证所有失败与成本均留存，不计模型能力。
+  const input = JSON.parse(JSON.stringify(bundle()).replaceAll("R4", "R6")) as ReviewBundle;
+  input.planning_contracts = [phaseContract];
+  input.review_request = {...input.review_request, requirements:input.review_request.requirements.map(r=>({...r,status:"PENDING"})),
+    known_gaps:[{id:"source:pending-review",requirement_refs:["R6"],description:"本地来源待确认"}]};
+  const confirmation:PlanningConfirmation={schema_version:1,authority:"LOCAL_OPERATOR_CALIBRATION",operator_ref:"lab:integration",
+    purpose:"阶段计划协议校准",bundle_digest:digest(input),requirement_refs:["R6"],acknowledged_gap_ids:["source:pending-review"],
+    execution_authorized:false,release_authorized:false};
+  const phaseDecision=(value:Json)=>JSON.parse(JSON.stringify(value).replaceAll("R4","R6")) as Json;
+  const draft:PlanDraft={objective:"补充事实后显式重新评估是否创建新 Job",capability_ref:"experiment.usage_reassessment",
+    requirement_ref:"R6",diff_ref:"diff:commercial.py",changed_fields:["accepted_at"],claim:"MAY_CHANGE",
+    inputs:[{name:"case",value:"late_usage"}],control_inputs:[{name:"case",value:"post_claim_usage"}],
+    observation_field:"new_job_created",operator:"EQUALS",expected_value:"true",expected_baseline:"true",expected_candidate:"true",
+    control_relation:"SAME",control_reason:"两种事件时序都需要完整封存后再重新评估。",change_reason:"协议测试只证明机械关联，不把本例计划当语义正确实验。"};
+  const propose=(complete:boolean)=>phaseDecision({...decision("PLAN_DRAFT",{draft:{...draft,...(complete?{phase_stages:phaseContract.stages}:{})}}),evidence_refs:["diff:commercial.py","rule:R6"]});
+  const h=await harness(t,[phaseDecision(direction()),phaseDecision(readRule()),propose(false),propose(true),ctx=>phaseDecision(accept(ctx))],input,
+    {model_calls:5,reads:2,no_progress:3,plan_repairs:1},confirmation);
+  await step(h.runtime,h.runId);await step(h.runtime,h.runId);
+  const rejected=await step(h.runtime,h.runId);assert.equal(rejected.result.status,"NEEDS_REVISION");
+  assert.ok((rejected.result.issues as Json[]).some(i=>i.code==="PHASE_PRECONDITION_SEQUENCE_INVALID"));
+  assert.equal((await step(h.runtime,h.runId)).result.status,"BOUND_PLAN");
+  await h.close(h.runtime);const resumed=await h.open();
+  const accepted=await step(resumed,h.runId);assert.equal(accepted.result.status,"PLAN_ACCEPTED_FOR_REVIEW");
+  assert.equal((accepted.result.compiled_phase_plan as Json).observation_field,"new_job_created");
+  assert.equal(accepted.result.compiled_check,null);assert.deepEqual(accepted.result.remaining_requirement_refs,[]);
+  const stored=(await resumed.store.pool.query("SELECT bundle,state FROM verify_runtime.runs WHERE id=$1",[h.runId])).rows[0];
+  assert.equal(stored.bundle.review_request.requirements[0].status,"PENDING");
+  assert.deepEqual(stored.state.planning_confirmation,confirmation);
+  assert.equal(stored.state.model_calls_used,5);assert.deepEqual((await resumed.projection(h.runId)).current_candidate_coverage,[]);
+  assert.equal(stored.state.review_repair.attempts_used,1);
+});
+
 async function step(runtime: Runtime, runId: string) {
   const call = await runtime.decide(runId, command(await runtime.projection(runId)));
   assert.equal(call["status"], "COMPLETED");

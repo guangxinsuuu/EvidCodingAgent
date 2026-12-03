@@ -4,6 +4,7 @@ import { test } from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { parseReviewDecisionProposal, reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
 import { contextRef } from "./context.js";
+import { phaseContract } from "./capability-authority.js";
 import { allowedReviewActions, reviewModelSchema, reviewObservationBasis, reviewPlanBasis, reviewProposalError } from "./review-profile.js";
 import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
@@ -59,6 +60,32 @@ function validator(b: ReleaseBundle, s: RunState, grounded: readonly string[] = 
   return new Ajv2020({ strict: true, allErrors: true }).compile(reviewModelSchema(b, s, grounded));
 }
 const observed = new Set(["diff:change"]);
+
+test("多能力生成Schema包含真实阶段输入与观察，未知工具/字段仍被拒绝", () => {
+  const b=bundle(),s=state(true);b.planning_contracts=[authority,phaseContract];
+  const p=proposal("PLAN_DRAFT",{draft:{objective:"阶段接口语法测试",capability_ref:"experiment.usage_reassessment",
+    phase_stages:phaseContract.stages,inputs:[{name:"case",value:"late_usage"}],observation_field:"new_job_created",
+    requirement_ref:"R4",diff_ref:"diff:change",changed_fields:["new_condition"],claim:"MAY_CHANGE",
+    control_inputs:[{name:"case",value:"post_claim_usage"}],operator:"EQUALS",expected_value:"true",expected_baseline:"true",expected_candidate:"false",
+    control_relation:"SAME",control_reason:"这里只验证生成语法的字段绑定",change_reason:"真实语义仍须由独立检查评价"}});
+  const check=validator(b,s,["R4"]);assert.equal(check(body(p)),true,JSON.stringify(check.errors));
+  for(const fields of [{capability_ref:"arbitrary.shell"},{phase_stages:["skip_and_pass"]},
+    {inputs:[{name:"case",value:"invented"}]},{observation_field:"refund_authorized"},
+    {inputs:[{name:"billing.currency",value:"USD"}]},{observation_field:"decision.eligibility"}]){
+    const invalid=structuredClone(body(p));((invalid.payload as Json).draft as Json)={...((invalid.payload as Json).draft as Json),...fields};
+    assert.equal(check(invalid),false);
+  }
+  const missing=structuredClone(body(p));delete ((missing.payload as Json).draft as Json).capability_ref;
+  assert.equal(check(missing),false);
+  const native = (reviewModelSchema(b,s,["R4"]).$defs as Json).planDraft as Json;
+  assert.equal(native.properties,undefined,"避免依赖 Provider 合并父层字段");
+  for(const branch of native.oneOf as Json[]) {
+    assert.equal(branch.type,"object");assert.equal(branch.additionalProperties,false);
+    assert.ok((branch.required as string[]).includes("objective"));assert.ok((branch.properties as Json).objective);
+  }
+  assert.equal(check(body(proposal("READ",{material_ref:"diff:change",start_line:1,end_line:2}))),false,
+    "完整展示的差异不应浪费读取额度；截断的材料仍可READ");
+});
 
 test("生成Schema按阶段收窄动作，不能改动共享协议或第一轮直接规划", () => {
   const b = bundle(), s = state(); const before = digest(reviewDecisionProposalSchema);

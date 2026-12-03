@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { PlanningConfirmation } from "./planning-confirmation.js";
 import { validateProductBinding, type ProductBinding } from "./product-authority.js";
 import { validateSourceBindings, type SourceBinding, type SourceReader } from "./source-authority.js";
 import { parseReviewRequest, type ReviewRequest, type ReviewDecisionProposal,
@@ -36,6 +37,8 @@ export interface RuntimeConfig {
   plannerPrompt: string;
   evidenceReadPort?: EvidenceReadPort;
   sourceReader?: SourceReader;
+  /** 仅受信启动器可提供；不从 bundle/HTTP/模型读取确认权限。 */
+  planningConfirmation?: PlanningConfirmation;
   /** Workbench 撤回/租约 fence 检查；在数据库事务外调用，失败不释放已预留额度。 */
   assertEvidenceDispatchAllowed?: (runId: string) => Promise<void>;
 }
@@ -55,6 +58,7 @@ export interface RunState {
   no_progress: number; hypotheses: HypothesisUpdate[]; read_receipts: Json[];
   latest_feedback: Json | null; stop_reason: string | null;
   identities?: Json;
+  planning_confirmation?: PlanningConfirmation;
   /** 与 latest_feedback 分开持久化：后续 READ 回执不能抹掉待补缺项或重置次数。 */
   check_repair?: CheckRepair;
   /** 主图工作产物：原提案仍在 operations，投影只保留最新草案与有界方向历史。 */
@@ -66,7 +70,7 @@ export interface RunState {
     closure_calls_used?: number;
     draft?: { ref: string; digest: string; basis_digest: string; status: "NEEDS_REVISION" | "BOUND_PLAN";
       proposal: Extract<ReviewDecisionProposal, { action_kind: "PLAN_DRAFT" }>;
-      compiled: DecisionProposal | null; issues: readonly unknown[] };
+      compiled: DecisionProposal | null; phase_plan?: Json; issues: readonly unknown[] };
     accepted_plan_ref?: string;
   };
   review_repair?: { status: "PENDING" | "SATISFIED" | "EXHAUSTED"; root_proposal_id: string;

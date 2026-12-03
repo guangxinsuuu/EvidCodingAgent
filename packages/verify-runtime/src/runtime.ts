@@ -1,5 +1,7 @@
+import { validateConfirmation } from "./planning-confirmation.js";
 import { reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
 import { assessReviewBasis, compilePlanDraft } from "./review-planning.js";
+import { compilePhasePlan } from "./phase-planning.js";
 import { buildEvidenceResponse, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint } from "./evidence-profile.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -10,7 +12,7 @@ import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequir
 import { invokeLocalModel, validateModelConfig } from "./model.js";
 import { assessCheckQuality } from "./check-quality.js";
 import { assessCheckBinding } from "./check-binding.js";
-import { capabilityContract, capabilityContractDigest, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
+import { capabilityContract, capabilityContractDigest, phaseContract, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
 import { canonical, digest, requireThat, RuntimeError, sha, validateBundle,
   type Json, type Limits, type ReleaseBundle, type RuntimeConfig, type RunState, type RuntimeProposal } from "./types.js";
 
@@ -34,19 +36,21 @@ export class Runtime {
     verifyCapabilitySource();
     requireThat(config.model.seed === undefined || Number.isSafeInteger(config.model.seed) && config.model.seed >= 0 && config.model.seed <= 2147483647, "INVALID_MODEL_SEED", 400);
     this.store = new Store(config.databaseUrl);
-    const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "check-quality.js", "check-binding.js", "capability-authority.js",
-      "evidence-profile.js", "review-profile.js", "review-planning.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
+    const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
+      "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
     this.identities = { runtime_build_sha256: digest(modules), module_sha256: modules,
       planner_prompt_sha256: sha(config.plannerPrompt), action_schema_sha256: digest(decisionProposalSchema), evidence_action_schema_sha256: digest(evidenceDecisionProposalSchema),
       review_prompt_sha256: sha(reviewPrompt), review_action_schema_sha256: digest(reviewDecisionProposalSchema), review_request_schema_sha256: digest(reviewRequestSchema),
       evidence_prompt_sha256: sha(evidenceProfilePrompt), evidence_read_transport: config.evidenceReadPort ? "MCP_ARCHIVE" : "PINNED_MEMORY",
       evidence_dispatch_fence: Boolean(config.assertEvidenceDispatchAllowed),
       capability_contract_sha256: capabilityContractDigest,
+      phase_contract_sha256: digest(phaseContract),
       product_registry_sha256: sha(readFileSync(new URL("../../../config/external-products.v1.json", import.meta.url), "utf8")),
       source_registry_sha256: sha(readFileSync(new URL("../../../config/source-publications.v1.json", import.meta.url), "utf8")),
       additional_source_registries_sha256: Object.fromEntries(["phase-acceptance-publications.v1.json", "upstream-publications.v1.json", "upstream-review-request.v1.json"]
         .map(name => [name, sha(readFileSync(new URL("../../../config/" + name, import.meta.url), "utf8"))])),
       source_reader: config.sourceReader?.identity ?? null,
+      planning_confirmation_sha256: config.planningConfirmation ? digest(config.planningConfirmation) : null,
       model_name: config.model.name, model_manifest_digest: config.model.digest };
     this.configDigest = digest({ identities: this.identities, model: config.model, prompt: config.plannerPrompt, schema: modelBodySchema(),
       wire_encoding: "PERSISTED_JSON_TEXT_V1_ACTION_BEFORE_PAYLOAD" });
@@ -69,6 +73,10 @@ export class Runtime {
     const state: RunState = { run_id: id, status: "ACTIVE", candidate_epoch: 1, decision_basis_revision: 1,
       event_seq: 0, config_digest: this.configDigest, limits, model_calls_used: 0, reads_used: 0,
       no_progress: 0, hypotheses: [], read_receipts: [], latest_feedback: null, stop_reason: null, identities: this.identities };
+    if (this.config.planningConfirmation) {
+      requireThat(bundle.task_mode === "RELEASE_VERIFICATION", "PLANNING_CONFIRMATION_PROFILE_INVALID");
+      state.planning_confirmation = validateConfirmation(bundle, this.config.planningConfirmation);
+    }
     if (bundle.task_mode === "RELEASE_VERIFICATION" && bundle.schema_version === 2) state.review_cycle = { directions: [], decisions_completed: 0, closure_calls_used: 0 };
     await this.store.transaction(async c => {
       if (bundle.task_mode === "RELEASE_VERIFICATION" && bundle.review_request) {
@@ -472,16 +480,24 @@ export class Runtime {
         reviewProgress = p.hypothesis_updates.some(h => digest(s.hypotheses.find(old => old.id === h.id) ?? null) !== digest(h));
         cycle.directions = [...cycle.directions, { proposal_id: p.proposal_id, focus: p.payload.focus, evidence_refs: p.evidence_refs, observation_basis_digest: reviewObservationBasis(row.bundle, s) }].slice(-8);
         result = { status: "DIRECTION_UPDATED", focus: p.payload.focus, hypothesis_status: "PROPOSED_NOT_VERIFIED",
-          review_basis: assessReviewBasis(row.bundle), business_executed: false };
+          review_basis: assessReviewBasis(row.bundle, s.planning_confirmation), business_executed: false };
       }
       else if (p.schema_version === 3 && row.bundle.task_mode === "RELEASE_VERIFICATION" && p.action_kind === "PLAN_DRAFT") {
-        const compilation = compilePlanDraft(row.bundle, p, capabilityContract);
+        // 阶段计划与纯函数计划分别编译。未知能力不能悄悄回退为另一种实验。
+        const requested = p.payload.draft.capability_ref;
+        const compilation = requested === phaseContract.capability_ref
+          ? compilePhasePlan(row.bundle, p, s.planning_confirmation)
+          : requested === capabilityContract.capability_ref || requested === undefined && !row.bundle.planning_contracts?.some(c => c.capability_ref !== capabilityContract.capability_ref)
+            ? compilePlanDraft(row.bundle, p, capabilityContract, s.planning_confirmation)
+            : { status: "NEEDS_REVISION" as const, proposal: null, issues: [{ code: requested ? "CAPABILITY_NOT_REGISTERED" : "CAPABILITY_SELECTION_REQUIRED",
+              path: "/payload/draft/capability_ref", message: "选择本任务登记的能力；不能编造可执行工具。" }] };
         const previous = s.review_cycle!.draft;
         const nextHypotheses = [...s.hypotheses.filter(h => !p.hypothesis_updates.some(next => next.id === h.id)), ...p.hypothesis_updates];
         const basis = reviewPlanBasis(row.bundle, { ...s, hypotheses: nextHypotheses });
-        const planDigest = digest({ basis, draft: p.payload.draft, compiled: compilation.proposal?.payload ?? null });
+        const phase = "phase_plan" in compilation ? compilation.phase_plan : undefined;
+        const planDigest = digest({ basis, draft: p.payload.draft, compiled: compilation.proposal?.payload ?? null, phase: phase ?? null });
         const record = { ref: "plan:" + opId, digest: planDigest, basis_digest: basis, status: compilation.status,
-          proposal: structuredClone(p), compiled: compilation.proposal, issues: compilation.issues };
+          proposal: structuredClone(p), compiled: compilation.proposal, ...(phase ? { phase_plan: phase } : {}), issues: compilation.issues };
         s.review_cycle!.draft = record;
         reviewProgress = previous?.digest !== planDigest;
         if (compilation.status === "NEEDS_REVISION") {
@@ -491,11 +507,11 @@ export class Runtime {
             attempts_limit: previousRepair?.attempts_limit ?? s.limits.plan_repairs ?? 0 };
           status = "REJECTED";
           result = { status: "NEEDS_REVISION", draft_ref: record.ref, draft_digest: planDigest,
-            issues: compilation.issues, quality: compilation.quality ?? null, binding: compilation.binding ?? null,
-            correction: "Revise the draft fields listed in issues. Inputs, control and assertions are your decisions; the compiler does not supply business answers." };
+            issues: compilation.issues, quality: "quality" in compilation ? compilation.quality ?? null : null, binding: "binding" in compilation ? compilation.binding ?? null : null,
+            correction: "Submit a COMPLETE replacement draft, not a field-only patch. Fix the fields listed in issues and retain all other applicable fields. Inputs, control and assertions are your decisions; the compiler does not supply business answers." };
         } else {
           if (s.review_repair) { s.review_repair.status = "SATISFIED"; s.review_repair.latest_proposal_id = p.proposal_id; }
-          result = { status: "BOUND_PLAN", draft_ref: record.ref, draft_digest: planDigest, compiled_check: compilation.proposal?.payload,
+          result = { status: "BOUND_PLAN", draft_ref: record.ref, draft_digest: planDigest, compiled_check: compilation.proposal?.payload ?? null, compiled_phase_plan: phase ?? null,
             semantic_correctness: "NOT_ESTABLISHED", execution_authorized: false, current_candidate_coverage: [],
             next_step: "MAIN_AGENT_REVIEW_REQUIRED" };
         }
@@ -504,8 +520,8 @@ export class Runtime {
         const draft = s.review_cycle!.draft!;
         s.review_cycle!.accepted_plan_ref = draft.ref;
         result = { status: "PLAN_ACCEPTED_FOR_REVIEW", draft_ref: draft.ref, draft_digest: draft.digest,
-          compiled_check: draft.compiled?.payload, semantic_correctness: "NOT_ESTABLISHED", experiment_executed: false,
-          remaining_requirement_refs: row.bundle.requirement_refs.filter(ref => !draft.compiled?.requirement_refs.includes(ref)),
+          compiled_check: draft.compiled?.payload ?? null, compiled_phase_plan: draft.phase_plan ?? null, semantic_correctness: "NOT_ESTABLISHED", experiment_executed: false,
+          remaining_requirement_refs: row.bundle.requirement_refs.filter(ref => !(draft.compiled?.requirement_refs ?? [draft.phase_plan?.requirement_ref]).includes(ref)),
           final_eligibility: finalEligibility() };
         s.status = "PLANNED"; s.stop_reason = "SCOPED_PLAN_ACCEPTED";
         reviewProgress = true;

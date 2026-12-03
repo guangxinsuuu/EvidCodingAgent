@@ -328,6 +328,17 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 2000
+        },
+        "capability_ref": {
+          "$ref": "#/$defs/reference"
+        },
+        "phase_stages": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/reference"
+          }
         }
       }
     }

@@ -363,7 +363,7 @@ def assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: st
 def assemble_review_request(root: Path, request: object, *, candidate_root: Path | None = None,
                             catalog_commit: str = CATALOG_COMMIT,
                             input_provenance: str = "LOCAL_COMMITTED_RELEASE", product_id: str | None = None,
-                            published_rules: dict | None = None) -> dict:
+                            published_rules: dict | None = None, phase_planning: bool = False) -> dict:
     """ReviewRequest v1 → ReleaseBundle v2，保留准确任务及所有材料缺项。
 
     格式、Git 对象、固定目录及材料字节分别校验。请求只能引用现有规则，不能
@@ -383,6 +383,18 @@ def assemble_review_request(root: Path, request: object, *, candidate_root: Path
         _require(all(value[side]["source_ref"] == bundle["product_binding"]["repository_url"]
                      for side in ("baseline", "candidate")), "REVIEW_PRODUCT_SOURCE_MISMATCH")
     bundle.update(schema_version=2, review_request=value)
+    if phase_planning:
+        # 安装侧受保护能力覆盖；路径不来自候选/请求。它只声明已实现 runner 的接口，
+        # 不把 EGAP runner 当作被测产品源码，也不把本地覆盖写回冻结业务目录。
+        path = Path(__file__).resolve().parents[2] / "protocols/verify-agent/capabilities/phase-review-plan.v1.json"
+        _require(not path.is_symlink(), "PHASE_CONTRACT_SYMLINK")
+        phase = json.loads(path.read_text(encoding="utf-8"))
+        _require(phase["id"] == "phase-review-plan.v1" and phase["dispatch_enabled"] is False, "PHASE_CONTRACT_INVALID")
+        bundle["planning_contracts"].append(phase)
+        bundle["catalog"]["capabilities"].append({"id": phase["capability_ref"], "name": "用量重新评估阶段实验",
+            "kind": "PHASE_PLAN", "requirement_refs": phase["supported_requirements"], "dispatch_enabled": False,
+            "planning_contract_ref": phase["id"], "catalog_origin": "LOCAL_TRUSTED_BINDING_CONTRACT_OVERLAY"})
+        _require(len(json.dumps(bundle, ensure_ascii=False).encode()) <= MAX_BUNDLE_BYTES, "RELEASE_BUNDLE_TOO_LARGE")
     registered = {row["id"]: row for row in bundle["catalog"]["requirements"]}
     if not refs:
         bundle["gaps"].append({"code": "REVIEW_REQUIREMENTS_MISSING", "requirement_refs": [],
@@ -413,10 +425,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--candidate-root", type=Path)
     parser.add_argument("--product-id", help="安装侧登记的独立产品；必须同时提供正式请求与候选仓库")
+    parser.add_argument("--phase-planning", action="store_true", help="显式登记固定阶段实验的规划接口；不授予派发权限")
     parser.add_argument("--input-provenance", choices=["LOCAL_COMMITTED_RELEASE", "CALIBRATION_SYNTHETIC", "REGISTERED_EXTERNAL_PRODUCT"], default="LOCAL_COMMITTED_RELEASE")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
+        _require(not args.phase_planning or args.review_request is not None, "PHASE_REVIEW_REQUEST_REQUIRED")
         _require(args.product_id is None or (args.review_request is not None and args.candidate_root is not None),
                  "REGISTERED_PRODUCT_REVIEW_REQUEST_REQUIRED")
         if args.review_request is not None:
@@ -424,7 +438,8 @@ def main(argv: list[str] | None = None) -> int:
                      "REVIEW_REQUEST_LEGACY_ARGUMENT_CONFLICT")
             from .review_request import read_review_request
             bundle = assemble_review_request(args.root, read_review_request(args.review_request),
-                                             candidate_root=args.candidate_root, input_provenance=args.input_provenance, product_id=args.product_id)
+                                             candidate_root=args.candidate_root, input_provenance=args.input_provenance, product_id=args.product_id,
+                                             phase_planning=args.phase_planning)
         else:
             _require(all(value is not None for value in (args.baseline, args.candidate, args.goal)),
                      "RELEASE_ARGUMENTS_REQUIRED")

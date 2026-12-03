@@ -17,6 +17,8 @@ export interface DecisionFrame {
  */
 export interface PlanDraft {
   readonly objective: string;
+  readonly capability_ref?: string;
+  readonly phase_stages?: readonly string[];
   readonly requirement_ref?: string;
   readonly diff_ref?: string;
   readonly changed_fields?: readonly string[];

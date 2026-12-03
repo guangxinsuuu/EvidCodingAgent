@@ -202,6 +202,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--bundle", type=Path, required=True)
     parser.add_argument("--output-directory", type=Path, required=True, help="artifacts/ 或 tmp/ 下新的独占目录")
     parser.add_argument("--database-url-file", type=Path, required=True, help="0600 专用数据库连接文件")
+    parser.add_argument("--planning-confirmation-file", type=Path, help="操作员为准确冻结包生成的私有校准确认；非执行许可")
+    parser.add_argument("--source-reader-config", type=Path, action="append", default=[], help="真实来源 reader 配置，可重复；不进入模型材料")
     parser.add_argument("--model", default="qwen2:7b")
     parser.add_argument("--model-endpoint", help="借用既有回环 Ollama；本工具不会停止它")
     parser.add_argument("--max-model-calls", type=int, default=6)
@@ -288,6 +290,11 @@ def main(argv: list[str] | None = None) -> int:
                   "planner_token": token, "limits": {"model_calls": args.max_model_calls, "reads": args.max_reads,
                                                        "no_progress": 2, "plan_repairs": args.max_plan_repairs},
                   "port": 0, "ready_path": str(directory / "runtime-ready.json")}
+        # 可信启动器注入，不允许任务包/模型自行声明权限。Runtime 再核验文件权限和绑定。
+        if args.planning_confirmation_file:
+            config["planning_confirmation_file"] = str(args.planning_confirmation_file.resolve())
+        if args.source_reader_config:
+            config["source_reader_configs"] = [str(path.resolve()) for path in args.source_reader_config]
         private_write(config_path, config)
         runtime = spawn([node, str(RUNTIME_PACKAGE / "dist/main.js"), "--config", str(config_path)],
                         directory / "runtime.log", environment)

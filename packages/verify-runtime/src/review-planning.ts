@@ -1,7 +1,8 @@
 import type { DecisionProposal, ReviewDecisionProposal, ReviewRequest } from "@egap/contracts";
 import { assessCheckQuality, type CheckQualityAssessment, type CheckQualityIssue } from "./check-quality.js";
 import { assessCheckBinding, type CheckBindingAssessment } from "./check-binding.js";
-import type { Json, ReleaseBundle } from "./types.js";
+import { digest, type Json, type ReleaseBundle } from "./types.js";
+import type { PlanningConfirmation } from "./planning-confirmation.js";
 
 type DraftProposal = Extract<ReviewDecisionProposal, { action_kind: "PLAN_DRAFT" }>;
 type CheckProposal = Extract<DecisionProposal, { action_kind: "CHECK_INTENT" }>;
@@ -22,6 +23,7 @@ export interface PlanDraftCompilation {
   readonly status: "NEEDS_REVISION" | "BOUND_PLAN";
   /** 仅机械展开的传统检查提案，供现有质量/绑定规则审查；不是新获准操作。 */
   readonly proposal: CheckProposal | null;
+  readonly phase_plan?: Json;
   readonly issues: readonly CheckQualityIssue[];
   readonly quality?: CheckQualityAssessment;
   readonly binding?: CheckBindingAssessment;
@@ -38,7 +40,7 @@ const rows = (value: unknown): Json[] => Array.isArray(value) ? value.filter(obj
  * 身份和摘要须先由 validateBundle 验证；这里不接受模型变更规则，不授予公司批准或执行权。
  * CONFIRMED_LOCAL 仅是本地操作员的校准声明，所有结果仍属于 LOCAL_SYNTHETIC_PLANNING。
  */
-export function assessReviewBasis(bundle: ReleaseBundle): ReviewBasisAssessment {
+export function assessReviewBasis(bundle: ReleaseBundle, confirmation?: PlanningConfirmation): ReviewBasisAssessment {
   const request = (bundle as ReleaseBundle & { review_request?: ReviewRequest }).review_request;
   const gaps: ReviewBasisGap[] = [];
   const blocked = new Set<string>();
@@ -57,7 +59,7 @@ export function assessReviewBasis(bundle: ReleaseBundle): ReviewBasisAssessment 
       const refs = [requirement.id];
       if (requirement.authority !== "LOCAL_CALIBRATION")
         add("REQUIREMENT_AUTHORITY_UNVERIFIED", refs, "要求的来源尚未确认，不能将参考信息当作验收依据。");
-      if (requirement.status !== "CONFIRMED_LOCAL")
+      if (requirement.status !== "CONFIRMED_LOCAL" && !(requirement.status === "PENDING" && confirmation?.requirement_refs.includes(requirement.id)))
         add(requirement.status === "CONFLICT" ? "REQUIREMENT_CONFLICT" : "REQUIREMENT_CONFIRMATION_PENDING", refs,
           requirement.status === "CONFLICT" ? "本项要求存在已登记冲突，需要负责人澄清。" : "本项要求尚未获得本地确认。");
       const registered = catalog.filter(row => row["id"] === requirement.id);
@@ -73,7 +75,10 @@ export function assessReviewBasis(bundle: ReleaseBundle): ReviewBasisAssessment 
       // scope 拼错不能等同于“不影响任何已知要求”；即便绕过请求解析也保守关闭规划。
       if (gap.requirement_refs.some(ref => !requirementIds.has(ref)))
         add("INPUT_GAP_SCOPE_UNKNOWN", [], "已登记缺项引用了本请求以外的要求，须先确认影响范围。");
-      add("DECLARED_INPUT_GAP", gap.requirement_refs, gap.description);
+      const remaining = confirmation?.acknowledged_gap_ids.includes(gap.id)
+        ? gap.requirement_refs.filter(ref => !confirmation.requirement_refs.includes(ref)) : gap.requirement_refs;
+      if (!confirmation?.acknowledged_gap_ids.includes(gap.id) || remaining.length)
+        add("DECLARED_INPUT_GAP", remaining, gap.description);
     }
   }
   const eligible = globalBlock ? [] : request!.requirements.filter(row => !blocked.has(row.id)).map(row => row.id);
@@ -106,10 +111,14 @@ function draftPath(path: string): string {
  * 草案不完整时一次返回全部字段缺项；绝不由 diff、fixture 默认值或公开样本推导正确答案。
  * 本版明确采用因素对照：主/对照至少一个同名输入不同；B/C 是同一主输入的另一个比较维度。
  */
-export function compilePlanDraft(bundle: ReleaseBundle, proposal: DraftProposal, authorityContract: Json): PlanDraftCompilation {
+export function compilePlanDraft(bundle: ReleaseBundle, proposal: DraftProposal, authorityContract: Json, confirmation?: PlanningConfirmation): PlanDraftCompilation {
   const draft = proposal.payload.draft;
   const issues: CheckQualityIssue[] = [];
   const add = (code: string, field: string, message: string): void => { issues.push({ code, path: "/payload/draft/" + field, message }); };
+  if (draft.phase_stages !== undefined || (draft.capability_ref !== undefined && draft.capability_ref !== authorityContract.capability_ref))
+    add("PLAN_CAPABILITY_MISMATCH", "capability_ref", "阶段字段不能被纯函数编译器忽略；请选择准确能力。");
+  if (authorityContract.id && !bundle.planning_contracts?.some(c => digest(c) === digest(authorityContract)))
+    add("PLAN_AUTHORITY_MISSING", "capability_ref", "本任务未登记该能力。");
   const finish = (compiled: CheckProposal | null = null, quality?: CheckQualityAssessment, binding?: CheckBindingAssessment): PlanDraftCompilation => ({
     status: issues.length ? "NEEDS_REVISION" : "BOUND_PLAN", proposal: compiled, issues,
     ...(quality ? { quality } : {}), ...(binding ? { binding } : {}),
@@ -120,7 +129,7 @@ export function compilePlanDraft(bundle: ReleaseBundle, proposal: DraftProposal,
   for (const field of required) if (draft[field] === undefined)
     add("PLAN_DRAFT_FIELD_REQUIRED", field, `补充 ${field}；该业务选择必须由提案明确给出。`);
   if (draft.requirement_ref !== undefined) {
-    if (!assessReviewBasis(bundle).eligible_requirement_refs.includes(draft.requirement_ref))
+    if (!assessReviewBasis(bundle, confirmation).eligible_requirement_refs.includes(draft.requirement_ref))
       add("REQUIREMENT_NOT_PLANNING_ELIGIBLE", "requirement_ref", "该项要求仍有来源、材料或冲突缺项，先阅读或澄清再规划。");
     if (proposal.requirement_refs.length !== 1 || proposal.requirement_refs[0] !== draft.requirement_ref)
       add("DRAFT_REQUIREMENT_SCOPE_MISMATCH", "requirement_ref", "当前草案只形成一项要求的检查；提案 requirement_refs 必须准确对应，不能夹带未检查义务。");

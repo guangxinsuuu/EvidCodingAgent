@@ -1,0 +1,94 @@
+{
+  "id": "phase-review-plan.v1",
+  "capability_ref": "experiment.usage_reassessment",
+  "execution_mode": "DECLARED_PHASE_SEQUENCE",
+  "dispatch_enabled": false,
+  "supported_requirements": [
+    "R3",
+    "R6"
+  ],
+  "source_files": {
+    "tools/platform-boundary/phase_runtime.py": "564feba8e0ac1a3d309f03b5426824ff4f07084839dfbfdbe759079615e5b9e3",
+    "tools/platform-boundary/phase_plan.py": "38dfaf61ce2655c4bbed2d9f69d3ba6bfc69adb09b32dafd36badf40643f1b07",
+    "tools/platform-boundary/phase_experiment.py": "f44d93b759d85754e34a421ce9c27b024fa5194e722eff30759aaeb36e71c4db",
+    "tools/platform-boundary/phase_observe.py": "19c15d3bb90125893e62af1d7b80f215fc440fd36aebbd17fc962f131be0efa2"
+  },
+  "entrypoint": {
+    "path": "tools/platform-boundary/phase_runtime.py",
+    "symbol": "PhaseExecution.run_case"
+  },
+  "projection": {
+    "path": "tools/platform-boundary/phase_plan.py",
+    "symbol": "project_case"
+  },
+  "stages": [
+    "initial",
+    "submit",
+    "observe.j1",
+    "dispatch",
+    "aggregate",
+    "receive",
+    "reconcile",
+    "seal",
+    "retry",
+    "reevaluate",
+    "observe.j2",
+    "observe.old"
+  ],
+  "preconditions": [
+    "fresh independently bound B/C deployments",
+    "fresh registered objects per candidate",
+    "coverage OPEN and registered event not yet dispatched",
+    "preparer/product/observer credentials kept outside plan",
+    "independent QA checker pinned",
+    "explicit execution authorization and reserved budget"
+  ],
+  "inputs": [
+    {
+      "name": "case",
+      "enum": [
+        "late_usage",
+        "post_claim_usage"
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "field": "new_job_created",
+      "type": "boolean"
+    },
+    {
+      "field": "retry_reused",
+      "type": "boolean"
+    },
+    {
+      "field": "old_context_unchanged",
+      "type": "boolean"
+    },
+    {
+      "field": "initial_eligibility",
+      "type": "string",
+      "enum": ["ELIGIBLE", "INELIGIBLE", "NEEDS_MORE_EVIDENCE"]
+    },
+    {
+      "field": "final_eligibility",
+      "type": "string",
+      "enum": ["ELIGIBLE", "INELIGIBLE", "NEEDS_MORE_EVIDENCE"]
+    }
+  ],
+  "case_semantics": {
+    "late_usage": "Selected metric event occurs before original claim and arrives after J1.",
+    "post_claim_usage": "Selected metric event occurs after original claim and arrives after J1."
+  },
+  "cost": {
+    "sut_model_calls_per_candidate": 4,
+    "candidate_executions": 2,
+    "sut_model_calls_for_B_C": 8,
+    "note": "Known runner always executes both profiles and full stages; this is a planning estimate, not a reservation."
+  },
+  "limitations": [
+    "Fixed known phase runner, not arbitrary experimental DSL",
+    "Planning only; no execution permit",
+    "No historical PASS or upstream diagnosis inherits candidate coverage"
+  ]
+}

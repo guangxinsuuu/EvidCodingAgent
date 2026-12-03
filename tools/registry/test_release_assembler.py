@@ -166,6 +166,17 @@ class ReleaseAssemblerTests(unittest.TestCase):
         self.assertEqual({m["material_ref"] for m in bundle["materials"] if m["kind"] == "REGISTERED_RULE_EXCERPT"}, {"rule:R3", "rule:R5"})
         self.assertNotIn("R2 窗口", next(m["content"] for m in bundle["materials"] if m["material_ref"] == "rule:R5"))
 
+    def test_phase_contract_is_explicit_trusted_overlay_not_candidate_code(self):
+        request = request_fixture(self.baseline, self.candidate)
+        bundle = assemble_review_request(ROOT, request, candidate_root=self.root,
+                                         input_provenance="CALIBRATION_SYNTHETIC", phase_planning=True)
+        phase = bundle["planning_contracts"][-1]
+        self.assertEqual(phase["capability_ref"], "experiment.usage_reassessment")
+        self.assertFalse(phase["dispatch_enabled"])
+        self.assertEqual(len(phase["stages"]), 12)
+        self.assertFalse(any(m["path"] == phase["entrypoint"]["path"] for m in bundle["materials"]))
+        self.assertEqual(bundle["current_candidate_coverage"], [])
+
     def test_short_sha_branch_blob_and_unknown_requirement_rejected(self):
         for value in ("HEAD", "main", self.candidate[:12], self.git("rev-parse", self.candidate + ":" + PRODUCT_PATH)):
             with self.subTest(value=value), self.assertRaises(MaterialError):
