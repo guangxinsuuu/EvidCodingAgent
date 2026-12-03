@@ -1,6 +1,7 @@
 import { reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
 import { assessReviewBasis } from "./review-planning.js";
 import { capabilitySelectionCatalog, selectableCapabilityDiffs } from "./capability-selection.js";
+import { bindPhaseAssertion } from "./phase-assertions.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 const actions = ["UPDATE_DIRECTION", "READ", "SELECT_CAPABILITY", "PLAN_DRAFT", "ACCEPT_PLAN", "CLARIFY", "NOVEL_CHECK", "STOP"];
@@ -32,6 +33,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
   const catalog = base.catalog as Json;
   const contracts = base.planning_contracts as Json[];
   const selected = currentSelection(bundle, state);
+  const assertion = selected ? bindPhaseAssertion(bundle,selected.requirement_ref,selected.observation_field) : undefined;
   return { ...base, catalog: { ...catalog,
     ...(state.read_receipts.length ? {
       capabilities: index(catalog.capabilities, ["id", "kind", "requirement_refs", "dispatch_enabled", "planning_contract_ref"]),
@@ -45,6 +47,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
       does_not_observe:c.does_not_observe ?? ["arbitrary unregistered scenarios"], dispatch_enabled:false,
       interface_details:"AVAILABLE_AFTER_APPLICABLE_RULE_READ" })),
     ...(capabilityFirst(state) ? { capability_catalog: capabilitySelectionCatalog(bundle), current_selection: selected ?? null,
+      normative_assertions: assertion?.status === "BOUND" ? [assertion.assertion] : [],
       selection_status: selected ? "CURRENT" : state.review_cycle?.selection ? "STALE_RESELECT_REQUIRED" : "NOT_SELECTED",
       reference_catalog: { hypothesis_refs: state.hypotheses.map(h=>({ref:h.id,status:h.status,statement:h.statement})),
         requirement_refs: bundle.requirement_refs, evidence_refs: base.allowed_evidence_refs },
@@ -216,6 +219,10 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
         (properties as Json).operator={type:"string",enum:[...new Set(outputs.flatMap(o=>o.operators as string[]))]};
         const values = [...new Set(outputs.flatMap(o=>o.type === "boolean" ? ["true","false"] : (o.enum as string[] ?? [])))];
         for (const key of ["expected_value","expected_baseline","expected_candidate"]) (properties as Json)[key]={type:"string",enum:values};
+        // 只有匹配已登记规则原文的固定不变量才约束验收预期；B/C 预测仍由模型提出，
+        // 不能把“应当满足”自动写成“实际上已经满足”。R3 复合结果没有此类常量断言。
+        const assertion=selected ? bindPhaseAssertion(bundle,selected.requirement_ref,selected.observation_field) : undefined;
+        if (assertion?.status === "BOUND") (properties as Json).expected_value={const:assertion.assertion.expected_value};
         if (capabilityFirst(state)) {
           for (const key of ["inputs","control_inputs"]) (properties as Json)[key]={...((properties as Json)[key] as Json),minItems:1,maxItems:1};
           (properties as Json).phase_stages={const:c.stages};
@@ -420,6 +427,7 @@ After grounding a rule, SELECT_CAPABILITY: choose an existing OPEN hypothesis, a
 For SELECT_CAPABILITY omit outer requirement_refs/hypothesis_refs: Runtime copies your selected references. Omit hypothesis_updates on SELECT_CAPABILITY, PLAN_DRAFT and ACCEPT_PLAN: Runtime supplies the fixed empty array. Use UPDATE_DIRECTION separately when new evidence warrants a hypothesis change. If no hypotheses exist yet, omit outer hypothesis_refs. Selection errors return concrete issue paths and allowed references.
 After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planning_contracts. Runtime copies the selected capability, requirement, hypothesis, diff, changed_fields, observation and selection identity. Do not repeat or replace those fields. Choose objective, main/control inputs, rule-backed expected_value, B/C predictions, claim and control/change reasons. Values are strings. For a phase capability copy its full ordered phase_stages; use only its registered case profiles. Different main/control inputs must answer a business question, not merely fill columns. Equal outcomes may be meaningful if the design tests a required invariant. expected_value is the unchanged rule assertion; predictions can be wrong. SHOULD_PRESERVE requires equal B/C predictions.
 A new READ receipt or hypothesis change invalidates the selection and draft. Selecting again also invalidates an older draft even with the same evidence. ACCEPT_PLAN refers to the current bound draft only; inspect its feedback and remaining obligations. Acceptance is scoped planning, not coverage, business correctness or release permission.
+When normative_assertions is present, its expected_value is the unchanged, version-bound rule assertion. It is not a prediction: expected_baseline and expected_candidate remain your uncertain forecasts. A suspected bug can predict false while the rule still requires true. Never relax the assertion to match a suspected failure. A different rule version requires a new trusted binding, not a model override.
 Use decision_frame to name the current evidence gap, select its question and give two distinguishable possible observations with their implications/next actions. Explanations are brief auditable work products, not evidence.
 Discovery, shared finite repair and one review-close call are within the same total budget. The last two discovery turns preserve selection then draft. A repair must be a complete replacement, never a field-only patch. Reads, invalid output and unsuccessful retries still cost budget. Re-selecting does not reset repair allowance. Never fabricate results to finish. CLARIFY and STOP retain uncertainty; neither sends a message or passes the candidate.`;
 

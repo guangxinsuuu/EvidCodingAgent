@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import type { ReviewDecisionProposal, ReviewRequest } from "@egap/contracts";
 import { compilePhasePlan } from "./phase-planning.js";
 import { phaseContract, verifyCapabilitySource, validatePlanningAuthority } from "./capability-authority.js";
+import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { validateConfirmation, type PlanningConfirmation } from "./planning-confirmation.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { digest, sha, type ReleaseBundle } from "./types.js";
@@ -23,7 +24,7 @@ function fixture(): { b:B; p:P; confirmation:PlanningConfirmation } {
     baseline_sha:"a".repeat(40), candidate_sha:"b".repeat(40), requirement_refs:["R6"],
     changes:[{path:"persistence.py",diff_material_ref:"diff:persistence"}], planning_contracts:[phaseContract],
     materials:[{material_ref:"diff:persistence",kind:"UNTRUSTED_DIFF",content:diff,sha256:sha(diff)},
-      {material_ref:"rule:R6",kind:"REGISTERED_RULE_EXCERPT",content:"新业务事实显式重新评估应创建新 Job，普通重试保留旧 Job。"}],
+      {material_ref:"rule:R6",kind:"REGISTERED_RULE_EXCERPT",content:phaseAssertionPolicy.source_fragment,sha256:phaseAssertionPolicy.source_fragment_sha256}],
     catalog:{requirements:[{id:"R6",material_ref:"rule:R6"}]},
     review_request:{requirements:[{id:"R6",status:"PENDING",authority:"LOCAL_CALIBRATION",material_ref:"rule:R6"}],
       known_gaps:[{id:"source:pending-review",requirement_refs:["R6"],description:"来源待本地确认"}]},
@@ -50,6 +51,7 @@ test("阶段计划：真实源文件指纹、断言与缺陷预测分离，绝�
   assert.equal(result.phase_plan?.expected_value,"true"); assert.equal(result.phase_plan?.expected_candidate,"false");
   assert.equal(result.phase_plan?.obligation_ref,"R6:NEW_FACTS_NEW_ASSESSMENT");
   assert.equal(result.phase_plan?.coverage_claim,"SCOPED_OBSERVATION_ONLY");
+  assert.equal((result.phase_plan?.normative_assertion as {policy_ref:string}).policy_ref,"phase-r6-assertions.v1");
   assert.equal(result.execution_ready,false);assert.equal(result.semantic_correctness,"NOT_ESTABLISHED");
   assert.equal(JSON.stringify({b,p,confirmation}),before);
 });
@@ -66,10 +68,19 @@ test("阶段编译一次列全缺项；拒绝跳阶段、错字段、无区分�
     ["control_inputs",[{name:"case",value:"late_usage"}],"PHASE_CONTROL_NOT_DISTINGUISHING"],
     ["changed_fields",["not_in_diff"],"PHASE_CHANGE_NOT_GROUNDED"],
     ["claim","SHOULD_PRESERVE","PHASE_PRESERVATION_CONFLICT"],
+    ["expected_value","false","PHASE_RULE_ASSERTION_MISMATCH"],
     ["requirement_ref","R5","PHASE_REQUIREMENT_NOT_ELIGIBLE"],
   ];
   for(const [key,value,code] of checks){const f=fixture();Object.assign(f.p.payload.draft,{[key]:value});
     const result=compilePhasePlan(f.b,f.p,f.confirmation);assert.equal(result.status,"NEEDS_REVISION");assert.ok(result.issues.some(i=>i.code===code),key);}
+});
+test("预测候选失败可以保留，但换规则原文不能继续套用同名 R6 断言",()=>{
+  const {b,p,confirmation}=fixture();
+  assert.equal(compilePhasePlan(b,p,confirmation).status,"BOUND_PLAN");
+  assert.equal(p.payload.draft.expected_candidate,"false");
+  b.materials[1]!.content+="新版本：不同标准";
+  assert.ok(compilePhasePlan(b,p,confirmation).issues.some(i=>i.code === "PHASE_ASSERTION_SOURCE_MISMATCH"));
+  assert.equal(p.payload.draft.expected_value,"true","不静默修改原提案");
 });
 test("本地确认只覆盖准确包：拒绝漂移、冲突、全局缺项和越权字段",()=>{
   const {b,confirmation}=fixture();

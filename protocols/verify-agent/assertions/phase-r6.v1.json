@@ -1,0 +1,43 @@
+{
+  "id": "phase-r6-assertions.v1",
+  "authority_scope": "LOCAL_CALIBRATION",
+  "requirement_ref": "R6",
+  "material_ref": "rule:R6",
+  "source_kind": "REGISTERED_RULE_EXCERPT",
+  "source_fragment_sha256": "e2b34f68bd9ce02ba08f1b3b95a9863b9dc547468890fa029671f90e635c8034",
+  "source_fragment": "## R6 重试与重新评估\n\n重试同操作保留原快照与 Job。新增事实必须通过显式 reevaluate 入口，记录父 Job、原因\n与稳定事实摘要；新事实产生新评估，旧快照不可覆盖。只有采集时间变化不算新事实。\n\n",
+  "capability_ref": "experiment.usage_reassessment",
+  "capability_contract_digest": "4cdb5e97416e6a658008628a6e873b641a509bf622acbf2720d693e0bb7ad645",
+  "applies_to_profiles": [
+    "late_usage",
+    "post_claim_usage"
+  ],
+  "assertions": [
+    {
+      "id": "R6:NEW_FACTS_NEW_ASSESSMENT",
+      "observation_field": "new_job_created",
+      "operator": "EQUALS",
+      "expected_value": "true",
+      "meaning": "Explicit reevaluation with new facts creates a separate assessment Job."
+    },
+    {
+      "id": "R6:SAME_OPERATION_REUSES_JOB",
+      "observation_field": "retry_reused",
+      "operator": "EQUALS",
+      "expected_value": "true",
+      "meaning": "Replay of the original operation key retains its Job."
+    },
+    {
+      "id": "R6:OLD_SNAPSHOT_IMMUTABLE",
+      "observation_field": "old_context_unchanged",
+      "operator": "EQUALS",
+      "expected_value": "true",
+      "meaning": "A new assessment must not overwrite the original context."
+    }
+  ],
+  "limitations": [
+    "Only the frozen full-phase profiles and matching local R6 text are covered.",
+    "Does not approve a different rule version, execution, candidate coverage, or enterprise release.",
+    "Baseline and candidate predictions remain model work products; these assertions never predict their outcomes."
+  ]
+}

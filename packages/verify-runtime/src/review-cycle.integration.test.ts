@@ -7,6 +7,7 @@ import { test, type TestContext } from "node:test";
 import type { PlanDraft, ReviewRequest } from "@egap/contracts";
 import { Runtime } from "./runtime.js";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
+import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { digest, sha, type Json, type Limits, type ReleaseBundle } from "./types.js";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
 
@@ -109,6 +110,9 @@ pgTest("阶段计划实际PG循环：独立确认、缺项修正、重启、主�
   // 这是协议 stub；故意让第一份计划缺阶段，验证所有失败与成本均留存，不计模型能力。
   const input = JSON.parse(JSON.stringify(bundle()).replaceAll("R4", "R6")) as ReviewBundle;
   input.planning_contracts = [phaseContract];
+  // 规则身份必须来自真正的 R6 原文，不能把 R4 文案换个 ID 就取得断言资格。
+  Object.assign(input.materials.find(m=>m.material_ref === "rule:R6")!,{
+    content:phaseAssertionPolicy.source_fragment,sha256:phaseAssertionPolicy.source_fragment_sha256});
   input.review_request = {...input.review_request, requirements:input.review_request.requirements.map(r=>({...r,status:"PENDING"})),
     known_gaps:[{id:"source:pending-review",requirement_refs:["R6"],description:"本地来源待确认"}]};
   const confirmation:PlanningConfirmation={schema_version:1,authority:"LOCAL_OPERATOR_CALIBRATION",operator_ref:"lab:integration",
@@ -121,19 +125,22 @@ pgTest("阶段计划实际PG循环：独立确认、缺项修正、重启、主�
     observation_field:"new_job_created",operator:"EQUALS",expected_value:"true",expected_baseline:"true",expected_candidate:"true",
     control_relation:"SAME",control_reason:"两种事件时序都需要完整封存后再重新评估。",change_reason:"协议测试只证明机械关联，不把本例计划当语义正确实验。"};
   const propose=(complete:boolean)=>{
-    const body=phaseDecision({...decision("PLAN_DRAFT",{draft:{...draft,...(complete?{phase_stages:phaseContract.stages}:{})}}),evidence_refs:["diff:commercial.py","rule:R6"]});
+    const body=phaseDecision({...decision("PLAN_DRAFT",{draft:{...draft,expected_value:complete?"true":"false",...(complete?{phase_stages:phaseContract.stages}:{})}}),evidence_refs:["diff:commercial.py","rule:R6"]});
     // 模拟原生生成接口：模型只选择 draft.requirement_ref，Runtime 展开外层重复引用。
     delete body.requirement_refs;return body;
   };
-  const h=await harness(t,[phaseDecision(direction()),phaseDecision(readRule()),propose(false),propose(true),ctx=>phaseDecision(accept(ctx))],input,
+  const read=phaseDecision(readRule());(read.payload as Json).end_line=String(phaseAssertionPolicy.source_fragment).split("\n").length;
+  const h=await harness(t,[phaseDecision(direction()),read,propose(false),propose(true),ctx=>phaseDecision(accept(ctx))],input,
     {model_calls:5,reads:2,no_progress:3,plan_repairs:1},confirmation);
   await step(h.runtime,h.runId);await step(h.runtime,h.runId);
   const rejected=await step(h.runtime,h.runId);assert.equal(rejected.result.status,"NEEDS_REVISION");
   assert.ok((rejected.result.issues as Json[]).some(i=>i.code==="PHASE_PRECONDITION_SEQUENCE_INVALID"));
+  assert.ok((rejected.result.issues as Json[]).some(i=>i.code==="PHASE_RULE_ASSERTION_MISMATCH"));
   assert.equal((await step(h.runtime,h.runId)).result.status,"BOUND_PLAN");
   await h.close(h.runtime);const resumed=await h.open();
   const accepted=await step(resumed,h.runId);assert.equal(accepted.result.status,"PLAN_ACCEPTED_FOR_REVIEW");
   assert.equal((accepted.result.compiled_phase_plan as Json).observation_field,"new_job_created");
+  assert.equal(((accepted.result.compiled_phase_plan as Json).normative_assertion as Json).policy_ref,"phase-r6-assertions.v1");
   assert.equal(accepted.result.compiled_check,null);assert.deepEqual(accepted.result.remaining_requirement_refs,[]);
   const stored=(await resumed.store.pool.query("SELECT bundle,state FROM verify_runtime.runs WHERE id=$1",[h.runId])).rows[0];
   assert.equal(stored.bundle.review_request.requirements[0].status,"PENDING");
@@ -142,6 +149,7 @@ pgTest("阶段计划实际PG循环：独立确认、缺项修正、重启、主�
   assert.equal(stored.state.review_repair.attempts_used,1);
   const calls=(await resumed.store.pool.query("SELECT raw_response,proposal FROM verify_runtime.calls WHERE run_id=$1 AND proposal->>'action_kind'='PLAN_DRAFT'",[h.runId])).rows;
   assert.equal(calls.length,2);
+  assert.deepEqual(new Set(calls.map(call=>call.proposal.payload.draft.expected_value)),new Set(["false","true"]),"原错误断言仍留存在账本中");
   for(const call of calls){
     assert.equal(JSON.parse(JSON.parse(call.raw_response).message.content).requirement_refs,undefined);
     assert.deepEqual(call.proposal.requirement_refs,["R6"],"已解析提案绑定模型自己选择的要求，原文不变");

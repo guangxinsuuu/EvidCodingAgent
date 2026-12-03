@@ -1,5 +1,6 @@
 import type { ReviewDecisionProposal } from "@egap/contracts";
 import { phaseContract } from "./capability-authority.js";
+import { bindPhaseAssertion } from "./phase-assertions.js";
 import { assessReviewBasis, type PlanDraftCompilation } from "./review-planning.js";
 import { digest, type Json, type ReleaseBundle } from "./types.js";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
@@ -37,6 +38,11 @@ export function compilePhasePlan(bundle: ReleaseBundle,
   // 共享编译器也核验，防止 DIRECT_DRAFT/HTTP 提交绕过选择节点的同一约束。
   if (output && !(output.requirement_refs as string[]).includes(d.requirement_ref ?? ""))
     add("PHASE_OBSERVATION_REQUIREMENT_MISMATCH", "observation_field", "该字段不支持所选要求；Job 身份观察不能证明 R3 用量规则");
+  const assertion=bindPhaseAssertion(bundle,d.requirement_ref,d.observation_field);
+  if (assertion.status === "SOURCE_MISMATCH")
+    add("PHASE_ASSERTION_SOURCE_MISMATCH","requirement_ref","R6 原文或能力版本与受保护断言不符；不能仅凭同名规则套用旧期望，需确认来源或登记新版本");
+  if (assertion.status === "BOUND" && d.expected_value !== assertion.assertion.expected_value)
+    add("PHASE_RULE_ASSERTION_MISMATCH","expected_value","当前完整阶段的 R6 不变量要求 true。可预测候选为 false，但不能把验收断言改成 false");
   if (d.operator !== "EQUALS") add("PHASE_OPERATOR_NOT_SUPPORTED", "operator", "本版本阶段适配器只绑定 EQUALS");
   const values = output?.type === "boolean" ? ["true", "false"] : (output?.enum as string[] ?? []);
   for (const key of ["expected_value", "expected_baseline", "expected_candidate"] as const)
@@ -54,6 +60,7 @@ export function compilePhasePlan(bundle: ReleaseBundle,
     candidate_sha: bundle.candidate_sha, requirement_ref: d.requirement_ref, main_case: primary, control_case: control,
     stages: d.phase_stages, observation_field: d.observation_field, obligation_ref: output?.obligation_ref,
     coverage_claim: "SCOPED_OBSERVATION_ONLY", operator: d.operator, expected_value: d.expected_value,
+    ...(assertion.status === "BOUND" ? {normative_assertion:assertion.assertion} : {}),
     expected_baseline: d.expected_baseline, expected_candidate: d.expected_candidate, control_relation: d.control_relation,
     claim: d.claim, diff_ref: d.diff_ref, changed_fields: d.changed_fields, change_reason: d.change_reason, control_reason: d.control_reason,
     preconditions: phaseContract.preconditions, estimated_cost: phaseContract.cost,

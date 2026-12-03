@@ -192,7 +192,8 @@ def prepare(output: Path, suite: str):
                        ROOT / "packages/contracts/src/review-decision.ts",
                        ROOT / "protocols/verify-agent/v3/decision-proposal.schema.json",
                        ROOT / "protocols/verify-agent/capabilities/phase-review-plan.v1.json",
-                       ROOT / "protocols/verify-agent/capabilities/phase-review-plan.v2.json", Path(__file__)]}}
+                       ROOT / "protocols/verify-agent/capabilities/phase-review-plan.v2.json",
+                       ROOT / "protocols/verify-agent/assertions/phase-r6.v1.json", Path(__file__)]}}
     for case in definitions(source, suite):
         qualified = qualify_relation(source, case["counterfactual_source"], archive, facts_function(source))
         gap_qualification = qualify_missing_profile(source, case["candidate_source"], archive, facts_function(source)) \

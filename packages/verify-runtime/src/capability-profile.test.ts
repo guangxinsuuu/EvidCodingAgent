@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { parseReviewDecisionProposal, reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
+import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { contextRef, contextView } from "./context.js";
 import { allowedReviewActions, capabilityFirst, currentPlanReady, currentSelection, expandReviewModelBody,
   reviewModelSchema, reviewObservationBasis, reviewPlanBasis, reviewProposalError } from "./review-profile.js";
@@ -26,7 +27,8 @@ function fixture(purePath = false): Fixture {
     materials: [
       { material_ref: "diff:changed", kind: "UNTRUSTED_DIFF", title: "实际差异", git_commit: "b".repeat(40), path, content: diff, sha256: sha(diff) },
       ...requirements.map(ref => ({ material_ref: "rule:" + ref, kind: "REGISTERED_RULE_EXCERPT", title: "本地规则 " + ref,
-        git_commit: "d".repeat(40), path: "rules.md", content: "本地规则 " + ref, sha256: sha("本地规则 " + ref) })),
+        git_commit: "d".repeat(40), path: "rules.md", content: ref === "R6" ? String(phaseAssertionPolicy.source_fragment) : "本地规则 " + ref,
+        sha256: ref === "R6" ? String(phaseAssertionPolicy.source_fragment_sha256) : sha("本地规则 " + ref) })),
       { material_ref: "source:changed", kind: "CANDIDATE_SOURCE", title: "待查询的源码", git_commit: "b".repeat(40), path,
         content: "def example():\n    return changed", sha256: sha("def example():\n    return changed") },
     ],
@@ -187,7 +189,7 @@ test("单能力草案只生成该工具的业务参数，阶段顺序和预期�
   for (const mutation of [{ inputs: [{ name: "billing.total_amount_cents", value: "100" }] },
     { inputs: [] }, { inputs: [{ name: "case", value: "late_usage" }, { name: "case", value: "post_claim_usage" }] },
     { control_inputs: [] }, { phase_stages: [...(phaseContract.stages as string[])].reverse() },
-    { operator: "UNCHANGED" }, { operator: "NOT_EQUALS" }, { expected_value: "ELIGIBLE" }, { expected_baseline: "True" }, { observation_field: "new_job_created" }]) {
+    { operator: "UNCHANGED" }, { operator: "NOT_EQUALS" }, { expected_value: "false" }, { expected_value: "ELIGIBLE" }, { expected_baseline: "True" }, { observation_field: "new_job_created" }]) {
     const invalid = planBody(); Object.assign((invalid.payload as Json).draft as Json, mutation);
     assert.equal(check(invalid), false, JSON.stringify(mutation));
   }
