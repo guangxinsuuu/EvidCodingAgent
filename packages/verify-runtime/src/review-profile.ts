@@ -4,7 +4,7 @@ import { capabilitySelectionCatalog, selectableCapabilityDiffs, visibleDiffAncho
 import { bindPhaseAssertion } from "./phase-assertions.js";
 import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./paired-inputs.js";
 import { sourceInvestigation } from "./source-investigation.js";
-import { materialReadWindows } from "./read-windows.js";
+import { investigationReadingFocus, investigationReadWindows } from "./investigation-reading.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 const actions = ["UPDATE_DIRECTION", "READ", "SELECT_CAPABILITY", "PLAN_DRAFT", "ACCEPT_PLAN", "REOPEN_PLANNING", "CLARIFY", "NOVEL_CHECK", "STOP"];
@@ -134,7 +134,8 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
     // 未读材料先给准确引用和窗口；Git 版本在 task、原件摘要在完整 READ 回执。
     // 不重复每个源码路径的标题、仓库和整串提交摘要；来源正文和 READ 证明不裁剪。
     ...(capabilityFirst(state) ? {material_index:(base.material_index as Json[]).map(m=>({
-      material_ref:m.material_ref,kind:m.kind,total_lines:m.total_lines,read_windows:m.read_windows,
+      material_ref:m.material_ref,kind:m.kind,total_lines:m.total_lines,
+      read_windows:investigationReadWindows(bundle,state,bundle.materials.find(item=>item.material_ref===m.material_ref)!,grounded),
       ...((m.read_window_gaps as unknown[])?.length ? {read_window_gaps:m.read_window_gaps} : {}),
       ...(["BASELINE_SOURCE","CANDIDATE_SOURCE","UNTRUSTED_DIFF"].includes(String(m.kind)) ? {} : {title:m.title}),
     }))} : {}),catalog: { ...catalog,
@@ -157,6 +158,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
           capability_ref:c.capability_ref,contract_ref:c.contract_ref,source_scope:c.source_scope,
           selection_status:"NO_CHANGED_ENTRYPOINT_IN_THIS_TASK",execution_authorized:false} : c), current_selection: selected ? cycle.selection : null,
       source_investigation: bundle.changes.map(c => sourceInvestigation(bundle,state,String(c.diff_material_ref))),
+      investigation_focus:investigationReadingFocus(bundle,state,grounded),
       changed_field_anchors:bundle.changes.map(c=>({diff_ref:c.diff_material_ref,anchors:visibleDiffAnchors(bundle,state,String(c.diff_material_ref)),
         meaning:"LITERAL_OBSERVED_DIFF_REFERENCES_NOT_BUSINESS_RECOMMENDATIONS"})),
       normative_assertions: assertion?.status === "BOUND" ? [assertion.assertion] : [],
@@ -448,7 +450,7 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
     if (branch.if.properties.action_kind.const === "READ") {
       branch.then.properties.payload = { oneOf: bundle.materials.flatMap(material => {
         if (completeDiffs.has(material.material_ref)) return [];
-        return materialReadWindows(bundle,state,material).map(window=>({type:"object",additionalProperties:false,
+        return investigationReadWindows(bundle,state,material,grounded).map(window=>({type:"object",additionalProperties:false,
           required:["material_ref","start_line","end_line"],properties:{material_ref:{const:material.material_ref},
             start_line:{const:window.start_line},end_line:{const:window.end_line}}}));
       }) };
@@ -545,6 +547,11 @@ export function reviewProposalError(bundle: ReleaseBundle, state: RunState, p: R
   if (capabilityFirst(state) && p.action_kind === "PLAN_DRAFT" && !currentSelection(bundle,state)) return "PLAN_CAPABILITY_SELECTION_REQUIRED";
   if (capabilityFirst(state) && p.action_kind === "ACCEPT_PLAN" && state.review_cycle?.draft && !currentPlanReady(bundle,state)) return "PLAN_SELECTION_STALE";
   if (!allowedReviewActions(bundle, state, grounded).includes(p.action_kind)) return "REVIEW_ACTION_NOT_AVAILABLE";
+  if(p.action_kind==="READ") {
+    const focus=investigationReadingFocus(bundle,state,grounded);
+    if(Array.isArray(focus.restricted_material_refs) && !focus.restricted_material_refs.includes(p.payload.material_ref))
+      return "APPLICABLE_RULE_INVESTIGATION_REQUIRED";
+  }
   if (p.action_kind === "REOPEN_PLANNING") {
     if(p.hypothesis_updates.length) return "REOPEN_HYPOTHESIS_UPDATE_NOT_ALLOWED";
     const target=planningReopenTargets(bundle,state).find(t=>t.target===p.payload.target && t.artifact_ref===p.payload.artifact_ref && t.artifact_digest===p.payload.artifact_digest);

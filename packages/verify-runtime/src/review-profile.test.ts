@@ -102,6 +102,37 @@ function validator(b: ReleaseBundle, s: RunState, grounded: readonly string[] = 
 }
 const observed = new Set(["diff:change"]);
 
+test("能力优先调查先读适用规则：上下文、原生工具 Schema 与接收端一致",()=>{
+  const b=bundle(),s=state(true);s.review_planning_mode="CAPABILITY_FIRST";
+  b.materials.push({material_ref:"source:extra",kind:"CANDIDATE_SOURCE",title:"实现",path:"source.py",
+    git_commit:b.candidate_sha,content:"return changed",sha256:sha("return changed")});
+  const source=proposal("READ",{material_ref:"source:extra",start_line:1,end_line:1});
+  const rule=proposal("READ",{material_ref:"rule:R4",start_line:1,end_line:2});
+  let view=contextView(b,s);
+  assert.equal((view.investigation_focus as Json).status,"RULE_GROUNDING_REQUIRED");
+  assert.deepEqual((view.material_index as Json[]).find(m=>m.material_ref==="source:extra")!.read_windows,[]);
+  assert.equal(validator(b,s)(body(source)),false);
+  assert.equal(reviewProposalError(b,s,source,observed,[]),"APPLICABLE_RULE_INVESTIGATION_REQUIRED");
+  assert.equal(validator(b,s)(body(rule)),true);assert.equal(reviewProposalError(b,s,rule,observed,[]),null);
+  s.read_receipts=[{material_ref:"rule:R4",receipt_ref:"read:rule",status:"COMPLETED",start_line:1,end_line:2,content:b.materials[0]!.content}];
+  view=contextView(b,s);
+  assert.equal((view.investigation_focus as Json).status,"RULE_GROUNDED");
+  assert.equal(validator(b,s,["R4"])(body(source)),true);
+  assert.equal(reviewProposalError(b,s,source,new Set([...observed,"read:rule","rule:R4"]),["R4"]),null);
+});
+
+test("读半页规则不开放代码调查；未授权规则、来源缺项与旧模式不伪造准入",()=>{
+  const b=bundle(),s=state(true);s.review_planning_mode="CAPABILITY_FIRST";
+  s.read_receipts=[{material_ref:"rule:R4",receipt_ref:"read:partial",start_line:1,end_line:1}];
+  assert.equal((contextView(b,s).investigation_focus as Json).status,"RULE_GROUNDING_REQUIRED");
+  b.review_request={...b.review_request!,requirements:b.review_request!.requirements.map(r=>({...r,status:"PENDING"}))};
+  assert.equal((contextView(b,s).investigation_focus as Json).status,"RULE_SOURCE_GAP");
+  assert.equal(allowedReviewActions(b,s).includes("CLARIFY"),true);
+  assert.equal(allowedReviewActions(b,s).includes("SELECT_CAPABILITY"),false);
+  s.review_planning_mode="DIRECT_DRAFT";
+  assert.equal(contextView(b,s).investigation_focus,undefined,"历史规划模式不引入新读取门槛");
+});
+
 test("PLAN 只复制模型选择的单项要求，不能改写显式范围或生成缺失规则", () => {
   const raw = body(proposal("PLAN_DRAFT", { draft: { objective: "要求引用机械展开", requirement_ref: "R4" } }));
   const expanded = expandReviewModelBody(raw);
