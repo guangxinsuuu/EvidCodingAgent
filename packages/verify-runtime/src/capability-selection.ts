@@ -3,6 +3,7 @@ import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { sourceInvestigation } from "./source-investigation.js";
 import {invocationPolicy} from "./invocation-relevance.js";
+import {observationDefinitionView} from "./observation-definitions.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 type SelectionProposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
@@ -89,6 +90,9 @@ export function capabilitySelectionCatalog(bundle: ReleaseBundle): Json[] {
     source_scope: contract.execution_mode === "PURE_FIXTURE" ? "FROZEN_ENTRYPOINT_MODULE" : "DECLARED_PHASE_RELATION",
     preconditions: contract.preconditions ?? contract.stage_prerequisites,
     ...(contract.operation_semantics ? { operation_semantics: contract.operation_semantics } : {}),
+    // 选择前就能看到受信工具实际比较的原始量；字段名/业务简称不能替代测量定义。
+    // 这是安装侧工具说明，不是候选 READ，也不替模型选观察或产生覆盖。
+    ...(contract.projection ? {observation_definition:observationDefinitionView(contract)} : {}),
     ...(contract.capability_ref===invocationPolicy.capability_ref ? {invocation_profiles:{target:invocationPolicy.target,
       profiles:invocationPolicy.profiles,observation_profiles:invocationPolicy.observation_profiles,
       meaning:"Registered call assumptions, not expected outcomes. Exact caller source is required; inspect source_investigation before selecting."}} : {}),

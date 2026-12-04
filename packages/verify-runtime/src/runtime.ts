@@ -17,6 +17,7 @@ import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequir
 import {verifiedReadReceipt} from "./working-evidence.js";
 import {projectDecisionPrompt} from "./decision-prompt.js";
 import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
+import {observationDefinitionDigest} from "./observation-definitions.js";
 import { invokeLocalModel, validateModelConfig, ModelInvocationError, type ModelTransportObservation } from "./model.js";
 import { assessCheckQuality } from "./check-quality.js";
 import { assessCheckBinding } from "./check-binding.js";
@@ -67,6 +68,7 @@ export class Runtime {
     modules["decision-prompt.js"]=sha(readFileSync(new URL("decision-prompt.js",import.meta.url),"utf8"));
     modules["phase-finding.js"]=sha(readFileSync(new URL("phase-finding.js",import.meta.url),"utf8"));
     modules["model-action-names.js"]=sha(readFileSync(new URL("model-action-names.js",import.meta.url),"utf8"));
+    modules["observation-definitions.js"]=sha(readFileSync(new URL("observation-definitions.js",import.meta.url),"utf8"));
     this.identities = { runtime_build_sha256: digest(modules), module_sha256: modules,
       planner_prompt_sha256: sha(config.plannerPrompt), action_schema_sha256: digest(decisionProposalSchema), evidence_action_schema_sha256: digest(evidenceDecisionProposalSchema),
       review_planning_mode: config.reviewPlanningMode ?? "CAPABILITY_FIRST",
@@ -80,6 +82,9 @@ export class Runtime {
       phase_result_read_transport:config.phaseResultSource ? "MCP_PHASE_RESULT" : null,
       capability_contract_sha256: capabilityContractDigest,
       phase_contract_sha256: digest(phaseContract),
+      // 测量说明虽无裁决权，也会影响 Agent 的选择；恢复必须绑定同一登记件，
+      // 不能保持 JS 不变而悄悄切换源码摘录，再把不同上下文算成同一次实验。
+      observation_definition_sha256:observationDefinitionDigest,
       phase_assertion_policy_sha256: phaseAssertionPolicyDigest,
       phase_finding_policy_sha256:phaseFindingPolicyDigest,
       product_registry_sha256: sha(readFileSync(new URL("../../../config/external-products.v1.json", import.meta.url), "utf8")),

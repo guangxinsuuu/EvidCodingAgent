@@ -147,6 +147,13 @@ def definitions(source, suite):
          '(parent_job is not None and facts_changed and ' + message + ')'),
         *suites["action_name_gate"][1:],
     ]
+    # W 已公开回归；新 X 只作为同一准入家族的隔离语法变化，不声称新业务泛化。
+    # T/U/V 的源级变化保持原预登记定义，之前没有进入模型调用。
+    suites["measurement_gate"] = [
+        ("phase_x", parent, '(parent_job is not None and facts_changed is False)', "BROKEN",
+         '(parent_job is not None and facts_changed is False)'),
+        *suites["action_name_gate"][1:],
+    ]
     # H/G 已用于公开调试，只用于同候选配对比较；绝不重新标成未见样本。
     edits = suites["qualified" if suite == "comparison" else suite]
     for case_id, old, new, relation, counterfactual in edits:
@@ -212,18 +219,20 @@ def prepare(output: Path, suite: str):
                 "server_profile_provenance_required": True,
                 "sample_exposure": {"comparison": "EXPOSED_DEBUG_COMPARISON", "development": "DEVELOPMENT",
                                     "enclosing_gate": "NEW_W_AND_PREVIOUSLY_REGISTERED_UNRUN_T_U_V_SAME_FAMILY",
+                                    "measurement_gate": "NEW_SYNTAX_X_AND_PREVIOUSLY_REGISTERED_UNRUN_T_U_V_KNOWN_ADMISSION_FAMILY",
                                     "holdout": "HISTORIC_AUTHORED_SUITE", "qualified": "EXPOSED_PREVIOUS_QUALIFIED_SUITE"}
                                     .get(suite, "AUTHORED_ISOLATED_SMALL_FAMILY"),
                 "business_executed": False, "current_candidate_coverage": [], "cases": [],
                 "implementation_sha256": {str(p.relative_to(ROOT)): sha256(p.read_bytes()).hexdigest() for p in
                     [p for p in (ROOT / "packages/verify-runtime/src").glob("*.ts") if not p.name.endswith(".test.ts")]
                     + list((ROOT / "services/verify-agent/src").rglob("*.py"))
-                    + [ROOT / "tools/registry/release_assembler.py", ROOT / "tools/registry/source_structure.py", ROOT / "tools/registry/invocation_relevance.py", ROOT / "tools/verify-agent-live.py",
+                    + [ROOT / "tools/registry/release_assembler.py", ROOT / "tools/registry/source_structure.py", ROOT / "tools/registry/invocation_relevance.py", ROOT / "tools/registry/observation_definitions.py", ROOT / "tools/verify-agent-live.py",
                        ROOT / "packages/contracts/src/review-decision.ts",
                        ROOT / "protocols/verify-agent/v3/decision-proposal.schema.json",
                        ROOT / "protocols/verify-agent/capabilities/phase-review-plan.v1.json",
                        ROOT / "protocols/verify-agent/capabilities/phase-review-plan.v2.json",
                        ROOT / "protocols/verify-agent/capabilities/phase-invocation-profiles.v1.json",
+                       ROOT / "protocols/verify-agent/capabilities/phase-observation-definitions.v1.json",
                        ROOT / "protocols/verify-agent/assertions/phase-r6.v1.json",
                        ROOT / "protocols/verify-agent/assertions/phase-r6-finding.v1.json", Path(__file__)]}}
     for case in definitions(source, suite):
@@ -670,7 +679,7 @@ def compare(prepared: Path, direct_run: Path, capability_run: Path, output: Path
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(); sub = p.add_subparsers(dest="command", required=True)
-    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified", "comparison", "capability_first", "quality_gate", "context_gate", "action_name_gate", "enclosing_gate"), required=True)
+    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified", "comparison", "capability_first", "quality_gate", "context_gate", "action_name_gate", "enclosing_gate", "measurement_gate"), required=True)
     evaluate_parser = sub.add_parser("evaluate")
     for arg in ("prepared", "run", "output"): evaluate_parser.add_argument("--" + arg, type=Path, required=True)
     evaluate_parser.add_argument("--case-id", required=True)

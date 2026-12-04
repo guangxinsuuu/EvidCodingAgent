@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "id": "phase-observation-definitions.v1",
+  "contract_ref": "phase-review-plan.v2",
+  "contract_digest": "158f68e6a42896da757da6462933eee166fcfccfb20ea0b0bbf8333b58c09354",
+  "capability_ref": "experiment.usage_reassessment",
+  "source_path": "tools/platform-boundary/phase_plan.py",
+  "source_sha256": "38dfaf61ce2655c4bbed2d9f69d3ba6bfc69adb09b32dafd36badf40643f1b07",
+  "symbol": "project_case",
+  "function_start_line": 9,
+  "function_end_line": 33,
+  "output_fields": [
+    "new_job_created",
+    "retry_reused",
+    "old_context_unchanged",
+    "initial_eligibility",
+    "final_eligibility"
+  ],
+  "excerpts": [
+    {
+      "kind": "LOCAL_BINDING",
+      "name": "retry",
+      "start_line": 18,
+      "end_line": 18,
+      "content_sha256": "1fd492aaf518557e2ef47d53e92a3ddd5551d7b793a5777e94ec726a13dbb8b4"
+    },
+    {
+      "kind": "LOCAL_BINDING",
+      "name": "eligibility",
+      "start_line": 27,
+      "end_line": 27,
+      "content_sha256": "687cb3075184661272cbdb5fec354e2f426a1c7f9f0bb852af8489231a7cc2d2"
+    },
+    {
+      "kind": "RETURN_MAPPING",
+      "start_line": 30,
+      "end_line": 33,
+      "content_sha256": "9e736236fa7bff5ea73cec6f98c2792ea0dd982e9be8ebcbf5f4541d62bf58b3"
+    }
+  ]
+}

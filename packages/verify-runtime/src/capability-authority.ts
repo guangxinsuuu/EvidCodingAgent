@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { digest, sha, requireThat, type Json } from "./types.js";
+import {observationDefinitionView} from "./observation-definitions.js";
 
 /** 受保护 Runtime 自己加载接口；模型/bundle 不能登记新的可执行工具。 */
 const contractFile = new URL("../../../protocols/verify-agent/capabilities/commercial-decision.v1.json", import.meta.url);
@@ -22,11 +23,12 @@ export function verifyCapabilitySource(): void {
   requireThat(sha(source) === capabilityContract.source_sha256, "CAPABILITY_SOURCE_DRIFT");
   for (const [path, expected] of Object.entries(phaseContract.source_files as Json))
     requireThat(sha(readFileSync(new URL("../../../" + path, import.meta.url), "utf8")) === expected, "PHASE_CAPABILITY_SOURCE_DRIFT");
+  observationDefinitionView(phaseContract);
 }
 
 /** 模型获得真实接口和默认输入，不获得fixture运行结果或独立评估答案。 */
 export function planningContractView(contract: Json): Json {
-  if (contract.id === phaseContract.id) return structuredClone(contract);
+  if (contract.id === phaseContract.id) return {...structuredClone(contract),observation_definition:observationDefinitionView(contract)};
   const fixture = contract.fixture as Json;
   const inputs = contract.inputs as Json[];
   const defaults = Object.fromEntries(inputs.map(input => {

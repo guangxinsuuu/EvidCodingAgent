@@ -17,6 +17,20 @@ SOURCE = '''class IntegrationStore:
 '''
 
 class PhaseEvaluatorTests(unittest.TestCase):
+    def test_measurement_suite_replaces_public_w_and_preserves_unrun_cases_and_negative(self):
+        before,after={'coverage':'OPEN'},{'coverage':'SEALED'}
+        archive={'cases':[{'before':{'context':before},'after':{'context':after}}]}
+        cases=list(module.definitions(SOURCE,'measurement_gate'))
+        self.assertEqual([c['case_id'] for c in cases],['phase_x','phase_t','phase_u','phase_v'])
+        self.assertEqual(cases[1:],list(module.definitions(SOURCE,'action_name_gate'))[1:])
+        self.assertNotIn(cases[0]['candidate_source'],[c['candidate_source'] for suite in
+            ('development','holdout','qualified','capability_first','quality_gate','context_gate','action_name_gate','enclosing_gate')
+            for c in module.definitions(SOURCE,suite)])
+        self.assertTrue(module.qualify_relation(SOURCE,cases[0]['counterfactual_source'],archive,module.digest))
+        self.assertFalse(module.admission(cases[0]['candidate_source'],before,after,module.digest))
+        negative=module.qualify_missing_profile(SOURCE,cases[3]['candidate_source'],archive,module.digest)
+        self.assertTrue(negative['fixed_profiles_indistinguishable']);self.assertTrue(negative['outside_profile_discriminating'])
+
     def test_enclosing_suite_keeps_unrun_cases_and_excludes_public_s(self):
         before,after={'coverage':'OPEN'},{'coverage':'SEALED'}
         archive={'cases':[{'before':{'context':before},'after':{'context':after}}]}
