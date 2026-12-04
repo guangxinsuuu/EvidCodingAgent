@@ -210,6 +210,22 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(runtime.gets, 2)
         self.assertEqual(runtime.submissions, [])
 
+    def test_provider_rejection_consumes_authoritative_block_without_repair(self):
+        """已知服务故障由 Runtime 裁定；Graph 不把 FAILED 当坏提案重新问模型。"""
+        runtime = FakeRuntime()
+
+        def failed(*args):
+            runtime.decisions.append(args)
+            runtime.projection.update(status="BLOCKED", stop_reason="MODEL_PROVIDER_ERROR")
+            return {"status": "FAILED", "model_call_id": "call:failed", "proposal": None}
+
+        runtime.decide = failed
+        report = run_agent(runtime, RUN_ID)
+        self.assertEqual(report["outcome"], "BLOCKED")
+        self.assertEqual(runtime.projection["stop_reason"], "MODEL_PROVIDER_ERROR")
+        self.assertEqual(len(runtime.decisions), 1)
+        self.assertEqual(runtime.submissions, [])
+
     def test_cancellation_during_dispatch_reconciles_terminal_run(self):
         runtime = FakeRuntime()
 

@@ -279,11 +279,11 @@ export class Runtime {
     if (!(await this.evidenceAuthorizationValid(id))) {
       await this.cancelEvidenceDispatch(id, registered.id); return this.getCall(registered.id);
     }
-    let raw: string;
+    let raw: string, httpStatus: number;
     try {
       await this.sourceAccess(id);
       requireThat(registered.request_text !== null, "MODEL_REQUEST_BYTES_UNAVAILABLE");
-      raw = await invokeLocalModel(this.config.model, registered.request_text);
+      ({ raw, httpStatus } = await invokeLocalModel(this.config.model, registered.request_text));
     }
     catch { await this.markUnknown(id, registered.id, "MODEL_EXECUTION_UNCERTAIN"); return this.getCall(registered.id); }
     try { await this.sourceAccess(id); }
@@ -302,11 +302,17 @@ export class Runtime {
       let validationIssues: DecisionProposalError["issues"] = [];
       let repairAction: string | undefined;
       let status = "INVALID";
+      let providerFailed = httpStatus < 200 || httpStatus >= 300;
       try {
         const response = JSON.parse(raw) as Json;
+        requireThat(response !== null && typeof response === "object" && !Array.isArray(response), "MODEL_RECEIPT_INVALID");
+        providerFailed ||= typeof response.error === "string";
+        // Provider 可能在部分生成后失败。先保存已有计数；缺失计数是未知，不能冒充零消耗。
+        usage = { prompt_tokens: Number.isSafeInteger(response.prompt_eval_count) && Number(response.prompt_eval_count) >= 0 ? response.prompt_eval_count : null,
+          output_tokens: Number.isSafeInteger(response.eval_count) && Number(response.eval_count) >= 0 ? response.eval_count : null,
+          cost: null, cost_basis: "LOCAL_NO_PROVIDER_BILL" };
+        requireThat(!providerFailed, "MODEL_PROVIDER_ERROR");
         requireThat(response.model === this.config.model.name && response.done === true, "MODEL_RECEIPT_INVALID");
-        usage = { prompt_tokens: Number.isSafeInteger(response.prompt_eval_count) ? response.prompt_eval_count : null,
-          output_tokens: Number.isSafeInteger(response.eval_count) ? response.eval_count : null, cost: null, cost_basis: "LOCAL_NO_PROVIDER_BILL" };
         const body = JSON.parse((response.message as { content: string }).content) as Json;
         requireThat(!["schema_version", "proposal_id", "based_on_decision_revision", "candidate_epoch", "context_view_ref"].some(k => k in body), "MODEL_IDENTITY_OVERRIDE");
         const evidenceMode = row.bundle.task_mode === "EVIDENCE_REVIEW";
@@ -325,11 +331,24 @@ export class Runtime {
         // 例如 uniqueItems 明确告诉模型消除重复引用，而不是一遍遍重试笼统 INVALID。
         if (error instanceof DecisionProposalError) validationIssues = error.issues;
       }
+      // 已收到服务拒绝与“模型写坏 JSON”分开。保留 HTTP 状态和原字节、不返还额度，
+      // 但不能让同一模型用修正调用修复自身 Provider 的 grammar/过载故障。
+      // 网络超时仍走上方 UNKNOWN，不能用此分支声称请求未曾执行或费用为零。
+      if (providerFailed) {
+        status = "FAILED"; proposal = null;
+        usage = { prompt_tokens: usage?.prompt_tokens ?? null, output_tokens: usage?.output_tokens ?? null,
+          cost: null, cost_basis: "LOCAL_PROVIDER_ERROR_NO_BILL", http_status: httpStatus };
+      }
+      const errorCode = providerFailed ? "MODEL_PROVIDER_ERROR" : status === "INVALID" ? "MODEL_OUTPUT_INVALID" : null;
       await c.query("UPDATE verify_runtime.calls SET status=$2,raw_response=$3,proposal=$4,usage=$5,error_code=$6 WHERE id=$1",
-        [registered.id, status, raw, proposal, usage, status === "INVALID" ? "MODEL_OUTPUT_INVALID" : null]);
+        [registered.id, status, raw, proposal, usage, errorCode]);
       await c.query("UPDATE verify_runtime.outbox SET status='DONE' WHERE id=$1", [registered.id]);
       // 迟到响应只追加旧调用，不改变 STOP/CANCELLED/BLOCKED 的终态。
-      if (status === "INVALID" && s.status === "ACTIVE") {
+      if (providerFailed && s.status === "ACTIVE") {
+        s.status = "BLOCKED"; s.stop_reason = "MODEL_PROVIDER_ERROR"; s.decision_basis_revision += 1;
+        s.latest_feedback = { status: "PROVIDER_FAILED", error_code: "MODEL_PROVIDER_ERROR", http_status: httpStatus,
+          model_correction_applicable: false, automatic_retry: false };
+      } else if (status === "INVALID" && s.status === "ACTIVE") {
         if (repairAction && validationIssues.length && s.review_repair?.status !== "PENDING")
           this.beginReviewRepair(s,"model-call:" + registered.id);
         this.feedback(s, { status: "INVALID", error_code: "MODEL_OUTPUT_INVALID", validation_issues: validationIssues,
@@ -338,7 +357,7 @@ export class Runtime {
             ? "Correct each field at path: missing_field names a required property; expected_type is the required JSON type. uniqueItems requires distinct references. Omit hypothesis_updates on SELECT_CAPABILITY, PLAN_DRAFT and ACCEPT_PLAN; Runtime supplies the fixed empty array. Return one complete corrected action, without identity fields. The same finite repair allowance covers schema, selection and plan errors."
             : "Follow the reported schema constraints. uniqueItems means remove duplicate references; type means use the required JSON type. Return one corrected decision body, without identity fields." }, false);
       }
-      await this.store.event(c, s, "MODEL_RECEIPT", { model_call_id: registered.id, status, raw_sha256: sha(raw) });
+      await this.store.event(c, s, "MODEL_RECEIPT", { model_call_id: registered.id, status, http_status:httpStatus, raw_sha256: sha(raw) });
       await this.store.save(c, s);
     });
     return this.getCall(registered.id);

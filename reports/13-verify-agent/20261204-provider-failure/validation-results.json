@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "typecheck": "PASS",
+  "build": "PASS",
+  "verify_runtime": {
+    "passed": 418,
+    "failed": 0,
+    "skipped": 0
+  },
+  "python_graph": {
+    "passed": 41,
+    "failed": 0
+  },
+  "pre_fix_regressions": [
+    {
+      "run_id": "b947453f-479c-4357-a395-0fe8cdad2f7e",
+      "sample_role": "REGRESSION_ONLY",
+      "calls_reserved": 4,
+      "completed_decisions": 2,
+      "recorded_invalid_calls": 2,
+      "provider_error_responses": 2,
+      "accepted_plans": 0,
+      "classification_note": "Historical INVALID receipts preserved; these provider errors are not semantic model failures."
+    },
+    {
+      "run_id": "4599c731-bb8c-4205-8b18-ce0a75d46e1f",
+      "sample_role": "REGRESSION_ONLY",
+      "calls_reserved": 4,
+      "completed_decisions": 2,
+      "recorded_invalid_calls": 2,
+      "provider_error_responses": 2,
+      "accepted_plans": 0,
+      "classification_note": "Historical INVALID receipts preserved; these provider errors are not semantic model failures."
+    }
+  ],
+  "provider_diagnostic": {
+    "requests": 2,
+    "max_output_tokens_per_request": 128,
+    "original_schema_http_status": 500,
+    "identifier_only_http_status": 200,
+    "scope": "FORMAT_TRANSPORT_ONLY_NOT_PLAN_QUALITY"
+  },
+  "current_candidate_coverage": [],
+  "final_eligible": false
+}

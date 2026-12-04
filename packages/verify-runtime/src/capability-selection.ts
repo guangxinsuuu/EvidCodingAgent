@@ -50,7 +50,7 @@ export function selectableCapabilityDiffs(bundle: ReleaseBundle, contract: Json)
 }
 
 /**
- * 给生成器提供可直接引用的字面锚点，避免把 payment["paid_at"] 猜写成不存在的路径。
+ * 给生成器提供可直接引用的标识符锚点，避免把 payment["paid_at"] 猜写成不存在的路径。
  * 只使用主图已展示的 diff 前缀及实际 READ 回执，不扫描未读源码、不推荐业务答案。
  * 词法锚点仅证明引用位置；是否到达业务关系仍须独立评价。
  */
@@ -65,7 +65,9 @@ export function visibleDiffAnchors(bundle: ReleaseBundle,state: RunState,ref: st
   snippets.push(...state.read_receipts.filter(r=>r.material_ref===ref && r.status==="COMPLETED" && typeof r.content==="string").map(r=>String(r.content)));
   const lines=snippets.flatMap(text=>text.split("\n")).filter(line=>/^[+-]/.test(line) && !/^(---|\+\+\+)/.test(line)).map(line=>line.slice(1).trim());
   const symbols=lines.flatMap(line=>line.match(/[A-Za-z_][A-Za-z_0-9]{0,127}/g) ?? []);
-  return [...new Set([...symbols,...lines.filter(line=>line.length>0 && line.length<=200)])].slice(0,128);
+  // 本机 Provider 的 grammar 转换对含引号/括号的整行 enum 可返回采样器错误；
+  // 只枚举安全标识符。完整增删行仍在 diff 正文，不删除审查依据或放宽接收门禁。
+  return [...new Set(symbols)].slice(0,128);
 }
 
 /**

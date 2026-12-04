@@ -95,7 +95,8 @@ max_iterations 只是进程保护，不增加模型/读取预算，也不把暂�
         try:
             response = runtime.decide(state["run_id"], command_id, projection["decision_basis_revision"])
             status = response.get("status")
-            if status not in {"COMPLETED", "INVALID", "UNKNOWN", "BLOCKED", "DISPATCHED", "CANCELLED"}:
+            # FAILED 是已收到 Provider 拒绝；回读 Runtime 的 BLOCKED，不让模型自修服务故障。
+            if status not in {"COMPLETED", "INVALID", "UNKNOWN", "BLOCKED", "DISPATCHED", "CANCELLED", "FAILED"}:
                 raise ProtocolError("INVALID_MODEL_CALL_STATE")
             proposal = _bound_proposal(response.get("proposal"), projection) if status == "COMPLETED" else None
             return {"proposal": proposal, "last_command_id": command_id,

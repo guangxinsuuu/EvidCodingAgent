@@ -81,7 +81,7 @@ function deferred<T>() {
 }
 
 /** 不用 setTimeout 猜测网络竞态；测试在 Provider 确实收到请求后再并发/取消。 */
-async function provider(t: TestContext, body: () => Json | Promise<Json>) {
+async function provider(t: TestContext, body: () => Json | Promise<Json>, reply?: { status: number; raw: string }) {
   const entered = deferred<void>();
   const requests: Json[] = [];
   const requestTexts: string[] = [];
@@ -103,6 +103,7 @@ async function provider(t: TestContext, body: () => Json | Promise<Json>) {
       const response = await body();
       if (!res.destroyed) {
         res.setHeader("content-type", "application/json");
+        if (reply) { res.statusCode = reply.status; res.end(reply.raw); return; }
         res.end(JSON.stringify({ model: "local-test-model", done: true,
           message: { role: "assistant", content: JSON.stringify(response) },
           prompt_eval_count: 120, eval_count: 50 }));
@@ -377,6 +378,55 @@ pgTest("PG：连续不合法模型响应有界停止，保留真实响应与调�
   assert.ok(rows.rows.every((row) => row.status === "INVALID" && row.raw_response.length > 0));
   assert.equal(stopped["model_calls_used"], 3);
   assert.deepEqual(stopped["operations"], []);
+});
+
+for (const reply of [
+  { status: 500, raw: "provider test failure", prompt: null, output: null },
+  { status: 503, raw: JSON.stringify({ error: "sampling unavailable", prompt_eval_count: 17, eval_count: 2 }), prompt: 17, output: 2 },
+  { status: 200, raw: JSON.stringify({ error: "sampling unavailable" }), prompt: null, output: null },
+]) pgTest(`PG：Provider拒绝(${reply.status})终止模型修正且原调用可幂等恢复`, async (t) => {
+  const stub = await provider(t, () => decision(), reply);
+  let instance = await runtime(t, stub.endpoint);
+  const runId = await accept(instance);
+  const initial = await instance.projection(runId);
+  const cmd = command(initial);
+  const failed = await instance.decide(runId, cmd);
+  assert.equal(failed["status"], "FAILED");
+  assert.equal(failed["proposal"], undefined);
+  const blocked = await instance.projection(runId);
+  assert.equal(blocked["status"], "BLOCKED");
+  assert.equal(blocked["stop_reason"], "MODEL_PROVIDER_ERROR");
+  assert.equal(blocked["model_calls_used"], 1, "已发出调用保留预算，失败不代表免费");
+  assert.deepEqual(blocked["current_candidate_coverage"], []);
+  const saved = (await instance.store.pool.query("SELECT state FROM verify_runtime.runs WHERE id=$1", [runId])).rows[0].state;
+  assert.equal(saved.no_progress, 0, "服务故障不能变成模型无进展或修正次数");
+  assert.equal(saved.review_repair, undefined);
+  assert.equal(saved.check_repair, undefined);
+  const row = (await instance.store.pool.query("SELECT raw_response,usage,error_code FROM verify_runtime.calls WHERE run_id=$1", [runId])).rows[0];
+  assert.equal(row.raw_response, reply.raw);
+  assert.equal(row.error_code, "MODEL_PROVIDER_ERROR");
+  assert.equal(row.usage.http_status, reply.status);
+  assert.equal(row.usage.prompt_tokens, reply.prompt);
+  assert.equal(row.usage.output_tokens, reply.output);
+  assert.equal(row.usage.cost, null);
+  await closeRuntime(instance);
+  instance = await runtime(t, stub.endpoint);
+  assert.deepEqual(await instance.decide(runId, cmd), failed, "重启后查询原命令，不派发新调用");
+  await assert.rejects(instance.decide(runId, command(await instance.projection(runId))));
+  assert.equal(stub.requests.length, 1);
+});
+
+pgTest("PG：取消后的迟到Provider失败只登记回执，不能覆盖取消状态", async (t) => {
+  const finish = deferred<Json>();
+  const stub = await provider(t, () => finish.promise, { status: 503, raw: '{"error":"unavailable"}' });
+  const instance = await runtime(t, stub.endpoint);
+  const runId = await accept(instance);
+  const pending = instance.decide(runId, command(await instance.projection(runId)));
+  await stub.entered.promise;
+  await instance.cancel(runId);
+  finish.resolve(decision());
+  assert.equal((await pending)["status"], "FAILED");
+  assert.equal((await instance.projection(runId))["status"], "CANCELLED");
 });
 
 pgTest("PG：冻结提案返回后权威依据已改变，原提案留下STALE_DECISION拒绝而不能读取", async (t) => {

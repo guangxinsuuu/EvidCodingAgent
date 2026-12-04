@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "artifacts": [
+    {
+      "path": "artifacts/verify-agent/20261204-native-review_e-run/full-evidence.json",
+      "sha256": "ee84afccf2a1cedb6e1ec90f2b8e522458e96bd2c2f50d2542281eb13c31d7de",
+      "public_raw_contents": false
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-native-review_f-run/full-evidence.json",
+      "sha256": "6296ce727225f11b3d7a47125f15d2440766a77b13895edef1cbe43463da5034",
+      "public_raw_contents": false
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-native-schema-diagnostics/original.private.json",
+      "sha256": "8ff69c0dea96db16c01421860ff40e9207c59a7405583f8bd2519d423a2fb51d",
+      "public_raw_contents": false
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-native-schema-diagnostics/identifier_anchors_only.private.json",
+      "sha256": "84b73cd451212d377260a5556f29d64f0aadd72619becfb6415d63e181008c4c",
+      "public_raw_contents": false
+    }
+  ]
+}

@@ -55,10 +55,13 @@ const codes = (f: ReturnType<typeof fixture>) => assess(f).issues.map(issue => i
 
 test("差异锚点只来自已展示增删行或已读片段，不能从隐藏尾部和旁边源码补出",()=>{
   const {bundle,state}=fixture();
-  const content='--- hidden_header\n+++ hidden_header\n- old_name\n+ visible_name\n'+(' context\n'.repeat(600))+'+ tail_only\n';
+  const content='--- hidden_header\n+++ hidden_header\n- old_name\n+ visible_name = instant(payment["paid_at"])\n'+(' context\n'.repeat(600))+'+ tail_only\n';
   Object.assign(bundle.materials[0]!,{content,sha256:sha(content)});
   const anchors=visibleDiffAnchors(bundle,state,"diff:changed");
   assert.ok(anchors.includes("visible_name"));assert.ok(anchors.includes("old_name"));
+  assert.ok(anchors.includes("paid_at"));assert.ok(anchors.includes("instant"));
+  assert.ok(!anchors.includes('visible_name = instant(payment["paid_at"])'),
+    "原 diff 仍可阅读，但 Provider grammar 枚举不嵌入整行带引号代码");
   for(const hidden of ["hidden_header","context","tail_only","invented.path"]) assert.ok(!anchors.includes(hidden));
   state.read_receipts.push({status:"COMPLETED",material_ref:"diff:changed",content:"+ tail_only",receipt_ref:"read:tail"});
   assert.ok(visibleDiffAnchors(bundle,state,"diff:changed").includes("tail_only"));
