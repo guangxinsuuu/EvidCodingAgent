@@ -1,0 +1,169 @@
+import {createHash} from "node:crypto";
+import {spawn} from "node:child_process";
+import {constants} from "node:fs";
+import {open,realpath} from "node:fs/promises";
+import {fileURLToPath} from "node:url";
+import path from "node:path";
+import {createBoundedReadMcpServer,McpArchiveReader,type ArchiveRead,type ArchiveReadResult,type BoundedReadRegistry} from "./evidence-mcp.js";
+
+type Json=Record<string,unknown>;
+const sha=(text:string)=>createHash("sha256").update(text).digest("hex");
+const hash=(value:unknown):value is string=>typeof value==="string" && /^[a-f0-9]{64}$/.test(value);
+const uuid=(value:unknown):value is string=>typeof value==="string" && /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(value);
+const record=(value:unknown):value is Json=>value!==null && typeof value==="object" && !Array.isArray(value);
+const requireThat=(condition:unknown,code:string):void=>{if(!condition)throw new Error(code);};
+
+/** 同一描述符检查类型/权限并有界读取，拒绝软链接与 FIFO；不打印私有路径。 */
+export async function readPhasePrivateFile(filename:string,limit:number):Promise<Buffer> {
+  requireThat(path.isAbsolute(filename) && await realpath(filename)===filename,"PHASE_RESULT_PRIVATE_PATH_INVALID");
+  const file=await open(filename,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
+  try {
+    const info=await file.stat();
+    requireThat(info.isFile() && !(info.mode&0o077) && info.size<=limit,"PHASE_RESULT_PRIVATE_FILE_REQUIRED");
+    const buffer=Buffer.alloc(limit+1);let size=0;
+    while(size<buffer.length) {
+      const part=await file.read(buffer,size,buffer.length-size,size);
+      if(!part.bytesRead)break;
+      size+=part.bytesRead;
+    }
+    requireThat(size<=limit,"PHASE_RESULT_PRIVATE_FILE_LIMIT");
+    return buffer.subarray(0,size);
+  } finally {await file.close();}
+}
+
+/** 只由受信 Worker 注册；HTTP/MCP 没有 register，也不接受路径、凭据或新候选。 */
+export interface PhaseResultGrant {
+  review_run_id:string; parent_run_id:string; permit_id:string; config_file:string;
+  baseline_sha:string; candidate_sha:string; plan_binding_digest:string;
+  permit_binding_digest:string; evidence_digest:string;
+}
+export interface FreshPhaseResultPort {readFresh(grant:Readonly<PhaseResultGrant>):Promise<unknown>}
+interface ResultMaterial {material_ref:string;kind:"CURRENT_PHASE_RESULT";title:string;sha256:string;content:string;
+  provenance:{parent_run_id:string;permit_id:string;baseline_sha:string;candidate_sha:string;evidence_digest:string}}
+
+/**
+ * 固定 CLI 是受信端口：重读实时账本、来源 ACL 和原 QA。它不能接受工具自报结果。
+ * 私有配置只通过 argv 路径传入；无 shell，不把连接串/源码/模型正文送到日志。
+ * 超时终止本次拥有的进程组，不自动重跑；调用者保留 UNKNOWN/失败语义。
+ */
+export class LocalPhaseResultPort implements FreshPhaseResultPort {
+  private readonly root=fileURLToPath(new URL("../../../",import.meta.url));
+  async readFresh(grant:Readonly<PhaseResultGrant>):Promise<unknown> {
+    const root=await realpath(this.root), config=grant.config_file;
+    await readPhasePrivateFile(config,65536);
+    const command=path.join(root,"services/genai-support-sut/.venv/bin/python");
+    const args=[path.join(root,"tools/platform-boundary/phase_review.py"),"results","--config",config,"--permit-id",grant.permit_id];
+    const raw=await new Promise<string>((resolve,reject)=>{
+      const child=spawn(command,args,{cwd:root,detached:true,stdio:["ignore","pipe","ignore"],env:{
+        PATH:process.env.PATH,LANG:process.env.LANG ?? "en_US.UTF-8",PYTHONNOUSERSITE:"1",PYTHONDONTWRITEBYTECODE:"1"}});
+      let bytes=0,finished=false;const chunks:Buffer[]=[];
+      const kill=()=>{if(child.pid) {try{process.kill(-child.pid,"SIGKILL");}catch{/* 已退出的自有组无需再次清理。 */}}};
+      const fail=(code:string)=>{if(finished)return;finished=true;clearTimeout(timer);kill();reject(new Error(code));};
+      const timer=setTimeout(()=>fail("PHASE_RESULT_READ_TIMEOUT"),20_000);
+      child.on("error",()=>fail("PHASE_RESULT_READER_UNAVAILABLE"));
+      child.stdout.on("data",(chunk:Buffer)=>{bytes+=chunk.length;if(bytes>16384)fail("PHASE_RESULT_READER_RESPONSE_LIMIT");else chunks.push(chunk);});
+      child.on("close",code=>{if(finished)return;finished=true;clearTimeout(timer);
+        if(code===0)resolve(Buffer.concat(chunks).toString("utf8"));else reject(new Error("PHASE_RESULT_REVALIDATION_FAILED"));});
+    });
+    let summary:Json;
+    try {summary=JSON.parse(raw);}catch{throw new Error("PHASE_RESULT_READER_PROTOCOL_INVALID");}
+    requireThat(record(summary) && summary.status==="PHASE_RESULT_HANDOFF_READY" && summary.run_id===grant.parent_run_id &&
+      summary.evidence_digest===grant.evidence_digest && hash(summary.output_sha256) && typeof summary.output==="string" &&
+      /^artifacts\/phase-review-executions\/[a-f0-9]{32}\/paired-result\.private\.json$/.test(summary.output),"PHASE_RESULT_READER_BINDING_MISMATCH");
+    const filename=path.join(root,String(summary.output));
+    // Python 原规范摘要不能由 JS 的 locale 排序重新定义。CLI 已在原账本重验
+    // result_digest；这里复核同一个导出身份，随后材料摘要覆盖实际 TS 投影字节。
+    const bytes=await readPhasePrivateFile(filename,2_000_000);
+    requireThat(createHash("sha256").update(bytes).digest("hex")===summary.output_sha256,"PHASE_RESULT_ORIGINAL_BYTES_CHANGED");
+    const value:unknown=JSON.parse(bytes.toString("utf8"));
+    requireThat(record(value) && value.evidence_digest===summary.evidence_digest,"PHASE_RESULT_READER_BINDING_MISMATCH");
+    return value;
+  }
+}
+
+/** 来源身份与权限重新核验后才生成工具材料；不把上一次成功缓存当作当前授权。 */
+export class RegisteredPhaseResults implements BoundedReadRegistry {
+  private readonly grants=new Map<string,Readonly<PhaseResultGrant>>();
+  constructor(private readonly port:FreshPhaseResultPort) {}
+  register(grant:PhaseResultGrant):void {
+    const keys=["review_run_id","parent_run_id","permit_id","config_file","baseline_sha","candidate_sha",
+      "plan_binding_digest","permit_binding_digest","evidence_digest"];
+    requireThat(record(grant) && Object.keys(grant).length===keys.length && keys.every(key=>Object.hasOwn(grant,key)) &&
+      [grant.review_run_id,grant.parent_run_id,grant.permit_id].every(uuid) && grant.review_run_id!==grant.parent_run_id &&
+      [grant.baseline_sha,grant.candidate_sha].every(v=>/^[a-f0-9]{40}$/.test(v)) &&
+      [grant.plan_binding_digest,grant.permit_binding_digest,grant.evidence_digest].every(hash) &&
+      typeof grant.config_file==="string" && path.isAbsolute(grant.config_file),"PHASE_RESULT_GRANT_INVALID");
+    const prior=this.grants.get(grant.review_run_id);
+    requireThat(!prior || Object.keys(grant).every(key=>grant[key as keyof PhaseResultGrant]===prior[key as keyof PhaseResultGrant]),"PHASE_RESULT_GRANT_CONFLICT");
+    this.grants.set(grant.review_run_id,Object.freeze({...grant}));
+  }
+  private async materials(runId:string):Promise<ResultMaterial[]> {
+    const grant=this.grants.get(runId);
+    requireThat(grant,"PHASE_RESULT_SCOPE_DENIED");
+    const original=await this.port.readFresh(grant!);
+    requireThat(record(original) && original.status==="PHASE_RESULT_HANDOFF_READY" &&
+      original.evidence_digest===grant!.evidence_digest && original.original_qa_receipts_revalidated===true &&
+      original.source_access==="REAUTHORIZED_FOR_THIS_READ_ONLY" && original.fresh_business_execution===false &&
+      record(original.evidence),"PHASE_RESULT_FRESH_ORIGINAL_REQUIRED");
+    const evidence=(original as Json).evidence as Json;
+    requireThat(evidence.schema_version===1 && evidence.kind==="PAIRED_PHASE_OBSERVATIONS" &&
+      evidence.authority==="LOCAL_TRUSTED_CONTROLLER_ORIGINAL_COMPLETIONS" && evidence.run_id===grant!.parent_run_id &&
+      evidence.permit_id===grant!.permit_id && evidence.baseline_sha===grant!.baseline_sha && evidence.candidate_sha===grant!.candidate_sha &&
+      evidence.plan_binding_digest===grant!.plan_binding_digest && evidence.permit_binding_digest===grant!.permit_binding_digest &&
+      hash(evidence.qa_binding_digest) && evidence.business_reexecuted===false &&
+      evidence.final_eligible===false && evidence.release_authorized===false && evidence.agent_coverage_updated===false &&
+      record(evidence.sides) && record(evidence.comparison) && record(evidence.plan) && record(evidence.qa_follow_up),"PHASE_RESULT_SCOPE_MISMATCH");
+    for(const side of ["baseline","candidate"] as const) {
+      const result=(evidence.sides as Json)[side];
+      requireThat(record(result) && result.schema_version===1 && result.status==="INDEPENDENT_PHASE_RESULT" &&
+        result.run_id===grant!.parent_run_id && result.permit_id===grant!.permit_id && result.side===side &&
+        result.candidate_sha===grant![side==="baseline" ? "baseline_sha" : "candidate_sha"] &&
+        result.plan_binding_digest===grant!.plan_binding_digest && result.qa_binding_digest===evidence.qa_binding_digest &&
+        ["PASS_SCOPED_DETERMINISTIC_CHECKS","FAIL","INCOMPLETE"].includes(String(result.scoped_result)) &&
+        result.semantic_quality_status==="NOT_FULLY_EVALUATED" && result.business_reexecuted===false && result.agent_coverage_updated===false &&
+        result.final_eligible===false && result.release_authorized===false &&
+        record((evidence.qa_follow_up as Json)[side]),"PHASE_RESULT_SIDE_MISMATCH");
+      const receipt=(result as Json).qa_receipt, followUp=(evidence.qa_follow_up as Json)[side] as Json;
+      requireThat(record(receipt) && typeof receipt.attempt_id==="string" && /^[a-f0-9]{32}$/.test(receipt.attempt_id) &&
+        hash(receipt.output_sha256) && followUp.original_ref==="qa:"+receipt.attempt_id && followUp.output_sha256===receipt.output_sha256 &&
+        [followUp.findings,followUp.failed_checks,followUp.incomplete_cases].every(Array.isArray),"PHASE_RESULT_QA_ORIGINAL_MISMATCH");
+    }
+    const provenance={parent_run_id:grant!.parent_run_id,permit_id:grant!.permit_id,
+      baseline_sha:grant!.baseline_sha,candidate_sha:grant!.candidate_sha,evidence_digest:grant!.evidence_digest};
+    const values:[string,string,unknown][]=[
+      ["comparison","B/C 实际观察、业务断言与预测比较",{comparison:evidence.comparison,sides:evidence.sides,
+        final_eligible:false,release_authorized:false,scope:"SCOPED_OBSERVATIONS_NOT_FULL_BUSINESS_PASS"}],
+      ["plan","原 Agent 计划及不变的业务断言",evidence.plan],
+      ["baseline-qa","基线独立 QA 的问题与未完成项",(evidence.qa_follow_up as Json).baseline],
+      ["candidate-qa","候选独立 QA 的问题与未完成项",(evidence.qa_follow_up as Json).candidate]];
+    return values.map(([suffix,title,value])=>{const content=JSON.stringify(value,null,2);
+      requireThat(Buffer.byteLength(content)<=300_000,"PHASE_RESULT_MATERIAL_LIMIT");
+      return {material_ref:"phase-result:"+grant!.evidence_digest+":"+suffix,kind:"CURRENT_PHASE_RESULT",title,
+        content,sha256:sha(content),provenance};});
+  }
+  async list(runId:string):Promise<object[]> {
+    return (await this.materials(runId)).map(({content,...material})=>({...material,line_count:content.split("\n").length}));
+  }
+  async read(input:ArchiveRead):Promise<ArchiveReadResult> {
+    const keys=["run_id","operation_id","material_ref","sha256","start_line","end_line"];
+    requireThat(record(input) && Object.keys(input).length===keys.length && keys.every(k=>Object.hasOwn(input,k)) && uuid(input.run_id) &&
+      uuid(input.operation_id) && typeof input.material_ref==="string" && hash(input.sha256) &&
+      Number.isSafeInteger(input.start_line) && Number.isSafeInteger(input.end_line) && input.start_line>=1 &&
+      input.end_line>=input.start_line && input.end_line-input.start_line<200,"PHASE_RESULT_READ_ARGUMENTS_INVALID");
+    const material=(await this.materials(input.run_id)).find(m=>m.material_ref===input.material_ref && m.sha256===input.sha256);
+    requireThat(material,"PHASE_RESULT_MATERIAL_DENIED");
+    const lines=material!.content.split("\n");requireThat(input.end_line<=lines.length,"PHASE_RESULT_RANGE_INVALID");
+    const content=lines.slice(input.start_line-1,input.end_line).join("\n");
+    requireThat(Buffer.byteLength(content)<=16384,"PHASE_RESULT_RANGE_LIMIT");
+    return {material_ref:material!.material_ref,sha256:material!.sha256,start_line:input.start_line,end_line:input.end_line,
+      content,segment_sha256:sha(content)};
+  }
+}
+
+export function createPhaseResultMcpServer(registry:RegisteredPhaseResults,token:string) {
+  return createBoundedReadMcpServer(registry,token,"phase_result");
+}
+/** Runtime 后续接入用的固定工具适配器；模型只提供已登记材料引用与行范围。 */
+export class McpPhaseResultReader extends McpArchiveReader {
+  constructor(endpoint:string,token:string){super(endpoint,token,25_000,"phase.results.read");}
+}

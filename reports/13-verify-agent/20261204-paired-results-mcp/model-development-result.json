@@ -1,0 +1,23 @@
+{
+  "scope": "EXPOSED_DEVELOPMENT_PLANNING_ONLY",
+  "run_id": "330eafb3-cd2f-432a-ac8c-7b206eb725b4",
+  "status": "BLOCKED",
+  "stop_reason": "MODEL_EXECUTION_UNCERTAIN",
+  "model_calls": 6,
+  "reads": 4,
+  "supported_plan": false,
+  "actions": [
+    "UPDATE_DIRECTION",
+    "READ",
+    "READ",
+    "READ",
+    "READ"
+  ],
+  "business_executed": false,
+  "final_eligible": false,
+  "private_evidence_sha256": {
+    "full-evidence.json": "281b4de453cfdd0819d94beca89791dfbacd8794c6c88125f5f363d30fb69811",
+    "independent-evaluation.private.json": "f31937a18d184ec972a1090006c8fdb234ddab40d4f70bf8f53cbd3118f016ae",
+    "summary.json": "8bc457b705baeb0654fc5eaaee4ea875f53171f2b88bc24b7afcf6b6bd7ff1d4"
+  }
+}

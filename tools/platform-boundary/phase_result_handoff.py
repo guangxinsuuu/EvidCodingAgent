@@ -5,6 +5,7 @@ phase_review results → 来源重授权 → 实时许可/实验账本 → 原 c
 Agent 上传的 PASS JSON。这个版本只导出交接，不更改 Agent 状态或覆盖。
 """
 from pathlib import Path
+import hashlib
 import re
 
 from execution_permits import require
@@ -113,9 +114,12 @@ def result_handoff(config, store, permit_id):
         result = {"status": "PHASE_RESULT_HANDOFF_READY", "evidence": evidence, "evidence_digest": digest(evidence),
                 "execution_permission_current_status": permit["status"], "source_access": "REAUTHORIZED_FOR_THIS_READ_ONLY",
                 "original_qa_receipts_revalidated": True, "fresh_business_execution": False}
-        save_private(directory / "paired-result.private.json", result)
+        output = directory / "paired-result.private.json"
+        save_private(output, result)
         # CLI 仅输出摘要/定位；实际计划、业务观察及独立 QA 问题保存在私有交接件。
         return {key: value for key, value in result.items() if key != "evidence"} | {
             "run_id": binding["run_id"], "comparison_status": evidence["comparison"]["status"],
-            "output": str((directory / "paired-result.private.json").relative_to(ROOT)),
+            "output": str(output.relative_to(ROOT)),
+            # 跨语言端口按原文件字节校验，不能以另一套 JSON 数字/排序规则重定义摘要。
+            "output_sha256": hashlib.sha256(output.read_bytes()).hexdigest(),
             "agent_coverage_updated": False, "final_eligible": False, "release_authorized": False}

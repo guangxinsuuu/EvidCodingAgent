@@ -10,6 +10,11 @@ export interface ArchiveRead {
 export interface ArchiveReadResult {
   material_ref: string; sha256: string; start_line: number; end_line: number; content: string; segment_sha256: string;
 }
+/** 数据源可以同步读冻结归档，也可以异步重验当前来源 ACL；HTTP 层不签发读取范围。 */
+export interface BoundedReadRegistry {
+  list(runId:string):object[]|Promise<object[]>;
+  read(input:ArchiveRead):ArchiveReadResult|Promise<ArchiveReadResult>;
+}
 const readSchema = { type: "object", additionalProperties: false,
   required: ["run_id", "operation_id", "material_ref", "sha256", "start_line", "end_line"], properties: {
     run_id: { type: "string" }, operation_id: { type: "string" }, material_ref: { type: "string" },
@@ -61,7 +66,18 @@ export class RegisteredArchive {
  * Agent READ → Runtime outbox → McpArchiveReader → 本服务 → Runtime 收据；没有人工接受工具。
  */
 export function createArchiveMcpServer(registry: RegisteredArchive, token: string) {
+  return createBoundedReadMcpServer(registry,token,"archive");
+}
+
+/**
+ * 两类固定只读工具共用鉴权、协议与字节边界。scope 由服务端启动器指定，
+ * MCP 参数不能安装工具、登记材料、切换作用域或取得执行/审查决定权限。
+ */
+export function createBoundedReadMcpServer(registry:BoundedReadRegistry,token:string,scope:"archive"|"phase_result") {
   if (token.length < 32) throw new Error("MCP_PRIVATE_TOKEN_REQUIRED");
+  if(!["archive","phase_result"].includes(scope)) throw new Error("MCP_SCOPE_INVALID");
+  const listTool=scope==="archive" ? "evidence.list_registered" : "phase.results.list";
+  const readTool=scope==="archive" ? "evidence.read_registered" : "phase.results.read";
   const app = Fastify({ logger: false, bodyLimit: 16_384, requestTimeout: 10_000 });
   app.addHook("onRequest", async (request, reply) => {
     const host = request.headers.host ?? "";
@@ -85,22 +101,23 @@ export function createArchiveMcpServer(registry: RegisteredArchive, token: strin
     if (msg.method !== "initialize" && request.headers["mcp-protocol-version"] !== VERSION) return reply.code(400).send(error(-32600, "Protocol version required"));
     let result: unknown;
     if (msg.method === "initialize") {
-      result = { protocolVersion: VERSION, capabilities: { tools: { listChanged: false } }, serverInfo: { name: "egap-registered-archive", version: "0.1.0" } };
+      result = { protocolVersion: VERSION, capabilities: { tools: { listChanged: false } }, serverInfo: { name: scope==="archive" ? "egap-registered-archive" : "egap-paired-phase-results", version: "0.1.0" } };
     } else if (msg.method === "ping") result = {};
     else if (msg.method === "tools/list") result = { tools: [
-      { name: "evidence.list_registered", description: "列出该 Run 已授权归档材料；不扩展来源范围。", inputSchema: {
+      { name: listTool, description: "列出该 Run 已登记且当前允许读取的材料；不扩展来源范围。", inputSchema: {
         type: "object", additionalProperties: false, required: ["run_id"], properties: { run_id: { type: "string" } } }, annotations: { readOnlyHint: true, openWorldHint: false } },
-      { name: "evidence.read_registered", description: "读取冻结材料的确切行范围，返回字节摘要。", inputSchema: readSchema, annotations: { readOnlyHint: true, openWorldHint: false } },
+      { name: readTool, description: "读取已绑定材料的确切行范围，返回字节摘要；不执行实验或授予 PASS。", inputSchema: readSchema, annotations: { readOnlyHint: true, openWorldHint: false } },
     ] };
     else if (msg.method === "tools/call") {
       try {
         const args = msg.params?.arguments as Record<string, unknown> | undefined;
         let body: unknown;
-        if (msg.params?.name === "evidence.read_registered") body = registry.read(args as unknown as ArchiveRead);
-        else if (msg.params?.name === "evidence.list_registered" && args && Object.keys(args).length === 1 && typeof args.run_id === "string") body = { materials: registry.list(args.run_id) };
+        if (msg.params?.name === readTool) body = await registry.read(args as unknown as ArchiveRead);
+        else if (msg.params?.name === listTool && args && Object.keys(args).length === 1 && typeof args.run_id === "string") body = { materials: await registry.list(args.run_id) };
         else return error(-32602, "Unknown tool or arguments");
         result = { content: [{ type: "text", text: JSON.stringify(body) }], structuredContent: body, isError: false };
-      } catch (e) { result = { content: [{ type: "text", text: e instanceof Error ? e.message : "READ_FAILED" }], isError: true }; }
+      } catch (e) { result = { content: [{ type: "text", text: e instanceof Error && /^[A-Z][A-Z0-9_]{2,100}$/.test(e.message)
+          ? e.message : "MCP_READ_FAILED" }], isError: true }; }
     } else return error(-32601, "Method not found");
     return { jsonrpc: "2.0", id: msg.id, result };
   });
@@ -111,9 +128,11 @@ export function createArchiveMcpServer(registry: RegisteredArchive, token: strin
 export class McpArchiveReader {
   private sequence = 0;
   private ready: Promise<void> | undefined;
-  constructor(private readonly endpoint: string, private readonly token: string, private readonly timeoutMs = 5_000) {
+  constructor(private readonly endpoint: string, private readonly token: string, private readonly timeoutMs = 5_000,
+    private readonly readTool:"evidence.read_registered"|"phase.results.read"="evidence.read_registered") {
     const url = new URL(endpoint);
     if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.pathname !== "/mcp" || url.username || url.password || url.search || url.hash) throw new Error("LOCAL_MCP_REQUIRED");
+    if(!["evidence.read_registered","phase.results.read"].includes(readTool)) throw new Error("MCP_SCOPE_INVALID");
   }
   private async call(method: string, params: object): Promise<Record<string, unknown>> {
     const id = ++this.sequence;
@@ -147,7 +166,7 @@ export class McpArchiveReader {
       if (notified.status !== 202) throw new Error("MCP_INITIALIZATION_FAILED");
     })().catch(e => { this.ready = undefined; throw e; });
     await this.ready;
-    const result = await this.call("tools/call", { name: "evidence.read_registered", arguments: input });
+    const result = await this.call("tools/call", { name: this.readTool, arguments: input });
     if (result.isError || !result.structuredContent) throw new Error("MCP_READ_REJECTED");
     const read = result.structuredContent as ArchiveReadResult;
     if (read.material_ref !== input.material_ref || read.sha256 !== input.sha256 || read.start_line !== input.start_line ||

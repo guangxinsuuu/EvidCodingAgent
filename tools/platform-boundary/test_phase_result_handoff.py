@@ -131,6 +131,7 @@ class PhaseResultHandoffTests(unittest.TestCase):
                         self.assertEqual(result["execution_permission_current_status"], "REVOKED")
                         self.assertNotIn("evidence", result)
                         artifact = json.loads((root / result["output"]).read_text())
+                        self.assertEqual(result["output_sha256"], hashlib.sha256((root / result["output"]).read_bytes()).hexdigest())
                         self.assertEqual(artifact["evidence_digest"], digest(artifact["evidence"]))
                         self.assertEqual(artifact["evidence"]["sides"]["candidate"]["scoped_result"], "FAIL")
                 store.reserve.assert_not_called();store.begin_dispatch.assert_not_called();store.record_outcome.assert_not_called()
