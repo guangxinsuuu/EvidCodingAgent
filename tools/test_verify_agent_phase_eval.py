@@ -17,6 +17,44 @@ SOURCE = '''class IntegrationStore:
 '''
 
 class PhaseEvaluatorTests(unittest.TestCase):
+    def test_server_profile_requires_bound_originals_and_observed_flash_configuration(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary)
+            with self.assertRaisesRegex(ValueError,'EVALUATION_SERVER_PROFILE_MISSING'):
+                module.verify_server_profile({'server_profile_provenance_required':True},root,{})
+            self.assertEqual(module.verify_server_profile({},root,{}),{})
+            profile={'schema_version':1,'name':'FLASH_F16_SERIAL','ownership':'OWNED_PROCESS',
+                     'server_binary':{'binary_sha256':'a'*64,'version':'test'},
+                     'environment':{'OLLAMA_FLASH_ATTENTION':'1','OLLAMA_KV_CACHE_TYPE':'f16',
+                                    'OLLAMA_NUM_PARALLEL':'1','OLLAMA_MAX_LOADED_MODELS':'1'}}
+            fingerprint=module.digest(profile)
+            observation={'profile_digest':fingerprint,'status':'MATCHED','observed':{
+                'flash_attention':[1],'kv_cache_k':['f16'],'kv_cache_v':['f16'],'parallelism':[1]}}
+            summary={'model':{'server_profile_digest':fingerprint},'server_profile_observation':observation}
+            ledger={'run':{'state':{'identities':{'model_server_profile_sha256':fingerprint}}}}
+            config={'model':{'serverProfileDigest':fingerprint},'database_url':'private-do-not-return'}
+            original_log='llama_context: flash_attn = 1\nK (f16): 10 MiB, V (f16): 10 MiB\nparallel=1\n'
+            def restore():
+                for name,value in [('server-profile.private.json',profile),('server-profile-observation.private.json',observation),
+                                   ('runtime-config.json',config),('summary.json',summary)]:
+                    (root/name).write_text(json.dumps(value))
+                (root/'ollama.log').write_text(original_log)
+            restore();result=module.verify_server_profile({},root,ledger)
+            self.assertEqual(set(result),{'server_profile','server_profile_observation','server_log'})
+            self.assertNotIn('private-do-not-return',json.dumps(result))
+            wrong=deepcopy(ledger);wrong['run']['state']['identities']['model_server_profile_sha256']='b'*64
+            with self.assertRaisesRegex(ValueError,'BINDING_MISMATCH'):module.verify_server_profile({},root,wrong)
+            # 摘要声称成功，原日志不符；不能仅凭状态文字获得相同配置的资格。
+            (root/'ollama.log').write_text(original_log.replace('flash_attn = 1','flash_attn = 0'))
+            with self.assertRaisesRegex(ValueError,'OBSERVATION_MISMATCH'):module.verify_server_profile({},root,ledger)
+            observation['observed']['flash_attention']=[0]
+            (root/'server-profile-observation.private.json').write_text(json.dumps(observation))
+            (root/'summary.json').write_text(json.dumps(summary))
+            with self.assertRaisesRegex(ValueError,'PROFILE_NOT_EFFECTIVE'):module.verify_server_profile({},root,ledger)
+            observation['observed']['flash_attention']=[1];restore()
+            (root/'ollama.log').write_text(original_log+'llama_context: flash_attn = 0\n')
+            with self.assertRaisesRegex(ValueError,'OBSERVATION_MISMATCH'):module.verify_server_profile({},root,ledger)
+
     def test_action_name_gate_prespecifies_three_discriminating_changes_and_a_real_gap(self):
         before, after = {"coverage":"OPEN"}, {"coverage":"SEALED"}
         archive = {"cases":[{"before":{"context":before},"after":{"context":after}}]}
@@ -172,6 +210,7 @@ class PhaseEvaluatorTests(unittest.TestCase):
         for change in (lambda v: v["run"]["bundle"].update(candidate_sha="c" * 40),
                        lambda v: v["run"]["state"]["limits"].update(model_calls=12),
                        lambda v: v["run"]["state"]["identities"].update(model_manifest_digest="d" * 64),
+                       lambda v: v["run"]["state"]["identities"].update(model_server_profile_sha256="e" * 64),
                        lambda v: v["calls"][0]["request"]["options"].update(seed=20)):
             wrong = deepcopy(capability); change(wrong)
             with self.assertRaisesRegex(ValueError, "COMPARISON_CONDITIONS_DIFFER"):

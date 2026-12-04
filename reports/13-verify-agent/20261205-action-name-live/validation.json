@@ -1,0 +1,178 @@
+{
+  "run_id": "1b20e5c6-5b49-413b-9cd5-ad53bf806e8a",
+  "implementation_commit": "8ad1f563c0c467c6e006ada6cd9744013f8bfb91",
+  "sample": "phase_s",
+  "sample_scope": "AUTHORED_ISOLATED_ADMISSION_FAMILY",
+  "future_exposure": "EXPOSED_AFTER_THIS_RUN",
+  "frozen_group": "action_name_gate",
+  "started_runs": 1,
+  "unstarted_runs": 7,
+  "stop_policy": "FAIL_FAST_AFTER_FIRST_INDEPENDENT_FAILURE",
+  "runtime_status": "BLOCKED",
+  "stop_reason": "CAPABILITY_GAP",
+  "supported_plan": false,
+  "model": {
+    "name": "qwen2.5:7b",
+    "digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+    "owned_server": true
+  },
+  "model_calls": [
+    {
+      "status": "COMPLETED",
+      "action": "UPDATE_DIRECTION",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 495,
+        "prompt_tokens": 4792
+      },
+      "error_code": null,
+      "provider_reported_duration_ns": {
+        "total_duration": 35830499000,
+        "load_duration": 2266013209,
+        "prompt_eval_duration": 13941423375,
+        "eval_duration": 19611268250
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "action": "UPDATE_DIRECTION",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 588,
+        "prompt_tokens": 4868
+      },
+      "error_code": null,
+      "provider_reported_duration_ns": {
+        "total_duration": 34994671125,
+        "load_duration": 37124708,
+        "prompt_eval_duration": 11566987708,
+        "eval_duration": 23380899375
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "action": "READ",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 499,
+        "prompt_tokens": 5388
+      },
+      "error_code": null,
+      "provider_reported_duration_ns": {
+        "total_duration": 36882163833,
+        "load_duration": 35937583,
+        "prompt_eval_duration": 16469304917,
+        "eval_duration": 20365486958
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "action": "UPDATE_DIRECTION",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 579,
+        "prompt_tokens": 6253
+      },
+      "error_code": null,
+      "provider_reported_duration_ns": {
+        "total_duration": 45439380667,
+        "load_duration": 27557583,
+        "prompt_eval_duration": 20190873958,
+        "eval_duration": 25208947958
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "action": "READ",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 557,
+        "prompt_tokens": 6336
+      },
+      "error_code": null,
+      "provider_reported_duration_ns": {
+        "total_duration": 43966573250,
+        "load_duration": 32470000,
+        "prompt_eval_duration": 19626001000,
+        "eval_duration": 24294826000
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "action": "SELECT_CAPABILITY",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 643,
+        "prompt_tokens": 12823
+      },
+      "error_code": null,
+      "provider_reported_duration_ns": {
+        "total_duration": 87361166000,
+        "load_duration": 29099167,
+        "prompt_eval_duration": 45657905500,
+        "eval_duration": 41654736875
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "action": "NOVEL_CHECK",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 588,
+        "prompt_tokens": 14247
+      },
+      "error_code": null,
+      "provider_reported_duration_ns": {
+        "total_duration": 94170704917,
+        "load_duration": 28956042,
+        "prompt_eval_duration": 54641723833,
+        "eval_duration": 39478357709
+      }
+    }
+  ],
+  "input_tokens_known": 54707,
+  "output_tokens_known": 3949,
+  "elapsed_seconds": 382.093234,
+  "cleanup": [
+    {
+      "name": "graph",
+      "pid": 16323,
+      "owned": true,
+      "returncode_before_cleanup": 2,
+      "status": "ALREADY_EXITED",
+      "returncode": 2
+    },
+    {
+      "name": "runtime",
+      "pid": 16322,
+      "owned": true,
+      "returncode_before_cleanup": null,
+      "status": "STOPPED_OWNED_PROCESS",
+      "returncode": 0
+    },
+    {
+      "name": "ollama",
+      "pid": 16321,
+      "owned": true,
+      "returncode_before_cleanup": null,
+      "status": "STOPPED_OWNED_PROCESS",
+      "returncode": 0
+    }
+  ],
+  "planning_quality_gate": "CLOSED",
+  "business_executed": false,
+  "final_eligible": false,
+  "evidence_sha256": {
+    "summary.json": "75da54a0939fd85e8f22e085ae137a8005162b903fc2808ac2483d560db44026",
+    "full-evidence.json": "19feb59badf7202470f31b24aedee7c982bdff248f7bd9dd39df06dd6bb5f7a5",
+    "independent-evaluation.private.json": "cacd08acd4d2c025e1cb91ba2c8f3a777a16af99ff641aedf0dda57b135c7e1b",
+    "build-provenance.private.json": "9d4e849c5404ba579cd6eb468e6d8fea062b67700d0ee9eac775de85c5f63437"
+  }
+}

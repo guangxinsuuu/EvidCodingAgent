@@ -30,6 +30,8 @@ export function validateModelConfig(model: RuntimeConfig["model"]): void {
     !url.username && !url.password && url.pathname === "/" && !url.search && !url.hash,
   "LOCAL_MODEL_ENDPOINT_REQUIRED", 400);
   requireThat(/^[a-zA-Z0-9._:/-]{1,160}$/.test(model.name) && /^[a-f0-9]{64}$/.test(model.digest), "MODEL_IDENTITY_REQUIRED", 400);
+  requireThat(model.serverProfileDigest===undefined||typeof model.serverProfileDigest==="string"&&/^[a-f0-9]{64}$/.test(model.serverProfileDigest),
+    "MODEL_SERVER_PROFILE_INVALID",400);
   requireThat(Number.isInteger(model.timeoutMs) && model.timeoutMs >= 50 && model.timeoutMs <= 180_000 &&
     Number.isInteger(model.maxOutputTokens) && model.maxOutputTokens >= 128 && model.maxOutputTokens <= 3000,
   "MODEL_LIMITS_INVALID", 400);

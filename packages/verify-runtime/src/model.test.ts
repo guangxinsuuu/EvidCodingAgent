@@ -2,8 +2,15 @@ import assert from "node:assert/strict";
 import {createServer,type ServerResponse} from "node:http";
 import type {AddressInfo} from "node:net";
 import {test,type TestContext} from "node:test";
-import {invokeLocalModel,ModelInvocationError} from "./model.js";
+import {invokeLocalModel,ModelInvocationError,validateModelConfig} from "./model.js";
 import type {RuntimeConfig} from "./types.js";
+
+test("服务器配置摘要只来自启动器；非法摘要不允许启动模型",()=>{
+  const config:RuntimeConfig["model"]={endpoint:"http://127.0.0.1:1",name:"test",digest:"e".repeat(64),timeoutMs:1000,maxOutputTokens:128};
+  validateModelConfig(config);validateModelConfig({...config,serverProfileDigest:"a".repeat(64)});
+  for(const invalid of ["", "a".repeat(63), "A".repeat(64), "private://configuration",42,null])
+    assert.throws(()=>validateModelConfig({...config,serverProfileDigest:invalid as string}),{message:"MODEL_SERVER_PROFILE_INVALID"});
+});
 
 /** 真实本机 HTTP 传输，响应为协议夹具；不冒充 LLM 推理或业务质量评测。 */
 async function fixture(t:TestContext,reply:(response:ServerResponse)=>void,validIdentity=true) {

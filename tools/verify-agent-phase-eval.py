@@ -14,6 +14,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 from typing import Any
@@ -201,6 +202,7 @@ def prepare(output: Path, suite: str):
     archive = json.loads(ARCHIVE.read_text())
     manifest = {"suite": suite, "baseline": BASE, "archive_input_sha256": sha256(ARCHIVE.read_bytes()).hexdigest(),
                 "runtime_build_provenance_required": True,
+                "server_profile_provenance_required": True,
                 "sample_exposure": {"comparison": "EXPOSED_DEBUG_COMPARISON", "development": "DEVELOPMENT",
                                     "holdout": "HISTORIC_AUTHORED_SUITE", "qualified": "EXPOSED_PREVIOUS_QUALIFIED_SUITE"}
                                     .get(suite, "AUTHORED_ISOLATED_SMALL_FAMILY"),
@@ -453,6 +455,55 @@ def verify_build_provenance(manifest: dict, run: Path, ledger: dict) -> str | No
     return sha256(path.read_bytes()).hexdigest()
 
 
+def verify_server_profile(manifest: dict, run: Path, ledger: dict) -> dict[str, str]:
+    """独立核对启动配置与账本身份，并从原日志重读生效参数；不信摘要中的 MATCHED。
+
+    历史冻结没有服务器配置回执时保留旧评价语义。新冻结必须有回执；显式
+    FLASH_F16_SERIAL 必须实际观察到对应参数，否则没有同配置实验资格。
+    """
+    paths = {"server_profile": run / "server-profile.private.json",
+             "server_profile_observation": run / "server-profile-observation.private.json"}
+    if not paths["server_profile"].is_file():
+        if manifest.get("server_profile_provenance_required"):
+            raise ValueError("EVALUATION_SERVER_PROFILE_MISSING")
+        return {}
+    profile = json.loads(paths["server_profile"].read_text())
+    observation = json.loads(paths["server_profile_observation"].read_text())
+    model = json.loads((run / "runtime-config.json").read_text())["model"]
+    summary = json.loads((run / "summary.json").read_text())
+    fingerprint = digest(profile)
+    if fingerprint != ledger["run"]["state"].get("identities", {}).get("model_server_profile_sha256") or \
+            fingerprint != model.get("serverProfileDigest") or fingerprint != observation.get("profile_digest") or \
+            fingerprint != summary.get("model", {}).get("server_profile_digest"):
+        raise ValueError("EVALUATION_SERVER_PROFILE_BINDING_MISMATCH")
+    if profile.get("schema_version") != 1 or profile.get("name") not in {"DEFAULT", "FLASH_F16_SERIAL"} or \
+            profile.get("ownership") not in {"OWNED_PROCESS", "BORROWED_ENDPOINT"}:
+        raise ValueError("EVALUATION_SERVER_PROFILE_INVALID")
+    owned = profile["ownership"] == "OWNED_PROCESS"
+    if owned:
+        binary = profile.get("server_binary") or {}
+        if not re.fullmatch(r"[a-f0-9]{64}", binary.get("binary_sha256", "")):
+            raise ValueError("EVALUATION_SERVER_BINARY_IDENTITY_MISSING")
+        paths["server_log"] = run / "ollama.log"
+        log = paths["server_log"].read_text(errors="replace")
+    else:
+        if profile["name"] != "DEFAULT" or profile.get("server_binary") is not None:
+            raise ValueError("EVALUATION_BORROWED_SERVER_PROFILE_INVALID")
+        log = ""
+    actual = {"flash_attention": sorted(set(int(v) for v in re.findall(r"llama_context:\s*flash_attn\s*=\s*([01])", log))),
+              "kv_cache_k": sorted(set(re.findall(r"\bK \(([A-Za-z0-9_]+)\):", log))),
+              "kv_cache_v": sorted(set(re.findall(r"\bV \(([A-Za-z0-9_]+)\):", log))),
+              "parallelism": sorted(set(int(v) for v in re.findall(r"\bparallel=(\d+)\b", log)))}
+    if actual != observation.get("observed") or observation != summary.get("server_profile_observation"):
+        raise ValueError("EVALUATION_SERVER_OBSERVATION_MISMATCH")
+    expected = {"flash_attention": [1], "kv_cache_k": ["f16"], "kv_cache_v": ["f16"], "parallelism": [1]}
+    environment = {} if profile["name"] == "DEFAULT" else {"OLLAMA_FLASH_ATTENTION": "1", "OLLAMA_KV_CACHE_TYPE": "f16",
+                                                            "OLLAMA_NUM_PARALLEL": "1", "OLLAMA_MAX_LOADED_MODELS": "1"}
+    if profile.get("environment") != environment or profile["name"] == "FLASH_F16_SERIAL" and actual != expected:
+        raise ValueError("EVALUATION_SERVER_PROFILE_NOT_EFFECTIVE")
+    return {name: sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
+
+
 def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, development_evaluator_changed=False):
     manifest = json.loads((prepared / "manifest.private.json").read_text())
     drift = []
@@ -471,6 +522,7 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
     bundle = json.loads((run / "release-bundle.json").read_text())
     ledger = json.loads((run / "full-evidence.json").read_text())
     build_provenance = verify_build_provenance(manifest, run, ledger)
+    server_provenance = verify_server_profile(manifest, run, ledger)
     if ledger["run_id"] != projection["run_id"] or ledger["run"]["state"].get("review_cycle") != projection.get("review_cycle"):
         raise ValueError("PROJECTION_LEDGER_MISMATCH")
     rubric = json.loads((prepared / (case_id + "-rubric.private.json")).read_text())
@@ -478,14 +530,14 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
     checks = assess_relation(plan, rubric)
     gap_report = assess_capability_gap(ledger, bundle, rubric) if rubric.get("expected_outcome") == "GROUNDED_CAPABILITY_GAP" else None
     result = {"case_id": case_id, "run_id": projection.get("run_id"), "candidate": case["candidate"], "scope": "OFFLINE_ADMISSION_RELATION_WITNESS",
-        "evaluation_version": 5 if build_provenance else 4, "runtime_status": projection.get("status"), "checks": checks,
+        "evaluation_version": 6 if server_provenance else 5 if build_provenance else 4, "runtime_status": projection.get("status"), "checks": checks,
         "inputs_sha256": {"manifest": sha256((prepared / "manifest.private.json").read_bytes()).hexdigest(),
                          "ledger": sha256((run / "full-evidence.json").read_bytes()).hexdigest(),
                          "bundle": sha256((run / "release-bundle.json").read_bytes()).hexdigest(),
                          "projection": sha256((run / "final-projection.json").read_bytes()).hexdigest(),
                          "summary": sha256((run / "summary.json").read_bytes()).hexdigest(),
                          "runtime_config": sha256((run / "runtime-config.json").read_bytes()).hexdigest(),
-                         **({"build_provenance": build_provenance} if build_provenance else {})},
+                         **({"build_provenance": build_provenance} if build_provenance else {}), **server_provenance},
         "planning_mode": ledger["run"]["state"].get("review_planning_mode", "DIRECT_DRAFT"),
         "expected_outcome": rubric.get("expected_outcome", "TARGETED_PHASE_PLAN"), "gap_report": gap_report,
         "supported_plan": test_value_supported(checks), "forecast_all_matched": all(checks[key] for key in
@@ -519,6 +571,7 @@ def comparison_basis(ledger):
             raise ValueError("COMPARISON_BUILD_IDENTITY_MISSING")
     return {"bundle_digest": digest(ledger["run"]["bundle"]), "limits": state["limits"],
             "model_name": model, "model_manifest_digest": identities["model_manifest_digest"],
+            "model_server_profile_sha256": identities.get("model_server_profile_sha256"),
             "model_options": calls[0]["request"]["options"], "runtime_build_sha256": identities["runtime_build_sha256"],
             "planning_confirmation_sha256": identities.get("planning_confirmation_sha256")}
 
@@ -543,7 +596,10 @@ def compare(prepared: Path, direct_run: Path, capability_run: Path, output: Path
     executions = []
     for path in (direct_run, capability_run):
         model = json.loads((path / "runtime-config.json").read_text())["model"]
-        executions.append({key: model.get(key) for key in ("name", "digest", "timeoutMs", "maxOutputTokens", "seed")})
+        execution = {key: model.get(key) for key in ("name", "digest", "timeoutMs", "maxOutputTokens", "seed", "serverProfileDigest")}
+        observation_path = path / "server-profile-observation.private.json"
+        execution["server_observed_settings"] = json.loads(observation_path.read_text())["observed"] if observation_path.is_file() else None
+        executions.append(execution)
     if executions[0] != executions[1]:
         raise ValueError("COMPARISON_MODEL_EXECUTION_SETTINGS_DIFFER")
     basis["model_execution_settings"] = executions[0]
@@ -553,9 +609,13 @@ def compare(prepared: Path, direct_run: Path, capability_run: Path, output: Path
         expected_files = {"manifest": prepared / "manifest.private.json", "ledger": run / "full-evidence.json",
                           "bundle": run / "release-bundle.json", "projection": run / "final-projection.json",
                           "summary": run / "summary.json", "runtime_config": run / "runtime-config.json"}
-        if evaluation.get("evaluation_version") == 5:
+        if evaluation.get("evaluation_version") in (5,6):
             expected_files["build_provenance"] = run / "build-provenance.private.json"
-        if evaluation.get("evaluation_version") not in (3,4,5) or evaluation.get("inputs_sha256") != {
+        if evaluation.get("evaluation_version") == 6:
+            server_files = verify_server_profile(manifests,run,ledger)
+            expected_files.update({name: run / {"server_profile":"server-profile.private.json",
+                "server_profile_observation":"server-profile-observation.private.json","server_log":"ollama.log"}[name] for name in server_files})
+        if evaluation.get("evaluation_version") not in (3,4,5,6) or evaluation.get("inputs_sha256") != {
                 key: sha256(path.read_bytes()).hexdigest() for key, path in expected_files.items()}:
             raise ValueError("COMPARISON_EVALUATION_INPUT_MISMATCH")
         if evaluation.get("run_id") != ledger["run_id"] or evaluation.get("candidate") != ledger["run"]["bundle"]["candidate_sha"]:

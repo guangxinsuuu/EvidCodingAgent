@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[1]
 VERIFY_SERVICE = ROOT / "services/verify-agent"
 RUNTIME_PACKAGE = ROOT / "packages/verify-runtime"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+SERVER_PROFILES = ("DEFAULT", "FLASH_F16_SERIAL")
 
 # 固定程序而非模型生成脚本；凭据从 0600 config 读入，不放 argv/environment。
 # 表名在代码中冻结，所有 SQL 值通过参数绑定；只导出准确 run，不扫整库。
@@ -93,6 +94,60 @@ def clean_environment() -> dict[str, str]:
     environment = {key: os.environ[key] for key in ("PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL") if key in os.environ}
     environment.update(PYTHONNOUSERSITE="1", LANGSMITH_TRACING="false", LANGCHAIN_TRACING_V2="false")
     return environment
+
+
+def profile_digest(value: dict) -> str:
+    return sha256(json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def server_profile(name: str, binary: str | None, *, borrowed: bool) -> dict:
+    """启动器冻结服务器配置；不是模型可修改的参数，也不是实际 GPU 内核的证明。
+
+    DEFAULT 保留既有行为。加速配置只作用于本次自建服务，不能给借用的用户服务
+    声称设置了环境变量。模型/seed/上下文/输出与调用预算仍由原 Runtime 控制。
+    """
+    if name not in SERVER_PROFILES or borrowed and name != "DEFAULT":
+        raise DriverError("SERVER_PROFILE_REQUIRES_OWNED_PROCESS")
+    identity = None
+    if not borrowed:
+        if binary is None:
+            raise DriverError("INSTALLED_LOCAL_OLLAMA_REQUIRED")
+        fingerprint = sha256()
+        with Path(binary).open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                fingerprint.update(chunk)
+        version = subprocess.run([binary, "--version"], capture_output=True, text=True,
+                                 env=clean_environment(), timeout=5, check=False)
+        match = re.search(r"ollama version is ([A-Za-z0-9.+_-]{1,80})", version.stdout)
+        identity = {"binary_sha256": fingerprint.hexdigest(), "version": match.group(1) if match else None}
+    return {"schema_version": 1, "name": name, "ownership": "BORROWED_ENDPOINT" if borrowed else "OWNED_PROCESS",
+            "server_binary": identity,
+            "environment": {} if name == "DEFAULT" else {"OLLAMA_FLASH_ATTENTION": "1", "OLLAMA_KV_CACHE_TYPE": "f16",
+                                                          "OLLAMA_NUM_PARALLEL": "1", "OLLAMA_MAX_LOADED_MODELS": "1"},
+            "scope": "REQUESTED_SERVER_CONFIGURATION_NOT_KERNEL_ATTESTATION"}
+
+
+def observe_server_profile(profile: dict, log_path: Path) -> dict:
+    """服务停止后只提取日志中的配置值；缺日志/矛盾/未生效分别保留，不重跑模型。
+
+    这些是本机服务自报的运行参数，不是硬件远程证明。原日志仍在私有目录，公开
+    摘要不带模型路径、提示词、URL 或其他环境变量；未读到的值不能填默认值。
+    """
+    text = log_path.read_text(errors="replace") if profile["ownership"] == "OWNED_PROCESS" and log_path.is_file() else ""
+    observed = {
+        "flash_attention": sorted(set(int(v) for v in re.findall(r"llama_context:\s*flash_attn\s*=\s*([01])", text))),
+        "kv_cache_k": sorted(set(re.findall(r"\bK \(([A-Za-z0-9_]+)\):", text))),
+        "kv_cache_v": sorted(set(re.findall(r"\bV \(([A-Za-z0-9_]+)\):", text))),
+        "parallelism": sorted(set(int(v) for v in re.findall(r"\bparallel=(\d+)\b", text))),
+    }
+    complete = all(observed.values())
+    consistent = all(len(values) == 1 for values in observed.values())
+    expected = {"flash_attention": [1], "kv_cache_k": ["f16"], "kv_cache_v": ["f16"], "parallelism": [1]}
+    status = "NOT_OBSERVED" if not complete else "CONFLICTING" if not consistent else \
+        "MATCHED" if profile["name"] == "FLASH_F16_SERIAL" and observed == expected else \
+        "MISMATCH" if profile["name"] == "FLASH_F16_SERIAL" else "OBSERVED_DEFAULTS"
+    return {"schema_version": 1, "profile_digest": profile_digest(profile), "status": status, "observed": observed,
+            "basis": "OWNED_SERVER_LOG_NOT_HARDWARE_ATTESTATION" if profile["ownership"] == "OWNED_PROCESS" else "BORROWED_SERVER_CONFIGURATION_UNOBSERVED"}
 
 
 def local_endpoint(value: str) -> str:
@@ -272,6 +327,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="受信启动器固定规划模式；DIRECT_DRAFT 用于同条件接口对比，模型不可修改")
     parser.add_argument("--model", default="qwen2:7b")
     parser.add_argument("--model-endpoint", help="借用既有回环 Ollama；本工具不会停止它")
+    parser.add_argument("--server-profile", choices=SERVER_PROFILES, default="DEFAULT",
+                        help="仅自建 Ollama 可选 FLASH_F16_SERIAL；冻结实际二进制和配置，不提高模型预算")
     parser.add_argument("--max-model-calls", type=int, default=6)
     parser.add_argument("--max-reads", type=int, default=4)
     parser.add_argument("--max-plan-repairs", type=int, default=1,
@@ -292,6 +349,7 @@ def main(argv: list[str] | None = None) -> int:
     owned: list[tuple[str, subprocess.Popen]] = []
     directory_created = False
     runtime_ready = False
+    profile = None
     config_path = directory / "runtime-config.json"
     node = shutil.which("node")
     return_code = 2
@@ -315,6 +373,8 @@ def main(argv: list[str] | None = None) -> int:
             raise DriverError("INVALID_LOCAL_BUDGET")
         if not re.fullmatch(r"[A-Za-z0-9._:/-]{1,160}", args.model):
             raise DriverError("INVALID_MODEL_NAME")
+        if args.model_endpoint and args.server_profile != "DEFAULT":
+            raise DriverError("SERVER_PROFILE_REQUIRES_OWNED_PROCESS")
         python = VERIFY_SERVICE / ".venv/bin/python"
         if not node or not python.is_file():
             raise DriverError("BUILD_AND_VERIFY_ENVIRONMENT_REQUIRED")
@@ -335,32 +395,36 @@ def main(argv: list[str] | None = None) -> int:
         model_process = None
         if args.model_endpoint:
             endpoint = local_endpoint(args.model_endpoint)
+            profile = server_profile(args.server_profile, None, borrowed=True)
         else:
             binary = shutil.which("ollama")
             models = Path.home() / ".ollama/models"
             if not binary or not models.is_dir():
                 raise DriverError("INSTALLED_LOCAL_OLLAMA_REQUIRED")
+            profile = server_profile(args.server_profile, binary, borrowed=False)
             with socket.socket() as reservation:
                 reservation.bind(("127.0.0.1", 0))
                 port = reservation.getsockname()[1]
             endpoint = f"http://127.0.0.1:{port}"
             model_environment = {**environment, "OLLAMA_HOST": f"127.0.0.1:{port}",
-                                 "OLLAMA_MODELS": str(models), "OLLAMA_NO_CLOUD": "1"}
+                                 "OLLAMA_MODELS": str(models), "OLLAMA_NO_CLOUD": "1", **profile["environment"]}
             model_process = spawn([binary, "serve"], directory / "ollama.log", model_environment)
             owned.append(("ollama", model_process))
             summary["processes"]["ollama"] = {"pid": model_process.pid, "owned": True}
+        private_write(directory / "server-profile.private.json", profile)
         tags = wait_model(endpoint, model_process)
         selected = next((row for row in tags.get("models", []) if row.get("name") == args.model), None)
         if not selected or not re.fullmatch(r"[0-9a-f]{64}", selected.get("digest", "")):
             raise DriverError("MODEL_NOT_INSTALLED_NO_AUTOMATIC_DOWNLOAD")
         summary["model"] = {"name": args.model, "digest": selected["digest"], "endpoint": endpoint,
-                            "owned_server": model_process is not None}
+                            "owned_server": model_process is not None, "server_profile_digest": profile_digest(profile)}
         private_write(directory / "model-observation.json", summary["model"])
         token = secrets.token_urlsafe(32)
         private_write(directory / "planner-token", token + "\n", text=True)
         config = {"database_url": database_url, "review_planning_mode": args.planning_mode,
                   "model": {"endpoint": endpoint, "name": args.model, "digest": selected["digest"],
-                            "timeoutMs": args.model_timeout_seconds * 1000, "maxOutputTokens": args.max_output_tokens, "seed": args.seed},
+                            "timeoutMs": args.model_timeout_seconds * 1000, "maxOutputTokens": args.max_output_tokens, "seed": args.seed,
+                            "serverProfileDigest": profile_digest(profile)},
                   "prompt_path": str(VERIFY_SERVICE / "planner-prompt.txt"),
                   "bundle_path": str(directory / "release-bundle.json"), "run_id": summary["run_id"],
                   "planner_token": token, "limits": {"model_calls": args.max_model_calls, "reads": args.max_reads,
@@ -425,6 +489,20 @@ def main(argv: list[str] | None = None) -> int:
                 except (DriverError, OSError, subprocess.TimeoutExpired):
                     summary["ledger_export"] = "FAILED_EVIDENCE_GAP"
                     return_code = 2
+            if profile is not None:
+                try:
+                    observation = observe_server_profile(profile, directory / "ollama.log")
+                    private_write(directory / "server-profile-observation.private.json", observation)
+                    summary["server_profile_observation"] = observation
+                except OSError:
+                    # 收尾证据失败不能丢掉已导出的账本和清理状态；评价器会因缺回执拒绝资格。
+                    observation = {"status": "EVIDENCE_GAP"}
+                    summary["server_profile_observation"] = observation
+                    return_code = 2
+                if profile["name"] == "FLASH_F16_SERIAL" and observation["status"] != "MATCHED":
+                    return_code = 2
+                    if summary["status"] == "PLANNED":
+                        summary["status"] = "INCOMPLETE_SERVER_CONFIGURATION"
             summary["finished_at"] = now()
             summary["exit_code"] = return_code
             private_write(directory / "summary.json", summary)

@@ -12,6 +12,53 @@ spec=importlib.util.spec_from_file_location("live_driver",Path(__file__).with_na
 driver=importlib.util.module_from_spec(spec);spec.loader.exec_module(driver)
 
 class LivePreflightTests(unittest.TestCase):
+    def test_owned_server_profile_freezes_binary_and_only_explicit_settings(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            binary=Path(temporary)/'ollama';binary.write_bytes(b'controlled executable fixture')
+            with patch.object(driver.subprocess,'run',return_value=Mock(stdout='ollama version is 0.11.10\n')):
+                profile=driver.server_profile('FLASH_F16_SERIAL',str(binary),borrowed=False)
+                default=driver.server_profile('DEFAULT',str(binary),borrowed=False)
+            self.assertEqual(profile['server_binary']['binary_sha256'],driver.sha256(binary.read_bytes()).hexdigest())
+            self.assertEqual(profile['server_binary']['version'],'0.11.10')
+            self.assertEqual(profile['environment'],{'OLLAMA_FLASH_ATTENTION':'1','OLLAMA_KV_CACHE_TYPE':'f16',
+                'OLLAMA_NUM_PARALLEL':'1','OLLAMA_MAX_LOADED_MODELS':'1'})
+            self.assertEqual(default['environment'],{})
+            self.assertNotEqual(driver.profile_digest(profile),driver.profile_digest(default))
+            self.assertNotIn(str(binary),json.dumps(profile))
+
+    def test_borrowed_endpoint_cannot_claim_owned_configuration_or_probe_a_binary(self):
+        with patch.object(driver.subprocess,'run') as execute:
+            profile=driver.server_profile('DEFAULT',None,borrowed=True)
+            self.assertEqual(profile['ownership'],'BORROWED_ENDPOINT');self.assertIsNone(profile['server_binary'])
+            for name in ('FLASH_F16_SERIAL','arbitrary'):
+                with self.assertRaisesRegex(driver.DriverError,'SERVER_PROFILE_REQUIRES_OWNED_PROCESS'):
+                    driver.server_profile(name,None,borrowed=True)
+            execute.assert_not_called()
+
+    def test_effective_profile_requires_all_observed_values_and_keeps_mismatches(self):
+        profile={'name':'FLASH_F16_SERIAL','ownership':'OWNED_PROCESS'}
+        valid='llama_context: flash_attn = 1\nllama_kv_cache_unified: K (f16): 448 MiB, V (f16): 448 MiB\nparallel=1\n'
+        with tempfile.TemporaryDirectory() as temporary:
+            path=Path(temporary)/'ollama.log'
+            self.assertEqual(driver.observe_server_profile(profile,path)['status'],'NOT_OBSERVED')
+            for text,status in [(valid,'MATCHED'),(valid.replace('flash_attn = 1','flash_attn = 0'),'MISMATCH'),
+                                (valid+'llama_context: flash_attn = 0\n','CONFLICTING'),
+                                (valid.replace('parallel=1',''),'NOT_OBSERVED')]:
+                path.write_text(text+'private://must-not-leak\n')
+                result=driver.observe_server_profile(profile,path)
+                self.assertEqual(result['status'],status);self.assertNotIn('must-not-leak',json.dumps(result))
+
+    def test_flash_profile_with_borrowed_endpoint_fails_before_build_or_process_start(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary).resolve();bundle=root/'bundle.json';bundle.write_text('{}')
+            database=root/'database';database.write_text('postgresql://unused');database.chmod(0o600)
+            with patch.object(driver,'ROOT',root),patch.object(driver,'build_runtime') as build,\
+                    patch.object(driver,'spawn') as spawn,patch.object(driver,'wait_model') as probe,contextlib.redirect_stdout(io.StringIO()):
+                result=driver.main(['--bundle',str(bundle),'--database-url-file',str(database),
+                    '--output-directory',str(root/'artifacts/run'),'--model-endpoint','http://127.0.0.1:1234',
+                    '--server-profile','FLASH_F16_SERIAL'])
+            self.assertEqual(result,2);build.assert_not_called();spawn.assert_not_called();probe.assert_not_called()
+
     def build_fixture(self, root):
         for name in ('package.json','pnpm-lock.yaml','pnpm-workspace.yaml','tsconfig.json',
                      'packages/verify-runtime/package.json','packages/verify-runtime/tsconfig.json',

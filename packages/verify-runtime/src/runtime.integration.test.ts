@@ -659,6 +659,14 @@ pgTest("PG：模型、Prompt、Schema及Runtime构建身份冻结，换Prompt不
   await assert.rejects(changed.decide(runId, cmd), { message: "CONFIG_DRIFT" });
   assert.equal(stub.requests.length, 0);
 
+  const profileChanged=new Runtime({...config(stub.endpoint),model:{...config(stub.endpoint).model,serverProfileDigest:"a".repeat(64)}});
+  openRuntimes.add(profileChanged);t.after(async()=>{await closeRuntime(profileChanged);});
+  assert.equal(profileChanged.identities.model_server_profile_sha256,"a".repeat(64));
+  assert.notEqual(profileChanged.configDigest,original.configDigest,"同名同摘要模型的服务器配置也属于运行身份");
+  await assert.rejects(profileChanged.acceptRun(bundle(),token,undefined,runId),{message:"RUN_IDENTITY_CONFLICT"});
+  await assert.rejects(profileChanged.decide(runId,cmd),{message:"CONFIG_DRIFT"});
+  assert.equal(stub.requests.length,0,"配置变化不能用原 Run 发出模型请求");
+
   const barrier = holdCommittedTransaction(original,
     (value) => value !== null && typeof value === "object" && (value as Json)["status"] === "RESERVED");
   const originalDecide = original.decide(runId, cmd);

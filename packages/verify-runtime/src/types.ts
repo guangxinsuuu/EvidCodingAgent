@@ -39,7 +39,9 @@ export interface EvidenceReadPort {
 }
 export interface RuntimeConfig {
   databaseUrl: string;
-  model: { endpoint: string; name: string; digest: string; timeoutMs: number; maxOutputTokens: number; seed?: number };
+  model: { endpoint: string; name: string; digest: string; timeoutMs: number; maxOutputTokens: number; seed?: number;
+    /** 启动器冻结的服务器二进制/配置摘要；不作为实际内核或企业执行隔离证明。 */
+    serverProfileDigest?:string };
   plannerPrompt: string;
   evidenceReadPort?: EvidenceReadPort;
   sourceReader?: SourceReader;

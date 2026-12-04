@@ -1,0 +1,17 @@
+{
+  "scope": "LOCAL_INFERENCE_PROFILE_PROVENANCE_AND_RECOVERY",
+  "build": "PASSED",
+  "typecheck": "PASSED",
+  "typescript": {"files": 43, "passed": 627, "failed": 0, "skipped": 0, "duration_ms": 94327.08375},
+  "python_graph": {"passed": 41},
+  "python_driver_and_evaluator": {"passed": 23},
+  "local_binary_preflight": {"version": "0.12.3", "sha256": "29643b16f27217b8d7f658e797f392f0d1f66d1d29ba3b7d60e38f6f90598f52"},
+  "profile": "FLASH_F16_SERIAL",
+  "profile_digest": "1b9dd1fe756742ffe8e8bdec3b8b3dfba76c96a88fb43a4ec8f50d54a9d3502d",
+  "live_model_profile_run": "NOT_RUN_AT_REPORT_CREATION",
+  "budget_limits_changed": false,
+  "planning_quality_gate": "CLOSED",
+  "business_executed": false,
+  "final_eligible": false,
+  "docs_modified": false
+}
