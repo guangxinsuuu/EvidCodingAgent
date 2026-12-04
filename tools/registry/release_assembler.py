@@ -216,7 +216,7 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
                       catalog_commit: str = CATALOG_COMMIT,
                       input_provenance: str = "LOCAL_COMMITTED_RELEASE",
                       retain_missing_requirements: bool = False, product_id: str | None = None,
-                      published_rules: dict | None = None) -> dict:
+                      published_rules: dict | None = None, related_pair_paths: tuple[str, ...] = ()) -> dict:
     """冻结 B/C、真实差异及可读材料，返回尚未运行或获准派发的发布任务。
 
     root 是可信目录所在仓库。旧 candidate_root 入口仍只接受隔离合成版本对；
@@ -308,8 +308,8 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
     # 能力合同审查的是确切基线入口；入口未变化时也必须提供基线原件，不能只看候选。
     # 摘录校准程序缺少完整入口时保留缺失事实，由绑定器明确 NOT_BOUND，不合成源码。
     existing = {material["material_ref"] for material in materials}
-    for contract in planning_contracts:
-        path = contract["entrypoint"]["path"]
+    for path in dict.fromkeys([contract["entrypoint"]["path"] for contract in planning_contracts] + list(related_pair_paths)):
+        _require(_allowed_source(path), "RELATED_SOURCE_PATH_OUTSIDE_PROFILE")
         for label, commit in (("baseline", baseline_sha), ("candidate", candidate_sha)):
             ref = label + ":" + path
             if ref in existing:
@@ -374,11 +374,27 @@ def assemble_review_request(root: Path, request: object, *, candidate_root: Path
     from .review_request import validate_review_request
 
     value = validate_review_request(request)
+    phase = policy = None
+    policy_sha = None
+    if phase_planning:
+        installed = Path(__file__).resolve().parents[2] / "protocols/verify-agent/capabilities"
+        path = installed / "phase-review-plan.v2.json"
+        _require(not path.is_symlink(), "PHASE_CONTRACT_SYMLINK")
+        phase = json.loads(path.read_text(encoding="utf-8"))
+        _require(phase["id"] == "phase-review-plan.v2" and phase["dispatch_enabled"] is False, "PHASE_CONTRACT_INVALID")
+        policy_path = installed / "phase-invocation-profiles.v1.json"
+        _require(not policy_path.is_symlink(), "INVOCATION_POLICY_SYMLINK")
+        raw = policy_path.read_bytes()
+        policy_sha = hashlib.sha256(raw).hexdigest()
+        _require(phase["source_files"].get("protocols/verify-agent/capabilities/phase-invocation-profiles.v1.json") == policy_sha,
+                 "INVOCATION_POLICY_DRIFT")
+        policy = json.loads(raw)
     refs = [row["id"] for row in value["requirements"]]
     bundle = _assemble_release(root, value["baseline"]["commit"], value["candidate"]["commit"],
                                value["goal"], refs, candidate_root=candidate_root,
                                catalog_commit=catalog_commit, input_provenance=input_provenance,
-                               retain_missing_requirements=True, product_id=product_id, published_rules=published_rules)
+                               retain_missing_requirements=True, product_id=product_id, published_rules=published_rules,
+                               related_pair_paths=tuple(policy["caller_source_sha256"]) if policy else ())
     if product_id is not None:
         _require(all(value[side]["source_ref"] == bundle["product_binding"]["repository_url"]
                      for side in ("baseline", "candidate")), "REVIEW_PRODUCT_SOURCE_MISMATCH")
@@ -391,15 +407,14 @@ def assemble_review_request(root: Path, request: object, *, candidate_root: Path
             continue
         structure = source_structure_material(change, bundle["materials"], bundle["baseline_sha"], bundle["candidate_sha"])
         if structure:
+            if policy and len(bundle["changes"]) == 1:
+                from .invocation_relevance import attach_invocation_relevance
+                attach_invocation_relevance(structure, change, bundle["materials"], policy, policy_sha)
             bundle["materials"].append(structure)
             change["source_structure_material_ref"] = structure["material_ref"]
     if phase_planning:
         # 安装侧受保护能力覆盖；路径不来自候选/请求。它只声明已实现 runner 的接口，
         # 不把 EGAP runner 当作被测产品源码，也不把本地覆盖写回冻结业务目录。
-        path = Path(__file__).resolve().parents[2] / "protocols/verify-agent/capabilities/phase-review-plan.v2.json"
-        _require(not path.is_symlink(), "PHASE_CONTRACT_SYMLINK")
-        phase = json.loads(path.read_text(encoding="utf-8"))
-        _require(phase["id"] == "phase-review-plan.v2" and phase["dispatch_enabled"] is False, "PHASE_CONTRACT_INVALID")
         bundle["planning_contracts"].append(phase)
         bundle["catalog"]["capabilities"].append({"id": phase["capability_ref"], "name": "用量重新评估阶段实验",
             "kind": "PHASE_PLAN", "requirement_refs": phase["supported_requirements"], "dispatch_enabled": False,

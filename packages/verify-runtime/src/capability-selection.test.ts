@@ -5,6 +5,8 @@ import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { assessCapabilitySelection, capabilitySelectionCatalog, selectableCapabilityDiffs, visibleDiffAnchors } from "./capability-selection.js";
 import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
 import { sourceInvestigation, validateSourceStructures } from "./source-investigation.js";
+import {invocationPolicy,invocationRelevance,validateInvocationAnalysis} from "./invocation-relevance.js";
+import {reviewModelSchema} from "./review-profile.js";
 
 type Proposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
 function fixture(pure = false): { bundle: ReleaseBundle; state: RunState; proposal: Proposal; grounded: string[]; observed: Set<string> } {
@@ -53,6 +55,60 @@ function fixture(pure = false): { bundle: ReleaseBundle; state: RunState; propos
 }
 const assess = (f: ReturnType<typeof fixture>) => assessCapabilitySelection(f.bundle, f.state, f.proposal, f.grounded, f.observed);
 const codes = (f: ReturnType<typeof fixture>) => assess(f).issues.map(issue => issue.code);
+
+test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；未读、未知或漂移不能冒充证明",()=>{
+  const f=fixture(),change=f.bundle.changes[0]!,path=String(change.path);
+  const originals=["baseline","candidate"].map((side,i)=>({material_ref:side+":source",kind:side.toUpperCase()+"_SOURCE",
+    title:side,path,git_commit:(i?"b":"a").repeat(40),sha256:sha(side),content:side}));
+  const callers=["baseline","candidate"].flatMap(side=>Object.entries(invocationPolicy.caller_source_sha256).map(([path,sha256])=>({
+    material_ref:`${side}:${path}`,sha256,git_commit:side==="baseline"?f.bundle.baseline_sha:f.bundle.candidate_sha})));
+  // 合成元数据只检查绑定门禁；真正 Python 计算与实际 Git 来源另由装配/分析测试验证。
+  const row={kind:"INVOCATION_RELEVANCE",schema_version:1,policy_id:invocationPolicy.id,
+    policy_sha256:(phaseContract.source_files as Json)["protocols/verify-agent/capabilities/phase-invocation-profiles.v1.json"],
+    caller_sources:callers,authority:"CONDITIONAL_EXPRESSION_ANALYSIS_NOT_BUSINESS_VERDICT",status:"ANALYZED",
+    profiles:Object.entries(invocationPolicy.profiles).map(([name,bindings])=>({profile:name,argument_bindings:bindings,
+      status:name==="reevaluate"?"NOT_ESTABLISHED":"MASKED",edits:[{baseline_line:3,candidate_line:3,
+        baseline_expression:"parent_job is not None and facts_changed",candidate_expression:"False",
+        status:name==="reevaluate"?"NOT_ESTABLISHED":"MASKED",...(name==="reevaluate"?{}:{equal_expression_value:false})}]}))};
+  const header={schema_version:1,parser:"python-ast-structure.v1",authority:"STATIC_SYNTAX_NOT_EXECUTION_OR_BUSINESS_PROOF",
+    derived_sources:originals.map((m,i)=>({side:i?"candidate":"baseline",material_ref:m.material_ref,git_commit:m.git_commit,sha256:m.sha256}))};
+  const content=JSON.stringify(header)+"\n"+JSON.stringify(row)+"\n";
+  const structure={material_ref:"structure:changed",kind:"STATIC_SOURCE_STRUCTURE",title:"结构",path,
+    git_commit:f.bundle.candidate_sha,sha256:sha(content),content};
+  Object.assign(change,{baseline_material_ref:originals[0]!.material_ref,candidate_material_ref:originals[1]!.material_ref,
+    source_structure_material_ref:structure.material_ref});
+  f.bundle.materials.push(...originals,...callers.map(c=>({...c,kind:c.material_ref.startsWith("baseline:")?"BASELINE_SOURCE":"CANDIDATE_SOURCE",
+    path:c.material_ref.slice(c.material_ref.indexOf(":")+1),title:"caller identity fixture",content:"metadata only"})),structure);
+  validateSourceStructures(f.bundle);
+  assert.deepEqual(invocationRelevance(f.bundle,"diff:changed").excluded_observations,["retry_reused","initial_eligibility"]);
+  assert.equal(sourceInvestigation(f.bundle,f.state,"diff:changed").invocation_relevance,undefined,"未读计算产物不注入模型上下文");
+  f.state.read_receipts.push({status:"COMPLETED",material_ref:structure.material_ref,source_sha256:structure.sha256,
+    git_commit:structure.git_commit,start_line:1,end_line:3,receipt_ref:"read:structure"});
+  f.state.review_planning_mode="CAPABILITY_FIRST";f.state.review_cycle={directions:[{
+    proposal_id:"initial-direction",focus:"H:changed",evidence_refs:["diff:changed"]}]};
+  const allowedFields:string[]=[];
+  const visit=(value:unknown):void=>{
+    if(!value||typeof value!=="object")return;
+    const properties=(value as Json).properties as Json|undefined;
+    if((properties?.capability_ref as Json|undefined)?.const===phaseContract.capability_ref&&
+      (properties?.diff_ref as Json|undefined)?.const==="diff:changed")
+      allowedFields.push(...(properties?.observation_field as {enum:string[]}).enum);
+    for(const child of Object.values(value))visit(child);
+  };
+  visit(reviewModelSchema(f.bundle,f.state,f.grounded));
+  assert.deepEqual([...new Set(allowedFields)].sort(),["new_job_created","old_context_unchanged"],"原生模型选择空间和接收门禁保持同一排除范围");
+  Object.assign(f.proposal.payload.selection,{observation_field:"retry_reused"});
+  assert.ok(codes(f).includes("SELECTION_CHANGE_MASKED_BY_INVOCATION"));
+  for(const field of ["new_job_created","old_context_unchanged"]) {
+    Object.assign(f.proposal.payload.selection,{observation_field:field});assert.equal(assess(f).status,"BOUND_CAPABILITY");
+    assert.equal(assess(f).semantic_correctness,"NOT_ESTABLISHED");
+  }
+  for(const mutate of [(r:typeof row)=>{r.policy_id="other";},(r:typeof row)=>{r.caller_sources[0]!.sha256="0".repeat(64);},
+    (r:typeof row)=>{r.profiles[0]!.argument_bindings={parent_job:"unexpected"};},(r:typeof row)=>{r.profiles[0]!.status="NOT_ESTABLISHED";}]) {
+    const changed=structuredClone(row);mutate(changed);
+    assert.throws(()=>validateInvocationAnalysis(f.bundle,change,{...structure,content:JSON.stringify(header)+"\n"+JSON.stringify(changed)}),/INVOCATION_ANALYSIS/);
+  }
+});
 
 test("新任务须完整读取两侧来源绑定的函数结构；失败、跨候选和有缺页的回执不能解锁选择",()=>{
   const f=fixture(),change=f.bundle.changes[0]!, path=String(change.path);

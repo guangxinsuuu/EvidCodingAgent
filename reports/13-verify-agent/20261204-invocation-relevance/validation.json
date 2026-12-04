@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-04",
+  "build": "PASSED",
+  "typecheck": "PASSED",
+  "checks": [
+    {
+      "suite": "runtime_contracts_and_workbench",
+      "passed": 514,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "suite": "registry",
+      "passed": 72,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "suite": "catalog",
+      "passed": 49,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "suite": "platform_boundary",
+      "passed": 57,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "suite": "python_graph",
+      "passed": 41,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "suite": "independent_evaluator",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    }
+  ],
+  "total_passed": 743,
+  "assertion_changes": [
+    "capability_contract_digest"
+  ],
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false
+}

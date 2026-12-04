@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "private_inputs": [
+    {
+      "path": "artifacts/verify-agent/20261204-invocation-development-frozen-v2/manifest.private.json",
+      "sha256": "741020c429fd6db2d1db79030f1d33b9a84840127dd45f815b0361ea47c91d95"
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-invocation-14b-development-run/summary.json",
+      "sha256": "ddb5cebd3ca4732a0faa74a6b457a4198beb3087de50c15e7961ed31b45d33f6"
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-invocation-14b-development-run/full-evidence.json",
+      "sha256": "8c467dd437e98b0ce378abcfdb6e43eea101ba0879f7b14003ff52d2cd0ae426"
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-invocation-14b-development-run/independent-evaluation.private.json",
+      "sha256": "89614e2c9044ca73137ab74e81a1832b42fd7c282f0b21c3360fb61f9fb60f0c"
+    }
+  ],
+  "pre_hardening_source": "artifacts/verify-agent/20261204-invocation-14b-development-run/pre-hardening-source",
+  "privacy": "Full evidence and original source snapshots remain ignored local artifacts; this report contains no raw model or business content."
+}

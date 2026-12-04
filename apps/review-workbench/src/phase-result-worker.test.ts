@@ -125,13 +125,14 @@ for(const loseLease of [false,true])test(loseLease
     res.end(JSON.stringify({done:true,model:"phase-worker-protocol-stub",message:{content:JSON.stringify(modelProposal(context))},prompt_eval_count:100,eval_count:80}));
   });
   await new Promise<void>(done=>model.listen(0,"127.0.0.1",done));
+  // 构造器拒绝漂移配置时也释放已启动的协议服务器，避免错误被悬挂进程掩盖。
+  t.after(async()=>{model.closeAllConnections();await new Promise<void>(done=>model.close(()=>done()));});
   const base:RuntimeConfig={databaseUrl:databaseUrl!,plannerPrompt:"protocol-test",
     model:{endpoint:`http://127.0.0.1:${(model.address() as AddressInfo).port}`,name:"phase-worker-protocol-stub",digest:"f".repeat(64),timeoutMs:5000,maxOutputTokens:2000},
     planningConfirmation:{schema_version:1,authority:"LOCAL_OPERATOR_CALIBRATION",operator_ref:"lab:worker-test",purpose:"协议夹具",bundle_digest:digest(parent),
       requirement_refs:["R6"],acknowledged_gap_ids:[],execution_authorized:false,release_authorized:false}};
   const runtime=new Runtime(base);await runtime.store.migrate();
   t.after(async()=>{
-    model.closeAllConnections();await new Promise<void>(done=>model.close(()=>done()));
     try {for(const table of ["events","outbox","operations","calls"])await runtime.store.pool.query(`DELETE FROM verify_runtime.${table} WHERE run_id=ANY($1::uuid[])`,[[id,f.grant.parent_run_id]]);
       await runtime.store.pool.query("DELETE FROM verify_runtime.runs WHERE id=ANY($1::uuid[])",[[id,f.grant.parent_run_id]]);
     }finally{await runtime.close();await rm(root,{recursive:true,force:true});}

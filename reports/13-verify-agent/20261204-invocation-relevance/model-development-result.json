@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "run_id": "b997a075-ed7f-4b82-8788-7904c2d5efa1",
+  "model": {
+    "name": "qwen2.5:14b",
+    "digest": "7cdf5a0187d5c58cc5d369b255592f7841d1c4696d45a8c8a9489440385b22f6"
+  },
+  "sample_exposure": "EXPOSED_DEVELOPMENT_NOT_HELD_OUT",
+  "seed": 19,
+  "runtime_status": "BLOCKED",
+  "stop_reason": "MODEL_EXECUTION_UNCERTAIN",
+  "supported_plan": false,
+  "checks": {
+    "accepted_phase_plan": false,
+    "observation_targets_changed_relation": false,
+    "sample_relation_discriminating": true,
+    "rule_assertion_preserved": false,
+    "baseline_prediction_matches": false,
+    "candidate_prediction_matches": false,
+    "control_relation_matches": false,
+    "forecast_relation_matches": false
+  },
+  "calls": [
+    {
+      "status": "COMPLETED",
+      "action_kind": "UPDATE_DIRECTION",
+      "error_code": null,
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 494,
+        "prompt_tokens": 5379
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "action_kind": "READ",
+      "error_code": null,
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 410,
+        "prompt_tokens": 5835
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "action_kind": "READ",
+      "error_code": null,
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 435,
+        "prompt_tokens": 7069
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "action_kind": "READ",
+      "error_code": null,
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 450,
+        "prompt_tokens": 11155
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "action_kind": "READ",
+      "error_code": null,
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 467,
+        "prompt_tokens": 13050
+      }
+    },
+    {
+      "status": "UNKNOWN",
+      "action_kind": null,
+      "error_code": "MODEL_EXECUTION_UNCERTAIN",
+      "usage": null
+    }
+  ],
+  "model_calls": 6,
+  "read_count": 4,
+  "known_usage": {
+    "prompt_tokens": 42488,
+    "output_tokens": 2256,
+    "unknown_call_count": 1,
+    "is_total_usage": false
+  },
+  "code_scope": "FROZEN_PRE_BODY_SCOPE_HARDENING_VERSION",
+  "evaluation_completed_before_hardening": true,
+  "development_evaluator_drift": [],
+  "owned_cleanup_complete": true,
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false
+}

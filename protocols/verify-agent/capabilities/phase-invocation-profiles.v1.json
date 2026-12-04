@@ -1,0 +1,55 @@
+{
+  "id": "phase-invocation-profiles.v1",
+  "capability_ref": "experiment.usage_reassessment",
+  "authority": "INSTALLED_CALL_PROFILE_NOT_EXPECTED_BUSINESS_RESULT",
+  "target": {
+    "path": "services/genai-support-sut/src/genai_support/integrations/persistence.py",
+    "symbol": "IntegrationStore.admit"
+  },
+  "caller_source_sha256": {
+    "services/genai-support-sut/src/genai_support/integrations/workflow.py": "42d6dfc971e176cc2a05061863180b2318deed748a51fefc3eede869fcfe6c4a",
+    "services/genai-support-sut/src/genai_support/integrations/routes.py": "280f1faddd72c452bd7afce2e85b9daf6604ddb8239531ca0a15cba7c7b1e37e"
+  },
+  "profiles": {
+    "submit": {
+      "parent_job": null
+    },
+    "retry": {
+      "parent_job": null
+    },
+    "reevaluate": {}
+  },
+  "observation_profiles": {
+    "new_job_created": [
+      "submit",
+      "reevaluate"
+    ],
+    "retry_reused": [
+      "submit",
+      "retry"
+    ],
+    "old_context_unchanged": [
+      "submit",
+      "reevaluate"
+    ],
+    "initial_eligibility": [
+      "submit"
+    ],
+    "final_eligibility": [
+      "submit",
+      "reevaluate"
+    ]
+  },
+  "basis": {
+    "submit": "Registered POST /integrations/disputes uses the reviewed submit/_submit caller and leaves parent_job at its None default.",
+    "retry": "Runner replays the same request body and key; if admit is reached, the same default argument applies. This does not claim it is reached.",
+    "reevaluate": "Explicit parent Job supplied through the reviewed reevaluation caller. Its actual value is unknown to the static analyzer.",
+    "observations": "Dependency union includes initial Job creation as well as later observed stages; an observation is excluded only if every relevant profile masks every edited expression."
+  },
+  "limitations": [
+    "Only reviewed caller source hashes establish argument assumptions. Changed caller sources disable analysis.",
+    "No business expected values, evaluator rubrics, historical PASS or execution permission.",
+    "Only known equal scalar expression contributions can exclude an observation; NOT_ESTABLISHED is never proof of relevance.",
+    "Analysis disabled for multi-file changes or nested/complex control flow; no cross-module side-effect or dynamic-dispatch proof."
+  ]
+}

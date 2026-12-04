@@ -7,7 +7,7 @@
   "source_fragment_sha256": "e2b34f68bd9ce02ba08f1b3b95a9863b9dc547468890fa029671f90e635c8034",
   "source_fragment": "## R6 重试与重新评估\n\n重试同操作保留原快照与 Job。新增事实必须通过显式 reevaluate 入口，记录父 Job、原因\n与稳定事实摘要；新事实产生新评估，旧快照不可覆盖。只有采集时间变化不算新事实。\n\n",
   "capability_ref": "experiment.usage_reassessment",
-  "capability_contract_digest": "4cdb5e97416e6a658008628a6e873b641a509bf622acbf2720d693e0bb7ad645",
+  "capability_contract_digest": "1974045d11165c8277a6a77c2fd7ece829a18dc040780791c70c007839605785",
   "applies_to_profiles": [
     "late_usage",
     "post_claim_usage"

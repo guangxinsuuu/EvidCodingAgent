@@ -11,7 +11,9 @@
     "tools/platform-boundary/phase_runtime.py": "564feba8e0ac1a3d309f03b5426824ff4f07084839dfbfdbe759079615e5b9e3",
     "tools/platform-boundary/phase_plan.py": "38dfaf61ce2655c4bbed2d9f69d3ba6bfc69adb09b32dafd36badf40643f1b07",
     "tools/platform-boundary/phase_experiment.py": "f44d93b759d85754e34a421ce9c27b024fa5194e722eff30759aaeb36e71c4db",
-    "tools/platform-boundary/phase_observe.py": "19c15d3bb90125893e62af1d7b80f215fc440fd36aebbd17fc962f131be0efa2"
+    "tools/platform-boundary/phase_observe.py": "19c15d3bb90125893e62af1d7b80f215fc440fd36aebbd17fc962f131be0efa2",
+    "protocols/verify-agent/capabilities/phase-invocation-profiles.v1.json": "f1ebb6b12f00abb1bd6335087f34924312f54999ba4e8ba76a09526ac699e667",
+    "tools/registry/invocation_relevance.py": "3cdff4ca0584ba83f4f1802adbfa4e6c5d9885b9651077ace58b88e08348af14"
   },
   "entrypoint": {
     "path": "tools/platform-boundary/phase_runtime.py",
@@ -144,5 +146,9 @@
     "Planning only; no execution permit",
     "No historical PASS or upstream diagnosis inherits candidate coverage",
     "Observation-to-requirement binding restricts claim scope; it is not a semantic verdict or proof of full requirement coverage."
-  ]
+  ],
+  "invocation_profiles": {
+    "path": "protocols/verify-agent/capabilities/phase-invocation-profiles.v1.json",
+    "id": "phase-invocation-profiles.v1"
+  }
 }

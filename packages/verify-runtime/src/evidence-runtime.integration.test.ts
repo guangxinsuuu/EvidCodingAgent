@@ -29,6 +29,7 @@ async function setup(t:TestContext, options:{read?:EvidenceReadPort["read"];auth
     res.setHeader("content-type","application/json");res.end(JSON.stringify({model:"evidence-test",done:true,message:{content:JSON.stringify(body)},prompt_eval_count:100,eval_count:80}));
   });
   await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
+  t.after(async()=>{server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));});
   const port=(server.address() as AddressInfo).port;
   const runtime=new Runtime({databaseUrl:db!,plannerPrompt:"旧发布prompt不应影响归档profile",model:{endpoint:`http://127.0.0.1:${port}`,name:"evidence-test",digest:"a".repeat(64),timeoutMs:3000,maxOutputTokens:2000},
     ...(options.read?{evidenceReadPort:{read:options.read}}:{}),...(options.authorize?{assertEvidenceDispatchAllowed:options.authorize}:{})});
@@ -36,7 +37,7 @@ async function setup(t:TestContext, options:{read?:EvidenceReadPort["read"];auth
   t.after(async()=>{if(accepted) {
     for(const table of ["events","outbox","operations","calls"]) await runtime.store.pool.query(`DELETE FROM verify_runtime.${table} WHERE run_id=$1`,[id]);
     await runtime.store.pool.query("DELETE FROM verify_runtime.runs WHERE id=$1",[id]);
-  } await runtime.close();server.closeAllConnections();await new Promise<void>(resolve=>server.close(()=>resolve()));});
+  } await runtime.close();});
   await runtime.store.migrate();
   await runtime.acceptRun(bundle,"test-token-".repeat(4),{model_calls:4,reads:3,no_progress:2},id);accepted=true;
   return {runtime,id,bundle,requests:()=>requests};

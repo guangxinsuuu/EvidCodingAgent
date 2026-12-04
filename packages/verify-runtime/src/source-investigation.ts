@@ -1,4 +1,5 @@
 import { requireThat, type Json, type ReleaseBundle, type RunState } from "./types.js";
+import {validateInvocationAnalysis,invocationRelevance} from "./invocation-relevance.js";
 
 /**
  * 新装配包的语法导航只绑定两个原 Git 材料；它不是执行回执或通用静态证明。
@@ -30,6 +31,7 @@ export function validateSourceStructures(bundle: ReleaseBundle): void {
           : entry.material_ref === null && entry.sha256 === null && change.status === (side === "baseline" ? "A" : "D")),
         "SOURCE_STRUCTURE_ORIGINAL_MISMATCH", 400);
     }
+    validateInvocationAnalysis(bundle,change,material);
   }
   requireThat(bundle.materials.filter(m => m.kind === "STATIC_SOURCE_STRUCTURE").every(m => seen.has(m.material_ref)),
     "SOURCE_STRUCTURE_UNLINKED", 400);
@@ -49,5 +51,6 @@ export function sourceInvestigation(bundle: ReleaseBundle, state: RunState, diff
   }
   return {required: true, status: through >= material.content.split("\n").length ? "READ_COMPLETE" : "READ_REQUIRED",
     diff_ref: diffRef, material_ref: material.material_ref, source_sha256: material.sha256,
+    ...(through>=material.content.split("\n").length ? {invocation_relevance:invocationRelevance(bundle,diffRef)} : {}),
     purpose: "Inspect changed function conditions and early exits before selecting an observation. Syntax is not reachability or business proof."};
 }

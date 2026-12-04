@@ -2,6 +2,7 @@ import type { ReviewDecisionProposal } from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { sourceInvestigation } from "./source-investigation.js";
+import {invocationPolicy} from "./invocation-relevance.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 type SelectionProposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
@@ -88,6 +89,9 @@ export function capabilitySelectionCatalog(bundle: ReleaseBundle): Json[] {
     source_scope: contract.execution_mode === "PURE_FIXTURE" ? "FROZEN_ENTRYPOINT_MODULE" : "DECLARED_PHASE_RELATION",
     preconditions: contract.preconditions ?? contract.stage_prerequisites,
     ...(contract.operation_semantics ? { operation_semantics: contract.operation_semantics } : {}),
+    ...(contract.capability_ref===invocationPolicy.capability_ref ? {invocation_profiles:{target:invocationPolicy.target,
+      profiles:invocationPolicy.profiles,observation_profiles:invocationPolicy.observation_profiles,
+      meaning:"Registered call assumptions, not expected outcomes. Exact caller source is required; inspect source_investigation before selecting."}} : {}),
     ...(contract.limitations ? { limitations: contract.limitations } : {}),
     execution_authorized: false,
   }));
@@ -140,6 +144,9 @@ export function assessCapabilitySelection(bundle: ReleaseBundle, state: RunState
   const investigation = sourceInvestigation(bundle, state, selection.diff_ref);
   if (investigation.status === "READ_REQUIRED")
     add("SELECTION_SOURCE_STRUCTURE_READ_REQUIRED", "diff_ref", "先 READ source_investigation 指定的变化函数结构视图，核对条件与提前返回；读到结构仍不证明所选观察能到达变化。");
+  const relevance=investigation.invocation_relevance as Json|undefined;
+  if(relevance?.capability_ref===selection.capability_ref&&strings(relevance.excluded_observations).includes(selection.observation_field))
+    add("SELECTION_CHANGE_MASKED_BY_INVOCATION", "observation_field", "已读源码分析表明：产生这个观察的所有已登记调用前提都使实际修改的表达式贡献相同标量。该观察不能区分这处变化；检查 invocation_relevance 的实参前提和原表达式，重新选择或登记能力缺口。其他字段并不因此自动合格。");
   // 字面符号命中只是来源关联。即使命中也不能推断该字段必然支配所选观察结果。
   const changedText = (material?.content ?? "").split("\n").filter(line => /^[+-]/.test(line) && !/^(---|\+\+\+)/.test(line)).join("\n");
   if (!selection.changed_fields.length || selection.changed_fields.some(field => !field.trim() || !changedText.includes(field)))

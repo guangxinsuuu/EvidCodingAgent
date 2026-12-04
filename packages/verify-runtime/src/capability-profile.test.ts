@@ -97,7 +97,7 @@ function boundPlan(f: Fixture, pure = false): void {
 test("原生动作目录先要求函数结构 READ，完整回执后才出现能力选择",()=>{
   const f=fixture();
   const m={material_ref:"structure:changed",kind:"STATIC_SOURCE_STRUCTURE",title:"变化函数",path:"changed.py",
-    git_commit:f.bundle.candidate_sha,content:"first\nsecond",sha256:sha("first\nsecond")};
+    git_commit:f.bundle.candidate_sha,content:'{"line":1}\n{"line":2}',sha256:sha('{"line":1}\n{"line":2}')};
   f.bundle.materials.push(m);f.bundle.changes[0]!.source_structure_material_ref=m.material_ref;
   assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("SELECT_CAPABILITY"));
   assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("READ"));

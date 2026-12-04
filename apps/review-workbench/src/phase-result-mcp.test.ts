@@ -173,7 +173,10 @@ for(const revokeDuringModel of [false,true])test(revokeDuringModel
     res.end(JSON.stringify({model:"phase-result-protocol-stub",done:true,message:{content:JSON.stringify(body)},prompt_eval_count:100,eval_count:80}));
   });
   await new Promise<void>(done=>model.listen(0,"127.0.0.1",done));
+  // 在 Runtime 构造前登记清理；安装契约漂移也不能遗留监听器使测试进程悬挂。
+  t.after(async()=>{model.closeAllConnections();await new Promise<void>(done=>model.close(()=>done()));});
   const mcp=createPhaseResultMcpServer(f.registry,token);await mcp.listen({host:"127.0.0.1",port:0});
+  t.after(()=>mcp.close());
   const mcpAddress=mcp.server.address() as AddressInfo;
   const source=new McpPhaseResultSource(f.registry,new McpPhaseResultReader(`http://127.0.0.1:${mcpAddress.port}/mcp`,token),task);
   const base:RuntimeConfig={databaseUrl:process.env.EGAP_REVIEW_TEST_DATABASE_URL!,plannerPrompt:"unused-v1-prompt",
@@ -185,7 +188,7 @@ for(const revokeDuringModel of [false,true])test(revokeDuringModel
   const api=createVerifyServer(runtime);await api.listen({host:"127.0.0.1",port:0});
   const folder=join(process.cwd(),"artifacts/phase-result-tests",grant.review_run_id);await mkdir(folder,{recursive:true,mode:0o700});
   t.after(async()=>{
-    await api.close();await mcp.close();model.closeAllConnections();await new Promise<void>(done=>model.close(()=>done()));
+    await api.close();
     try{
       const ids=[grant.review_run_id,grant.parent_run_id];
       for(const table of ["events","outbox","operations","calls"])
