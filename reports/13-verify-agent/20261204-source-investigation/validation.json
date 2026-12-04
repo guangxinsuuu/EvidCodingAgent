@@ -1,0 +1,27 @@
+{
+  "scope": "EXPOSED_DEVELOPMENT_REGRESSION",
+  "preceding_run_id": "bbb563c3-d4d7-4230-bcb8-3173e871a254",
+  "model": "qwen2.5:14b",
+  "model_digest": "7cdf5a0187d5c58cc5d369b255592f7841d1c4696d45a8c8a9489440385b22f6",
+  "calls": 8,
+  "accepted_phase_plan": false,
+  "supported_plan": false,
+  "runtime_status": "BLOCKED",
+  "terminal_reason": "MODEL_EXECUTION_UNCERTAIN",
+  "diagnostic_observation": "Selected same-key retry_reused twice while the edited relation controls new-facts reevaluation; no accepted targeted plan.",
+  "evidence_sha256": {
+    "summary.json": "406d1ce362355ff51b8714ae103c4661b3eee5a9e801a594caaf7a45e7fb8d3e",
+    "independent-evaluation.private.json": "2e7da60c029a7fceed40f95f93334f933d74bc3ff5cf9433a802c29d26c2213d",
+    "full-evidence.json": "86a291226bf713194b9e7fe4be073ff0b30d0d50cf894ad42e761afbd0bb84eb"
+  },
+  "validation": {
+    "runtime_tests": 427,
+    "runtime_skipped": 0,
+    "source_and_assembler_tests": 29,
+    "registry_and_catalog_tests": 112
+  },
+  "new_business_execution": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false,
+  "release_authorized": false
+}

@@ -188,7 +188,7 @@ def prepare(output: Path, suite: str):
                 "implementation_sha256": {str(p.relative_to(ROOT)): sha256(p.read_bytes()).hexdigest() for p in
                     [p for p in (ROOT / "packages/verify-runtime/src").glob("*.ts") if not p.name.endswith(".test.ts")]
                     + list((ROOT / "services/verify-agent/src").rglob("*.py"))
-                    + [ROOT / "tools/registry/release_assembler.py", ROOT / "tools/verify-agent-live.py",
+                    + [ROOT / "tools/registry/release_assembler.py", ROOT / "tools/registry/source_structure.py", ROOT / "tools/verify-agent-live.py",
                        ROOT / "packages/contracts/src/review-decision.ts",
                        ROOT / "protocols/verify-agent/v3/decision-proposal.schema.json",
                        ROOT / "protocols/verify-agent/capabilities/phase-review-plan.v1.json",

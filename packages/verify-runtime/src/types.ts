@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
 import { validateProductBinding, type ProductBinding } from "./product-authority.js";
 import { validateSourceBindings, type SourceBinding, type SourceReader } from "./source-authority.js";
+import { validateSourceStructures } from "./source-investigation.js";
 import { parseReviewRequest, type ReviewRequest, type ReviewDecisionProposal,
   type DecisionProposal, type HypothesisUpdate, type EvidenceReviewInput, type EvidenceDecisionProposal } from "@egap/contracts";
 
@@ -139,5 +140,6 @@ export function validateBundle(value: unknown): ReleaseBundle {
       typeof m.path === "string" && !/(^|\/)\.env(?:\.|$)|(?:^|\/)(?:artifacts|reports|\.git|output)\//.test(m.path), "MATERIAL_INTEGRITY_INVALID", 400);
     refs.add(m.material_ref);
   }
+  validateSourceStructures(b);
   return structuredClone(b);
 }

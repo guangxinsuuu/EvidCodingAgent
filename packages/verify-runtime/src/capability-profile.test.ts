@@ -93,6 +93,36 @@ function boundPlan(f: Fixture, pure = false): void {
   f.state.review_cycle!.draft = { ref: "plan:first", digest: digest(proposal.payload.draft), basis_digest: reviewPlanBasis(f.bundle, f.state),
     status: "BOUND_PLAN", proposal, compiled: null, issues: [] };
 }
+
+test("原生动作目录先要求函数结构 READ，完整回执后才出现能力选择",()=>{
+  const f=fixture();
+  const m={material_ref:"structure:changed",kind:"STATIC_SOURCE_STRUCTURE",title:"变化函数",path:"changed.py",
+    git_commit:f.bundle.candidate_sha,content:"first\nsecond",sha256:sha("first\nsecond")};
+  f.bundle.materials.push(m);f.bundle.changes[0]!.source_structure_material_ref=m.material_ref;
+  assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("SELECT_CAPABILITY"));
+  assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("READ"));
+  const before=JSON.stringify(reviewModelSchema(f.bundle,f.state,f.grounded));
+  assert.ok(!before.includes('"const":"SELECT_CAPABILITY"'));
+  assert.ok(before.includes(m.material_ref));
+  f.state.read_receipts.push({status:"COMPLETED",material_ref:m.material_ref,source_sha256:m.sha256,git_commit:m.git_commit,
+    start_line:1,end_line:2,receipt_ref:"read:structure"});
+  assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("SELECT_CAPABILITY"));
+  assert.ok(JSON.stringify(reviewModelSchema(f.bundle,f.state,f.grounded)).includes('"const":"SELECT_CAPABILITY"'));
+});
+
+test("已绑定计划的重复编译反馈仅替换完全相同部分，差异原件仍给模型",()=>{
+  const f=fixture();select(f);boundPlan(f);
+  f.state.review_cycle!.draft!.phase_plan={observation_field:"new_job_created",expected_value:"true"};
+  f.state.latest_feedback={status:"BOUND_PLAN",compiled_phase_plan:structuredClone(f.state.review_cycle!.draft!.phase_plan),
+    compiled_check:null,issues:[],planning_semantics:{different:"must remain"}};
+  let feedback=contextView(f.bundle,f.state).latest_feedback as Json;
+  assert.equal(feedback.compiled_phase_plan,undefined);
+  assert.equal(feedback.compiled_phase_plan_ref,"review_cycle.draft.phase_plan");
+  assert.deepEqual(feedback.planning_semantics,{different:"must remain"});
+  (f.state.latest_feedback.compiled_phase_plan as Json).expected_value="false";
+  feedback=contextView(f.bundle,f.state).latest_feedback as Json;
+  assert.deepEqual(feedback.compiled_phase_plan,{observation_field:"new_job_created",expected_value:"false"});
+});
 function schema(f: Fixture): Json { return reviewModelSchema(f.bundle, f.state, f.grounded); }
 function validate(f: Fixture) { return new Ajv2020({ strict: true, allErrors: true }).compile(schema(f)); }
 function actionBranch(value: Json, action: string): Json | undefined {

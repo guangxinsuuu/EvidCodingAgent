@@ -383,6 +383,16 @@ def assemble_review_request(root: Path, request: object, *, candidate_root: Path
         _require(all(value[side]["source_ref"] == bundle["product_binding"]["repository_url"]
                      for side in ("baseline", "candidate")), "REVIEW_PRODUCT_SOURCE_MISMATCH")
     bundle.update(schema_version=2, review_request=value)
+    # 新正式请求附带静态结构导航。历史 bundle 原件不回写；Agent 仍须 READ，
+    # 不把未读函数正文或预设实验答案偷偷放进初始上下文。
+    from .source_structure import source_structure_material
+    for change in bundle["changes"]:
+        if change["analysis_status"] != "MATERIAL_AVAILABLE":
+            continue
+        structure = source_structure_material(change, bundle["materials"], bundle["baseline_sha"], bundle["candidate_sha"])
+        if structure:
+            bundle["materials"].append(structure)
+            change["source_structure_material_ref"] = structure["material_ref"]
     if phase_planning:
         # 安装侧受保护能力覆盖；路径不来自候选/请求。它只声明已实现 runner 的接口，
         # 不把 EGAP runner 当作被测产品源码，也不把本地覆盖写回冻结业务目录。

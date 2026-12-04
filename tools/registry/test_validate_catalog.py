@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 import validate_catalog as catalog
+from tools.registry.catalog_reader import CATALOG_COMMIT, load_catalog, local_plan_scope
 
 
 class CatalogTests(unittest.TestCase):
@@ -26,11 +27,24 @@ class CatalogTests(unittest.TestCase):
         return next(s for s in scenario["stages"] if s["id"] == stage)
 
     def test_real_catalog_matches_pinned_sources_and_history(self):
-        result = catalog.validate()
+        # 目录登记的是历史 commit。工作树中的 runner 随实现演进，不能把它
+        # 与历史指纹硬比后要求重写清单；实际消费应走已上线的固定版本 Reader。
+        result = load_catalog(catalog.ROOT, CATALOG_COMMIT, local_plan_scope()).validation
         self.assertEqual(result["status"], "VALID_DRAFT")
         self.assertEqual(result["counts"]["stages"], 14)
         self.assertEqual(result["counts"]["historical_observed_stages"], 13)
         self.assertFalse(result["dispatch_authorized"])
+
+    def test_worktree_audit_still_rejects_modified_registered_source(self):
+        manifest = catalog.parse_yaml((catalog.ROOT / catalog.PACK / "provenance.yaml").read_bytes())
+        target = manifest["files"][0]["path"]
+        original = catalog.safe_file
+        with tempfile.TemporaryDirectory() as folder:
+            changed = Path(folder) / "changed-source"
+            changed.write_bytes(b"modified source must not inherit the old digest")
+            with patch.object(catalog, "safe_file", side_effect=lambda root, path: changed if path == target else original(root, path)):
+                with self.assertRaisesRegex(catalog.CatalogError, "SOURCE_CONTENT_DRIFT"):
+                    catalog.verify_provenance(catalog.ROOT, catalog.PACK, self.docs)
 
     def test_duplicate_yaml_key_cannot_hide_permission_change(self):
         with self.assertRaisesRegex(catalog.CatalogError, "YAML_DUPLICATE_KEY"):

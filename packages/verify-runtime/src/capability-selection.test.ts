@@ -4,6 +4,7 @@ import type { ReviewDecisionProposal } from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { assessCapabilitySelection, capabilitySelectionCatalog, selectableCapabilityDiffs, visibleDiffAnchors } from "./capability-selection.js";
 import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
+import { sourceInvestigation, validateSourceStructures } from "./source-investigation.js";
 
 type Proposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
 function fixture(pure = false): { bundle: ReleaseBundle; state: RunState; proposal: Proposal; grounded: string[]; observed: Set<string> } {
@@ -52,6 +53,34 @@ function fixture(pure = false): { bundle: ReleaseBundle; state: RunState; propos
 }
 const assess = (f: ReturnType<typeof fixture>) => assessCapabilitySelection(f.bundle, f.state, f.proposal, f.grounded, f.observed);
 const codes = (f: ReturnType<typeof fixture>) => assess(f).issues.map(issue => issue.code);
+
+test("新任务须完整读取两侧来源绑定的函数结构；失败、跨候选和有缺页的回执不能解锁选择",()=>{
+  const f=fixture(),change=f.bundle.changes[0]!, path=String(change.path);
+  const originals=["baseline","candidate"].map((side,i)=>({material_ref:side+":source",kind:side.toUpperCase()+"_SOURCE",
+    title:side,path,git_commit:(i ? "b" : "a").repeat(40),content:"def run():\n    return "+i,sha256:sha("source:"+side)}));
+  Object.assign(change,{baseline_material_ref:originals[0]!.material_ref,candidate_material_ref:originals[1]!.material_ref,
+    source_structure_material_ref:"structure:changed"});
+  const header={schema_version:1,parser:"python-ast-structure.v1",authority:"STATIC_SYNTAX_NOT_EXECUTION_OR_BUSINESS_PROOF",
+    derived_sources:originals.map((m,i)=>({side:i ? "candidate" : "baseline",material_ref:m.material_ref,sha256:m.sha256,git_commit:m.git_commit}))};
+  const content=JSON.stringify(header)+"\n{}\n{}";
+  const material={material_ref:"structure:changed",kind:"STATIC_SOURCE_STRUCTURE",title:"结构",path,git_commit:f.bundle.candidate_sha,content,sha256:sha(content)};
+  f.bundle.materials.push(...originals,material);
+  validateSourceStructures(f.bundle);
+  assert.ok(codes(f).includes("SELECTION_SOURCE_STRUCTURE_READ_REQUIRED"));
+  const receipt={status:"COMPLETED",material_ref:material.material_ref,source_sha256:material.sha256,git_commit:material.git_commit,
+    start_line:1,end_line:1,receipt_ref:"read:structure:first"};
+  f.state.read_receipts.push(receipt,{...receipt,start_line:3,end_line:3});
+  assert.equal(sourceInvestigation(f.bundle,f.state,"diff:changed").status,"READ_REQUIRED");
+  for(const changed of [{status:"UNKNOWN"},{source_sha256:"0".repeat(64)},{git_commit:f.bundle.baseline_sha}]) {
+    f.state.read_receipts.push({...receipt,start_line:2,end_line:2,...changed});
+    assert.ok(codes(f).includes("SELECTION_SOURCE_STRUCTURE_READ_REQUIRED"));
+  }
+  f.state.read_receipts.push({...receipt,start_line:2,end_line:2});
+  assert.equal(assess(f).status,"BOUND_CAPABILITY");
+  assert.equal(assess(f).semantic_correctness,"NOT_ESTABLISHED");
+  originals[0]!.sha256="0".repeat(64);
+  assert.throws(()=>validateSourceStructures(f.bundle),/SOURCE_STRUCTURE_ORIGINAL_MISMATCH/);
+});
 
 test("差异锚点只来自已展示增删行或已读片段，不能从隐藏尾部和旁边源码补出",()=>{
   const {bundle,state}=fixture();

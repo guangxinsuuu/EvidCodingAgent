@@ -68,6 +68,14 @@ class ReleaseAssemblerTests(unittest.TestCase):
         self.assertEqual(bundle["goal"], request["goal"])
         self.assertEqual(bundle["current_candidate_coverage"], [])
         self.assertFalse(bundle["catalog"]["dispatch_authorized"])
+        structure = next(m for m in bundle["materials"] if m["kind"] == "STATIC_SOURCE_STRUCTURE")
+        self.assertEqual(bundle["changes"][0]["source_structure_material_ref"], structure["material_ref"])
+        self.assertEqual(structure["sha256"], hashlib.sha256(structure["content"].encode()).hexdigest())
+        originals = json.loads(structure["content"].splitlines()[0])["derived_sources"]
+        for origin in originals:
+            source = next(m for m in bundle["materials"] if m["material_ref"] == origin["material_ref"])
+            self.assertEqual(origin["sha256"], source["sha256"])
+            self.assertEqual(origin["git_commit"], source["git_commit"])
         request["goal"] = "post-assembly mutation"
         self.assertNotEqual(bundle["review_request"]["goal"], request["goal"])
 

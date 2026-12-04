@@ -1,6 +1,7 @@
 import type { ReviewDecisionProposal } from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { assessReviewBasis } from "./review-planning.js";
+import { sourceInvestigation } from "./source-investigation.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 type SelectionProposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
@@ -136,6 +137,9 @@ export function assessCapabilitySelection(bundle: ReleaseBundle, state: RunState
   if (!change || !material || material.kind !== "UNTRUSTED_DIFF" || material.path !== change.path || !observed.has(selection.diff_ref) ||
       !proposal.evidence_refs.includes(selection.diff_ref))
     add("SELECTION_DIFF_NOT_OBSERVED", "diff_ref", "选择必须引用本任务已观察的实际代码差异，不能借未读源码或任意文本冒充变化。");
+  const investigation = sourceInvestigation(bundle, state, selection.diff_ref);
+  if (investigation.status === "READ_REQUIRED")
+    add("SELECTION_SOURCE_STRUCTURE_READ_REQUIRED", "diff_ref", "先 READ source_investigation 指定的变化函数结构视图，核对条件与提前返回；读到结构仍不证明所选观察能到达变化。");
   // 字面符号命中只是来源关联。即使命中也不能推断该字段必然支配所选观察结果。
   const changedText = (material?.content ?? "").split("\n").filter(line => /^[+-]/.test(line) && !/^(---|\+\+\+)/.test(line)).join("\n");
   if (!selection.changed_fields.length || selection.changed_fields.some(field => !field.trim() || !changedText.includes(field)))
