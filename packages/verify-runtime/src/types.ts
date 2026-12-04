@@ -63,6 +63,8 @@ export interface RunState {
   candidate_epoch: number; decision_basis_revision: number; event_seq: number;
   config_digest: string; limits: Limits; model_calls_used: number; reads_used: number;
   no_progress: number; hypotheses: HypothesisUpdate[]; read_receipts: Json[];
+  /** Runtime 已完成 READ/缓存回看的当前正文焦点；只改变工作视图，不改变观察或计划依据。 */
+  working_evidence_focus?:string;
   latest_feedback: Json | null; stop_reason: string | null;
   identities?: Json;
   planning_confirmation?: PlanningConfirmation;

@@ -4,6 +4,7 @@ import {phaseResultReadStatus} from "./phase-result-source.js";
 import {selectableCapabilityDiffs} from "./capability-selection.js";
 import {sourceInvestigation} from "./source-investigation.js";
 import {digest,type Json,type Material,type ReleaseBundle,type RunState} from "./types.js";
+import {reviewWorkingEvidence} from "./working-evidence.js";
 
 /**
  * 主图 → 调查焦点 → READ 的上下文/原生 Schema/接收门禁共用一份策略。
@@ -63,10 +64,12 @@ function windowLabel(material:Material,window:ReadWindow):string {
 /**
  * reviewContext/reviewModelSchema/expandReviewModelBody 共用的模型读取目录。
  * window_ref 把模型选中的函数和范围机械展开为共享 READ 协议；它不是工具执行授权。
- * 标识绑定 Run、候选及材料内容；已读、越过调查前提或其他候选的窗口不能重新解析。
+ * 标识绑定 Run、候选及材料内容；已读的新读取窗口、越过调查前提或其他候选的窗口不能复用。
+ * 已读但当轮省略的正文另有绑定原回执的 RECALL_RECEIPT 窗口。
  * 完整显示的 diff 不重复提供读取动作，截断 diff 仍保留剩余读取能力。
  */
-export function investigationReadCatalog(bundle:ReleaseBundle,state:RunState,grounded:readonly string[]) {
+export function investigationReadCatalog(bundle:ReleaseBundle,state:RunState,grounded:readonly string[]):
+  (ReadWindow&{material_ref:string;window_ref:string;receipt_ref?:string})[] {
   let remaining=12_000;
   const visibleDiffs=new Set<string>();
   for(const change of bundle.changes) {
@@ -74,7 +77,7 @@ export function investigationReadCatalog(bundle:ReleaseBundle,state:RunState,gro
     const size=Math.min(material?.content.length ?? 0,4000,remaining);remaining-=size;
     if(material && material.content.length<=size)visibleDiffs.add(material.material_ref);
   }
-  return bundle.materials.flatMap(material=>visibleDiffs.has(material.material_ref) ? [] :
+  const fresh=bundle.materials.flatMap(material=>visibleDiffs.has(material.material_ref) ? [] :
     investigationReadWindows(bundle,state,material,grounded).map(window=>({
       ...window,material_ref:material.material_ref,
       window_ref:`${windowLabel(material,window)}#${digest({
@@ -82,4 +85,9 @@ export function investigationReadCatalog(bundle:ReleaseBundle,state:RunState,gro
         baseline:bundle.baseline_sha,candidate:bundle.candidate_sha,material_ref:material.material_ref,
         git_commit:material.git_commit,source_sha256:material.sha256,window}).slice(0,32)}`,
     })));
+  const restricted=investigationReadingFocus(bundle,state,grounded).restricted_material_refs as string[]|null;
+  // 仅遗漏正文提供回看菜单；仍服从规则/结果调查前提。精确展开到原 READ 坐标，
+  // Runtime 命中原操作后再授权并返回同一回执，不增加观察或消耗新的读取额度。
+  const recall=reviewWorkingEvidence(bundle,state).recall_windows.filter(w=>!restricted||restricted.includes(w.material_ref));
+  return [...fresh,...recall];
 }

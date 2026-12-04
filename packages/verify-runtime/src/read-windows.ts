@@ -2,7 +2,7 @@ import type { Json, Material, ReleaseBundle, RunState } from "./types.js";
 
 export interface ReadWindow {
   start_line:number; end_line:number;
-  purpose:"CHANGED_FUNCTION"|"RELATED_DEFINITION"|"SOURCE_DEFINITION"|"REMAINING_SOURCE";
+  purpose:"CHANGED_FUNCTION"|"RELATED_DEFINITION"|"SOURCE_DEFINITION"|"REMAINING_SOURCE"|"RECALL_RECEIPT";
   scope?:string;
 }
 const maxBytes=12_000;

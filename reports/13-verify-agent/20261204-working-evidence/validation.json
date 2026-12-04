@@ -1,0 +1,35 @@
+{
+  "build": "PASS",
+  "typecheck": "PASS",
+  "tests": {
+    "typescript": 561,
+    "graph": 41,
+    "driver_evaluator": 17,
+    "distinct_total": 619,
+    "failed": 0,
+    "skipped": 0,
+    "typescript_file_concurrency": 1
+  },
+  "initial_run": {
+    "passed": 558,
+    "failed": 3,
+    "reasons": [
+      "new test counted MODEL and READ outbox rows together; narrowed assertion to READ",
+      "two workbench shared-queue fixtures claimed each other work; serial file run passed"
+    ]
+  },
+  "offline_projection": {
+    "run_id": "45c606f9-575b-4d90-bf4e-2f8806d36732",
+    "ledger_sha256": "459b72ec085d1f19c3e55f62eac2a4d924b5b4c0e76da18b76f9423cc7bf1714",
+    "old_request_receipt_bytes": 21974,
+    "current_projected_receipt_bytes": 12089,
+    "omitted_count": 1,
+    "omitted_originals_exactly_recallable": true,
+    "rule_texts_retained": true
+  },
+  "real_model_rerun": false,
+  "global_planning_gate": "CLOSED",
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false
+}

@@ -211,6 +211,23 @@ test("短窗口标识保留 B/C 与坐标，同名同内容跨文件仍有不同
   }
 });
 
+test("被分页的已读原件通过同一原生 READ Schema 回看，精确展开且不消耗新观察身份",()=>{
+  const f=fixture();
+  for(const label of ["first","second"]) {
+    const content=label+"\n"+label[0]!.repeat(9300),ref="candidate:"+label;
+    f.bundle.materials.push({material_ref:ref,kind:"CANDIDATE_SOURCE",title:ref,path:label+".py",
+      git_commit:f.bundle.candidate_sha,sha256:sha(content),content});
+    f.state.read_receipts.push({status:"COMPLETED",receipt_ref:"read:"+label,material_ref:ref,candidate_epoch:f.state.candidate_epoch,
+      git_commit:f.bundle.candidate_sha,source_sha256:sha(content),fragment_sha256:sha(content),start_line:1,end_line:2,content});
+  }
+  const window=investigationReadCatalog(f.bundle,f.state,f.grounded).find(w=>w.purpose==="RECALL_RECEIPT")!;
+  assert.equal(window.receipt_ref,"read:first");
+  const wire=body("READ",{window_ref:window.window_ref}),check=validate(f),before=digest(f.state);
+  assert.equal(check(wire),true,JSON.stringify(check.errors));
+  assert.deepEqual(full(f,wire).payload,{material_ref:"candidate:first",start_line:1,end_line:2});
+  assert.equal(digest(f.state),before);
+});
+
 test("缺口原生 Schema 要求具体接口限制；引用只展开一次，历史 DIRECT_DRAFT 仍读取原协议",()=>{
   const f=fixture();
   const wire=body("NOVEL_CHECK",{objective:"需要额外的受控实验输入",capability_gap:"当前固定 profile 无法表达所需的对照条件。",

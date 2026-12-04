@@ -13,6 +13,7 @@ import type { PoolClient } from "pg";
 import { parseReviewDecisionProposal, reviewDecisionProposalSchema, reviewRequestSchema, DecisionProposalError, decisionProposalSchema, parseDecisionProposal, type DecisionProposal, parseEvidenceReviewInput, parseEvidenceDecisionProposal, evidenceDecisionProposalSchema } from "@egap/contracts";
 import { Store, type RunRow } from "./store.js";
 import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequirements, modelBodySchema, modelShapeHint } from "./context.js";
+import {verifiedReadReceipt} from "./working-evidence.js";
 import { invokeLocalModel, validateModelConfig, ModelInvocationError, type ModelTransportObservation } from "./model.js";
 import { assessCheckQuality } from "./check-quality.js";
 import { assessCheckBinding } from "./check-binding.js";
@@ -58,6 +59,7 @@ export class Runtime {
     modules["invocation-relevance.js"]=sha(readFileSync(new URL("invocation-relevance.js",import.meta.url),"utf8"));
     modules["structure-context.js"]=sha(readFileSync(new URL("structure-context.js",import.meta.url),"utf8"));
     modules["capability-gap.js"]=sha(readFileSync(new URL("capability-gap.js",import.meta.url),"utf8"));
+    modules["working-evidence.js"]=sha(readFileSync(new URL("working-evidence.js",import.meta.url),"utf8"));
     this.identities = { runtime_build_sha256: digest(modules), module_sha256: modules,
       planner_prompt_sha256: sha(config.plannerPrompt), action_schema_sha256: digest(decisionProposalSchema), evidence_action_schema_sha256: digest(evidenceDecisionProposalSchema),
       review_planning_mode: config.reviewPlanningMode ?? "CAPABILITY_FIRST",
@@ -561,6 +563,9 @@ export class Runtime {
         s.hypotheses = updated;
         await c.query("UPDATE verify_runtime.calls SET applied=true WHERE id=$1", [call.id]);
         const reused = { status: "CACHE_REUSED", original_operation_id: cached.id, result: cached.result };
+        if(row.bundle.task_mode==="RELEASE_VERIFICATION"&&capabilityFirst(s)&&cached.result&&
+          verifiedReadReceipt(row.bundle,s,cached.result)&&s.read_receipts.some(r=>digest(r)===digest(cached.result)))
+          s.working_evidence_focus=String(cached.result.receipt_ref);
         // 新提案有自己的回执映射，传输重放可找回它；原材料仍只读取、计费一次。
         await c.query("INSERT INTO verify_runtime.operations(id,run_id,proposal_id,operation_key,proposal,status,result) VALUES($1,$2,$3,$4,$5,'COMPLETED',$6)",
           [opId, id, p.proposal_id, digest({ cached_proposal_id: p.proposal_id }), p, reused]);
@@ -838,7 +843,11 @@ export class Runtime {
         if (current?.status !== "DISPATCHED") { await this.store.event(c,state,"LATE_READ_RECEIPT",{operation_id:op.id,status,discarded_receipt:result}); await this.store.save(c,state); return; }
         if (state.status !== "ACTIVE" || state.candidate_epoch !== epoch || state.config_digest !== this.configDigest) {
           status = "CANCELLED"; result = {status,error_code:"AUTHORIZATION_REVOKED_AFTER_DISPATCH",discarded_receipt:result};
-        } else if (status === "COMPLETED") state.read_receipts.push(result);
+        } else if (status === "COMPLETED") {
+          state.read_receipts.push(result);
+          if(bundle.task_mode==="RELEASE_VERIFICATION"&&capabilityFirst(state)&&verifiedReadReceipt(bundle,state,result))
+            state.working_evidence_focus=String(result.receipt_ref);
+        }
         else if (status === "CANCELLED") {state.status="CANCELLED";state.stop_reason="EVIDENCE_AUTHORIZATION_REVOKED";}
         else if (status === "UNKNOWN") {state.status="BLOCKED";state.stop_reason="MCP_READ_UNCERTAIN";}
         await c.query("UPDATE verify_runtime.operations SET status=$2,result=$3 WHERE id=$1",[op.id,status,result]);

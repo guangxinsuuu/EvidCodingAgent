@@ -5,28 +5,12 @@ import { digest, type Json, type ReleaseBundle, type RuntimeBundle, type RunStat
 import { planningContractView } from "./capability-authority.js";
 import { upstreamContext } from "./upstream-inputs.js";
 import { materialReadWindows, readWindowGaps } from "./read-windows.js";
-import {compactStructureReceipt} from "./structure-context.js";
-
-/**
- * contextView → 模型请求专用的 READ 投影。正文、片段摘要和行范围完整保留；
- * 每次 READ 对全部来源重新授权产生的重复审计元数据只给引用和摘要。
- * Store / projection / operation 中仍保存原回执，Runtime.authorizeSources 仍在使用前执行。
- * 此处的历史授权摘要不能成为下一次读取的授权，也不能证明业务行为正确。
- */
-function readContext(receipt: Json): Json {
-  const { source_authorization, ...rest } = receipt;
-  if (!Array.isArray(source_authorization)) return receipt;
-  return { ...rest, source_authorization_summary: {
-    receipt_digest: digest(source_authorization),
-    source_refs: source_authorization.map((row: Json) => row.source_ref),
-    original_receipt_ref: receipt.receipt_ref,
-    qualification: "HISTORICAL_CHECK_ONLY_REAUTHORIZE_BEFORE_USE",
-  } };
-}
+import {reviewWorkingEvidence} from "./working-evidence.js";
 
 /** 稳定材料只给目录；diff 有界投影，源码/规则必须通过 READ 才进入事实上下文。 */
 export function contextView(bundle: RuntimeBundle, state: RunState): Json {
   if (bundle.task_mode === "EVIDENCE_REVIEW") return evidenceContext(bundle, state);
+  const working=reviewWorkingEvidence(bundle,state);
   const quality = state.check_repair?.quality;
   const issues = quality?.issues as {code:string;path:string;message:string}[] | undefined;
   // 大量同类缺项无损压缩为(code,path)+消息字典，不截断遗漏；数据库原回执不变。
@@ -52,10 +36,12 @@ export function contextView(bundle: RuntimeBundle, state: RunState): Json {
   // 同一成功 READ 在 latest_feedback 和 read_receipts 中各存一份，供审计/恢复使用。
   // 仅当二者完整内容相同时改为导航引用；失败、差异回执或非 READ 反馈不得被隐藏。
   const feedback = state.latest_feedback;
-  const repeatedRead = feedback?.status === "COMPLETED" && feedback.receipt_ref &&
-    state.read_receipts.some(r => r.receipt_ref === feedback.receipt_ref && digest(r) === digest(feedback));
-  const feedbackView = repeatedRead ? { status: feedback.status, receipt_ref: feedback.receipt_ref,
-    material_ref: feedback.material_ref, details_ref: "read_receipts" } : feedback;
+  const feedbackReceipt=feedback?.status==="CACHE_REUSED" ? feedback.result as Json : feedback;
+  const repeatedRead = feedbackReceipt?.status === "COMPLETED" && feedbackReceipt.receipt_ref &&
+    state.read_receipts.some(r => r.receipt_ref === feedbackReceipt.receipt_ref && digest(r) === digest(feedbackReceipt));
+  const feedbackView = repeatedRead ? { status: feedback!.status, receipt_ref: feedbackReceipt.receipt_ref,
+    material_ref: feedbackReceipt.material_ref, details_ref: "read_receipts",
+    ...(feedback!.status==="CACHE_REUSED" ? {original_operation_id:feedback!.original_operation_id,new_evidence:false} : {}) } : feedback;
   let remaining = 12_000;
   const changes = bundle.changes.map(change => {
     const material = bundle.materials.find(m => m.material_ref === change.diff_material_ref);
@@ -96,8 +82,8 @@ export function contextView(bundle: RuntimeBundle, state: RunState): Json {
       ...(bundle.schema_version===2 ? {read_windows:materialReadWindows(bundle,state,{content,...m}),read_window_gaps:readWindowGaps({content,...m}),
         read_window:materialReadWindows(bundle,state,{content,...m})[0] ?? null}
         : {read_window: { start_line: 1, end_line: Math.min(200, content.split("\n").length) }}) })),
-    hypotheses: state.hypotheses, read_receipts: state.read_receipts.map(receipt=>
-      compactStructureReceipt(readContext(receipt),bundle.materials.find(m=>m.material_ref===receipt.material_ref))),
+    hypotheses: state.hypotheses, read_receipts: working.receipts,
+    ...(working.memory ? {working_evidence:working.memory} : {}),
     known_gaps: bundle.gaps,
     // 任意过去场景通过数都不属于本候选。此切片不执行实验，也不签发 PASS。
     current_candidate_coverage: [], final_eligibility: finalEligibility(),

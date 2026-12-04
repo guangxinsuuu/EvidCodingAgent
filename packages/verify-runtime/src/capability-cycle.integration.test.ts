@@ -8,7 +8,7 @@ import type { ReviewRequest } from "@egap/contracts";
 import { capabilityContract } from "./capability-authority.js";
 import { Runtime } from "./runtime.js";
 import {contextView} from "./context.js";
-import { allowedReviewActions, currentPlanReady, currentSelection } from "./review-profile.js";
+import { allowedReviewActions, currentPlanReady, currentSelection,reviewPlanBasis } from "./review-profile.js";
 import { sha, type Json, type Limits, type ReleaseBundle, type RuntimeConfig, type RunState } from "./types.js";
 
 const databaseUrl = process.env["EGAP_VERIFY_TEST_DATABASE_URL"];
@@ -145,6 +145,45 @@ async function step(runtime: Runtime, runId: string) {
   return { call, operation, result: operation.result as Json };
 }
 const cycle = (projection: Json) => projection.review_cycle as Json;
+
+pgTest("工作记忆PG：原件回看跨重启保留焦点/选择，精确重放不新增读取或业务观察",async t=>{
+  const input=bundle();
+  for(const label of ["first","second"]) {
+    const content="# "+label+"\n"+label[0]!.repeat(9300),ref="candidate:"+label;
+    input.materials.push({material_ref:ref,kind:"CANDIDATE_SOURCE",title:ref,path:label+".py",
+      git_commit:input.candidate_sha,content,sha256:sha(content)});
+  }
+  const read=(label:string)=>decision("READ",{material_ref:"candidate:"+label,start_line:1,end_line:2});
+  const recall:Reply=context=>{
+    const item=(context.material_index as Json[]).find(m=>m.material_ref==="candidate:first")!;
+    const window=(item.read_windows as Json[]).find(w=>w.purpose==="RECALL_RECEIPT")!;
+    assert.ok(window);return decision("READ",{window_ref:window.window_ref});
+  };
+  const h=await harness(t,[direction(),readRule(),read("first"),read("second"),select(),recall,draft(),accept],
+    {model_calls:12,reads:3,no_progress:3,plan_repairs:2},input);
+  for(let i=0;i<5;i++)await step(h.runtime,h.runId);
+  const before=await h.runtime.projection(h.runId),selection=cycle(before).selection,basis=reviewPlanBasis(input,before as unknown as RunState);
+  const first=(before.read_receipts as Json[]).find(r=>r.material_ref==="candidate:first")!;
+  await h.close(h.runtime);const resumed=await h.open();
+  const result=await step(resumed,h.runId);assert.equal(result.result.status,"CACHE_REUSED");
+  const after=await resumed.projection(h.runId);
+  assert.equal(after.reads_used,3);assert.equal(after.model_calls_used,6);assert.equal(after.no_progress,1);
+  assert.equal(after.working_evidence_focus,first.receipt_ref);assert.deepEqual(after.read_receipts,before.read_receipts);
+  assert.deepEqual(cycle(after).selection,selection);assert.equal(reviewPlanBasis(input,after as unknown as RunState),basis);
+  const replay=await resumed.submit(h.runId,result.call.proposal);assert.equal(replay.operation_id,result.operation.operation_id);
+  assert.equal((await resumed.projection(h.runId)).model_calls_used,6);
+  assert.equal(Number((await resumed.store.pool.query("SELECT count(*) FROM verify_runtime.outbox WHERE run_id=$1 AND kind='READ'",[h.runId])).rows[0].count),3);
+  await h.close(resumed);const again=await h.open();
+  const view=contextView(input,await again.projection(h.runId) as unknown as RunState);
+  assert.equal((view.read_receipts as Json[]).find(r=>r.receipt_ref===first.receipt_ref)!.content,first.content);
+  assert.equal((view.latest_feedback as Json).new_evidence,false);
+  assert.equal((await step(again,h.runId)).result.status,"BOUND_PLAN");
+  assert.equal((await step(again,h.runId)).result.status,"PLAN_ACCEPTED_FOR_REVIEW");
+  const final=await again.projection(h.runId);assert.equal(final.status,"PLANNED");assert.deepEqual(final.current_candidate_coverage,[]);
+  const rows=(await again.store.pool.query("SELECT raw_response,usage FROM verify_runtime.calls WHERE run_id=$1 ORDER BY created_at,id",[h.runId])).rows;
+  assert.equal(rows.length,8);assert.ok(JSON.parse(JSON.parse(rows[5].raw_response).message.content).payload.window_ref.startsWith("RECALL:"));
+  assert.ok(rows.every(row=>row.usage.prompt_tokens===100));
+});
 
 pgTest("能力缺口PG：笼统退出跨重启修正为真实绑定计划，原选择、提案和成本保留",async t=>{
   const h=await harness(t,[direction(),readRule(),select(),novel(),draft(),accept],{model_calls:8,reads:3,no_progress:2,plan_repairs:2});
