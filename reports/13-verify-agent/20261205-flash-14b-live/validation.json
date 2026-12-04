@@ -1,0 +1,225 @@
+{
+  "run_id": "dc7c3043-3927-4fdf-a45e-cd195419337e",
+  "implementation_commit": "543f3959ecb87a8a34432e5682a8eaaa79bafcc4",
+  "sample": "phase_s",
+  "sample_scope": "EXPOSED_DEVELOPMENT_REGRESSION",
+  "model": {
+    "name": "qwen2.5:14b",
+    "digest": "7cdf5a0187d5c58cc5d369b255592f7841d1c4696d45a8c8a9489440385b22f6",
+    "owned_server": true,
+    "server_profile_digest": "1b9dd1fe756742ffe8e8bdec3b8b3dfba76c96a88fb43a4ec8f50d54a9d3502d"
+  },
+  "server_profile_observation": {
+    "schema_version": 1,
+    "profile_digest": "1b9dd1fe756742ffe8e8bdec3b8b3dfba76c96a88fb43a4ec8f50d54a9d3502d",
+    "status": "MATCHED",
+    "observed": {
+      "flash_attention": [
+        1
+      ],
+      "kv_cache_k": [
+        "f16"
+      ],
+      "kv_cache_v": [
+        "f16"
+      ],
+      "parallelism": [
+        1
+      ]
+    },
+    "basis": "OWNED_SERVER_LOG_NOT_HARDWARE_ATTESTATION"
+  },
+  "evaluation_version": 6,
+  "runtime_status": "BLOCKED",
+  "stop_reason": "CLARIFICATION_REQUIRED",
+  "supported_plan": false,
+  "draft_status": "BOUND_PLAN",
+  "draft_observation": "retry_reused",
+  "model_calls": [
+    {
+      "status": "COMPLETED",
+      "applied": true,
+      "action": "UPDATE_DIRECTION",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 463,
+        "prompt_tokens": 4800
+      },
+      "error_code": null,
+      "provider_reported_duration_ns": {
+        "load_duration": 6498907875,
+        "prompt_eval_duration": 28779720667,
+        "eval_duration": 24769693250,
+        "total_duration": 60063721875
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "applied": true,
+      "action": "READ",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 417,
+        "prompt_tokens": 5287
+      },
+      "error_code": null,
+      "provider_reported_duration_ns": {
+        "load_duration": 36176750,
+        "prompt_eval_duration": 34540649791,
+        "eval_duration": 23330216250,
+        "total_duration": 57919190834
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "applied": true,
+      "action": "READ",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 424,
+        "prompt_tokens": 6069
+      },
+      "error_code": null,
+      "provider_reported_duration_ns": {
+        "load_duration": 34743250,
+        "prompt_eval_duration": 39948729750,
+        "eval_duration": 24592123833,
+        "total_duration": 64587353375
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "applied": true,
+      "action": "SELECT_CAPABILITY",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 541,
+        "prompt_tokens": 12649
+      },
+      "error_code": null,
+      "provider_reported_duration_ns": {
+        "load_duration": 30497542,
+        "prompt_eval_duration": 100009051083,
+        "eval_duration": 42158958750,
+        "total_duration": 142221010917
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "applied": true,
+      "action": "READ",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 496,
+        "prompt_tokens": 14419
+      },
+      "error_code": null,
+      "provider_reported_duration_ns": {
+        "load_duration": 30201000,
+        "prompt_eval_duration": 123872561083,
+        "eval_duration": 38992304375,
+        "total_duration": 162917892917
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "applied": true,
+      "action": "SELECT_CAPABILITY",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 523,
+        "prompt_tokens": 11791
+      },
+      "error_code": null,
+      "provider_reported_duration_ns": {
+        "load_duration": 29452250,
+        "prompt_eval_duration": 96909479041,
+        "eval_duration": 39597126250,
+        "total_duration": 136556033542
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "applied": true,
+      "action": "PLAN_DRAFT",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 568,
+        "prompt_tokens": 12950
+      },
+      "error_code": null,
+      "provider_reported_duration_ns": {
+        "load_duration": 30774708,
+        "prompt_eval_duration": 106404879084,
+        "eval_duration": 43789397583,
+        "total_duration": 150245975875
+      }
+    },
+    {
+      "status": "COMPLETED",
+      "applied": true,
+      "action": "CLARIFY",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 406,
+        "prompt_tokens": 14377
+      },
+      "error_code": null,
+      "provider_reported_duration_ns": {
+        "load_duration": 31007708,
+        "prompt_eval_duration": 123918868500,
+        "eval_duration": 35192487583,
+        "total_duration": 159164586708
+      }
+    }
+  ],
+  "known_input_tokens": 82342,
+  "known_output_tokens": 3838,
+  "elapsed_seconds": 937.691192,
+  "cleanup": [
+    {
+      "name": "graph",
+      "pid": 19397,
+      "owned": true,
+      "returncode_before_cleanup": 2,
+      "status": "ALREADY_EXITED",
+      "returncode": 2
+    },
+    {
+      "name": "runtime",
+      "pid": 19395,
+      "owned": true,
+      "returncode_before_cleanup": null,
+      "status": "STOPPED_OWNED_PROCESS",
+      "returncode": 0
+    },
+    {
+      "name": "ollama",
+      "pid": 19394,
+      "owned": true,
+      "returncode_before_cleanup": null,
+      "status": "STOPPED_OWNED_PROCESS",
+      "returncode": 0
+    }
+  ],
+  "planning_quality_gate": "CLOSED",
+  "business_executed": false,
+  "final_eligible": false,
+  "evidence_sha256": {
+    "summary.json": "0849879a16645759b8f6b347888b920b090697bc8899bde8653bf1d4bf6f4af9",
+    "full-evidence.json": "adf175a8fcfe2a043fe5b4128e861253d40e5b01475fadace693970de94d43d5",
+    "independent-evaluation.private.json": "ca95c7f05007aea0adc311979ab0f51a580ea9e961adc53025c628c51d93cfee",
+    "server-profile.private.json": "26a81e3c7209bea62d61ea62a6ed568bc11b39f2a1a74871bc3b5adc0740ede9",
+    "server-profile-observation.private.json": "d0cfe6f668789f9ca2b63994bb9e73bf08861e6ba8a4d4069248e45ecf0fd457",
+    "ollama.log": "181229bdb96abf1c46adda08753bfa544bac298e251287c71e94893b23919f73",
+    "build-provenance.private.json": "4fd0db22494c28dd67d41dfef3ffdc9ff70e2daa2967ca55bd566a72d778ed2e"
+  }
+}

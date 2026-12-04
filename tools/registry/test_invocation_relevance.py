@@ -25,13 +25,79 @@ class InvocationRelevanceTests(unittest.TestCase):
 
     def test_whole_file_edits_structural_changes_and_unknown_operations_do_not_get_excluded(self):
         candidates = [BASE.replace("return changed", "raise ValueError(changed)"),
-            BASE.replace("facts)", "not facts)"), BASE.replace("parent is not None", "parent is None"),
+            BASE.replace("parent is not None", "parent is None"),
             BASE.replace("changed =", "parent = 'new'\n        changed ="),
             BASE.replace("changed =", "exec('parent = 1')\n        changed ="),
             BASE.replace("def admit", "def other"), BASE + "\ndef second():\n    return 4\n"]
         for candidate in candidates:
             result = analyze_expressions(BASE, candidate, "Store.admit", PROFILES)
             self.assertTrue(result["status"] == "NOT_ESTABLISHED" or all(p["status"] != "MASKED" for p in result["profiles"]), candidate)
+
+    def test_inner_changes_are_masked_only_by_a_proved_enclosing_expression(self):
+        for inner in ('not facts', '(not facts or other)', 'unsafe()', '(facts if unknown else unsafe())'):
+            candidate=BASE.replace('and facts)', 'and '+inner+')')
+            result=analyze_expressions(BASE,candidate,'Store.admit',PROFILES)
+            ordinary,explicit=result['profiles']
+            self.assertEqual(ordinary['status'],'MASKED',inner)
+            self.assertEqual(explicit['status'],'NOT_ESTABLISHED',inner)
+            edit=ordinary['edits'][0]
+            self.assertIs(edit['equal_expression_value'],False)
+            proof=edit['context_proof']
+            self.assertEqual(proof['kind'],'ENCLOSING_EXPRESSION')
+            self.assertEqual(proof['ancestor_depth'],1)
+            self.assertEqual(proof['baseline_span'],{'start_line':3,'end_line':3})
+            self.assertIn('parent is not None',proof['baseline_expression'])
+            self.assertIn('parent is not None',proof['candidate_expression'])
+
+    def test_unknown_or_effectful_prefix_and_statement_guards_are_not_static_proofs(self):
+        bodies=[
+            'return unknown and (parent is not None and facts)',
+            'return unsafe() and facts',
+            'return facts and (parent is not None)',
+            'if parent is not None:\n        return facts',
+        ]
+        for body in bodies:
+            # 修改外层未知/调用或语句内的 facts，不允许把另一个局部 guard 误用为证明。
+            source='def f(parent=None):\n    '+body+'\n'
+            before_token='unknown' if 'unknown' in body else 'facts'
+            candidate=source.replace(before_token,'not '+before_token,1)
+            result=analyze_expressions(source,candidate,'f',{'p':{'parent':None}})
+            self.assertEqual(result['profiles'][0]['status'],'NOT_ESTABLISHED',body)
+        # 已知 False 前缀后的未知值确实不会求值；这和“未知前缀”是不同的语义。
+        source='def f(parent=None):\n    return (parent is not None and facts) and unknown\n'
+        result=analyze_expressions(source,source.replace('and unknown','and not unknown'),'f',{'p':{'parent':None}})
+        self.assertEqual(result['profiles'][0]['status'],'MASKED')
+
+    def test_nested_guard_proof_never_executes_candidate_or_escapes_its_expression(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker=Path(directory)/'executed'
+            before='def f(parent=None):\n    return parent is None or (parent is not None and facts)\n'
+            after=before.replace('facts',f'open({str(marker)!r}, "w").write("bad")')
+            result=analyze_expressions(before,after,'f',{'p':{'parent':None}})
+            self.assertEqual(result['profiles'][0]['status'],'MASKED')
+            self.assertFalse(marker.exists())
+        source=BASE.replace('changed =','parent = object()\n        changed =')
+        result=analyze_expressions(source,source.replace('and facts)','and not facts)'),'Store.admit',PROFILES)
+        self.assertEqual(result['profiles'][0]['gap'],'ARGUMENT_BINDING_NOT_STABLE')
+        self.assertEqual(result['profiles'][0]['status'],'NOT_ESTABLISHED')
+
+    def test_enclosing_proofs_match_fixed_truth_tables_and_preserve_scalar_types(self):
+        for guard,operator in itertools.product(('parent is None','parent is not None'),('and','or')):
+            before=f'{guard} {operator} facts'
+            after=f'{guard} {operator} (not facts or other)'
+            source='def f(parent=None):\n    return '+before+'\n'
+            result=analyze_expressions(source,source.replace(before,after),'f',{'p':{'parent':None}})
+            for edit in result['profiles'][0]['edits']:
+                if edit['status']!='MASKED':continue
+                predicted=edit['equal_expression_value']
+                # eval 只对上面测试内固定字符串使用，不执行任何任务输入/候选代码。
+                for facts,other in itertools.product((None,False,True,0,1,'','value'),repeat=2):
+                    scope={'parent':None,'facts':facts,'other':other}
+                    values=[eval(expr,{'__builtins__':{}},scope) for expr in (before,after)]
+                    self.assertTrue(all(type(v) is type(predicted) and v==predicted for v in values))
+        for value in ({'truthy':True},[],2**53,1.25):
+            self.assertIs(_literal(ast.parse('x',mode='eval').body,{'x':value}),UNKNOWN)
+        self.assertIs(_literal(ast.parse(str(2**53),mode='eval').body,{}),UNKNOWN)
 
     def test_assignments_to_bound_argument_disable_proof_even_if_located_in_an_unexecuted_branch(self):
         source = BASE.replace("        changed =", "        if facts:\n            parent = 'x'\n        changed =")

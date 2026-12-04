@@ -123,7 +123,7 @@ test("能力缺口：错误规则、假设、diff、漂移合同不能组成可�
 test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；未读、未知或漂移不能冒充证明",()=>{
   const f=fixture(),change=f.bundle.changes[0]!,path=String(change.path);
   const originals=["baseline","candidate"].map((side,i)=>({material_ref:side+":source",kind:side.toUpperCase()+"_SOURCE",
-    title:side,path,git_commit:(i?"b":"a").repeat(40),sha256:sha(side),content:side}));
+    title:side,path,git_commit:(i?"b":"a").repeat(40),sha256:sha(side+"\nfixture line 2\nfixture line 3"),content:side+"\nfixture line 2\nfixture line 3"}));
   const callers=["baseline","candidate"].flatMap(side=>Object.entries(invocationPolicy.caller_source_sha256).map(([path,sha256])=>({
     material_ref:`${side}:${path}`,sha256,git_commit:side==="baseline"?f.bundle.baseline_sha:f.bundle.candidate_sha})));
   // 合成元数据只检查绑定门禁；真正 Python 计算与实际 Git 来源另由装配/分析测试验证。
@@ -173,6 +173,27 @@ test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；�
     (r:typeof row)=>{r.profiles[0]!.argument_bindings={parent_job:"unexpected"};},(r:typeof row)=>{r.profiles[0]!.status="NOT_ESTABLISHED";}]) {
     const changed=structuredClone(row);mutate(changed);
     assert.throws(()=>validateInvocationAnalysis(f.bundle,change,{...structure,content:JSON.stringify(header)+"\n"+JSON.stringify(changed)}),/INVOCATION_ANALYSIS/);
+  }
+  const contextual=structuredClone(row),edit=contextual.profiles[0]!.edits[0]! as Json;
+  edit.context_proof={kind:"ENCLOSING_EXPRESSION",ancestor_depth:1,
+    baseline_span:{start_line:2,end_line:3},candidate_span:{start_line:2,end_line:3},
+    baseline_expression:"parent_job is not None and facts_changed",
+    candidate_expression:"parent_job is not None and not facts_changed"};
+  const validate=(value:typeof row)=>validateInvocationAnalysis(f.bundle,change,{...structure,
+    content:JSON.stringify(header)+"\n"+JSON.stringify(value)});
+  validate(contextual);
+  // 不能用别处的源码范围、无界父链或非标量值伪装成有来源的排除条件。
+  for(const mutate of [
+    (e:Json)=>{(e.context_proof as Json).ancestor_depth=33;},
+    (e:Json)=>{(e.context_proof as Json).baseline_span={start_line:1,end_line:2};},
+    (e:Json)=>{(e.context_proof as Json).candidate_span={start_line:2,end_line:4};},
+    (e:Json)=>{(e.context_proof as Json).kind="BUSINESS_PASS";},
+    (e:Json)=>{e.equal_expression_value={value:false};},
+    (e:Json)=>{e.equal_expression_value=Number.MAX_SAFE_INTEGER+1;},
+    (e:Json)=>{e.status="NOT_ESTABLISHED";},
+  ]){
+    const wrong=structuredClone(contextual);mutate(wrong.profiles[0]!.edits[0]! as Json);
+    assert.throws(()=>validate(wrong),/INVOCATION_(CONTEXT_PROOF|ANALYSIS)_INVALID/);
   }
 });
 

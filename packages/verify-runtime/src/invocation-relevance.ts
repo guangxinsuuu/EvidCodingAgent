@@ -45,10 +45,30 @@ export function validateInvocationAnalysis(bundle:ReleaseBundle,change:Json,mate
       Object.hasOwn(invocationPolicy.profiles,profile.profile)&&digest(profile.argument_bindings)===digest(invocationPolicy.profiles[profile.profile])&&
       Array.isArray(profile.edits)&&profile.edits.length>=1&&profile.edits.length<=16,"INVOCATION_ANALYSIS_INVALID",400);
     names.add(profile.profile);
-    for(const edit of profile.edits)requireThat(object(edit)&&["MASKED","NOT_ESTABLISHED"].includes(String(edit.status))&&
-      [edit.baseline_line,edit.candidate_line].every(n=>Number.isSafeInteger(n)&&Number(n)>=1)&&
-      typeof edit.baseline_expression==="string"&&typeof edit.candidate_expression==="string"&&
-      (edit.status!=="MASKED"||Object.hasOwn(edit,"equal_expression_value")),"INVOCATION_ANALYSIS_INVALID",400);
+    for(const edit of profile.edits){
+      requireThat(object(edit)&&["MASKED","NOT_ESTABLISHED"].includes(String(edit.status))&&
+        [edit.baseline_line,edit.candidate_line].every(n=>Number.isSafeInteger(n)&&Number(n)>=1)&&
+        typeof edit.baseline_expression==="string"&&typeof edit.candidate_expression==="string"&&
+        (edit.status!=="MASKED"||Object.hasOwn(edit,"equal_expression_value")&&
+          (edit.equal_expression_value===null||["boolean","string"].includes(typeof edit.equal_expression_value)||Number.isSafeInteger(edit.equal_expression_value))),
+        "INVOCATION_ANALYSIS_INVALID",400);
+      if(edit.context_proof!==undefined){
+        // 原最小 diff 与证明所在的父表达式分别保留，不能把“此实参下外层短路”
+        // 误读成内部表达式本身永远相等。这里只核对装配器证明的来源/形状。
+        const proof=edit.context_proof;
+        requireThat(edit.status==="MASKED"&&object(proof)&&proof.kind==="ENCLOSING_EXPRESSION"&&
+          Number.isSafeInteger(proof.ancestor_depth)&&Number(proof.ancestor_depth)>=1&&Number(proof.ancestor_depth)<=32,
+          "INVOCATION_CONTEXT_PROOF_INVALID",400);
+        for(const side of ["baseline","candidate"]){
+          const span=proof[side+"_span"],source=bundle.materials.find(m=>m.material_ref===change[side+"_material_ref"]);
+          requireThat(object(span)&&source&&[span.start_line,span.end_line].every(n=>Number.isSafeInteger(n)&&Number(n)>=1)&&
+            Number(span.start_line)<=Number(edit[side+"_line"])&&Number(span.end_line)>=Number(edit[side+"_line"])&&
+            Number(span.end_line)<=source.content.split("\n").length&&
+            typeof proof[side+"_expression"]==="string"&&String(proof[side+"_expression"]).length>0&&[...String(proof[side+"_expression"])].length<=700,
+            "INVOCATION_CONTEXT_PROOF_INVALID",400);
+        }
+      }
+    }
     requireThat(profile.status===(profile.edits.every((e:Json)=>e.status==="MASKED")?"MASKED":"NOT_ESTABLISHED"),"INVOCATION_ANALYSIS_INVALID",400);
   }
 }
@@ -68,7 +88,7 @@ export function invocationRelevance(bundle:ReleaseBundle,diffRef:string):Json {
   return {status:"CONDITIONAL_ANALYSIS",material_ref:material!.material_ref,policy_id:invocationPolicy.id,
     capability_ref:invocationPolicy.capability_ref,excluded_observations:excluded.map(([field])=>field),
     excluded_because:excluded.map(([field,names])=>({observation_field:field,profiles:names,
-      reason:"Every edited expression contributes the same known scalar under all registered invocation profiles feeding this observation."})),
+      reason:"Every edit has the same known scalar contribution, directly or through a proved enclosing expression, under all registered invocation profiles feeding this observation. See original context_proof where present."})),
     profiles:profiles.map(p=>({profile:p.profile,status:p.status,argument_bindings:p.argument_bindings})),
     semantic_correctness:"NOT_ESTABLISHED",business_executed:false,
     limitation:"A conditional exclusion is not an execution trace or business verdict. Remaining observations still require a discriminating plan."};

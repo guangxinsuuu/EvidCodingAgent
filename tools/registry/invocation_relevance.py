@@ -12,18 +12,25 @@ import json
 
 UNKNOWN = object()
 MAX_NODES = 12000
+MAX_EXPRESSION_ANCESTORS = 32
 
 
 def _dump(node):
     return ast.dump(node, include_attributes=False)
 
 
+def _scalar(value):
+    """证明只携带 JSON/JS 都能无损表示的标量；对象真值和大整数不作跨语言推断。"""
+    return type(value) in (type(None), bool, str) or type(value) is int and abs(value) <= 2 ** 53 - 1
+
+
 def _literal(node, bindings):
     """有界三值解释，仅计算无调用的短路前缀；未知表达式绝不由 Python eval 执行。"""
-    if isinstance(node, ast.Constant) and type(node.value) in (type(None), bool, int, str):
+    if isinstance(node, ast.Constant) and _scalar(node.value):
         return node.value
     if isinstance(node, ast.Name):
-        return bindings.get(node.id, UNKNOWN)
+        value = bindings.get(node.id, UNKNOWN)
+        return value if _scalar(value) else UNKNOWN
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
         value = _literal(node.operand, bindings)
         return UNKNOWN if value is UNKNOWN else not value
@@ -49,6 +56,44 @@ def _literal(node, bindings):
             result = left == right
             return not result if isinstance(op, ast.NotEq) else result
     return UNKNOWN
+
+
+def _expression_parents(tree):
+    """建立语法父边而非执行调用图；边位置用于确认 B/C 是同一表达式槽位。"""
+    parents = {}
+    for node in ast.walk(tree):
+        for field, value in ast.iter_fields(node):
+            if isinstance(value, ast.AST):
+                parents[id(value)] = (node, field, None)
+            elif isinstance(value, list):
+                for index, child in enumerate(value):
+                    if isinstance(child, ast.AST):
+                        parents[id(child)] = (node, field, index)
+    return parents
+
+
+def _equal_contribution(pair, parents, bindings):
+    """最小 diff → 有界父表达式 → 首个可证明的相同标量贡献。
+
+    比如修改 `guard and inner` 的 inner，单独看 inner 是未知，但 guard 在两侧
+    均为 False 时整个表达式确定相同。只沿相同字段/下标向上，不越过赋值、return
+    或 if 等语句边界，也不跨函数。_literal 保留 Python 短路顺序；已执行前缀
+    含调用/未知值时不会得到证明，未执行分支中的调用也绝不会被实际调用。
+    """
+    current = list(pair)
+    for depth in range(MAX_EXPRESSION_ANCESTORS + 1):
+        values = [_literal(node, bindings) for node in current]
+        if all(value is not UNKNOWN for value in values) and type(values[0]) is type(values[1]) and values[0] == values[1]:
+            proof = None if depth == 0 else {"kind": "ENCLOSING_EXPRESSION", "ancestor_depth": depth,
+                **{side + "_span": {"start_line": node.lineno, "end_line": node.end_lineno}
+                   for side, node in zip(("baseline", "candidate"), current)},
+                **{side + "_expression": ast.unparse(node)[:700] for side, node in zip(("baseline", "candidate"), current)}}
+            return values[0], proof
+        up = [mapping.get(id(node)) for mapping, node in zip(parents, current)]
+        if not all(edge and isinstance(edge[0], ast.expr) for edge in up) or up[0][1:] != up[1][1:]:
+            break
+        current = [edge[0] for edge in up]
+    return None
 
 
 def _edits(before, after):
@@ -120,6 +165,7 @@ def analyze_expressions(before: str, after: str, symbol: str, profiles: dict) ->
                       for function in functions]
         if any(id(node) not in allowed for pair in pairs for allowed, node in zip(body_nodes, pair)):
             raise ValueError("CHANGE_OUTSIDE_CALLABLE_BODY")
+        parents = [_expression_parents(tree) for tree in trees]
         result = []
         for profile, bindings in profiles.items():
             invalid = False
@@ -132,12 +178,13 @@ def analyze_expressions(before: str, after: str, symbol: str, profiles: dict) ->
                     n.func.id in {"eval", "exec", "locals", "globals", "vars"} for n in ast.walk(function))
             rows = []
             for left, right in pairs:
-                values = [UNKNOWN, UNKNOWN] if invalid else [_literal(n, bindings) for n in (left, right)]
-                masked = values[0] is not UNKNOWN and values[1] is not UNKNOWN and type(values[0]) is type(values[1]) and values[0] == values[1]
+                contribution = None if invalid else _equal_contribution((left, right), parents, bindings)
+                masked = contribution is not None
                 rows.append({"baseline_line": left.lineno, "candidate_line": right.lineno,
                     "baseline_expression": ast.unparse(left)[:700], "candidate_expression": ast.unparse(right)[:700],
                     "status": "MASKED" if masked else "NOT_ESTABLISHED",
-                    **({"equal_expression_value": values[0]} if masked else {})})
+                    **({"equal_expression_value": contribution[0],
+                        **({"context_proof": contribution[1]} if contribution[1] else {})} if masked else {})})
             result.append({"profile": profile, "argument_bindings": bindings,
                 "status": "MASKED" if all(row["status"] == "MASKED" for row in rows) else "NOT_ESTABLISHED",
                 "edits": rows, **({"gap": "ARGUMENT_BINDING_NOT_STABLE"} if invalid else {})})
