@@ -1,0 +1,23 @@
+{
+  "build": "PASSED",
+  "typecheck": "PASSED",
+  "driver_evaluator_controller_tests": {
+    "passed": 33,
+    "failed": 0
+  },
+  "scope": "COHORT_CONTROL_PROTOCOL_ONLY",
+  "new_model_runs": 0,
+  "planning_quality_gate": "CLOSED",
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false,
+  "source_sha256": {
+    "tools/verify-agent-cohort.py": "d108fe4f5d5ec625e76a734cec381dd54e53b2aa9288ab536bacf72a8dd1aaf1",
+    "tools/test_verify_agent_cohort.py": "57f2917696f4a2c73926a1d510f530c915816cfabbe34c919486ce1c851d9352",
+    "tools/verify-agent-live.py": "546d3934fba9a81115dce147b17c05f31920245666c430ebd268b502ca9705c5",
+    "tools/test_verify_agent_live.py": "226f0272b29eb6a05386c79e5368ae1b778ee54b7ff9eaeb5c099047339f931b",
+    "tools/verify-agent-phase-eval.py": "95c8f7e98f550b8b63631ea22e192d43366d37bb10dbecb070ba431a762715bc",
+    "tools/test_verify_agent_phase_eval.py": "2dce3111ea64c387e0d2b1c25cf86f2c34ac3f58c32efa73351c5a7f527d67ac",
+    "package.json": "95bf2e5b96349483c4040917dcc0f2fde7859d2b23a51f7ae81463b151fecaca"
+  }
+}

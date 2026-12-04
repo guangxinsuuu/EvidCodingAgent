@@ -12,6 +12,26 @@ spec=importlib.util.spec_from_file_location("live_driver",Path(__file__).with_na
 driver=importlib.util.module_from_spec(spec);spec.loader.exec_module(driver)
 
 class LivePreflightTests(unittest.TestCase):
+    def test_predeclared_digest_mismatch_never_creates_runtime_or_calls_model(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary).resolve();self.build_fixture(root)
+            bundle=root/'bundle.json';bundle.write_text('{}')
+            database=root/'database';database.write_text('postgresql://unused');database.chmod(0o600)
+            def build(directory,*args):
+                (directory/'build-provenance.private.json').write_text('{}')
+                return {'status':'BUILT_FROM_CURRENT_INPUTS'}
+            with patch.object(driver,'ROOT',root),patch.object(driver,'VERIFY_SERVICE',root/'services/verify-agent'),\
+                    patch.object(driver,'build_runtime',side_effect=build),patch.object(driver,'spawn') as spawn,\
+                    patch.object(driver,'wait_model',return_value={'models':[{'name':'test:model','digest':'b'*64}]}),\
+                    contextlib.redirect_stdout(io.StringIO()):
+                code=driver.main(['--bundle',str(bundle),'--database-url-file',str(database),
+                    '--output-directory',str(root/'artifacts/frozen-model'),'--model','test:model',
+                    '--model-endpoint','http://127.0.0.1:1234','--expected-model-digest','a'*64])
+            self.assertEqual(code,2);spawn.assert_not_called()
+            summary=json.loads((root/'artifacts/frozen-model/summary.json').read_text())
+            self.assertEqual(summary['error_code'],'PREDECLARED_MODEL_DIGEST_MISMATCH')
+            self.assertFalse((root/'artifacts/frozen-model/runtime-config.json').exists())
+
     def test_owned_server_profile_freezes_binary_and_only_explicit_settings(self):
         with tempfile.TemporaryDirectory() as temporary:
             binary=Path(temporary)/'ollama';binary.write_bytes(b'controlled executable fixture')

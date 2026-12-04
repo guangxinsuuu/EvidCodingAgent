@@ -36,6 +36,8 @@
     "test:registry": "PYTHONPATH=tools/registry:. tools/registry/.venv/bin/python -m unittest discover -s tools/registry -p 'test_*.py' -q && tools/registry/.venv/bin/python -m unittest discover -s tests/catalog -q",
     "verify:calibration": "tools/registry/.venv/bin/python tools/verify-agent-calibration.py",
     "verify:live": "python3 tools/verify-agent-live.py",
+    "verify:cohort": "tools/registry/.venv/bin/python tools/verify-agent-cohort.py",
+    "test:verify:cohort": "tools/registry/.venv/bin/python -m unittest tools.test_verify_agent_cohort tools.test_verify_agent_live tools.test_verify_agent_phase_eval -q",
     "review:setup": "pnpm build && node apps/review-workbench/dist/setup.js",
     "review:start": "pnpm build && node apps/review-workbench/dist/main.js",
     "review:cli": "node apps/review-workbench/dist/cli.js",

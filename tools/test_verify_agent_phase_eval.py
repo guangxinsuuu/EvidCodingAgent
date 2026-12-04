@@ -17,6 +17,16 @@ SOURCE = '''class IntegrationStore:
 '''
 
 class PhaseEvaluatorTests(unittest.TestCase):
+    def test_enclosing_suite_keeps_unrun_cases_and_excludes_public_s(self):
+        before,after={'coverage':'OPEN'},{'coverage':'SEALED'}
+        archive={'cases':[{'before':{'context':before},'after':{'context':after}}]}
+        cases=list(module.definitions(SOURCE,'enclosing_gate'))
+        self.assertEqual([case['case_id'] for case in cases],['phase_w','phase_t','phase_u','phase_v'])
+        self.assertEqual(cases[1:],list(module.definitions(SOURCE,'action_name_gate'))[1:])
+        self.assertNotIn(cases[0]['candidate_source'],[c['candidate_source'] for name in ('development','holdout','qualified','capability_first','quality_gate','context_gate','action_name_gate') for c in module.definitions(SOURCE,name)])
+        self.assertTrue(module.qualify_relation(SOURCE,cases[0]['counterfactual_source'],archive,module.digest))
+        self.assertFalse(module.admission(cases[0]['candidate_source'],before,after,module.digest))
+
     def test_server_profile_requires_bound_originals_and_observed_flash_configuration(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary)

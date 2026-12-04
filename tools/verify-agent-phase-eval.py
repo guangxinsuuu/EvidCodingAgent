@@ -140,6 +140,13 @@ def definitions(source, suite):
              parent + ' or (' + message + ' and facts_changed)'),
         ],
     }
+    # T/U/V 已预登记但因 S 首次失败而从未启动；本组保留它们，并补入独立的新 W。
+    # 不再使用已公开调试的 S，也不把这一个已知准入家族说成随机企业版本。
+    suites["enclosing_gate"] = [
+        ("phase_w", parent, '(parent_job is not None and facts_changed and ' + message + ')', "BROKEN",
+         '(parent_job is not None and facts_changed and ' + message + ')'),
+        *suites["action_name_gate"][1:],
+    ]
     # H/G 已用于公开调试，只用于同候选配对比较；绝不重新标成未见样本。
     edits = suites["qualified" if suite == "comparison" else suite]
     for case_id, old, new, relation, counterfactual in edits:
@@ -204,6 +211,7 @@ def prepare(output: Path, suite: str):
                 "runtime_build_provenance_required": True,
                 "server_profile_provenance_required": True,
                 "sample_exposure": {"comparison": "EXPOSED_DEBUG_COMPARISON", "development": "DEVELOPMENT",
+                                    "enclosing_gate": "NEW_W_AND_PREVIOUSLY_REGISTERED_UNRUN_T_U_V_SAME_FAMILY",
                                     "holdout": "HISTORIC_AUTHORED_SUITE", "qualified": "EXPOSED_PREVIOUS_QUALIFIED_SUITE"}
                                     .get(suite, "AUTHORED_ISOLATED_SMALL_FAMILY"),
                 "business_executed": False, "current_candidate_coverage": [], "cases": [],
@@ -504,7 +512,7 @@ def verify_server_profile(manifest: dict, run: Path, ledger: dict) -> dict[str, 
     return {name: sha256(path.read_bytes()).hexdigest() for name, path in paths.items()}
 
 
-def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, development_evaluator_changed=False):
+def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, development_evaluator_changed=False, verify_existing=False):
     manifest = json.loads((prepared / "manifest.private.json").read_text())
     drift = []
     for name, expected in manifest["implementation_sha256"].items():
@@ -548,7 +556,13 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
         "limits": ["Small authored mutation set; no general accuracy claim", "Fixed phase profiles, not novel generated business scenarios",
                    "Interpreted admission expressions only; no new B/C database, queue, worker or model execution"]}
     if not output.resolve().is_relative_to(ROOT / "artifacts"): raise ValueError("PRIVATE_EVIDENCE_OUTPUT_REQUIRED")
-    private(output, result)
+    # 槽位控制器恢复时重算原评价再比较，不能因为磁盘已有一份 PASS 文件就信任它。
+    # 旧原件永不覆盖；新评价仍采用排他创建，所有模型/业务操作都发生在别处。
+    if verify_existing:
+        if json.loads(output.read_text()) != result:
+            raise ValueError("EVALUATION_EXISTING_RESULT_MISMATCH")
+    else:
+        private(output, result)
     return {k: result[k] for k in ("case_id", "runtime_status", "planning_mode", "checks", "supported_plan", "gap_report", "model_calls")}
 
 def comparison_basis(ledger):
@@ -656,7 +670,7 @@ def compare(prepared: Path, direct_run: Path, capability_run: Path, output: Path
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(); sub = p.add_subparsers(dest="command", required=True)
-    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified", "comparison", "capability_first", "quality_gate", "context_gate", "action_name_gate"), required=True)
+    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified", "comparison", "capability_first", "quality_gate", "context_gate", "action_name_gate", "enclosing_gate"), required=True)
     evaluate_parser = sub.add_parser("evaluate")
     for arg in ("prepared", "run", "output"): evaluate_parser.add_argument("--" + arg, type=Path, required=True)
     evaluate_parser.add_argument("--case-id", required=True)

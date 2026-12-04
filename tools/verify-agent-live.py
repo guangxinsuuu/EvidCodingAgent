@@ -326,6 +326,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--planning-mode", choices=("CAPABILITY_FIRST", "DIRECT_DRAFT"), default="CAPABILITY_FIRST",
                         help="受信启动器固定规划模式；DIRECT_DRAFT 用于同条件接口对比，模型不可修改")
     parser.add_argument("--model", default="qwen2:7b")
+    parser.add_argument("--expected-model-digest", help="可选的预登记模型摘要；不匹配时在任何生成调用前停止")
     parser.add_argument("--model-endpoint", help="借用既有回环 Ollama；本工具不会停止它")
     parser.add_argument("--server-profile", choices=SERVER_PROFILES, default="DEFAULT",
                         help="仅自建 Ollama 可选 FLASH_F16_SERIAL；冻结实际二进制和配置，不提高模型预算")
@@ -373,6 +374,8 @@ def main(argv: list[str] | None = None) -> int:
             raise DriverError("INVALID_LOCAL_BUDGET")
         if not re.fullmatch(r"[A-Za-z0-9._:/-]{1,160}", args.model):
             raise DriverError("INVALID_MODEL_NAME")
+        if args.expected_model_digest is not None and not re.fullmatch(r"[0-9a-f]{64}", args.expected_model_digest):
+            raise DriverError("INVALID_EXPECTED_MODEL_DIGEST")
         if args.model_endpoint and args.server_profile != "DEFAULT":
             raise DriverError("SERVER_PROFILE_REQUIRES_OWNED_PROCESS")
         python = VERIFY_SERVICE / ".venv/bin/python"
@@ -416,6 +419,10 @@ def main(argv: list[str] | None = None) -> int:
         selected = next((row for row in tags.get("models", []) if row.get("name") == args.model), None)
         if not selected or not re.fullmatch(r"[0-9a-f]{64}", selected.get("digest", "")):
             raise DriverError("MODEL_NOT_INSTALLED_NO_AUTOMATIC_DOWNLOAD")
+        # Cohort 启动器冻结的是模型文件身份，不仅是可变 tag。允许读取 tags 确认
+        # 已安装模型，但摘要漂移不能创建 Runtime Run 或消耗一次生成调用。
+        if args.expected_model_digest is not None and selected["digest"] != args.expected_model_digest:
+            raise DriverError("PREDECLARED_MODEL_DIGEST_MISMATCH")
         summary["model"] = {"name": args.model, "digest": selected["digest"], "endpoint": endpoint,
                             "owned_server": model_process is not None, "server_profile_digest": profile_digest(profile)}
         private_write(directory / "model-observation.json", summary["model"])
