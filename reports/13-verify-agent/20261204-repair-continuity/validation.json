@@ -1,0 +1,25 @@
+{
+  "build": "PASS",
+  "typecheck": "PASS",
+  "tests": {
+    "typescript": 564,
+    "graph": 41,
+    "driver_evaluator": 17,
+    "distinct_total": 622,
+    "failed": 0,
+    "skipped": 0,
+    "typescript_file_concurrency": 1
+  },
+  "cause_run": "45c606f9-575b-4d90-bf4e-2f8806d36732",
+  "behavior": [
+    "persist trusted repair issues independently of latest tool feedback",
+    "preserve schema failure model-call identity",
+    "intermediate selection does not complete pending draft or capability-gap repair",
+    "budget roots and spent reservations are unchanged"
+  ],
+  "real_model_rerun": false,
+  "global_planning_gate": "CLOSED",
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false
+}

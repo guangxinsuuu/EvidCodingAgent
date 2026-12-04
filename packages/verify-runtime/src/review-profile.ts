@@ -113,11 +113,16 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
   const assertion = selected ? bindPhaseAssertion(bundle,selected.requirement_ref,selected.observation_field) : undefined;
   const cycle=cycleContext(state);
   const readCatalog=capabilityFirst(state) ? investigationReadCatalog(bundle,state,grounded) : [];
-  // 修正反馈置于上下文前部，给出所有冲突；原草案保留在唯一位置供完整替换。
+  // 修正反馈置于上下文前部；READ/缓存命中会改 latest_feedback，但不会清除拒绝说明。
+  // 历史记录没有快照时回退旧反馈/草案，不给历史失败虚构新的纠错证据。
+  const rejection=state.review_repair?.latest_rejection;
   const repairFocus=state.review_repair?.status === "PENDING" ? {
-    issues:state.latest_feedback?.issues ?? [],correction:state.latest_feedback?.correction ?? null,
+    rejected_ref:rejection?.rejected_ref??state.review_repair.latest_proposal_id,
+    issues:rejection?.issues??state.latest_feedback?.issues??state.latest_feedback?.validation_issues??state.review_cycle?.draft?.issues??[],
+    correction:rejection?.correction??state.latest_feedback?.correction??null,
+    pending_action:state.review_repair.pending_action??null,
     draft_ref:state.review_cycle?.draft?.ref ?? null,
-    instruction:"Read these conflicts first. Return a complete corrected proposal; copying the rejected values unchanged is not progress."} : null;
+    instruction:"Resolve these conflicts with a complete corrected proposal. READ or re-selection alone does not complete a pending draft/gap repair. New observations invalidate selection and require re-selection plus a new draft within the same allowance; exact recall adds no new observation. Do not change assertions to match predictions."} : null;
   const feedback=compilationFeedback({...((base.latest_feedback as Json) ?? {})});
   if (state.latest_feedback?.status === "CAPABILITY_SELECTED" && state.latest_feedback.selection && selected &&
       digest(state.latest_feedback.selection) === digest(selected)) {
@@ -185,6 +190,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
     // 调用预留会增加 attempts_used；它不能改变同次请求的 context_ref。
     review_repair: state.review_repair ? { status: state.review_repair.status,
       root_proposal_id: state.review_repair.root_proposal_id, attempts_limit: state.review_repair.attempts_limit,
+      pending_action:state.review_repair.pending_action??null,
       ...(state.review_repair.hypothesis_grounding ? { hypothesis_grounding: { ...state.review_repair.hypothesis_grounding,
         purpose: "UPDATE_DIRECTION may update only this existing OPEN hypothesis to cite this observed diff, using the same repair allowance." } } : {}) } : null,
     allowed_actions: allowedReviewActions(bundle, state, grounded),

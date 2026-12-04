@@ -51,6 +51,7 @@ export interface RuntimeConfig {
 }
 /** plan_repairs 从 model_calls 总额内预留，不能作为额外、未计费调用。 */
 export interface Limits { model_calls: number; reads: number; no_progress: number; plan_repairs?: number }
+export type ReviewRepairAction = "SELECT_CAPABILITY"|"PLAN_DRAFT"|"NOVEL_CHECK";
 export interface CheckRepair {
   status: "PENDING" | "SATISFIED" | "EXHAUSTED";
   root_proposal_id: string; latest_proposal_id: string;
@@ -93,6 +94,11 @@ export interface RunState {
   };
   review_repair?: { status: "PENDING" | "SATISFIED" | "EXHAUSTED"; root_proposal_id: string;
     latest_proposal_id: string; attempts_used: number; attempts_limit: number;
+    /** 未完成的工作层次；补充 READ/选择不能把待修草案误记为已完成。 */
+    pending_action?:ReviewRepairAction;
+    /** 最近一份可信拒绝说明独立保存，避免 READ/缓存/重启覆盖 latest_feedback 后丢失缺项。 */
+    latest_rejection?:{rejected_ref:string;issues:readonly unknown[];correction:string|null;kind:"SCHEMA"|"SEMANTIC";
+      error_code?:string;draft_ref?:string};
     /** 只有已登记选择的唯一缺项是“假设未关联该 diff”才开放；READ/重启不能丢失此受信修正范围。 */
     hypothesis_grounding?: { hypothesis_ref: string; diff_ref: string } };
   /** 总额内独立预留的最后一次主图审阅调用；未知或无效也不释放额度。 */

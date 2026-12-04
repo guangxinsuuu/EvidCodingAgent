@@ -19,7 +19,7 @@ import { assessCheckQuality } from "./check-quality.js";
 import { assessCheckBinding } from "./check-binding.js";
 import { capabilityContract, capabilityContractDigest, phaseContract, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
 import { canonical, digest, requireThat, RuntimeError, sha, validateBundle,
-  type Json, type Limits, type ReleaseBundle, type RuntimeConfig, type RunState, type RuntimeProposal } from "./types.js";
+  type Json, type Limits, type ReleaseBundle, type RuntimeConfig, type RunState, type RuntimeProposal,type ReviewRepairAction } from "./types.js";
 
 interface CallRow {
   id: string; run_id: string; command_id: string; basis: number; status: string; context_ref: string;
@@ -343,7 +343,7 @@ export class Runtime {
       const row = await this.store.lock(c, id); const s = row.state;
       let proposal: RuntimeProposal | null = null; let usage: Json | null = null;
       let validationIssues: DecisionProposalError["issues"] = [];
-      let repairAction: string | undefined;
+      let repairAction: ReviewRepairAction | undefined;
       let status = "INVALID";
       let providerFailed = httpStatus < 200 || httpStatus >= 300;
       try {
@@ -364,7 +364,7 @@ export class Runtime {
         // 不可解析 JSON 和 UNKNOWN 都不能借此获得新的探索/修复授权。
         if (reviewMode && capabilityFirst(s) && ["SELECT_CAPABILITY","PLAN_DRAFT","NOVEL_CHECK"].includes(String(body.action_kind)) &&
             allowedReviewActions(row.bundle as ReleaseBundle,s,groundedRequirements(row.bundle as ReleaseBundle,s)).includes(String(body.action_kind)))
-          repairAction = String(body.action_kind);
+          repairAction = String(body.action_kind) as ReviewRepairAction;
         const expanded = reviewMode ? expandReviewModelBody(body,row.bundle as ReleaseBundle,s,
           groundedRequirements(row.bundle as ReleaseBundle,s)) : body;
         proposal = (evidenceMode ? parseEvidenceDecisionProposal : reviewMode ? parseReviewDecisionProposal : parseDecisionProposal)({ ...expanded, schema_version: evidenceMode ? 2 : reviewMode ? 3 : 1, proposal_id: randomUUID(),
@@ -394,9 +394,10 @@ export class Runtime {
           model_correction_applicable: false, automatic_retry: false };
       } else if (status === "INVALID" && s.status === "ACTIVE") {
         if (repairAction && validationIssues.length && s.review_repair?.status !== "PENDING")
-          this.beginReviewRepair(s,"model-call:" + registered.id);
+          this.beginReviewRepair(s,"model-call:" + registered.id,repairAction);
         this.feedback(s, { status: "INVALID", error_code: "MODEL_OUTPUT_INVALID", validation_issues: validationIssues,
-          ...(repairAction && validationIssues.length ? { repair_action:repairAction, repair_root_ref:s.review_repair?.root_proposal_id } : {}),
+          ...(repairAction && validationIssues.length ? { repair_action:repairAction, repair_root_ref:s.review_repair?.root_proposal_id,
+            rejected_ref:"model-call:"+registered.id } : {}),
           correction: row.bundle.task_mode === "RELEASE_VERIFICATION" && row.bundle.schema_version === 2 && capabilityFirst(s)
             ? "Correct each field at path: missing_field names a required property; expected_type is the required JSON type. uniqueItems requires distinct references. Omit hypothesis_updates on SELECT_CAPABILITY, PLAN_DRAFT and ACCEPT_PLAN; Runtime supplies the fixed empty array. Return one complete corrected action, without identity fields. The same finite repair allowance covers schema, selection and plan errors."
             : "Follow the reported schema constraints. uniqueItems means remove duplicate references; type means use the required JSON type. Return one corrected decision body, without identity fields." }, false);
@@ -436,6 +437,17 @@ export class Runtime {
     return this.callProjection(row);
   }
   private feedback(state: RunState, result: Json, progress: boolean): void {
+    const pending=state.review_repair;
+    if(pending?.status==="PENDING"&&(result.status==="NEEDS_REVISION"||result.status==="INVALID"&&result.repair_action)) {
+      // 只复制 Runtime/解析器的诊断工作产物，不复制模型原文、权限或预测答案。
+      // 原件在 calls/operations；失败说明在独立字段跨 READ 保留，不能被新工具回执冲掉。
+      const issues=result.issues??result.validation_issues;
+      pending.latest_rejection={rejected_ref:typeof result.rejected_ref==="string" ? result.rejected_ref : pending.latest_proposal_id,
+        kind:result.status==="INVALID" ? "SCHEMA" : "SEMANTIC",issues:Array.isArray(issues) ? structuredClone(issues) : [],
+        correction:typeof result.correction==="string" ? result.correction : null,
+        ...(typeof result.error_code==="string" ? {error_code:result.error_code} : {}),
+        ...(typeof result.draft_ref==="string" ? {draft_ref:result.draft_ref} : {})};
+    }
     state.latest_feedback = result; state.decision_basis_revision += 1;
     state.no_progress = progress ? 0 : state.no_progress + 1;
     if (state.review_cycle) {
@@ -514,11 +526,15 @@ export class Runtime {
     return null;
   }
   /** 结构、引用、选择与计划缺项共用有限账本；结构错误以已存 model-call 为根，成功不返还次数。 */
-  private beginReviewRepair(state: RunState, proposalId: string): void {
+  private beginReviewRepair(state: RunState, proposalId: string, action:ReviewRepairAction): void {
     const previous=state.review_repair;
     state.review_repair={status:"PENDING",root_proposal_id:previous?.root_proposal_id ?? proposalId,
       latest_proposal_id:proposalId,attempts_used:previous?.attempts_used ?? 0,
-      attempts_limit:previous?.attempts_limit ?? state.limits.plan_repairs ?? 0};
+      attempts_limit:previous?.attempts_limit ?? state.limits.plan_repairs ?? 0,
+      // 计划/缺口修正中的改选只是前置步骤。只有绑定计划或有根据的缺口能结束它；
+      // 起初仅需修正选择的任务仍可在有效选择后结束。任何路径都不增加次数。
+      pending_action:previous?.status==="PENDING"&&previous.pending_action&&previous.pending_action!=="SELECT_CAPABILITY"
+        ? previous.pending_action : action};
   }
   /** 仅可修的规划工作产物错误开放修正；候选过期、访问拒绝、权限和来源故障不在此白名单。 */
   private reviewReferenceRepair(row: RunRow, p: RuntimeProposal, error: string): Json | undefined {
@@ -529,7 +545,7 @@ export class Runtime {
       PLAN_HYPOTHESIS_UPDATE_NOT_ALLOWED:"/hypothesis_updates",SELECTION_HYPOTHESIS_UPDATE_NOT_ALLOWED:"/hypothesis_updates",
       CAPABILITY_GAP_HYPOTHESIS_UPDATE_NOT_ALLOWED:"/hypothesis_updates"};
     const path=paths[error];if(!path)return;
-    this.beginReviewRepair(row.state,p.proposal_id);
+    this.beginReviewRepair(row.state,p.proposal_id,p.action_kind as ReviewRepairAction);
     const selected=currentSelection(row.bundle,row.state);
     return {status:"NEEDS_REVISION",error_code:error,issues:[{code:error,path,message:"修正当前规划引用或绑定；不要修改要求、伪造假设或复用过期选择。"}],
       allowed_references:{hypothesis_refs:row.state.hypotheses.map(h=>({ref:h.id,status:h.status})),requirement_refs:row.bundle.requirement_refs,
@@ -607,7 +623,7 @@ export class Runtime {
       else if (p.schema_version === 3 && row.bundle.task_mode === "RELEASE_VERIFICATION" && p.action_kind === "SELECT_CAPABILITY") {
         const assessment=assessCapabilitySelection(row.bundle,s,p,groundedRequirements(row.bundle,s),new Set(evidenceRefs(row.bundle,s)));
         if (assessment.status === "NEEDS_REVISION") {
-          this.beginReviewRepair(s,p.proposal_id);status="REJECTED";
+          this.beginReviewRepair(s,p.proposal_id,"SELECT_CAPABILITY");status="REJECTED";
           // 只有这个单一缺项允许先改方向：其余门槛均已核验，目标是受信回执中的既有 OPEN 假设与实际 diff。
           // 标记写入 repair 账本而非 latest_feedback，后续 READ 或进程重启不会丢失，也不能扩充预算。
           if (assessment.issues.length === 1 && assessment.issues[0]!.code === "SELECTION_HYPOTHESIS_NOT_CHANGE_GROUNDED")
@@ -626,7 +642,9 @@ export class Runtime {
             hypothesis_ref:binding.hypothesis_ref,diff_ref:binding.diff_ref,observation_field:binding.observation_field,contract_digest:binding.contract_digest};
           s.review_cycle!.selection=selection;
           if(s.review_repair){
-            s.review_repair.status="SATISFIED";s.review_repair.latest_proposal_id=p.proposal_id;
+            if(s.review_repair.status!=="PENDING"||!s.review_repair.pending_action||s.review_repair.pending_action==="SELECT_CAPABILITY") {
+              s.review_repair.status="SATISFIED";s.review_repair.latest_proposal_id=p.proposal_id;
+            }
             // 改选另一个已有关联的假设也能修复选择；成功后旧定向修正目标不再适用。
             delete s.review_repair.hypothesis_grounding;
           }
@@ -638,7 +656,7 @@ export class Runtime {
       else if(p.schema_version===3&&row.bundle.task_mode==="RELEASE_VERIFICATION"&&capabilityFirst(s)&&p.action_kind==="NOVEL_CHECK") {
         const assessment=assessCapabilityGap(row.bundle,s,p,groundedRequirements(row.bundle,s),new Set(evidenceRefs(row.bundle,s)));
         if(assessment.status==="NEEDS_REVISION") {
-          this.beginReviewRepair(s,p.proposal_id);status="REJECTED";
+          this.beginReviewRepair(s,p.proposal_id,"NOVEL_CHECK");status="REJECTED";
           if(assessment.issues.length===1&&assessment.issues[0]!.code==="CAPABILITY_GAP_HYPOTHESIS_NOT_GROUNDED"&&
               p.payload.gap_spec&&s.hypotheses.some(h=>h.id===p.payload.gap_spec!.hypothesis_ref&&h.status==="OPEN"))
             s.review_repair!.hypothesis_grounding={hypothesis_ref:p.payload.gap_spec.hypothesis_ref,diff_ref:p.payload.gap_spec.diff_ref};
@@ -693,7 +711,7 @@ export class Runtime {
         s.review_cycle!.draft = record;
         reviewProgress = previous?.progress_fingerprint ? previous.progress_fingerprint !== fingerprint : previous?.digest !== planDigest;
         if (compilation.status === "NEEDS_REVISION") {
-          this.beginReviewRepair(s,p.proposal_id);
+          this.beginReviewRepair(s,p.proposal_id,"PLAN_DRAFT");
           status = "REJECTED";
           result = { status: "NEEDS_REVISION", draft_ref: record.ref, draft_digest: planDigest,
             issues: compilation.issues, quality: "quality" in compilation ? compilation.quality ?? null : null, binding: "binding" in compilation ? compilation.binding ?? null : null,

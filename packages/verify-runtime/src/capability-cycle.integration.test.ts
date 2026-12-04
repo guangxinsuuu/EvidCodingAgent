@@ -146,6 +146,71 @@ async function step(runtime: Runtime, runId: string) {
 }
 const cycle = (projection: Json) => projection.review_cycle as Json;
 
+pgTest("修正目标PG：草案冲突跨READ与重启保留，重选不能冒充草案修正或续杯",async t=>{
+  const replies=[direction(),readRule(),select(),draft({forecast_relation:"SAME"}),
+    decision("READ",{material_ref:"baseline:commercial.py",start_line:1,end_line:1}),select()];
+  const h=await harness(t,replies,{model_calls:9,reads:3,no_progress:3,plan_repairs:2});
+  for(let i=0;i<3;i++)await step(h.runtime,h.runId);
+  const rejected=await step(h.runtime,h.runId);assert.equal(rejected.result.status,"NEEDS_REVISION");
+  const before=await h.runtime.projection(h.runId),repair=before.review_repair as Json;
+  assert.equal(repair.pending_action,"PLAN_DRAFT");
+  const snapshot=repair.latest_rejection as Json;
+  assert.ok((snapshot.issues as Json[]).some(i=>i.code==="PLAN_FORECAST_CONFLICT"));
+  await step(h.runtime,h.runId);await h.close(h.runtime);const resumed=await h.open();
+  const read=await resumed.projection(h.runId);
+  assert.equal((read.latest_feedback as Json).issues,undefined);
+  assert.deepEqual((read.review_repair as Json).latest_rejection,snapshot);
+  const view=contextView(h.input,read as unknown as RunState),focus=view.repair_focus as Json;
+  assert.deepEqual(focus.issues,snapshot.issues);assert.equal(focus.pending_action,"PLAN_DRAFT");
+  const selection=await step(resumed,h.runId);assert.equal(selection.result.status,"CAPABILITY_SELECTED");
+  const stopped=await resumed.projection(h.runId),after=stopped.review_repair as Json;
+  assert.equal(after.status,"EXHAUSTED");assert.equal(after.pending_action,"PLAN_DRAFT");
+  assert.equal(after.root_proposal_id,repair.root_proposal_id);assert.equal(after.attempts_used,2);
+  assert.deepEqual(after.latest_rejection,snapshot);
+  assert.equal(stopped.stop_reason,"CHECK_REPAIR_LIMIT");assert.equal(stopped.model_calls_used,6);
+  assert.equal((cycle(stopped).draft as Json).status,"NEEDS_REVISION");
+  await assert.rejects(resumed.decide(h.runId,command(stopped)),/RUN_NOT_ACTIVE/);
+  assert.equal((await resumed.submit(h.runId,selection.call.proposal)).operation_id,selection.operation.operation_id);
+});
+
+pgTest("修正目标PG：能力缺口可改为有依据的计划，选择仅是中间步骤且共用原预算",async t=>{
+  const h=await harness(t,[direction(),readRule(),novel(),select(),draft(),accept],
+    {model_calls:8,reads:2,no_progress:3,plan_repairs:2});
+  await step(h.runtime,h.runId);await step(h.runtime,h.runId);await step(h.runtime,h.runId);
+  const rejected=(await h.runtime.projection(h.runId)).review_repair as Json;
+  assert.equal(rejected.pending_action,"NOVEL_CHECK");
+  await step(h.runtime,h.runId);
+  const intermediate=(await h.runtime.projection(h.runId)).review_repair as Json;
+  assert.equal(intermediate.status,"PENDING");assert.equal(intermediate.attempts_used,1);
+  assert.deepEqual(intermediate.latest_rejection,rejected.latest_rejection);
+  assert.equal((await step(h.runtime,h.runId)).result.status,"BOUND_PLAN");
+  const corrected=(await h.runtime.projection(h.runId)).review_repair as Json;
+  assert.equal(corrected.status,"SATISFIED");assert.equal(corrected.attempts_used,2);
+  assert.equal(corrected.root_proposal_id,rejected.root_proposal_id);
+  assert.equal((await step(h.runtime,h.runId)).result.status,"PLAN_ACCEPTED_FOR_REVIEW");
+  const final=await h.runtime.projection(h.runId);assert.equal(final.status,"PLANNED");
+  assert.equal(final.model_calls_used,6);assert.deepEqual(final.current_candidate_coverage,[]);
+});
+
+pgTest("修正反馈PG：结构错误定位保留准确调用引用，后续读取不能改写为成功",async t=>{
+  const invalid=draft({inputs:[{name:"billing.total_amount_cents",value:42}]});
+  const h=await harness(t,[direction(),readRule(),select(),invalid,
+    decision("READ",{material_ref:"baseline:commercial.py",start_line:1,end_line:1})],
+    {model_calls:9,reads:3,no_progress:3,plan_repairs:2});
+  for(let i=0;i<3;i++)await step(h.runtime,h.runId);
+  const call=await h.runtime.decide(h.runId,command(await h.runtime.projection(h.runId)));
+  assert.equal(call.status,"INVALID");
+  const before=await h.runtime.projection(h.runId),snapshot=(before.review_repair as Json).latest_rejection as Json;
+  assert.equal(snapshot.kind,"SCHEMA");assert.equal(snapshot.rejected_ref,"model-call:"+call.model_call_id);
+  assert.ok((snapshot.issues as Json[]).length>0);
+  await step(h.runtime,h.runId);await h.close(h.runtime);const resumed=await h.open();
+  const after=await resumed.projection(h.runId);
+  assert.deepEqual((after.review_repair as Json).latest_rejection,snapshot);
+  assert.deepEqual((contextView(h.input,after as unknown as RunState).repair_focus as Json).issues,snapshot.issues);
+  assert.equal((after.review_repair as Json).attempts_used,1);assert.equal(after.model_calls_used,5);
+  await resumed.cancel(h.runId);
+});
+
 pgTest("工作记忆PG：原件回看跨重启保留焦点/选择，精确重放不新增读取或业务观察",async t=>{
   const input=bundle();
   for(const label of ["first","second"]) {
