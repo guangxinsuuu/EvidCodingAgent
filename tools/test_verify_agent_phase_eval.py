@@ -2,7 +2,10 @@
 import importlib.util
 from copy import deepcopy
 from pathlib import Path
+import json
+import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location("phase_evaluator", Path(__file__).with_name("verify-agent-phase-eval.py"))
 module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
@@ -14,6 +17,33 @@ SOURCE = '''class IntegrationStore:
 '''
 
 class PhaseEvaluatorTests(unittest.TestCase):
+    def test_build_provenance_required_for_new_freezes_and_matches_executed_modules(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary).resolve();run=root/'run';run.mkdir()
+            source=root/'packages/verify-runtime/src/runtime.ts';source.parent.mkdir(parents=True);source.write_text('new source')
+            name=str(source.relative_to(root));expected=module.sha256(source.read_bytes()).hexdigest()
+            manifest={'runtime_build_provenance_required':True,'implementation_sha256':{name:expected}}
+            ledger={'run':{'state':{'identities':{'module_sha256':{'runtime.js':'new-output'}}}}}
+            path=run/'build-provenance.private.json'
+            receipt={'schema_version':1,'status':'BUILT_FROM_CURRENT_INPUTS','inputs_sha256':{name:expected},
+                     'outputs_sha256':{'packages/verify-runtime/dist/runtime.js':'new-output'}}
+            with patch.object(module,'ROOT',root):
+                with self.assertRaisesRegex(ValueError,'BUILD_PROVENANCE_REQUIRED'):module.verify_build_provenance(manifest,run,ledger)
+                self.assertIsNone(module.verify_build_provenance({'implementation_sha256':{}},run,ledger),'历史评价边界不被悄悄扩大')
+                path.write_text(json.dumps(receipt))
+                self.assertEqual(module.verify_build_provenance(manifest,run,ledger),module.sha256(path.read_bytes()).hexdigest())
+                for mutate,code in [
+                    (lambda r:r.update(status='FAILED'),'BUILD_RECEIPT_INVALID'),
+                    (lambda r:r.update(inputs_sha256={}),'BUILD_INPUT_MISSING'),
+                    (lambda r:r['inputs_sha256'].update({name:'old-source'}),'BUILD_SOURCE_MISMATCH'),
+                    (lambda r:r['outputs_sha256'].update({'packages/verify-runtime/dist/runtime.js':'old-output'}),'BUILD_MODULE_MISMATCH'),
+                    (lambda r:r['inputs_sha256'].update({'../outside':'hash'}),'BUILD_SOURCE_MISMATCH'),
+                ]:
+                    bad=deepcopy(receipt);mutate(bad);path.write_text(json.dumps(bad))
+                    with self.assertRaisesRegex(ValueError,code):module.verify_build_provenance(manifest,run,ledger)
+                (run/'engineering-invalidity.private.json').write_text('{}')
+                with self.assertRaisesRegex(ValueError,'ENGINEERING_RUN_INVALID'):module.verify_build_provenance(manifest,run,ledger)
+
     def test_context_gate_freezes_preservation_regression_and_distinct_missing_profile(self):
         before, after = {"coverage":"OPEN"}, {"coverage":"SEALED"}
         archive = {"cases":[{"before":{"context":before},"after":{"context":after}}]}

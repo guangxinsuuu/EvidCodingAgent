@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "tests": {
+    "driver_preflight_and_build": 5,
+    "independent_evaluator": 12,
+    "passed": 17,
+    "failed": 0
+  },
+  "real_forced_compilation": "PASSED",
+  "compiled_module_identity_check": {
+    "status": "PASSED",
+    "modules": 31
+  },
+  "model_or_database_calls_in_build_qualification": 0,
+  "tests_log_sha256": "ff8c547b9f60fda083d5e738a798980e4f373563292b2bd3d857d39a8a6f41a8"
+}

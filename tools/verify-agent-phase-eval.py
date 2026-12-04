@@ -189,6 +189,7 @@ def prepare(output: Path, suite: str):
     source = git(repo, "show", BASE + ":" + SOURCE) + "\n"
     archive = json.loads(ARCHIVE.read_text())
     manifest = {"suite": suite, "baseline": BASE, "archive_input_sha256": sha256(ARCHIVE.read_bytes()).hexdigest(),
+                "runtime_build_provenance_required": True,
                 "sample_exposure": {"comparison": "EXPOSED_DEBUG_COMPARISON", "development": "DEVELOPMENT",
                                     "holdout": "HISTORIC_AUTHORED_SUITE", "qualified": "EXPOSED_PREVIOUS_QUALIFIED_SUITE"}
                                     .get(suite, "AUTHORED_ISOLATED_SMALL_FAMILY"),
@@ -405,6 +406,41 @@ def assess_capability_gap(ledger, bundle, rubric):
             "required_manual_review": "Does the missing probe address the qualified new-key/message/facts relationship, rather than only an execution prerequisite?",
             "qualified_missing_profile": missing.get("outside_profile_witness")}
 
+def verify_build_provenance(manifest: dict, run: Path, ledger: dict) -> str | None:
+    """评价前确认执行的是本轮编译产物，而不是仅有新源码、仍启动旧 dist。
+
+    新冻结组必须有启动器构建回执。历史组保持原评价边界；显式标错的工程运行
+    永不进入质量分母。回执是本地可信启动器记录，不宣称独立 CI 或供应链证明。
+    """
+    if (run / "engineering-invalidity.private.json").exists():
+        raise ValueError("EVALUATION_ENGINEERING_RUN_INVALID")
+    path = run / "build-provenance.private.json"
+    if not path.is_file():
+        if manifest.get("runtime_build_provenance_required"):
+            raise ValueError("EVALUATION_BUILD_PROVENANCE_REQUIRED")
+        return None
+    receipt = json.loads(path.read_text())
+    inputs, outputs = receipt.get("inputs_sha256"), receipt.get("outputs_sha256")
+    if receipt.get("schema_version") != 1 or receipt.get("status") != "BUILT_FROM_CURRENT_INPUTS" \
+            or not isinstance(inputs, dict) or not isinstance(outputs, dict):
+        raise ValueError("EVALUATION_BUILD_RECEIPT_INVALID")
+    required = {name for name in manifest["implementation_sha256"] if name.endswith(".ts") and name.startswith("packages/")}
+    if not required.issubset(inputs):
+        raise ValueError("EVALUATION_BUILD_INPUT_MISSING")
+    for name, expected in inputs.items():
+        source = (ROOT / name).resolve()
+        if not source.is_relative_to(ROOT) or not source.is_file() or sha256(source.read_bytes()).hexdigest() != expected:
+            raise ValueError("EVALUATION_BUILD_SOURCE_MISMATCH")
+    modules = ledger["run"]["state"].get("identities", {}).get("module_sha256")
+    if not isinstance(modules, dict) or not modules:
+        raise ValueError("EVALUATION_BUILD_MODULES_MISSING")
+    for name, expected in modules.items():
+        compiled = (ROOT / "packages/verify-runtime/dist" / name).resolve()
+        if not compiled.is_relative_to(ROOT) or outputs.get(str(compiled.relative_to(ROOT))) != expected:
+            raise ValueError("EVALUATION_BUILD_MODULE_MISMATCH")
+    return sha256(path.read_bytes()).hexdigest()
+
+
 def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, development_evaluator_changed=False):
     manifest = json.loads((prepared / "manifest.private.json").read_text())
     drift = []
@@ -422,6 +458,7 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
     projection = json.loads((run / "final-projection.json").read_text())
     bundle = json.loads((run / "release-bundle.json").read_text())
     ledger = json.loads((run / "full-evidence.json").read_text())
+    build_provenance = verify_build_provenance(manifest, run, ledger)
     if ledger["run_id"] != projection["run_id"] or ledger["run"]["state"].get("review_cycle") != projection.get("review_cycle"):
         raise ValueError("PROJECTION_LEDGER_MISMATCH")
     rubric = json.loads((prepared / (case_id + "-rubric.private.json")).read_text())
@@ -429,13 +466,14 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
     checks = assess_relation(plan, rubric)
     gap_report = assess_capability_gap(ledger, bundle, rubric) if rubric.get("expected_outcome") == "GROUNDED_CAPABILITY_GAP" else None
     result = {"case_id": case_id, "run_id": projection.get("run_id"), "candidate": case["candidate"], "scope": "OFFLINE_ADMISSION_RELATION_WITNESS",
-        "evaluation_version": 4, "runtime_status": projection.get("status"), "checks": checks,
+        "evaluation_version": 5 if build_provenance else 4, "runtime_status": projection.get("status"), "checks": checks,
         "inputs_sha256": {"manifest": sha256((prepared / "manifest.private.json").read_bytes()).hexdigest(),
                          "ledger": sha256((run / "full-evidence.json").read_bytes()).hexdigest(),
                          "bundle": sha256((run / "release-bundle.json").read_bytes()).hexdigest(),
                          "projection": sha256((run / "final-projection.json").read_bytes()).hexdigest(),
                          "summary": sha256((run / "summary.json").read_bytes()).hexdigest(),
-                         "runtime_config": sha256((run / "runtime-config.json").read_bytes()).hexdigest()},
+                         "runtime_config": sha256((run / "runtime-config.json").read_bytes()).hexdigest(),
+                         **({"build_provenance": build_provenance} if build_provenance else {})},
         "planning_mode": ledger["run"]["state"].get("review_planning_mode", "DIRECT_DRAFT"),
         "expected_outcome": rubric.get("expected_outcome", "TARGETED_PHASE_PLAN"), "gap_report": gap_report,
         "supported_plan": test_value_supported(checks), "forecast_all_matched": all(checks[key] for key in
@@ -503,7 +541,9 @@ def compare(prepared: Path, direct_run: Path, capability_run: Path, output: Path
         expected_files = {"manifest": prepared / "manifest.private.json", "ledger": run / "full-evidence.json",
                           "bundle": run / "release-bundle.json", "projection": run / "final-projection.json",
                           "summary": run / "summary.json", "runtime_config": run / "runtime-config.json"}
-        if evaluation.get("evaluation_version") not in (3,4) or evaluation.get("inputs_sha256") != {
+        if evaluation.get("evaluation_version") == 5:
+            expected_files["build_provenance"] = run / "build-provenance.private.json"
+        if evaluation.get("evaluation_version") not in (3,4,5) or evaluation.get("inputs_sha256") != {
                 key: sha256(path.read_bytes()).hexdigest() for key, path in expected_files.items()}:
             raise ValueError("COMPARISON_EVALUATION_INPUT_MISMATCH")
         if evaluation.get("run_id") != ledger["run_id"] or evaluation.get("candidate") != ledger["run"]["bundle"]["candidate_sha"]:

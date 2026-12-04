@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "run_id": "c6822757-4891-4da7-a36b-bef35aafc317",
+  "classification": "INVALID_ENGINEERING_RUN_STALE_COMPILED_RUNTIME",
+  "intended_source_commit": "8bc471aa89a597be9e1098fbe1fb7cfba76482b6",
+  "runtime_status": "CANCELLED",
+  "model_calls_reserved": 4,
+  "completed_calls": 4,
+  "prompt_tokens_known": 29927,
+  "output_tokens_known": 1678,
+  "unknown_usage_calls": 0,
+  "eligible_for_new_interface_quality_evaluation": false,
+  "owned_process_cleanup_complete": true,
+  "ledger_sha256": "1f4320b5213af205e0793c9960a6c3325709d4415953a29df710336c10880b3b",
+  "business_executed": false,
+  "current_candidate_coverage": []
+}

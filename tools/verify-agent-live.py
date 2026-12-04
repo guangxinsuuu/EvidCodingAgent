@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 from datetime import datetime, timezone
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -197,6 +198,69 @@ def export_ledger(node: str, config: Path, directory: Path) -> None:
         raise DriverError("LEDGER_EXPORT_FAILED")
 
 
+def runtime_build_inputs() -> dict[str, str]:
+    """固定 Runtime/Contracts 构建输入；不读取 .env、凭据或业务原件。"""
+    paths = set(ROOT.glob("tsconfig*.json"))
+    paths.update(ROOT / name for name in ("package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml"))
+    for package in ("verify-runtime", "contracts"):
+        base = ROOT / "packages" / package
+        paths.update(base / name for name in ("package.json", "tsconfig.json"))
+        paths.update((base / "src").rglob("*.ts"))
+    paths.update((ROOT / "protocols").rglob("*.json"))
+    paths.update((ROOT / "config").glob("*.json"))
+    return {str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest() for path in sorted(paths)}
+
+
+def build_runtime(directory: Path, node: str, environment: dict[str, str]) -> dict:
+    """main → 强制编译 → 准确源/产物回执 → 才允许模型服务与 Runtime 启动。
+
+    不能以 dist 存在或 mtime 新鲜冒充源码对应：Git fast-forward 后旧 dist 仍可能存在。
+    使用已安装编译器，不安装依赖；任何失败/并发源变更均阻止模型调用。编译子进程
+    有独立会话与超时，沿用 stop_owned 精确回收，失败也不会回退到旧 JS。
+    """
+    compiler = ROOT / "node_modules/typescript/bin/tsc"
+    if not compiler.is_file():
+        raise DriverError("INSTALLED_TYPESCRIPT_COMPILER_REQUIRED")
+    before = runtime_build_inputs()
+    process = spawn([node, str(compiler), "-b", "packages/verify-runtime", "--force"],
+                    directory / "build.log", environment)
+    try:
+        try:
+            process.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            raise DriverError("RUNTIME_BUILD_TIMEOUT") from None
+        if process.returncode != 0:
+            raise DriverError("RUNTIME_BUILD_FAILED")
+    finally:
+        stop_owned(process, "runtime-build")
+    if runtime_build_inputs() != before:
+        raise DriverError("RUNTIME_BUILD_INPUT_CHANGED")
+    outputs = {str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest()
+               for package in ("verify-runtime", "contracts")
+               for path in sorted((ROOT / "packages" / package / "dist").glob("*.js"))}
+    if "packages/verify-runtime/dist/main.js" not in outputs or "packages/contracts/dist/verify.js" not in outputs:
+        raise DriverError("RUNTIME_BUILD_OUTPUT_MISSING")
+    receipt = {"schema_version": 1, "status": "BUILT_FROM_CURRENT_INPUTS", "built_at": now(),
+               "compiler_entrypoint_sha256": sha256(compiler.read_bytes()).hexdigest(),
+               "inputs_sha256": before, "outputs_sha256": outputs,
+               "scope": "LOCAL_BUILD_RECEIPT_NOT_SIGNED_CI_ATTESTATION"}
+    private_write(directory / "build-provenance.private.json", receipt)
+    return receipt
+
+
+def validate_runtime_build(receipt: dict, projection: dict) -> None:
+    """首个模型调用前核对 Runtime 实际加载的全部模块与本轮构建回执。"""
+    if runtime_build_inputs() != receipt["inputs_sha256"]:
+        raise DriverError("RUNTIME_BUILD_INPUT_CHANGED")
+    modules = projection.get("identities", {}).get("module_sha256")
+    if not isinstance(modules, dict) or not modules:
+        raise DriverError("RUNTIME_BUILD_IDENTITY_MISSING")
+    for name, actual in modules.items():
+        path = (RUNTIME_PACKAGE / "dist" / name).resolve()
+        if not path.is_relative_to(ROOT) or receipt["outputs_sha256"].get(str(path.relative_to(ROOT))) != actual:
+            raise DriverError("RUNTIME_BUILD_IDENTITY_MISMATCH")
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run a bounded local Verify Agent calibration and preserve real evidence")
     parser.add_argument("--bundle", type=Path, required=True)
@@ -252,7 +316,7 @@ def main(argv: list[str] | None = None) -> int:
         if not re.fullmatch(r"[A-Za-z0-9._:/-]{1,160}", args.model):
             raise DriverError("INVALID_MODEL_NAME")
         python = VERIFY_SERVICE / ".venv/bin/python"
-        if not node or not python.is_file() or not (RUNTIME_PACKAGE / "dist/main.js").is_file():
+        if not node or not python.is_file():
             raise DriverError("BUILD_AND_VERIFY_ENVIRONMENT_REQUIRED")
         # 仅检查连接字符串类型；Runtime/pg 决定实际连通性，日志不输出 URL。
         database_url = args.database_url_file.read_text(encoding="utf-8").strip()
@@ -264,6 +328,9 @@ def main(argv: list[str] | None = None) -> int:
         bundle = json.loads(args.bundle.read_text(encoding="utf-8"))
         private_write(directory / "release-bundle.json", bundle)
         environment = clean_environment()
+        build_receipt = build_runtime(directory, node, environment)
+        summary["runtime_build"] = {"status": build_receipt["status"],
+                                    "receipt_sha256": sha256((directory / "build-provenance.private.json").read_bytes()).hexdigest()}
 
         model_process = None
         if args.model_endpoint:
@@ -311,7 +378,8 @@ def main(argv: list[str] | None = None) -> int:
         summary["processes"]["runtime"] = {"pid": runtime.pid, "owned": True}
         ready = wait_runtime(directory / "runtime-ready.json", runtime, summary["run_id"])
         runtime_ready = True
-        read_json(ready["runtime"] + "/runs/" + summary["run_id"], token=token)
+        projection = read_json(ready["runtime"] + "/runs/" + summary["run_id"], token=token)
+        validate_runtime_build(build_receipt, projection)
         summary.update(status="RUNNING", runtime=ready["runtime"])
         private_write(directory / "summary.json", summary)
         graph = spawn([str(python), "-m", "verify_agent", "--runtime", ready["runtime"], "--run-id", summary["run_id"],
