@@ -1,0 +1,8 @@
+/** 受信 Worker 的窄装配 API；不导出数据库 Store 或模型派发权限。 */
+export {validateBundle,digest} from "./types.js";
+export type {ReleaseBundle,Material,Json} from "./types.js";
+export {validateConfirmation} from "./planning-confirmation.js";
+export type {PlanningConfirmation} from "./planning-confirmation.js";
+export {validatePhaseResultBinding,phaseResultBinding,phaseResultReadStatus} from "./phase-result-source.js";
+export type {RunState} from "./types.js";
+export type {PhaseResultTaskBinding,PhaseResultReviewBundle,PhaseResultSourcePort} from "./phase-result-source.js";

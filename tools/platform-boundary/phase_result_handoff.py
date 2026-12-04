@@ -104,6 +104,7 @@ def result_handoff(config, store, permit_id):
         originals = {side: completed_side(config, snapshot, permit_id, side, plan, qa) for side in SIDES}
         results = {side: originals[side][0] for side in SIDES}
         evidence = {"schema_version": 1, "kind": "PAIRED_PHASE_OBSERVATIONS", "run_id": binding["run_id"],
+            "parent_bundle_digest": handoff["binding"]["bundle_digest"],
             "permit_id": str(permit_id), "permit_binding_digest": permit["binding_digest"],
             "plan_binding_digest": binding["plan_binding_digest"], "qa_binding_digest": binding["qa_binding_digest"],
             "baseline_sha": binding["baseline"]["candidate_sha"], "candidate_sha": binding["candidate"]["candidate_sha"],

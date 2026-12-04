@@ -3,6 +3,7 @@ import type { PlanningConfirmation } from "./planning-confirmation.js";
 import { validateProductBinding, type ProductBinding } from "./product-authority.js";
 import { validateSourceBindings, type SourceBinding, type SourceReader } from "./source-authority.js";
 import { validateSourceStructures } from "./source-investigation.js";
+import {validatePhaseResultBinding,type PhaseResultTaskBinding,type PhaseResultSourcePort} from "./phase-result-source.js";
 import { parseReviewRequest, type ReviewRequest, type ReviewDecisionProposal,
   type DecisionProposal, type HypothesisUpdate, type EvidenceReviewInput, type EvidenceDecisionProposal } from "@egap/contracts";
 
@@ -25,6 +26,8 @@ export interface ReleaseBundle {
   review_request?: ReviewRequest;
   product_binding?: ProductBinding;
   external_sources?: SourceBinding[];
+  /** 受信实验结果续查；独立身份/权限与 MCP 原件，不继承父 Run 的覆盖或预算。 */
+  phase_result_source?:PhaseResultTaskBinding;
 }
 export type RuntimeBundle = ReleaseBundle | EvidenceReviewInput;
 export type RuntimeProposal = DecisionProposal | EvidenceDecisionProposal | ReviewDecisionProposal;
@@ -38,6 +41,7 @@ export interface RuntimeConfig {
   plannerPrompt: string;
   evidenceReadPort?: EvidenceReadPort;
   sourceReader?: SourceReader;
+  phaseResultSource?:PhaseResultSourcePort;
   /** 仅受信启动器可提供；不从 bundle/HTTP/模型读取确认权限。 */
   planningConfirmation?: PlanningConfirmation;
   /** 受信启动配置选择；默认先选能力。DIRECT_DRAFT 仅保留历史接口的对比/兼容路径。 */
@@ -141,5 +145,6 @@ export function validateBundle(value: unknown): ReleaseBundle {
     refs.add(m.material_ref);
   }
   validateSourceStructures(b);
+  validatePhaseResultBinding(b);
   return structuredClone(b);
 }

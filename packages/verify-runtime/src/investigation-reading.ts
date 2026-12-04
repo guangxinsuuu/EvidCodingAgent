@@ -1,5 +1,6 @@
 import {assessReviewBasis} from "./review-planning.js";
 import {materialReadWindows} from "./read-windows.js";
+import {phaseResultReadStatus} from "./phase-result-source.js";
 import type {Json,Material,ReleaseBundle,RunState} from "./types.js";
 
 /**
@@ -11,9 +12,13 @@ import type {Json,Material,ReleaseBundle,RunState} from "./types.js";
 export function investigationReadingFocus(bundle:ReleaseBundle,state:RunState,grounded:readonly string[]):Json {
   if(state.review_planning_mode!=="CAPABILITY_FIRST")return {status:"OPEN_INVESTIGATION",restricted_material_refs:null};
   const basis=assessReviewBasis(bundle,state.planning_confirmation);
-  if(basis.eligible_requirement_refs.some(ref=>grounded.includes(ref)))
+  if(basis.eligible_requirement_refs.some(ref=>grounded.includes(ref))) {
+    const result=phaseResultReadStatus(bundle,state);
+    if(result.status==="PAIRED_RESULTS_READ_REQUIRED")return {...result,restricted_material_refs:result.unread_material_refs,
+      next_question:"Read the paired observations, original plan and both QA follow-up materials before choosing another experiment. Keep assertion failures, forecasts and semantic gaps separate."};
     return {status:"RULE_GROUNDED",restricted_material_refs:null,
       next_question:"Which remaining unknown actually prevents selecting a useful experiment? Reading all source files is not required."};
+  }
   const refs=[...new Set((bundle.catalog.requirements as Json[]).filter(row=>basis.eligible_requirement_refs.includes(String(row.id)))
     .flatMap(row=>bundle.materials.some(m=>m.material_ref===row.material_ref) ? [String(row.material_ref)] : []))];
   if(!refs.length)return {status:"RULE_SOURCE_GAP",restricted_material_refs:null,

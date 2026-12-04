@@ -1,0 +1,33 @@
+{
+  "scope": "EXPOSED_DEVELOPMENT_PLANNING_ONLY",
+  "run_id": "a6b210f4-a6cb-41c1-8891-a6549a684ac4",
+  "model": "qwen2.5:14b",
+  "status": "BLOCKED",
+  "stop_reason": "MODEL_EXECUTION_UNCERTAIN",
+  "model_calls": 7,
+  "reads": 3,
+  "supported_plan": false,
+  "actions": [
+    "UPDATE_DIRECTION",
+    "READ",
+    "READ",
+    "SELECT_CAPABILITY",
+    "READ",
+    "SELECT_CAPABILITY"
+  ],
+  "selected_observations": [
+    "retry_reused",
+    "retry_reused"
+  ],
+  "calls_by_status": {
+    "COMPLETED": 6,
+    "UNKNOWN": 1
+  },
+  "business_executed": false,
+  "final_eligible": false,
+  "private_evidence_sha256": {
+    "full-evidence.json": "c5871c11f7ba036d0ab3e9f8c42a9d288d9de83a99979601938872683bdb7ef9",
+    "independent-evaluation.private.json": "73cd686537f05b6b34bcdc65c730b734c3d05efede768213359d55140ae4cbe3",
+    "summary.json": "3f41720bff5e4ea0c1b44c478139e77abb0662261d5a1e34b71f6bcada4198a6"
+  }
+}

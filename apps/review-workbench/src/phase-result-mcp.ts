@@ -35,11 +35,12 @@ export async function readPhasePrivateFile(filename:string,limit:number):Promise
 export interface PhaseResultGrant {
   review_run_id:string; parent_run_id:string; permit_id:string; config_file:string;
   baseline_sha:string; candidate_sha:string; plan_binding_digest:string;
-  permit_binding_digest:string; evidence_digest:string;
+  permit_binding_digest:string; evidence_digest:string; parent_bundle_digest:string;
 }
 export interface FreshPhaseResultPort {readFresh(grant:Readonly<PhaseResultGrant>):Promise<unknown>}
-interface ResultMaterial {material_ref:string;kind:"CURRENT_PHASE_RESULT";title:string;sha256:string;content:string;
-  provenance:{parent_run_id:string;permit_id:string;baseline_sha:string;candidate_sha:string;evidence_digest:string}}
+export interface PhaseResultMaterial {material_ref:string;kind:"CURRENT_PHASE_RESULT";title:string;sha256:string;content:string;
+  provenance:{parent_run_id:string;parent_bundle_digest:string;permit_id:string;permit_binding_digest:string;plan_binding_digest:string;
+    baseline_sha:string;candidate_sha:string;evidence_digest:string}}
 
 /**
  * 固定 CLI 是受信端口：重读实时账本、来源 ACL 和原 QA。它不能接受工具自报结果。
@@ -87,17 +88,18 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
   constructor(private readonly port:FreshPhaseResultPort) {}
   register(grant:PhaseResultGrant):void {
     const keys=["review_run_id","parent_run_id","permit_id","config_file","baseline_sha","candidate_sha",
-      "plan_binding_digest","permit_binding_digest","evidence_digest"];
+      "plan_binding_digest","permit_binding_digest","evidence_digest","parent_bundle_digest"];
     requireThat(record(grant) && Object.keys(grant).length===keys.length && keys.every(key=>Object.hasOwn(grant,key)) &&
       [grant.review_run_id,grant.parent_run_id,grant.permit_id].every(uuid) && grant.review_run_id!==grant.parent_run_id &&
       [grant.baseline_sha,grant.candidate_sha].every(v=>/^[a-f0-9]{40}$/.test(v)) &&
-      [grant.plan_binding_digest,grant.permit_binding_digest,grant.evidence_digest].every(hash) &&
+      [grant.plan_binding_digest,grant.permit_binding_digest,grant.evidence_digest,grant.parent_bundle_digest].every(hash) &&
       typeof grant.config_file==="string" && path.isAbsolute(grant.config_file),"PHASE_RESULT_GRANT_INVALID");
     const prior=this.grants.get(grant.review_run_id);
     requireThat(!prior || Object.keys(grant).every(key=>grant[key as keyof PhaseResultGrant]===prior[key as keyof PhaseResultGrant]),"PHASE_RESULT_GRANT_CONFLICT");
     this.grants.set(grant.review_run_id,Object.freeze({...grant}));
   }
-  private async materials(runId:string):Promise<ResultMaterial[]> {
+  /** 受信任务装配器取完整快照；MCP 仍只发布目录和有界 READ，没有导入接口。 */
+  async snapshot(runId:string):Promise<PhaseResultMaterial[]> {
     const grant=this.grants.get(runId);
     requireThat(grant,"PHASE_RESULT_SCOPE_DENIED");
     const original=await this.port.readFresh(grant!);
@@ -108,6 +110,7 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
     const evidence=(original as Json).evidence as Json;
     requireThat(evidence.schema_version===1 && evidence.kind==="PAIRED_PHASE_OBSERVATIONS" &&
       evidence.authority==="LOCAL_TRUSTED_CONTROLLER_ORIGINAL_COMPLETIONS" && evidence.run_id===grant!.parent_run_id &&
+      evidence.parent_bundle_digest===grant!.parent_bundle_digest &&
       evidence.permit_id===grant!.permit_id && evidence.baseline_sha===grant!.baseline_sha && evidence.candidate_sha===grant!.candidate_sha &&
       evidence.plan_binding_digest===grant!.plan_binding_digest && evidence.permit_binding_digest===grant!.permit_binding_digest &&
       hash(evidence.qa_binding_digest) && evidence.business_reexecuted===false &&
@@ -128,7 +131,8 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
         hash(receipt.output_sha256) && followUp.original_ref==="qa:"+receipt.attempt_id && followUp.output_sha256===receipt.output_sha256 &&
         [followUp.findings,followUp.failed_checks,followUp.incomplete_cases].every(Array.isArray),"PHASE_RESULT_QA_ORIGINAL_MISMATCH");
     }
-    const provenance={parent_run_id:grant!.parent_run_id,permit_id:grant!.permit_id,
+    const provenance={parent_run_id:grant!.parent_run_id,parent_bundle_digest:grant!.parent_bundle_digest,permit_id:grant!.permit_id,
+      permit_binding_digest:grant!.permit_binding_digest,plan_binding_digest:grant!.plan_binding_digest,
       baseline_sha:grant!.baseline_sha,candidate_sha:grant!.candidate_sha,evidence_digest:grant!.evidence_digest};
     const values:[string,string,unknown][]=[
       ["comparison","B/C 实际观察、业务断言与预测比较",{comparison:evidence.comparison,sides:evidence.sides,
@@ -142,7 +146,7 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
         content,sha256:sha(content),provenance};});
   }
   async list(runId:string):Promise<object[]> {
-    return (await this.materials(runId)).map(({content,...material})=>({...material,line_count:content.split("\n").length}));
+    return (await this.snapshot(runId)).map(({content,...material})=>({...material,line_count:content.split("\n").length}));
   }
   async read(input:ArchiveRead):Promise<ArchiveReadResult> {
     const keys=["run_id","operation_id","material_ref","sha256","start_line","end_line"];
@@ -150,7 +154,7 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
       uuid(input.operation_id) && typeof input.material_ref==="string" && hash(input.sha256) &&
       Number.isSafeInteger(input.start_line) && Number.isSafeInteger(input.end_line) && input.start_line>=1 &&
       input.end_line>=input.start_line && input.end_line-input.start_line<200,"PHASE_RESULT_READ_ARGUMENTS_INVALID");
-    const material=(await this.materials(input.run_id)).find(m=>m.material_ref===input.material_ref && m.sha256===input.sha256);
+    const material=(await this.snapshot(input.run_id)).find(m=>m.material_ref===input.material_ref && m.sha256===input.sha256);
     requireThat(material,"PHASE_RESULT_MATERIAL_DENIED");
     const lines=material!.content.split("\n");requireThat(input.end_line<=lines.length,"PHASE_RESULT_RANGE_INVALID");
     const content=lines.slice(input.start_line-1,input.end_line).join("\n");

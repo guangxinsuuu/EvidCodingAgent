@@ -1,9 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {createHash,randomUUID} from "node:crypto";
-import {mkdtemp,writeFile,chmod,symlink,rm} from "node:fs/promises";
+import {mkdtemp,writeFile,chmod,symlink,rm,mkdir} from "node:fs/promises";
+import {createServer} from "node:http";
+import type {AddressInfo} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {digest,validateBundle,phaseResultReadStatus,type ReleaseBundle,type Json,type RunState} from "@egap/verify-runtime/review-inputs";
+import {Runtime,type RuntimeConfig} from "@egap/verify-runtime";
+import {createVerifyServer} from "@egap/verify-runtime/server";
+import {launchGraph} from "./evidence-worker.js";
+import {phaseResultRunId,assemblePhaseResultTask,authorizePhaseResultTask,continueLocalPlanning} from "./phase-result-task.js";
+import {McpPhaseResultSource} from "./phase-result-source.js";
 import {RegisteredPhaseResults,createPhaseResultMcpServer,McpPhaseResultReader,readPhasePrivateFile,
   type PhaseResultGrant,type FreshPhaseResultPort} from "./phase-result-mcp.js";
 
@@ -11,10 +19,10 @@ const token="phase-result-test-private-token-".repeat(2);
 const sha=(text:string)=>createHash("sha256").update(text).digest("hex");
 
 /** 合成配对用于权限/协议测试；没有执行业务，也不能当作模型能力或候选 PASS。 */
-function fixture() {
+function fixture(parentDigest="a".repeat(64)) {
   const grant:PhaseResultGrant={review_run_id:randomUUID(),parent_run_id:randomUUID(),permit_id:randomUUID(),
     config_file:"/private/phase-fixture.json",baseline_sha:"a".repeat(40),candidate_sha:"b".repeat(40),
-    plan_binding_digest:"c".repeat(64),permit_binding_digest:"d".repeat(64),evidence_digest:"e".repeat(64)};
+    plan_binding_digest:"c".repeat(64),permit_binding_digest:"d".repeat(64),evidence_digest:"e".repeat(64),parent_bundle_digest:parentDigest};
   const side=(name:"baseline"|"candidate")=>({schema_version:1,status:"INDEPENDENT_PHASE_RESULT",run_id:grant.parent_run_id,
     permit_id:grant.permit_id,side:name,candidate_sha:grant[name==="baseline"?"baseline_sha":"candidate_sha"],
     plan_binding_digest:grant.plan_binding_digest,qa_binding_digest:"f".repeat(64),
@@ -28,6 +36,7 @@ function fixture() {
     original_qa_receipts_revalidated:true,source_access:"REAUTHORIZED_FOR_THIS_READ_ONLY",fresh_business_execution:false,
     execution_permission_current_status:"REVOKED",evidence:{schema_version:1,kind:"PAIRED_PHASE_OBSERVATIONS",
       authority:"LOCAL_TRUSTED_CONTROLLER_ORIGINAL_COMPLETIONS",run_id:grant.parent_run_id,permit_id:grant.permit_id,
+      parent_bundle_digest:grant.parent_bundle_digest,
       baseline_sha:grant.baseline_sha,candidate_sha:grant.candidate_sha,plan_binding_digest:grant.plan_binding_digest,
       permit_binding_digest:grant.permit_binding_digest,qa_binding_digest:"f".repeat(64),
       business_reexecuted:false,agent_coverage_updated:false,final_eligible:false,release_authorized:false,
@@ -140,4 +149,183 @@ test("private file read rejects group access, symlinks, directories and oversize
     const link=join(dir,"link");await symlink(file,link);await assert.rejects(readPhasePrivateFile(link,100),/PRIVATE_PATH_INVALID/);
     await assert.rejects(readPhasePrivateFile(dir,100),/PRIVATE_FILE_REQUIRED/);
   } finally {await rm(dir,{recursive:true,force:true});}
+});
+
+/** 最小合成父任务：只测新任务身份与规则保留，不伪造一次真实 ACCEPT_PLAN。 */
+function parentBundle():ReleaseBundle {
+  const goal="测试输入快照变化",rule="新事实需要重新评估";
+  return {schema_version:2,task_mode:"RELEASE_VERIFICATION",scope:"LOCAL_SYNTHETIC_PLANNING",input_provenance:"CALIBRATION_SYNTHETIC",
+    goal,baseline_sha:"a".repeat(40),candidate_sha:"b".repeat(40),catalog_commit:"c".repeat(40),catalog_basis_commit:"d".repeat(40),
+    requirement_refs:["R6"],changes:[{path:"source.py",diff_material_ref:"diff:change"}],materials:[
+      {material_ref:"diff:change",kind:"UNTRUSTED_DIFF",title:"实际语法变化夹具",git_commit:"b".repeat(40),path:"source.py",
+        content:"- prior_condition\n+ changed_condition",sha256:sha("- prior_condition\n+ changed_condition")},
+      {material_ref:"rule:R6",kind:"REGISTERED_RULE_EXCERPT",title:"规则",git_commit:"c".repeat(40),path:"rules.txt",sha256:sha(rule),content:rule}],
+    catalog:{status:"DRAFT",dispatch_authorized:false,requirements:[{id:"R6",material_ref:"rule:R6"}]},gaps:[],
+    current_candidate_coverage:[],evaluation_status:"NOT_RUN",review_request:{schema_version:1,request_id:"review:parent",revision:1,
+      requester_ref:"lab:operator",owner_ref:"lab:qa",goal,non_goals:[],baseline:{commit:"a".repeat(40),reason:"本地基线",source_ref:"git:baseline"},
+      candidate:{commit:"b".repeat(40),source_ref:"git:candidate"},requirements:[{id:"R6",kind:"PRESERVE",statement:rule,
+        material_ref:"rule:R6",authority:"LOCAL_CALIBRATION",status:"PENDING",owner_ref:"lab:qa"}],known_gaps:[],predecessor_run_id:null}};
+}
+
+test("result task uses one stable run, increments request revision and preserves exact business rules",async()=>{
+  const parent=parentBundle(),before=structuredClone(parent),f=fixture(digest(parent));
+  const grant={...f.grant,review_run_id:phaseResultRunId(f.grant.parent_run_id,f.grant.permit_id)};
+  f.registry.register(grant);
+  const task=await assemblePhaseResultTask(parent,grant,f.registry);
+  assert.equal(task.review_request!.revision,2);assert.equal(task.review_request!.predecessor_run_id,grant.parent_run_id);
+  assert.deepEqual(task.review_request!.requirements,parent.review_request!.requirements);
+  assert.equal(task.review_request!.requirements[0]!.status,"PENDING");assert.deepEqual(task.current_candidate_coverage,[]);
+  assert.deepEqual(parent,before);assert.equal(task.materials.length,parent.materials.length+4);
+  assert.deepEqual(await assemblePhaseResultTask(parent,grant,f.registry),task,"重启装配不会产生新 Run 或修改原件");
+  const confirmation=continueLocalPlanning(parent,task,{schema_version:1,authority:"LOCAL_OPERATOR_CALIBRATION",operator_ref:"lab:operator",
+    purpose:"本地规划",bundle_digest:digest(parent),requirement_refs:["R6"],acknowledged_gap_ids:[],execution_authorized:false,release_authorized:false});
+  assert.equal(confirmation.bundle_digest,digest(task));assert.equal(confirmation.execution_authorized,false);
+  const changed=structuredClone(task);changed.materials[1]!.content="同 ID 的伪造规则";changed.materials[1]!.sha256=sha(changed.materials[1]!.content);
+  assert.throws(()=>continueLocalPlanning(parent,changed,{...confirmation,bundle_digest:digest(parent)}),/RULE_SCOPE_CHANGED/);
+  assert.equal((await authorizePhaseResultTask(task,f.registry)).reusable_authorization,false);
+  f.deny();await assert.rejects(authorizePhaseResultTask(task,f.registry),/SOURCE_ACCESS_DENIED/);
+});
+
+for(const revokeDuringModel of [false,true])test(revokeDuringModel
+  ? "PG + Graph: source revocation during a model call preserves cost and discards late proposal"
+  : "PG + Python Graph + MCP: current paired observations return to the same decision loop without inherited coverage",{
+  skip:!process.env.EGAP_REVIEW_TEST_DATABASE_URL,timeout:30_000},async t=>{
+  // 确定性 ModelPort 和合成 QA 只校验调用链/预算/恢复；不计入真实模型或业务能力评测。
+  const parent=parentBundle();parent.review_request={...parent.review_request!,request_id:"review:phase-result-"+randomUUID()};
+  const f=fixture(digest(parent)),grant={...f.grant,review_run_id:phaseResultRunId(f.grant.parent_run_id,f.grant.permit_id)};
+  f.registry.register(grant);const task=await assemblePhaseResultTask(parent,grant,f.registry);
+  const contexts:Json[]=[];
+  const model=createServer(async(req,res)=>{
+    res.setHeader("content-type","application/json");
+    if(req.url==="/api/tags"){res.end(JSON.stringify({models:[{name:"phase-result-protocol-stub",digest:"f".repeat(64)}]}));return;}
+    let text="";for await(const chunk of req)text+=String(chunk);
+    const context=JSON.parse(JSON.parse(text).messages[1].content).context_view as Json;contexts.push(context);
+    const initial=!(context.hypotheses as unknown[]).length;
+    const refs=(context.allowed_evidence_refs as string[]).filter(ref=>ref==="diff:change"||ref.startsWith("phase-result:"));
+    const focus=context.investigation_focus as Json,restricted=focus.restricted_material_refs as string[]|null;
+    const material=(context.material_index as Json[]).find(m=>(restricted??[]).includes(String(m.material_ref))&&(m.read_windows as unknown[]).length);
+    const action=initial ? "UPDATE_DIRECTION" : material ? "READ" : "STOP";
+    const body={action_kind:action,requirement_refs:["R6"],...(initial?{}:{hypothesis_refs:["H1"]}),evidence_refs:refs,
+      hypothesis_updates:initial?[{id:"H1",statement:"合成配对观察需要继续核对，不能继承原计划通过",status:"OPEN",evidence_refs:["diff:change"]}]:[],
+      expected_information:"核对原 QA 的当前候选观察与未完成语义范围",rationale:"协议测试按已登记材料取得回执，不形成业务批准",
+      decision_frame:{unresolved_questions:[{id:"Q1",question:"原件支持哪些限定事实？",why_unresolved:"尚未完成全部业务语义验收",evidence_refs:refs}],
+        selected_question_id:"Q1",outcome_branches:[{observation:"原 QA 发现断言失败",implication:"保留缺陷调查",next_action:"STOP"},
+          {observation:"原件不完整",implication:"需要额外取证",next_action:"READ"}]},
+      payload:initial?{focus:"H1"}:material?{material_ref:material.material_ref,...Object.fromEntries(Object.entries((material.read_windows as Json[])[0]!).filter(([k])=>["start_line","end_line"].includes(k)))}:{reason:"SCOPED_RESULT_PROTOCOL_REVIEW_ONLY"}};
+    if(revokeDuringModel)f.deny();
+    res.end(JSON.stringify({model:"phase-result-protocol-stub",done:true,message:{content:JSON.stringify(body)},prompt_eval_count:100,eval_count:80}));
+  });
+  await new Promise<void>(done=>model.listen(0,"127.0.0.1",done));
+  const mcp=createPhaseResultMcpServer(f.registry,token);await mcp.listen({host:"127.0.0.1",port:0});
+  const mcpAddress=mcp.server.address() as AddressInfo;
+  const source=new McpPhaseResultSource(f.registry,new McpPhaseResultReader(`http://127.0.0.1:${mcpAddress.port}/mcp`,token),task);
+  const base:RuntimeConfig={databaseUrl:process.env.EGAP_REVIEW_TEST_DATABASE_URL!,plannerPrompt:"unused-v1-prompt",
+    model:{endpoint:`http://127.0.0.1:${(model.address() as AddressInfo).port}`,name:"phase-result-protocol-stub",digest:"f".repeat(64),timeoutMs:5000,maxOutputTokens:2000}};
+  const parentRuntime=new Runtime(base);await parentRuntime.store.migrate();
+  const confirmation=continueLocalPlanning(parent,task,{schema_version:1,authority:"LOCAL_OPERATOR_CALIBRATION",operator_ref:"lab:protocol",
+    purpose:"协议集成测试",bundle_digest:digest(parent),requirement_refs:["R6"],acknowledged_gap_ids:[],execution_authorized:false,release_authorized:false});
+  const runtime=new Runtime({...base,phaseResultSource:source,planningConfirmation:confirmation});
+  const api=createVerifyServer(runtime);await api.listen({host:"127.0.0.1",port:0});
+  const folder=join(process.cwd(),"artifacts/phase-result-tests",grant.review_run_id);await mkdir(folder,{recursive:true,mode:0o700});
+  t.after(async()=>{
+    await api.close();await mcp.close();model.closeAllConnections();await new Promise<void>(done=>model.close(()=>done()));
+    try{
+      const ids=[grant.review_run_id,grant.parent_run_id];
+      for(const table of ["events","outbox","operations","calls"])
+        await runtime.store.pool.query(`DELETE FROM verify_runtime.${table} WHERE run_id=ANY($1::uuid[])`,[ids]);
+      await runtime.store.pool.query("DELETE FROM verify_runtime.runs WHERE id=ANY($1::uuid[])",[ids]);
+    }
+    finally{await runtime.close();await parentRuntime.close();await rm(folder,{recursive:true,force:true});}
+  });
+  await parentRuntime.acceptRun(parent,token,{model_calls:2,reads:1,no_progress:1,plan_repairs:0},grant.parent_run_id);
+  const limits={model_calls:10,reads:6,no_progress:2,plan_repairs:0};
+  await assert.rejects(parentRuntime.acceptRun(task,token,limits,grant.review_run_id),/PHASE_RESULT_SOURCE_PORT_REQUIRED/);
+  await runtime.acceptRun(task,token,limits,grant.review_run_id);
+  await assert.rejects(runtime.acceptRun(task,token,limits,randomUUID()),/PHASE_RESULT_RUN_IDENTITY_MISMATCH/);
+  await writeFile(join(folder,"token.private"),token,{mode:0o600});
+  const apiAddress=api.server.address() as AddressInfo;
+  await launchGraph({runtime_origin:`http://127.0.0.1:${apiAddress.port}`,run_id:grant.review_run_id,
+    token_file:join(folder,"token.private"),output_file:join(folder,"graph.private.json")});
+  if(revokeDuringModel) {
+    const saved=(await runtime.store.pool.query<{state:Json}>("SELECT state FROM verify_runtime.runs WHERE id=$1",[grant.review_run_id])).rows[0]!.state;
+    const calls=(await runtime.store.pool.query<{status:string;usage:Json;raw_response:string}>("SELECT status,usage,raw_response FROM verify_runtime.calls WHERE run_id=$1",[grant.review_run_id])).rows;
+    assert.equal(saved.status,"BLOCKED");assert.equal(saved.stop_reason,"SOURCE_ACCESS_LOST_AFTER_MODEL");
+    assert.equal(saved.model_calls_used,1);assert.equal(saved.reads_used,0);
+    assert.equal(calls.length,1);assert.equal(calls[0]!.status,"UNKNOWN");assert.equal(calls[0]!.usage.prompt_tokens,100);
+    assert.ok(calls[0]!.raw_response.length>0,"迟到原文保留私有审计，不变成有效提案");
+    assert.equal(contexts.length,1);await assert.rejects(runtime.projection(grant.review_run_id),/SOURCE_ACCESS_DENIED/);
+    return;
+  }
+  const projection=await runtime.projection(grant.review_run_id);
+  assert.equal(projection.status,"STOPPED");assert.equal(projection.stop_reason,"SCOPED_RESULT_PROTOCOL_REVIEW_ONLY");
+  const receipts=projection.read_receipts as Json[];
+  assert.equal(receipts.filter(r=>r.transport==="MCP_PHASE_RESULT").length,4);
+  assert.equal(contexts.length,7);assert.ok(JSON.stringify(contexts.at(-1)).includes("NEW_JOB_REQUIRED"));
+  assert.ok(JSON.stringify(contexts.at(-1)).includes("REVIEW_REQUIRED"));
+  assert.deepEqual(contexts.at(-1)!.current_candidate_coverage,[]);
+  assert.equal((contexts.at(-1)!.final_eligibility as Json).eligible,false);
+  assert.equal((await parentRuntime.projection(grant.parent_run_id)).model_calls_used,0,"父预算未被重置或借用");
+  await runtime.acceptRun(task,token,limits,grant.review_run_id);
+  assert.equal((await runtime.projection(grant.review_run_id)).model_calls_used,7,"相同身份重放保留已消费预算");
+  await assert.rejects(runtime.acceptRun(task,token,{...limits,model_calls:11},grant.review_run_id),/RUN_IDENTITY_CONFLICT/);
+  f.deny();await assert.rejects(runtime.projection(grant.review_run_id),/SOURCE_ACCESS_DENIED/);
+  assert.equal(contexts.length,7,"权限失效不能隐式触发新模型调用");
+});
+
+test("result task refuses alternate parent, reset run ID, changed manifest and forged parent coverage",async()=>{
+  const parent=parentBundle(),f=fixture(digest(parent));
+  const grant={...f.grant,review_run_id:phaseResultRunId(f.grant.parent_run_id,f.grant.permit_id)};
+  f.registry.register(grant);
+  await assert.rejects(assemblePhaseResultTask({...parent,goal:"different"},grant,f.registry),/IDENTITY_MISMATCH|BINDING_MISMATCH/);
+  await assert.rejects(assemblePhaseResultTask(parent,{...grant,review_run_id:randomUUID()},f.registry),/PARENT_BINDING_MISMATCH/);
+  const task=await assemblePhaseResultTask(parent,grant,f.registry);
+  const {phase_result_source,...withoutSource}=task;
+  assert.throws(()=>validateBundle(withoutSource),/PHASE_RESULT_SOURCE_REQUIRED/);
+  assert.throws(()=>validateBundle({...task,phase_result_source:{...phase_result_source,endpoint:"http://evil.example"}}),/PHASE_RESULT_BINDING_INVALID/);
+  for(const change of ["manifest","binding","content","permission"]){
+    const next=structuredClone(task);
+    if(change==="manifest")next.phase_result_source.materials.pop();
+    if(change==="binding")next.phase_result_source.plan_binding_digest="0".repeat(64);
+    if(change==="content")next.materials.at(-1)!.content="forged";
+    if(change==="permission")(next.phase_result_source as unknown as Record<string,unknown>).inherits_parent_coverage=true;
+    await assert.rejects(authorizePhaseResultTask(next,f.registry),/PHASE_(TASK|RESULT)_/);
+  }
+  assert.equal(phaseResultRunId(grant.parent_run_id,grant.permit_id),grant.review_run_id);
+  assert.notEqual(phaseResultRunId(grant.parent_run_id,randomUUID()),grant.review_run_id);
+});
+
+test("paired result gate requires complete current-epoch MCP receipts, never failed or old memory reads",async()=>{
+  const parent=parentBundle(),f=fixture(digest(parent)),grant={...f.grant,review_run_id:phaseResultRunId(f.grant.parent_run_id,f.grant.permit_id)};
+  f.registry.register(grant);const task=await assemblePhaseResultTask(parent,grant,f.registry);
+  const state={candidate_epoch:1,read_receipts:[]} as unknown as RunState;
+  const receipts=task.materials.filter(m=>m.kind==="CURRENT_PHASE_RESULT").map(m=>({material_ref:m.material_ref,source_sha256:m.sha256,
+    status:"COMPLETED",transport:"MCP_PHASE_RESULT",candidate_epoch:1,start_line:1,end_line:m.content.split("\n").length}));
+  for(const bad of [{status:"UNKNOWN"},{transport:"PINNED_MEMORY"},{candidate_epoch:2},{end_line:1},{source_sha256:"0".repeat(64)}]) {
+    state.read_receipts=[...receipts.slice(0,3),{...receipts[3]!,...bad}];
+    assert.equal(phaseResultReadStatus(task,state).status,"PAIRED_RESULTS_READ_REQUIRED");
+  }
+  state.read_receipts=receipts;
+  assert.equal(phaseResultReadStatus(task,state).status,"PAIRED_RESULTS_READ_COMPLETE");
+  assert.equal(phaseResultReadStatus(task,state).final_eligible,false);
+});
+
+test("Runtime source adapter freezes the full task, performs real MCP reads and never reuses an ACL result",async()=>{
+  const parent=parentBundle(),f=fixture(digest(parent));
+  const grant={...f.grant,review_run_id:phaseResultRunId(f.grant.parent_run_id,f.grant.permit_id)};
+  f.registry.register(grant);const task=await assemblePhaseResultTask(parent,grant,f.registry);
+  const app=createPhaseResultMcpServer(f.registry,token);
+  try {
+    await app.listen({host:"127.0.0.1",port:0});const address=app.server.address();assert.ok(address&&typeof address!=="string");
+    const source=new McpPhaseResultSource(f.registry,new McpPhaseResultReader(`http://127.0.0.1:${address.port}/mcp`,token),task);
+    assert.equal(source.identity.kind,"LOCAL_PHASE_RESULT_MCP");
+    assert.equal((await source.authorize(task)).reusable_authorization,false);
+    const first=task.materials.find(m=>m.kind==="CURRENT_PHASE_RESULT")!;
+    const input={run_id:grant.review_run_id,operation_id:randomUUID(),material_ref:first.material_ref,sha256:first.sha256,start_line:1,end_line:2};
+    assert.equal((await source.read(input)).content,first.content.split("\n").slice(0,2).join("\n"));
+    await assert.rejects(source.read({...input,run_id:grant.parent_run_id}),/SOURCE_RUN_MISMATCH/);
+    const changed=structuredClone(task);changed.goal="另一个任务";
+    await assert.rejects(source.authorize(changed),/SOURCE_TASK_MISMATCH/);
+    f.deny();await assert.rejects(source.authorize(task),/SOURCE_ACCESS_DENIED/);
+    await assert.rejects(source.read(input),/MCP_READ_REJECTED/);
+  } finally {await app.close();}
 });

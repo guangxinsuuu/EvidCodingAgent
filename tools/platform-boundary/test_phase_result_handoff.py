@@ -116,7 +116,7 @@ class PhaseResultHandoffTests(unittest.TestCase):
                 snapshot["permit"]["status"] = "REVOKED"
                 directory = root / "artifacts/phase-review-executions" / uuid4().hex;directory.mkdir(parents=True)
                 binding = snapshot["permit"]["binding"]
-                current = {"binding_digest": binding["plan_binding_digest"], "binding": {"run_id": config["run_id"], "plan": plan,
+                current = {"binding_digest": binding["plan_binding_digest"], "binding": {"run_id": config["run_id"], "bundle_digest": "f" * 64, "plan": plan,
                            **{side + "_sha": binding[side]["candidate_sha"] for side in handoff.SIDES}}}
                 store = Mock();store.snapshot.return_value = snapshot
                 with patch.object(review, "ROOT", root), patch.object(review, "experiment_locks", return_value=nullcontext()), \

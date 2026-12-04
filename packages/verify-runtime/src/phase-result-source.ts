@@ -1,0 +1,68 @@
+import {requireThat,type Json,type ReleaseBundle,type EvidenceReadPort,type RunState} from "./types.js";
+
+export interface PhaseResultTaskBinding {
+  schema_version:1;kind:"PAIRED_PHASE_RESULT_REVIEW";
+  review_run_id:string;parent_run_id:string;parent_bundle_digest:string;
+  permit_id:string;permit_binding_digest:string;plan_binding_digest:string;evidence_digest:string;
+  baseline_sha:string;candidate_sha:string;materials:{material_ref:string;sha256:string}[];
+  authority:"LOCAL_TRUSTED_CONTROLLER_ORIGINAL_COMPLETIONS";
+  business_execution_authorized:false;inherits_parent_coverage:false;release_authorized:false;
+}
+export type PhaseResultReviewBundle=ReleaseBundle & {phase_result_source:PhaseResultTaskBinding};
+/** 仅受信启动器可注入；模型不能提供 endpoint/token、结果原件或授权回执。 */
+export interface PhaseResultSourcePort extends EvidenceReadPort {
+  readonly identity:Json;
+  authorize(bundle:PhaseResultReviewBundle):Promise<Json>;
+}
+const uuid=(v:unknown)=>typeof v==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v);
+const hash=(v:unknown)=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
+const record=(v:unknown):v is Json=>v!==null&&typeof v==="object"&&!Array.isArray(v);
+
+/** 纯结构门禁；来源真实权限与原 QA 完成事实仍由 PhaseResultSourcePort 现场核验。 */
+export function validatePhaseResultBinding(bundle:ReleaseBundle):void {
+  const source=(bundle as ReleaseBundle & {phase_result_source?:unknown}).phase_result_source;
+  const materials=bundle.materials.filter(m=>m.kind==="CURRENT_PHASE_RESULT");
+  if(source===undefined) {
+    requireThat(materials.length===0,"PHASE_RESULT_SOURCE_REQUIRED",400);return;
+  }
+  const keys=["schema_version","kind","review_run_id","parent_run_id","parent_bundle_digest","permit_id","permit_binding_digest",
+    "plan_binding_digest","evidence_digest","baseline_sha","candidate_sha","materials","authority","business_execution_authorized",
+    "inherits_parent_coverage","release_authorized"];
+  requireThat(record(source)&&Object.keys(source).length===keys.length&&keys.every(key=>Object.hasOwn(source,key))&&
+    source.schema_version===1&&source.kind==="PAIRED_PHASE_RESULT_REVIEW"&&bundle.schema_version===2&&
+    [source.review_run_id,source.parent_run_id,source.permit_id].every(uuid)&&source.review_run_id!==source.parent_run_id&&
+    [source.parent_bundle_digest,source.permit_binding_digest,source.plan_binding_digest,source.evidence_digest].every(hash)&&
+    source.baseline_sha===bundle.baseline_sha&&source.candidate_sha===bundle.candidate_sha&&
+    source.authority==="LOCAL_TRUSTED_CONTROLLER_ORIGINAL_COMPLETIONS"&&source.business_execution_authorized===false&&
+    source.inherits_parent_coverage===false&&source.release_authorized===false&&
+    bundle.review_request?.predecessor_run_id===source.parent_run_id&&Array.isArray(source.materials)&&source.materials.length===4,
+    "PHASE_RESULT_BINDING_INVALID",400);
+  const suffixes=["comparison","plan","baseline-qa","candidate-qa"];
+  const declared=source.materials as unknown[];
+  requireThat(materials.length===4&&declared.every((entry,index)=>record(entry)&&Object.keys(entry).length===2&&
+    entry.material_ref===`phase-result:${source.evidence_digest}:${suffixes[index]}`&&hash(entry.sha256)&&
+    materials.filter(m=>m.material_ref===entry.material_ref&&m.sha256===entry.sha256).length===1),"PHASE_RESULT_MANIFEST_INVALID",400);
+}
+
+export function phaseResultBinding(bundle:ReleaseBundle):PhaseResultTaskBinding|undefined {
+  return (bundle as ReleaseBundle & {phase_result_source?:PhaseResultTaskBinding}).phase_result_source;
+}
+
+/** 新 Run 必须实际读取原配对材料；父 Run 的 READ、未知回执或内存拷贝不能充数。 */
+export function phaseResultReadStatus(bundle:ReleaseBundle,state:RunState):Json {
+  const source=phaseResultBinding(bundle);
+  if(!source)return {status:"NO_PHASE_RESULT_SOURCE",unread_material_refs:[]};
+  const unread=source.materials.flatMap(item=>{
+    const material=bundle.materials.find(m=>m.material_ref===item.material_ref&&m.sha256===item.sha256);
+    let through=0;
+    for(const receipt of state.read_receipts.filter(r=>r.status==="COMPLETED"&&r.transport==="MCP_PHASE_RESULT"&&
+      r.material_ref===item.material_ref&&r.source_sha256===item.sha256&&r.candidate_epoch===state.candidate_epoch)
+      .sort((a,b)=>Number(a.start_line)-Number(b.start_line))) {
+      if(Number(receipt.start_line)>through+1)break;
+      through=Math.max(through,Number(receipt.end_line));
+    }
+    return material&&through>=material.content.split("\n").length ? [] : [item.material_ref];
+  });
+  return {status:unread.length ? "PAIRED_RESULTS_READ_REQUIRED" : "PAIRED_RESULTS_READ_COMPLETE",unread_material_refs:unread,
+    proves_full_business_correctness:false,final_eligible:false};
+}

@@ -5,6 +5,7 @@ import { bindPhaseAssertion } from "./phase-assertions.js";
 import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./paired-inputs.js";
 import { sourceInvestigation } from "./source-investigation.js";
 import { investigationReadingFocus, investigationReadWindows } from "./investigation-reading.js";
+import {phaseResultReadStatus} from "./phase-result-source.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 const actions = ["UPDATE_DIRECTION", "READ", "SELECT_CAPABILITY", "PLAN_DRAFT", "ACCEPT_PLAN", "REOPEN_PLANNING", "CLARIFY", "NOVEL_CHECK", "STOP"];
@@ -159,6 +160,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
           selection_status:"NO_CHANGED_ENTRYPOINT_IN_THIS_TASK",execution_authorized:false} : c), current_selection: selected ? cycle.selection : null,
       source_investigation: bundle.changes.map(c => sourceInvestigation(bundle,state,String(c.diff_material_ref))),
       investigation_focus:investigationReadingFocus(bundle,state,grounded),
+      ...(bundle.phase_result_source ? {phase_result_review:phaseResultReadStatus(bundle,state)} : {}),
       changed_field_anchors:bundle.changes.map(c=>({diff_ref:c.diff_material_ref,anchors:visibleDiffAnchors(bundle,state,String(c.diff_material_ref)),
         meaning:"LITERAL_OBSERVED_DIFF_REFERENCES_NOT_BUSINESS_RECOMMENDATIONS"})),
       normative_assertions: assertion?.status === "BOUND" ? [assertion.assertion] : [],
@@ -220,7 +222,8 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
   const terminal = planReady ? ["ACCEPT_PLAN", ...exits] : exits;
   const selected = currentSelection(bundle, state);
   const groundedEligible=basis.eligible_requirement_refs.filter(ref=>grounded.includes(ref));
-  const maySelect = groundedEligible.length > 0 && state.hypotheses.some(h=>h.status === "OPEN") &&
+  const maySelect = phaseResultReadStatus(bundle,state).status!=="PAIRED_RESULTS_READ_REQUIRED" &&
+    groundedEligible.length > 0 && state.hypotheses.some(h=>h.status === "OPEN") &&
     (bundle.planning_contracts ?? []).some(c=>selectableCapabilityDiffs(bundle,c).some(ref=>sourceInvestigation(bundle,state,ref).status !== "READ_REQUIRED") &&
       (c.supported_requirements as string[]).some(ref=>groundedEligible.includes(ref)));
   if (state.review_repair?.status === "PENDING") {
@@ -550,7 +553,7 @@ export function reviewProposalError(bundle: ReleaseBundle, state: RunState, p: R
   if(p.action_kind==="READ") {
     const focus=investigationReadingFocus(bundle,state,grounded);
     if(Array.isArray(focus.restricted_material_refs) && !focus.restricted_material_refs.includes(p.payload.material_ref))
-      return "APPLICABLE_RULE_INVESTIGATION_REQUIRED";
+      return focus.status==="PAIRED_RESULTS_READ_REQUIRED" ? "PAIRED_RESULT_INVESTIGATION_REQUIRED" : "APPLICABLE_RULE_INVESTIGATION_REQUIRED";
   }
   if (p.action_kind === "REOPEN_PLANNING") {
     if(p.hypothesis_updates.length) return "REOPEN_HYPOTHESIS_UPDATE_NOT_ALLOWED";

@@ -2,6 +2,7 @@ import { validateConfirmation } from "./planning-confirmation.js";
 import { allowedReviewActions, capabilityFirst, capabilityFirstPrompt, currentSelection, currentPlanReady, expandReviewModelBody, reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
 import { assessCapabilitySelection } from "./capability-selection.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
+import type {PhaseResultReviewBundle} from "./phase-result-source.js";
 import { assessReviewBasis, compilePlanDraft } from "./review-planning.js";
 import { compilePhasePlan } from "./phase-planning.js";
 import { buildEvidenceResponse, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint } from "./evidence-profile.js";
@@ -24,6 +25,16 @@ interface CallRow {
 }
 interface OperationRow { id: string; proposal: RuntimeProposal; status: string; result: Json | null }
 
+/** 权限失效不抹掉 Provider 已报告的消耗；非法或缺失计数保留 null，不能记成零。 */
+function observedLocalUsage(raw:string):Json|null {
+  try {
+    const receipt=JSON.parse(raw) as Json;
+    if(!receipt||typeof receipt!=="object"||Array.isArray(receipt))return null;
+    const count=(key:string)=>Number.isSafeInteger(receipt[key])&&Number(receipt[key])>=0 ? receipt[key] : null;
+    return {prompt_tokens:count("prompt_eval_count"),output_tokens:count("eval_count"),cost:null,cost_basis:"LOCAL_NO_PROVIDER_BILL"};
+  } catch {return null;}
+}
+
 /**
  * Python LangGraph → HTTP RuntimePort → 本服务 → Store/PostgreSQL → 本地 ModelPort。
  * V0.1 只授权受控读取与计划。所有模型文字仍是提案，不进入业务证据或覆盖。
@@ -41,13 +52,15 @@ export class Runtime {
     requireThat(config.model.seed === undefined || Number.isSafeInteger(config.model.seed) && config.model.seed >= 0 && config.model.seed <= 2147483647, "INVALID_MODEL_SEED", 400);
     this.store = new Store(config.databaseUrl);
     const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
-      "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "phase-assertions.js", "plan-semantics.js", "capability-selection.js", "source-investigation.js", "read-windows.js", "investigation-reading.js", "paired-inputs.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
+      "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "phase-assertions.js", "plan-semantics.js", "capability-selection.js", "source-investigation.js", "read-windows.js", "investigation-reading.js", "phase-result-source.js", "paired-inputs.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
     this.identities = { runtime_build_sha256: digest(modules), module_sha256: modules,
       planner_prompt_sha256: sha(config.plannerPrompt), action_schema_sha256: digest(decisionProposalSchema), evidence_action_schema_sha256: digest(evidenceDecisionProposalSchema),
       review_planning_mode: config.reviewPlanningMode ?? "CAPABILITY_FIRST",
       review_prompt_sha256: sha(config.reviewPlanningMode === "DIRECT_DRAFT" ? reviewPrompt : capabilityFirstPrompt), review_action_schema_sha256: digest(reviewDecisionProposalSchema), review_request_schema_sha256: digest(reviewRequestSchema),
       evidence_prompt_sha256: sha(evidenceProfilePrompt), evidence_read_transport: config.evidenceReadPort ? "MCP_ARCHIVE" : "PINNED_MEMORY",
       evidence_dispatch_fence: Boolean(config.assertEvidenceDispatchAllowed),
+      phase_result_source:config.phaseResultSource?.identity ?? null,
+      phase_result_read_transport:config.phaseResultSource ? "MCP_PHASE_RESULT" : null,
       capability_contract_sha256: capabilityContractDigest,
       phase_contract_sha256: digest(phaseContract),
       phase_assertion_policy_sha256: phaseAssertionPolicyDigest,
@@ -65,6 +78,10 @@ export class Runtime {
   /** 可信 operator / Workbench Worker 调用；HTTP 没有导入或扩大材料权限的入口。 */
   async acceptRun(input: unknown, token: string, limits: Limits = { model_calls: 6, reads: 4, no_progress: 2 }, id: string = randomUUID()): Promise<string> {
     const bundle = (input as {task_mode?:string})?.task_mode === "EVIDENCE_REVIEW" ? parseEvidenceReviewInput(input) : validateBundle(input);
+    if(bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.phase_result_source) {
+      requireThat(bundle.phase_result_source.review_run_id===id,"PHASE_RESULT_RUN_IDENTITY_MISMATCH",400);
+      requireThat(this.config.reviewPlanningMode!=="DIRECT_DRAFT","PHASE_RESULT_REVIEW_MODE_REQUIRED",400);
+    }
     if (bundle.task_mode === "RELEASE_VERIFICATION") validatePlanningAuthority(bundle.planning_contracts);
     await this.authorizeSources(bundle);
     requireThat(/^[0-9a-f-]{36}$/.test(id) && token.length >= 32, "INVALID_RUN_IDENTITY", 400);
@@ -97,10 +114,12 @@ export class Runtime {
           [request.request_id, request.requester_ref, String(request.revision)]);
         requireThat(previous.rows.every(r => digest(r.request) === digest(request) && r.bundle_digest === digest(bundle)), "REVIEW_REQUEST_REVISION_CONFLICT");
         if (request.predecessor_run_id) {
-          const parent = await c.query<{ request: { request_id: string; requester_ref: string; revision: number } }>("SELECT bundle->'review_request' AS request FROM verify_runtime.runs WHERE id=$1", [request.predecessor_run_id]);
+          const parent = await c.query<{ bundle_digest:string;request: { request_id: string; requester_ref: string; revision: number } }>("SELECT bundle_digest,bundle->'review_request' AS request FROM verify_runtime.runs WHERE id=$1", [request.predecessor_run_id]);
           const old = parent.rows[0]?.request;
           requireThat(old?.request_id === request.request_id && old.requester_ref === request.requester_ref && old.revision < request.revision,
             "REVIEW_PREDECESSOR_MISMATCH");
+          if(bundle.phase_result_source) requireThat(parent.rows[0]?.bundle_digest===bundle.phase_result_source.parent_bundle_digest &&
+            request.revision===old.revision+1,"PHASE_RESULT_PARENT_CHANGED");
         }
       }
       await c.query("INSERT INTO verify_runtime.runs(id,bundle,bundle_digest,state,token_hash) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",
@@ -127,9 +146,17 @@ export class Runtime {
    * 不能撤回已经发送的字节，且本地管理员仍是信任根。
    */
   private async authorizeSources(bundle: RunRow["bundle"]): Promise<Json[]> {
-    if (bundle.task_mode !== "RELEASE_VERIFICATION" || !bundle.external_sources) return [];
-    requireThat(this.config.sourceReader, "SOURCE_READER_REQUIRED", 403);
-    return this.config.sourceReader.authorize(bundle);
+    if (bundle.task_mode !== "RELEASE_VERIFICATION") return [];
+    const receipts:Json[]=[];
+    if(bundle.external_sources) {
+      requireThat(this.config.sourceReader,"SOURCE_READER_REQUIRED",403);
+      receipts.push(...await this.config.sourceReader.authorize(bundle));
+    }
+    if(bundle.phase_result_source) {
+      requireThat(this.config.phaseResultSource,"PHASE_RESULT_SOURCE_PORT_REQUIRED",403);
+      receipts.push(await this.config.phaseResultSource.authorize(bundle as PhaseResultReviewBundle));
+    }
+    return receipts;
   }
   private async sourceAccess(id: string): Promise<Json[]> {
     const row = (await this.store.pool.query<{bundle:RunRow["bundle"]}>("SELECT bundle FROM verify_runtime.runs WHERE id=$1", [id])).rows[0];
@@ -289,7 +316,8 @@ export class Runtime {
     try { await this.sourceAccess(id); }
     catch {
       // 已返回的原提案仍保留审计，不暴露给已撤权调用者、不应用到状态、不返还预算。
-      await this.store.pool.query("UPDATE verify_runtime.calls SET raw_response=$2 WHERE id=$1", [registered.id, raw]);
+      await this.store.pool.query("UPDATE verify_runtime.calls SET raw_response=$2,usage=COALESCE($3,usage) WHERE id=$1",
+        [registered.id,raw,observedLocalUsage(raw)]);
       await this.markUnknown(id, registered.id, "SOURCE_ACCESS_LOST_AFTER_MODEL");
       throw new RuntimeError("SOURCE_ACCESS_UNAVAILABLE", 503);
     }
@@ -363,17 +391,20 @@ export class Runtime {
     return this.getCall(registered.id);
   }
   private async evidenceAuthorizationValid(id: string): Promise<boolean> {
-    if (!this.config.assertEvidenceDispatchAllowed) return true;
-    const row = (await this.store.pool.query<{mode:string}>("SELECT bundle->>'task_mode' AS mode FROM verify_runtime.runs WHERE id=$1",[id])).rows[0];
-    if (row?.mode !== "EVIDENCE_REVIEW") return true;
-    try { await this.config.assertEvidenceDispatchAllowed(id); return true; } catch { return false; }
+    if (!this.config.assertEvidenceDispatchAllowed && !this.config.phaseResultSource) return true;
+    const row = (await this.store.pool.query<{bundle:RunRow["bundle"]}>("SELECT bundle FROM verify_runtime.runs WHERE id=$1",[id])).rows[0];
+    if(!row)return false;
+    try {
+      if(row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.phase_result_source)await this.authorizeSources(row.bundle);
+      if(row.bundle.task_mode==="EVIDENCE_REVIEW"&&this.config.assertEvidenceDispatchAllowed)await this.config.assertEvidenceDispatchAllowed(id);
+      return true;
+    } catch {return false;}
   }
   private async cancelEvidenceDispatch(id: string, callId: string, raw?: string): Promise<void> {
     await this.store.transaction(async c => {
       const {state} = await this.store.lock(c,id);
       // 已取得但失去授权的响应仍留在私有账本；不能因撤回擦掉真实文本和消耗。
-      let usage: Json | null = null;
-      if (raw) {try {const receipt=JSON.parse(raw) as Json; usage={prompt_tokens:receipt.prompt_eval_count??null,output_tokens:receipt.eval_count??null,cost:null,cost_basis:"LOCAL_NO_PROVIDER_BILL"};} catch { /* 原字节仍保留供对账。 */ }}
+      const usage=raw ? observedLocalUsage(raw) : null;
       await c.query("UPDATE verify_runtime.calls SET status='CANCELLED',error_code='EVIDENCE_AUTHORIZATION_REVOKED',raw_response=COALESCE($2,raw_response),usage=COALESCE($3,usage) WHERE id=$1 AND status='DISPATCHED'",[callId,raw??null,usage]);
       await c.query("UPDATE verify_runtime.outbox SET status='CANCELLED' WHERE id=$1",[callId]);
       if (state.status === "ACTIVE") {state.status="CANCELLED";state.stop_reason="EVIDENCE_AUTHORIZATION_REVOKED";state.decision_basis_revision+=1;}
@@ -735,12 +766,14 @@ export class Runtime {
         requireThat(await this.evidenceAuthorizationValid(id), "EVIDENCE_AUTHORIZATION_REVOKED");
         const content = m.content.split("\n").slice(p.payload.start_line - 1, p.payload.end_line).join("\n");
         requireThat(Buffer.byteLength(content) <= 16_384, "FRAGMENT_TOO_LARGE");
-        if (bundle.task_mode === "EVIDENCE_REVIEW" && this.config.evidenceReadPort) {
+        const phaseRead=bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.phase_result_source&&m.kind==="CURRENT_PHASE_RESULT";
+        const readPort=phaseRead ? this.config.phaseResultSource : bundle.task_mode==="EVIDENCE_REVIEW" ? this.config.evidenceReadPort : undefined;
+        if (readPort) {
           let timeout: ReturnType<typeof setTimeout> | undefined;
           // Adapter 也可设更短超时；Runtime 自己仍给外部 Promise 加上硬上界。
           // 超时不说明远端没收到请求，因此保留 UNKNOWN，绝不自动补发。
           const receipt = await Promise.race([
-            this.config.evidenceReadPort.read({run_id:id,operation_id:op.id,
+            readPort.read({run_id:id,operation_id:op.id,
               material_ref:m.material_ref,sha256:m.sha256,start_line:p.payload.start_line,end_line:p.payload.end_line}),
             new Promise<never>((_resolve,reject)=>{timeout=setTimeout(()=>reject(new Error("MCP_READ_TIMEOUT")),25_000);}),
           ]).finally(()=>{if(timeout) clearTimeout(timeout);});
@@ -750,8 +783,9 @@ export class Runtime {
         result = {status,receipt_ref:"read:"+op.id,material_ref:m.material_ref,candidate_epoch:epoch,
           ...(sourceAuthorization.length ? { source_authorization: sourceAuthorization } : {}),
           source_sha256:m.sha256,fragment_sha256:sha(content),start_line:p.payload.start_line,end_line:p.payload.end_line,content,
-          evidence_kind:bundle.task_mode === "EVIDENCE_REVIEW" ? "PINNED_ARCHIVED_EVIDENCE" : "PINNED_MATERIAL_EXCERPT",
-          transport:bundle.task_mode === "EVIDENCE_REVIEW" && this.config.evidenceReadPort ? "MCP_ARCHIVE" : sourceAuthorization.length ? "SOURCE_HTTP_REAUTHORIZED_SNAPSHOT" : "PINNED_MEMORY",
+          evidence_kind:phaseRead ? "CURRENT_PHASE_EXPERIMENT_OBSERVATION" : bundle.task_mode === "EVIDENCE_REVIEW" ? "PINNED_ARCHIVED_EVIDENCE" : "PINNED_MATERIAL_EXCERPT",
+          transport:phaseRead ? "MCP_PHASE_RESULT" : bundle.task_mode === "EVIDENCE_REVIEW" && this.config.evidenceReadPort ? "MCP_ARCHIVE" : bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.external_sources&&sourceAuthorization.length ? "SOURCE_HTTP_REAUTHORIZED_SNAPSHOT" : "PINNED_MEMORY",
+          ...(phaseRead ? {proves_scoped_execution_observations:true,proves_full_business_correctness:false} : {}),
           ...( "provenance" in m ? {provenance:m.provenance} : {git_commit:m.git_commit}),proves_current_business_behavior:false};
         if (!(await this.evidenceAuthorizationValid(id))) {
           status="CANCELLED";result={status,error_code:"EVIDENCE_AUTHORIZATION_REVOKED",discarded_receipt:result};
