@@ -1,0 +1,119 @@
+{
+  "implementation_commit": "ac493aed11441079cd8635fbbf1366e5cc6442ef",
+  "run_id": "dc4c911d-4a3c-455a-8f3e-119006c07137",
+  "sample_exposure": "EXPOSED_Q_WORKING_MEMORY_AND_REPAIR_REGRESSION_NOT_UNSEEN",
+  "model": "qwen2.5:14b",
+  "model_digest": "7cdf5a0187d5c58cc5d369b255592f7841d1c4696d45a8c8a9489440385b22f6",
+  "seed": 19,
+  "runtime_status": "BLOCKED",
+  "stop_reason": "MODEL_EXECUTION_UNCERTAIN",
+  "elapsed_seconds": 719.104929,
+  "calls_used": 6,
+  "reads_used": 4,
+  "known_prompt_tokens": 45519,
+  "known_output_tokens": 2176,
+  "unknown_usage_calls": 1,
+  "actions": [
+    "UPDATE_DIRECTION",
+    "READ",
+    "READ",
+    "READ",
+    "READ",
+    null
+  ],
+  "last_transport_observation": {
+    "phase": "AWAITING_RESPONSE_HEADERS",
+    "outcome": "FAILED",
+    "elapsed_ms": 180013.456,
+    "clock_basis": "CLIENT_MONOTONIC_ELAPSED_MS",
+    "http_status": null,
+    "failure_code": "MODEL_TRANSPORT_TIMEOUT",
+    "schema_version": 1,
+    "response_bytes_received": 0,
+    "identity_check_elapsed_ms": 8.494,
+    "first_body_byte_elapsed_ms": null,
+    "dispatch_started_elapsed_ms": 8.495,
+    "response_headers_elapsed_ms": null
+  },
+  "independent_evaluation_version": 5,
+  "supported_plan": false,
+  "recall_action_used": false,
+  "repair_path_exercised": false,
+  "global_planning_gate": "CLOSED",
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false,
+  "owned_process_cleanup": [
+    {
+      "name": "graph",
+      "status": "ALREADY_EXITED",
+      "returncode": 2
+    },
+    {
+      "name": "runtime",
+      "status": "STOPPED_OWNED_PROCESS",
+      "returncode": 0
+    },
+    {
+      "name": "ollama",
+      "status": "STOPPED_OWNED_PROCESS",
+      "returncode": 0
+    }
+  ],
+  "request_receipt_views": [
+    {
+      "call": 1,
+      "retained_body_receipt_bytes": 0,
+      "projected_receipt_bytes": 2,
+      "omitted_count": 0,
+      "system_prompt_bytes": 10445,
+      "user_context_bytes": 16186
+    },
+    {
+      "call": 2,
+      "retained_body_receipt_bytes": 0,
+      "projected_receipt_bytes": 2,
+      "omitted_count": 0,
+      "system_prompt_bytes": 10445,
+      "user_context_bytes": 17857
+    },
+    {
+      "call": 3,
+      "retained_body_receipt_bytes": 1164,
+      "projected_receipt_bytes": 1166,
+      "omitted_count": 0,
+      "system_prompt_bytes": 10445,
+      "user_context_bytes": 20567
+    },
+    {
+      "call": 4,
+      "retained_body_receipt_bytes": 11760,
+      "projected_receipt_bytes": 11763,
+      "omitted_count": 0,
+      "system_prompt_bytes": 10445,
+      "user_context_bytes": 36773
+    },
+    {
+      "call": 5,
+      "retained_body_receipt_bytes": 8114,
+      "projected_receipt_bytes": 8875,
+      "omitted_count": 1,
+      "system_prompt_bytes": 10445,
+      "user_context_bytes": 34192
+    },
+    {
+      "call": 6,
+      "retained_body_receipt_bytes": 14205,
+      "projected_receipt_bytes": 15722,
+      "omitted_count": 2,
+      "system_prompt_bytes": 10445,
+      "user_context_bytes": 41362
+    }
+  ],
+  "evidence_sha256": {
+    "summary.json": "8be15aaeda2d58ce04304d76d481e72a22ba4c1c89bfe8e3d517252a932499b0",
+    "full-evidence.json": "06ab5660e2b315cf4751065224e636b15c80c8fe265ccffd9e6f7452ee60e885",
+    "independent-evaluation.private.json": "23cb58c4c5bb48b108550b23ee77a51af0f024ddb7fe9fe429ceaafcc6bd1445",
+    "build-provenance.private.json": "5badfd4c62f35fff7c58120c816ecb3e39f311d35977d101a382c522b75ed7f0"
+  }
+}
