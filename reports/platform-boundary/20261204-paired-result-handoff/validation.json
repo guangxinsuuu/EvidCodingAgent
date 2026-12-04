@@ -1,0 +1,11 @@
+{
+  "platform_tests": 57,
+  "skipped": 0,
+  "real_postgresql_tests": 14,
+  "scope": "PROTOCOL_AND_ORIGINAL_RECEIPT_RECOVERY",
+  "new_business_experiments": 0,
+  "fresh_business_execution": false,
+  "agent_result_intake_connected": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false
+}

@@ -74,6 +74,22 @@ def plan_observations(plan, request, verdict):
                      "qualification": "MODEL_PREDICTIONS_NOT_ACCEPTANCE_CRITERIA"}}
 
 
+def result_document(binding, permit_id, side, action, plan, request, verdict, receipt):
+    """同一原件得到同一结果文档；执行出口与后续只读交接共用，不能重写预测。
+
+    调用前必须验证原 checker/input 的身份和完成状态。此函数只是确定性投影，
+    不独立鉴权，也不凭客户端传入的 result JSON 建立可信业务事实。
+    """
+    return {"schema_version": 1, "status": "INDEPENDENT_PHASE_RESULT", "run_id": binding["run_id"],
+        "permit_id": str(permit_id), "side": side, "experiment_id": binding[side]["experiment_id"],
+        "candidate_sha": binding[side]["candidate_sha"], "plan_binding_digest": binding["plan_binding_digest"],
+        "qa_binding_digest": binding["qa_binding_digest"], "qa_action_id": str(action["id"]), "qa_receipt": receipt,
+        "scoped_result": verdict["scoped_result"], "plan_observations": plan_observations(plan, request, verdict),
+        "review_required_findings": len(verdict.get("findings", [])), "gaps": verdict.get("gaps", []),
+        "semantic_quality_status": verdict["semantic_quality_status"], "business_reexecuted": False,
+        "agent_coverage_updated": False, "final_eligible": False, "release_authorized": False}
+
+
 def check_side(config, store, permit_id, side):
     """一侧一次固定 QA 动作；返回原回执或停止，不把未知检查换一个新身份重跑。"""
     # 延迟导入避免 CLI/适配器循环；该控制器与同一固定实验文件锁协作。
@@ -121,14 +137,7 @@ def check_side(config, store, permit_id, side):
                 store.record_outcome(permit_id, action["id"], status="UNKNOWN",
                     receipt={"attempt_id": identity, "source": "ORIGINAL_QA_COMPLETION_REQUIRED"})
             raise
-        observations = plan_observations(handoff["binding"]["plan"], request, verdict)
-        result = {"schema_version": 1, "status": "INDEPENDENT_PHASE_RESULT", "run_id": binding["run_id"],
-            "permit_id": str(permit_id), "side": side, "experiment_id": experiment, "candidate_sha": binding[side]["candidate_sha"],
-            "plan_binding_digest": binding["plan_binding_digest"], "qa_binding_digest": binding["qa_binding_digest"],
-            "qa_action_id": str(action["id"]), "qa_receipt": receipt, "scoped_result": verdict["scoped_result"],
-            "plan_observations": observations, "review_required_findings": len(verdict.get("findings", [])),
-            "gaps": verdict.get("gaps", []), "semantic_quality_status": verdict["semantic_quality_status"],
-            "business_reexecuted": False, "agent_coverage_updated": False, "final_eligible": False, "release_authorized": False}
+        result = result_document(binding, permit_id, side, action, handoff["binding"]["plan"], request, verdict, receipt)
         # 若进程在 checker 完成后退出，恢复会进入这里并只补齐许可。结果指纹必须
         # 与原 receipt 一致，不能让第二次命令覆盖第一次的判定或访问新候选原件。
         store.record_outcome(permit_id, action["id"], status="COMPLETED", receipt={"attempt_id": identity, "result_digest": digest(result), **receipt})

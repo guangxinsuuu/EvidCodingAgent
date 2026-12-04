@@ -20,7 +20,7 @@ def executor_digest():
     """许可绑定当前受信适配器及其原执行器；代码漂移不能接管在途动作。"""
     root = Path(__file__).resolve().parents[2]
     groups = {
-        "tools/platform-boundary": ("guarded_phase.py", "execution_permits.py", "phase_review.py", "phase_verification.py",
+        "tools/platform-boundary": ("guarded_phase.py", "execution_permits.py", "phase_review.py", "phase_verification.py", "phase_result_handoff.py",
             "review_handoff.py", "phase_qa.py", "phase_runtime.py", "phase_experiment.py", "phase_observe.py", "phase_plan.py",
             "phase_evidence.py", "bind_platform.py", "prepare_commercial.py"),
         "tools/multi-system": ("experiment_ledger.py", "release_seed.py", "business_source.py", "seed.py", "late_usage_observer.py", "release_oracle.py"),

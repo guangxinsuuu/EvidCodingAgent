@@ -209,7 +209,7 @@ def run_side(config, store, permit_id, side):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("admit", "run", "check", "status", "revoke"))
+    parser.add_argument("action", choices=("admit", "run", "check", "results", "status", "revoke"))
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--permit-id")
     parser.add_argument("--side", choices=SIDES)
@@ -228,6 +228,9 @@ def main():
         elif args.action == "check":
             from phase_verification import check_side
             result = check_side(config, store, args.permit_id, args.side)
+        elif args.action == "results":
+            from phase_result_handoff import result_handoff
+            result = result_handoff(config, store, args.permit_id)
         else:
             # 撤销/状态不依赖来源 ACL、模型服务或 Docker 在线；不能因依赖故障失去止损入口。
             if args.action == "revoke":
