@@ -5,6 +5,7 @@ import { digest, type Json, type ReleaseBundle, type RuntimeBundle, type RunStat
 import { planningContractView } from "./capability-authority.js";
 import { upstreamContext } from "./upstream-inputs.js";
 import { materialReadWindows, readWindowGaps } from "./read-windows.js";
+import {compactStructureReceipt} from "./structure-context.js";
 
 /**
  * contextView → 模型请求专用的 READ 投影。正文、片段摘要和行范围完整保留；
@@ -95,7 +96,8 @@ export function contextView(bundle: RuntimeBundle, state: RunState): Json {
       ...(bundle.schema_version===2 ? {read_windows:materialReadWindows(bundle,state,{content,...m}),read_window_gaps:readWindowGaps({content,...m}),
         read_window:materialReadWindows(bundle,state,{content,...m})[0] ?? null}
         : {read_window: { start_line: 1, end_line: Math.min(200, content.split("\n").length) }}) })),
-    hypotheses: state.hypotheses, read_receipts: state.read_receipts.map(readContext),
+    hypotheses: state.hypotheses, read_receipts: state.read_receipts.map(receipt=>
+      compactStructureReceipt(readContext(receipt),bundle.materials.find(m=>m.material_ref===receipt.material_ref))),
     known_gaps: bundle.gaps,
     // 任意过去场景通过数都不属于本候选。此切片不执行实验，也不签发 PASS。
     current_candidate_coverage: [], final_eligibility: finalEligibility(),

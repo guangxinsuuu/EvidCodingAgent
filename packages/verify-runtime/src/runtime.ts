@@ -54,6 +54,7 @@ export class Runtime {
     const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
       "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "phase-assertions.js", "plan-semantics.js", "capability-selection.js", "source-investigation.js", "read-windows.js", "investigation-reading.js", "phase-result-source.js", "paired-inputs.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
     modules["invocation-relevance.js"]=sha(readFileSync(new URL("invocation-relevance.js",import.meta.url),"utf8"));
+    modules["structure-context.js"]=sha(readFileSync(new URL("structure-context.js",import.meta.url),"utf8"));
     this.identities = { runtime_build_sha256: digest(modules), module_sha256: modules,
       planner_prompt_sha256: sha(config.plannerPrompt), action_schema_sha256: digest(decisionProposalSchema), evidence_action_schema_sha256: digest(evidenceDecisionProposalSchema),
       review_planning_mode: config.reviewPlanningMode ?? "CAPABILITY_FIRST",

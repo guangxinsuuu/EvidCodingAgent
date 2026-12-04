@@ -53,3 +53,21 @@ test("损坏结构引用、错误坐标和任意文本只能失去导航，不�
     assert.ok(windows.every(w=>w.purpose==="REMAINING_SOURCE" && w.start_line>=1 && w.end_line<=260));
   }
 });
+
+test("被词法引用的辅助函数有独立准确窗口；其他定义和模块剩余行仍完整可读",()=>{
+  const f=fixture(),records=f.structure.content.split("\n").map(line=>JSON.parse(line));
+  records[0].definition_index={candidate:{authority:"LEXICAL_NAME_MATCH_NOT_RESOLVED_CALL_GRAPH",definitions:[
+    {scope:"unrelated",start_line:20,end_line:40},{scope:"facts_digest",start_line:88,end_line:112}]}};
+  records[2].called_definitions=["facts_digest"];
+  f.structure.content=records.map(row=>JSON.stringify(row)).join("\n");
+  const windows=materialReadWindows(f.bundle,f.state,f.source);
+  assert.deepEqual(windows.slice(0,3),[
+    {start_line:138,end_line:206,purpose:"CHANGED_FUNCTION",scope:"Store.accept"},
+    {start_line:88,end_line:112,purpose:"RELATED_DEFINITION",scope:"facts_digest"},
+    {start_line:20,end_line:40,purpose:"SOURCE_DEFINITION",scope:"unrelated"}]);
+  const lines=windows.flatMap(w=>Array.from({length:w.end_line-w.start_line+1},(_,i)=>w.start_line+i));
+  assert.equal(lines.length,260);assert.equal(new Set(lines).size,260);
+  assert.ok(!windows.some(w=>w.start_line===1&&w.end_line===137),"不会为了 helper 把整个文件前部当成一个窗口");
+  f.state.read_receipts=[{status:"COMPLETED",material_ref:f.source.material_ref,start_line:138,end_line:206}];
+  assert.equal(materialReadWindows(f.bundle,f.state,f.source)[0]!.scope,"facts_digest");
+});

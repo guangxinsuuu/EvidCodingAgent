@@ -18,6 +18,26 @@ def build(before, after):
 
 
 class SourceStructureTests(unittest.TestCase):
+    def test_helper_navigation_is_exact_bounded_and_never_a_resolved_call_claim(self):
+        before = "def helper(x):\n    return x\ndef ignored(x):\n    return x\ndef run(x):\n    def nested():\n        return ignored(x)\n    return helper(x) + 1\n"
+        rows = [json.loads(line) for line in build(before, before.replace("+ 1", "+ 2"))["content"].splitlines()]
+        index = rows[0]["definition_index"]["candidate"]
+        self.assertEqual(index["authority"], "LEXICAL_NAME_MATCH_NOT_RESOLVED_CALL_GRAPH")
+        helper = next(row for row in index["definitions"] if row["scope"] == "helper")
+        self.assertEqual((helper["start_line"], helper["end_line"]), (1, 2))
+        scope = next(row for row in rows if row.get("scope") == "run")
+        self.assertEqual(scope["called_definitions"], ["helper"])
+        self.assertFalse(scope["called_definitions_truncated"])
+        duplicate = before + "\ndef helper(x):\n    return 20\n"
+        rows = [json.loads(line) for line in build(duplicate, duplicate.replace("+ 1", "+ 2"))["content"].splitlines()]
+        self.assertNotIn("helper", [row["scope"] for row in rows[0]["definition_index"]["candidate"]["definitions"]])
+
+    def test_large_definition_catalog_keeps_single_header_readable_and_reports_omissions(self):
+        before = "\n".join(f"def helper_{i}():\n    return {i}" for i in range(100))
+        rows = [json.loads(line) for line in build(before, before.replace("return 99", "return -1"))["content"].splitlines()]
+        self.assertTrue(rows[0]["definition_index"]["baseline"]["truncated"])
+        self.assertLess(len(json.dumps(rows[0], ensure_ascii=False).encode()), 6500)
+
     def test_changed_condition_preserves_distinct_early_exit_without_predicting_result(self):
         before = "def price(order, cached):\n    if cached:\n        return cached\n    discount = order.discount > 10\n    if discount:\n        return 50\n    return 100\n"
         material = build(before, before.replace("> 10", "> 20"))

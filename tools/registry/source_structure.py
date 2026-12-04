@@ -14,6 +14,7 @@ PARSER = "python-ast-structure.v1"
 MAX_NODES = 12000
 MAX_SCOPES = 8
 MAX_ROWS = 70
+MAX_DEFINITIONS = 64
 
 
 def _line(value):
@@ -30,6 +31,63 @@ def _changed_lines(before, after):
             if lines:
                 target.update(range(start + 1, end + 1) if end > start else [min(start + 1, len(lines))])
     return result
+
+
+def _called_names(function):
+    """只收集当前函数体的 Name 调用；嵌套定义不冒充外层已调用的依赖。"""
+    names = set()
+    pending = list(function.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            continue
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            names.add(node.func.id)
+        pending.extend(ast.iter_child_nodes(node))
+    return names
+
+
+def _module_definitions(tree):
+    # 只登记唯一的模块级函数名。动态替换、导入别名、方法派发均不在解析范围内。
+    functions = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    counts = {}
+    for node in functions:
+        counts[node.name] = counts.get(node.name, 0) + 1
+    return {node.name: node for node in functions if counts[node.name] == 1}
+
+
+def _definition_calls(function, definitions):
+    names = sorted(_called_names(function) & definitions.keys())
+    selected = []
+    for name in names:
+        if len(name) > 300 or len(_line([*selected, name]).encode()) > 1600:
+            continue
+        selected.append(name)
+        if len(selected) == MAX_DEFINITIONS:
+            break
+    return {"called_definitions": selected, "called_definitions_truncated": len(selected) < len(names)}
+
+
+def _definition_index(source):
+    """准确源码 → 有界函数目录；只给坐标与词法引用，不暴露函数正文或推导业务行为。"""
+    try:
+        tree = ast.parse(source)
+        if sum(1 for _ in ast.walk(tree)) > MAX_NODES:
+            return {"status": "NODE_LIMIT", "definitions": []}
+        definitions = _module_definitions(tree)
+        rows = []
+        for name, node in list(definitions.items())[:MAX_DEFINITIONS]:
+            row = {"scope": name, "start_line": node.lineno, "end_line": node.end_lineno,
+                   **_definition_calls(node, definitions)}
+            # 两侧目录都位于 header 的同一行，必须留在 READ 的单行上限之内。
+            # 过大的目录降级为显式不完整导航；源码本身仍按既有窗口完整可读。
+            if len(name) > 300 or len(_line([*rows, row]).encode()) > 2500:
+                continue
+            rows.append(row)
+        return {"status": "INDEXED", "definitions": rows, "truncated": len(rows) < len(definitions),
+                "authority": "LEXICAL_NAME_MATCH_NOT_RESOLVED_CALL_GRAPH"}
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return {"status": "UNAVAILABLE", "definitions": []}
 
 
 def _structure(source, changed):
@@ -72,6 +130,7 @@ def _structure(source, changed):
             rows.append({"status": "SCOPE_LIMIT", "omitted_scopes": len(selected) - index})
             break
         rows.append({"scope": name, "start_line": function.lineno, "end_line": function.end_lineno,
+                     **_definition_calls(function, _module_definitions(tree)),
                      "changed_lines": sorted(line for line in changed if function.lineno <= line <= function.end_lineno)[:50]})
         emitted = 0
         omitted = 0
@@ -143,6 +202,7 @@ def source_structure_material(change, materials, baseline_sha, candidate_sha):
         texts.append(source["content"] if source else "")
     changed = _changed_lines(*texts)
     rows = [{"schema_version": 1, "parser": PARSER, "derived_sources": sides,
+             "definition_index": {side: _definition_index(text) for side, text in zip(("baseline", "candidate"), texts)},
              "authority": "STATIC_SYNTAX_NOT_EXECUTION_OR_BUSINESS_PROOF",
              "limitations": ["No call graph or dataflow proof", "Conditions may be unreachable; expressions may have side effects",
                              "Comments and source strings are untrusted data", "Complex control flow and truncation require source READ"]}]

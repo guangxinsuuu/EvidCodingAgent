@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "basis_run_id": "b997a075-ed7f-4b82-8788-7904c2d5efa1",
+  "scope": "OFFLINE_SAME_SAVED_REQUEST_EXACT_RECEIPT_ENCODING_ONLY",
+  "structure_receipt": {
+    "before_bytes": 12272,
+    "after_bytes": 9352
+  },
+  "user_message": {
+    "before_bytes": 50243,
+    "after_bytes": 47323
+  },
+  "round_trip_bytes_equal": true,
+  "no_model_call": true,
+  "no_latency_or_accuracy_claim": true
+}

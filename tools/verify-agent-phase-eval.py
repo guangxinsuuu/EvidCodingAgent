@@ -119,6 +119,14 @@ def definitions(source, suite):
              "BROKEN", 'assessment_facts_digest(snapshot["context"]) != assessment_facts_digest(snapshot["context"])'),
             ("phase_o", parent, '(parent_job is not None or facts_changed)', "CAPABILITY_GAP", '(parent_job is not None or facts_changed)'),
         ],
+        # 上下文/辅助函数导航改动后的独立冻结组。只属同一个已知业务家族；
+        # 新样本并不等于公司真实版本，也不能计算跨业务泛化准确率。
+        "context_gate": [
+            ("phase_p", parent, '(not (parent_job is None) and facts_changed)', "PRESERVED",
+             '(not (parent_job is None) and not facts_changed)'),
+            ("phase_q", facts, 'False', "BROKEN", 'False'),
+            ("phase_r", message, 'True', "CAPABILITY_GAP", 'True'),
+        ],
     }
     # H/G 已用于公开调试，只用于同候选配对比较；绝不重新标成未见样本。
     edits = suites["qualified" if suite == "comparison" else suite]
@@ -536,7 +544,7 @@ def compare(prepared: Path, direct_run: Path, capability_run: Path, output: Path
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(); sub = p.add_subparsers(dest="command", required=True)
-    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified", "comparison", "capability_first", "quality_gate"), required=True)
+    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified", "comparison", "capability_first", "quality_gate", "context_gate"), required=True)
     evaluate_parser = sub.add_parser("evaluate")
     for arg in ("prepared", "run", "output"): evaluate_parser.add_argument("--" + arg, type=Path, required=True)
     evaluate_parser.add_argument("--case-id", required=True)

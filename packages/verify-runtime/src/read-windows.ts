@@ -1,6 +1,10 @@
 import type { Json, Material, ReleaseBundle, RunState } from "./types.js";
 
-export interface ReadWindow { start_line:number; end_line:number; purpose:"CHANGED_FUNCTION"|"REMAINING_SOURCE"; scope?:string }
+export interface ReadWindow {
+  start_line:number; end_line:number;
+  purpose:"CHANGED_FUNCTION"|"RELATED_DEFINITION"|"SOURCE_DEFINITION"|"REMAINING_SOURCE";
+  scope?:string;
+}
 const maxBytes=12_000;
 
 /** 单行不能在现有按行 READ 中再拆分；明确展示缺口，避免“没有窗口”被当成已读。 */
@@ -34,16 +38,29 @@ function focusedRanges(bundle:Pick<ReleaseBundle,"changes"|"materials">, materia
       } else sides[side].push(record);
     }
     const total=material.content.split("\n").length;
-    return sides[material.kind==="BASELINE_SOURCE" ? "baseline" : "candidate"].flatMap(row=>
+    const whichSide=material.kind==="BASELINE_SOURCE" ? "baseline" : "candidate";
+    const validRange=(row:Json)=>
       typeof row.scope==="string" && row.scope.length<=300 && Number.isSafeInteger(row.start_line) && Number.isSafeInteger(row.end_line) &&
-      Number(row.start_line)>=1 && Number(row.end_line)>=Number(row.start_line) && Number(row.end_line)<=total
-        ? [{start_line:Number(row.start_line),end_line:Number(row.end_line),purpose:"CHANGED_FUNCTION" as const,scope:row.scope}] : []);
+      Number(row.start_line)>=1 && Number(row.end_line)>=Number(row.start_line) && Number(row.end_line)<=total;
+    const changed=sides[whichSide].filter(validRange);
+    const index=((records[0]?.definition_index as Json|undefined)?.[whichSide] as Json|undefined);
+    const definitions=index?.authority==="LEXICAL_NAME_MATCH_NOT_RESOLVED_CALL_GRAPH" && Array.isArray(index.definitions) &&
+      index.definitions.length<=64 ? (index.definitions as Json[]).filter(validRange) : [];
+    const names=new Set(changed.flatMap(row=>Array.isArray(row.called_definitions) ? row.called_definitions.filter(n=>typeof n==="string") : []));
+    // 词法名称只决定阅读顺序，不证明调用可达或参数/返回值。原件剩余行仍完整保留。
+    // 给每个定义独立窗口，避免读取一个 25 行辅助函数时连带加载前面的 DDL。
+    return [
+      ...changed.map(row=>({start_line:Number(row.start_line),end_line:Number(row.end_line),purpose:"CHANGED_FUNCTION" as const,scope:String(row.scope)})),
+      ...[true,false].flatMap(related=>definitions.filter(row=>names.has(String(row.scope))===related).map(row=>({
+        start_line:Number(row.start_line),end_line:Number(row.end_line),purpose:related ? "RELATED_DEFINITION" as const : "SOURCE_DEFINITION" as const,
+        scope:String(row.scope)}))),
+    ];
   } catch {return [];}
 }
 
 /**
  * context material_index 与模型 READ Schema 共用的窗口生成器。
- * 先给变化函数，再给剩余正文；每个窗口同时受行数和字节数限制，避免“合法
+ * 先给变化函数和准确本地定义，再给剩余正文；每个窗口同时受行数和字节数限制，避免“合法
  * 200 行”实际超出读取上限。已读区间按并集扣除，不删除数据库中的原回执。
  * 超长单行没有可执行窗口，由调用方保留缺项；不截断行后冒称已读完整材料。
  */

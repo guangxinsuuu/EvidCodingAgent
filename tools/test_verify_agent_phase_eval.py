@@ -14,6 +14,20 @@ SOURCE = '''class IntegrationStore:
 '''
 
 class PhaseEvaluatorTests(unittest.TestCase):
+    def test_context_gate_freezes_preservation_regression_and_distinct_missing_profile(self):
+        before, after = {"coverage":"OPEN"}, {"coverage":"SEALED"}
+        archive = {"cases":[{"before":{"context":before},"after":{"context":after}}]}
+        cases = list(module.definitions(SOURCE, "context_gate"))
+        self.assertEqual([case["case_id"] for case in cases], ["phase_p", "phase_q", "phase_r"])
+        for case in cases[:2]:
+            self.assertTrue(module.qualify_relation(SOURCE,case["counterfactual_source"],archive,module.digest))
+            self.assertEqual(module.admission(case["candidate_source"],before,after,module.digest),case["relation"]=="PRESERVED")
+        gap = module.qualify_missing_profile(SOURCE,cases[2]["candidate_source"],archive,module.digest)
+        self.assertTrue(gap["fixed_profiles_indistinguishable"])
+        self.assertTrue(gap["outside_profile_discriminating"])
+        self.assertFalse(gap["outside_profile_witness"]["facts_changed"])
+        self.assertFalse(gap["outside_profile_witness"]["message_changed"])
+
     def test_v2_preservation_intent_does_not_force_equal_candidate_forecast(self):
         rubric={"relation":"BROKEN","qualification":{"discriminating":True},"witnesses":{
             name:{"baseline":True,"candidate":False} for name in ("late_usage","post_claim_usage")}}
