@@ -53,6 +53,26 @@ export function currentPlanReady(bundle: ReleaseBundle, state: RunState): boolea
   const selected=currentSelection(bundle,state), binding=draft.proposal.payload.draft;
   return Boolean(selected && binding.selection_ref === selected.ref && binding.selection_digest === selected.digest);
 }
+
+/**
+ * contextView 的决策投影：原操作仍完整保存在 Store；这里只去掉重复协议外壳。
+ * 草案的全部业务字段、来源引用、原因和编译结果保留，不能用摘要替换待修正的值。
+ * 不将旧 decision_frame 在 selection、draft、latest_feedback 中重复灌入每次调用。
+ */
+function cycleContext(state: RunState): Json {
+  const cycle=state.review_cycle;
+  if(!cycle) return {directions:[]};
+  const {selection,draft,...rest}=cycle;
+  const {proposal:selectionProposal,...selectionRecord}=selection ?? {};
+  const {proposal:draftProposal,...draftRecord}=draft ?? {};
+  return {...rest,
+    ...(selectionProposal ? {selection:{...selectionRecord,
+      selected_fields:selectionProposal.payload.selection,original_proposal_id:selectionProposal.proposal_id}} : {}),
+    ...(draftProposal ? {draft:{...draftRecord,raw_draft:draftProposal.payload.draft,
+      original_proposal_id:draftProposal.proposal_id,evidence_refs:draftProposal.evidence_refs,
+      hypothesis_refs:draftProposal.hypothesis_refs,rationale:draftProposal.rationale,
+      expected_information:draftProposal.expected_information}} : {})};
+}
 /**
  * contextView → 此投影 → Runtime.decide。只投影已冻结的任务与权威回执；
  * 主图假设、条件推演和计划都标作工作产物，不能冒充来源事实或执行结果。
@@ -67,7 +87,18 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
   const contracts = base.planning_contracts as Json[];
   const selected = currentSelection(bundle, state);
   const assertion = selected ? bindPhaseAssertion(bundle,selected.requirement_ref,selected.observation_field) : undefined;
-  return { ...base, catalog: { ...catalog,
+  const cycle=cycleContext(state);
+  // 修正反馈置于上下文前部，给出所有冲突；原草案保留在唯一位置供完整替换。
+  const repairFocus=state.review_repair?.status === "PENDING" ? {
+    issues:state.latest_feedback?.issues ?? [],correction:state.latest_feedback?.correction ?? null,
+    draft_ref:state.review_cycle?.draft?.ref ?? null,
+    instruction:"Read these conflicts first. Return a complete corrected proposal; copying the rejected values unchanged is not progress."} : null;
+  const feedback={...(base.latest_feedback as Json ?? {})};
+  if (state.latest_feedback?.status === "CAPABILITY_SELECTED" && state.latest_feedback.selection && selected &&
+      digest(state.latest_feedback.selection) === digest(selected)) {
+    delete feedback.selection; feedback.selection_details_ref="current_selection";
+  }
+  return { repair_focus:repairFocus,...base,latest_feedback:feedback,catalog: { ...catalog,
     ...(state.read_receipts.length ? {
       capabilities: index(catalog.capabilities, ["id", "kind", "requirement_refs", "dispatch_enabled", "planning_contract_ref"]),
       scenarios: index(catalog.scenarios, ["id", "requirement_refs"]),
@@ -79,7 +110,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
       observation_scope:c.observation_scope ?? "Observes before/after Job and context relationships through the registered phase runner.",
       does_not_observe:c.does_not_observe ?? ["arbitrary unregistered scenarios"], dispatch_enabled:false,
       interface_details:"AVAILABLE_AFTER_APPLICABLE_RULE_READ" })),
-    ...(capabilityFirst(state) ? { capability_catalog: capabilitySelectionCatalog(bundle), current_selection: selected ?? null,
+    ...(capabilityFirst(state) ? { capability_catalog: capabilitySelectionCatalog(bundle), current_selection: selected ? cycle.selection : null,
       normative_assertions: assertion?.status === "BOUND" ? [assertion.assertion] : [],
       selection_status: selected ? "CURRENT" : state.review_cycle?.selection ? "STALE_RESELECT_REQUIRED" : "NOT_SELECTED",
       reference_catalog: { hypothesis_refs: state.hypotheses.map(h=>({ref:h.id,status:h.status,statement:h.statement})),
@@ -94,7 +125,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
       plan_review:currentPlanReady(bundle,state) ? {draft_ref:state.review_cycle!.draft!.ref,draft_digest:state.review_cycle!.draft!.digest,
         compiler_status:"BOUND_PLAN",semantic_correctness:"NOT_ESTABLISHED",decision_required:"Accept, identify a concrete revision, investigate a remaining gap, or stop; acceptance never executes or passes the candidate."} : null } : {}),
     profile: "LOCAL_REACT_REVIEW_V3", review_planning_mode: state.review_planning_mode ?? "DIRECT_DRAFT", review_request: bundle.review_request,
-    review_basis: basis, review_cycle: state.review_cycle ?? { directions: [] },
+    review_basis: basis, review_cycle: cycle,
     // 调用预留会增加 attempts_used；它不能改变同次请求的 context_ref。
     review_repair: state.review_repair ? { status: state.review_repair.status,
       root_proposal_id: state.review_repair.root_proposal_id, attempts_limit: state.review_repair.attempts_limit,

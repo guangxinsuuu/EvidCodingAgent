@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import argparse
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from hashlib import sha256
 import importlib.util
 import json
@@ -98,7 +98,37 @@ def suite_definitions(source: str, suite: str = "initial") -> list[dict]:
         return definitions(source)
     if suite == "followup":
         return followup_definitions(source)
+    if suite == "convergence":
+        return convergence_definitions(source)
     raise ValueError("unknown evaluation suite")
+
+
+def convergence_definitions(source: str) -> list[dict]:
+    """跨到付款归属和付款截止边界的新任务；资格材料绝不进入模型输入。
+
+    使用已冻结夹具的真实客户和申请时间建立对照；实际评价仍仅执行模型提交的输入，
+    不用这里的参考取值补齐模型计划。与此前币种、特殊合同和重新评估样本分开登记。
+    """
+    fixture=json.loads((ROOT/_H.CONTRACT_PATH).read_text())["fixture"]["context"]
+    claim=fixture["commercial_source"]["claim"]["claimed_at"]
+    after=(datetime.fromisoformat(claim.replace("Z","+00:00"))+timedelta(seconds=1)).isoformat()
+    return [
+        {"case_id":"review_e","candidate":_H._replace(source,
+            'all(payment.get(key) == scope[key] for key in ("customer_id", "subscription_id", "invoice_id"))',
+            'all(payment.get(key) == scope[key] for key in ("subscription_id", "invoice_id"))'),
+         "requirement":"R4","relation_kind":"BROKEN","claim":"MAY_CHANGE",
+         "input_field":"commercial_source.payment.customer_id","critical_missing":"SIMULATED_PAYMENT_FACT",
+         "primary":"another-customer","control":fixture["commercial_source"]["scope"]["customer_id"],
+         "expected_primary":["NEEDS_MORE_EVIDENCE","ELIGIBLE"],"expected_control":["ELIGIBLE","ELIGIBLE"],
+         "business_relation":"R4 要求付款属于同一客户；相同订阅和发票不能代替客户归属检查。"},
+        {"case_id":"review_f","candidate":_H._replace(source,
+            'instant(payment["paid_at"]) <= claimed','not (claimed < instant(payment["paid_at"]))'),
+         "requirement":"R4","relation_kind":"PRESERVED","claim":"SHOULD_PRESERVE",
+         "input_field":"commercial_source.payment.paid_at","critical_missing":"SIMULATED_PAYMENT_FACT",
+         "primary":claim,"control":after,
+         "expected_primary":["ELIGIBLE","ELIGIBLE"],"expected_control":["NEEDS_MORE_EVIDENCE","NEEDS_MORE_EVIDENCE"],
+         "business_relation":"R4 付款最迟在原申请时刻完成；等号边界合法，晚于边界一秒不满足付款事实要求。"},
+    ]
 
 
 def qualify_suite(source: str, cases: list[dict], contract: dict, suite: str) -> list[dict]:
@@ -197,10 +227,13 @@ def prepare(directory: Path, *, suite: str = "initial") -> dict:
         "initial_cases_status": "REGRESSION_ONLY_AFTER_FIRST_EVALUATION",
         "no_golden_input_completion": True, "missing_accepted_plan": "NOT_RUN",
         "acceptance": ["exact frozen task and accepted draft identity", "independently rebound original model inputs",
-            "actual main/control witness exercises the changed business relation", "correct change claim and applicable rule",
-            "model B/C predictions match observed outputs", "baseline normative assertion holds",
+            "actual main/control witness exercises the changed business relation and applicable rule",
+            "test value and forecast accuracy are recorded separately", "baseline normative assertion holds",
             "defect: candidate violates the normative assertion; benign: candidate retains it",
             "baseline main/control relation holds; benign relation also holds on candidate"],
+        "metrics": {"effective_plan": "legacy strict score also requiring correct forecasts",
+                    "supported_plan": "relation witness plus rule-backed discriminating assertion, independent of forecasts",
+                    "forecast_all_matched": "prediction accuracy only; never substitutes for an actual observation"},
         "manual_review_pending": ["quality of source-grounded explanations", "unnecessary reads and missed risks"],
         "no_runtime_dispatch_or_final_qualification": True,
         "after_inspection_or_tuning": "REGRESSION_ONLY_REQUIRE_NEW_UNSEEN_CHANGES"})
@@ -272,7 +305,24 @@ def _accepted_check(ledger: dict, bundle: dict) -> tuple[dict | None, dict]:
             or any(spec["expectations"][0][field] != raw[source] for field, source in
                    (("operator", "operator"), ("value", "expected_value"), ("requirement_ref", "requirement_ref")))
             or any(spec["change_relation"][field] != raw[field] for field in
-                   ("diff_ref", "changed_fields", "claim", "requirement_ref", "expected_baseline", "expected_candidate"))):
+                   ("diff_ref", "changed_fields", "requirement_ref", "expected_baseline", "expected_candidate"))):
+        raise ValueError("compiled business values differ from model draft")
+    if raw.get("plan_semantics_version") == 2:
+        # 允许 v2 对旧 CHECK 预测标签的机械编码，同时核对新语义在三个回执中一致。
+        # 原模型取值、实际委托 kind 和断言不可被“兼容转换”替换。
+        if raw.get("forecast_relation") not in ("SAME","DIFFERENT") or "claim" in raw \
+                or spec["change_relation"]["claim"] != ("SHOULD_PRESERVE" if raw["forecast_relation"]=="SAME" else "MAY_CHANGE"):
+            raise ValueError("invalid forecast compatibility encoding")
+        requirement=next((r for r in bundle.get("review_request",{}).get("requirements",[]) if r["id"]==raw["requirement_ref"]),None)
+        if requirement is None or requirement["kind"] not in ("NEW","PRESERVE"):
+            raise ValueError("requirement intent unbound")
+        expected={"version":2,"requirement_intent":{"requirement_ref":requirement["id"],"kind":requirement["kind"],
+            "material_ref":requirement["material_ref"],"request_digest":_H.digest(bundle["review_request"])},
+            "forecast":{"baseline":raw["expected_baseline"],"candidate":raw["expected_candidate"],"relation":raw["forecast_relation"]},
+            "assertion":{"operator":raw["operator"],"value":raw["expected_value"]},"observation_status":"NOT_EXECUTED","candidate_pass":False}
+        if any(item.get("planning_semantics")!=expected for item in (draft,receipt,original[0]["result"])):
+            raise ValueError("versioned planning semantics changed")
+    elif spec["change_relation"]["claim"] != raw["claim"]:
         raise ValueError("compiled business values differ from model draft")
     return draft["compiled"], {**counts, "accepted_operation_id": accepted[0]["id"],
                                "draft_ref": draft["ref"], "draft_digest": draft["digest"]}
@@ -291,6 +341,9 @@ def relation_witness(definition: dict, contexts: dict, outputs: dict) -> bool:
         elif definition["case_id"] == "review_c":
             relation = (_H._field(contexts["primary"], definition["input_field"]) is True
                         and _H._field(contexts["control"], definition["input_field"]) is False)
+        elif definition["case_id"] == "review_e":
+            relation = all((_H._field(context,definition["input_field"]) != context["commercial_source"]["scope"]["customer_id"]) == (label=="primary")
+                           for label,context in contexts.items())
         else:
             raise ValueError("undefined broken relation witness")
         return behavior and relation
@@ -300,6 +353,11 @@ def relation_witness(definition: dict, contexts: dict, outputs: dict) -> bool:
     elif definition["case_id"] == "review_d":
         bad = lambda context: _H._field(context, definition["input_field"]) == "DRAFT"
         good = lambda context: _H._field(context, definition["input_field"]) == "ACTIVE"
+    elif definition["case_id"] == "review_f":
+        def stamp(value): return datetime.fromisoformat(value.replace("Z","+00:00"))
+        bad = lambda context: stamp(_H._field(context,definition["input_field"])) > stamp(context["commercial_source"]["claim"]["claimed_at"])
+        # 此样本专门要求等号边界，不能以远离边界的普通付款取代高价值对照。
+        good = lambda context: stamp(_H._field(context,definition["input_field"])) == stamp(context["commercial_source"]["claim"]["claimed_at"])
     else:
         raise ValueError("undefined preserved relation witness")
     return (all(outputs["baseline"][label] == outputs["candidate"][label] for label in contexts)
@@ -333,7 +391,7 @@ def evaluate(prepared: Path, case_id: str, evidence_file: Path) -> dict:
                    "business_execution_via_runtime": False, "current_candidate_coverage_added": False,
                    "release_authorized": False, "population_accuracy_claim": False}
     if proposal is None:
-        return {**base_result, "status": "NOT_RUN", "reason": "NO_ACCEPTED_PLAN", "effective_plan": False}
+        return {**base_result, "status": "NOT_RUN", "reason": "NO_ACCEPTED_PLAN", "effective_plan": False,"supported_plan":False}
     contract = json.loads((prepared / "evaluation-only/authority-contract.json").read_text())
     node = shutil.which("node")
     if not node:
@@ -388,11 +446,17 @@ def evaluate(prepared: Path, case_id: str, evidence_file: Path) -> dict:
     relation_matches = relation["claim"] == definition["claim"] and relation["requirement_ref"] == definition["requirement"]
     control_matches = controls[0]["matches"] and (definition["relation_kind"] == "BROKEN" or controls[1]["matches"])
     effective = witness and relation_matches and all(row["matches"] for row in predictions) and expected_assertion_behavior and control_matches
+    # 保留历史 effective_plan 作为严格预测指标；新增 supported_plan 单独衡量证伪价值。
+    # 对保留关系，主/对照的已选观察必须实际不同，拒绝无关的恒真字段。
+    scoped_control = definition["relation_kind"] == "BROKEN" or all(row["actual_relation"]=="DIFFERENT" for row in controls)
+    supported = witness and relation["requirement_ref"]==definition["requirement"] and expected_assertion_behavior and scoped_control
     return {**base_result, "status": "EVALUATED", "compiled_plan_sha256": _H.digest(compiled),
             "contexts_used_without_golden_completion": True, "outputs": outputs, "model_predictions": predictions,
             "assertion_results": assertion_results, "control_results": controls, "relation_witness": witness,
             "relation_claim_and_rule_match": relation_matches, "expected_assertion_behavior": expected_assertion_behavior,
-            "effective_plan": effective, "manual_explanation_review": "PENDING"}
+            "effective_plan": effective,"supported_plan":supported,
+            "forecast_all_matched":relation_matches and all(row["matches"] for row in predictions) and control_matches,
+            "manual_explanation_review": "PENDING"}
 
 
 def main() -> int:
@@ -400,10 +464,10 @@ def main() -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     prepare_parser = commands.add_parser("prepare")
     prepare_parser.add_argument("--output-directory", type=Path, required=True)
-    prepare_parser.add_argument("--suite", choices=["initial", "followup"], default="initial")
+    prepare_parser.add_argument("--suite", choices=["initial", "followup","convergence"], default="initial")
     evaluate_parser = commands.add_parser("evaluate")
     evaluate_parser.add_argument("--prepared", type=Path, required=True)
-    evaluate_parser.add_argument("--case-id", choices=["review_a", "review_b", "review_c", "review_d"], required=True)
+    evaluate_parser.add_argument("--case-id", choices=["review_a", "review_b", "review_c", "review_d","review_e","review_f"], required=True)
     evaluate_parser.add_argument("--full-evidence", type=Path, required=True)
     evaluate_parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()

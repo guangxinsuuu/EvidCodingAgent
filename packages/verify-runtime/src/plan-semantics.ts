@@ -2,6 +2,17 @@ import type { PlanDraft } from "@egap/contracts";
 import { digest, type Json, type ReleaseBundle } from "./types.js";
 
 /**
+ * 编译器已发现预测内部矛盾时，给出可定位反馈。只解释模型自己填的值，
+ * 不提供业务正确答案、不改写预测；纯函数类型绑定器可传入解析后的相等关系。
+ */
+export function forecastConflictMessage(draft: PlanDraft, same: boolean): string {
+  const shown=(value: unknown)=>JSON.stringify(value)?.slice(0,160) ?? "missing";
+  return `当前 expected_baseline=${shown(draft.expected_baseline)}，expected_candidate=${shown(draft.expected_candidate)}，`+
+    `按观察类型比较为 ${same ? "SAME" : "DIFFERENT"}，却填写 forecast_relation=${shown(draft.forecast_relation)}。`+
+    "请保留有依据的预测并修正关系，或依据来源修订预测后保持三者一致；这里没有提供 B/C 的实际结果。PRESERVE 是要求意图，不表示预测一定相同。";
+}
+
+/**
  * 两类 Planner 编译器共同调用。需求意图来自冻结委托，预测来自原提案，
  * 断言仍由各能力的规则门禁检查；本模块不读取执行结果，也不推导模型应答。
  * 缺少版本的历史提案保持原语义，由旧编译分支继续验证。

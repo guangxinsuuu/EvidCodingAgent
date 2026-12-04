@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { parseReviewDecisionProposal, reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
-import { contextRef } from "./context.js";
+import { contextRef, contextView } from "./context.js";
 import { phaseContract } from "./capability-authority.js";
 import { expandReviewModelBody, allowedReviewActions, reviewModelSchema, reviewObservationBasis, reviewPlanBasis, reviewProposalError } from "./review-profile.js";
 import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
@@ -52,6 +52,26 @@ function proposal(action_kind: ReviewDecisionProposal["action_kind"], payload: J
         { observation: "规则冲突或资料不足", implication: "继续读取或澄清", next_action: "CLARIFY" },
       ] }, payload });
 }
+
+test("修正上下文优先提供真实冲突，完整保留原草案字段且不重放重复决策框架",()=>{
+  const b=bundle(),s=state(true);
+  const p=proposal("PLAN_DRAFT",{draft:{objective:"检查付款与发票关系",capability_ref:"commercial.evaluate",
+    expected_baseline:"false",expected_candidate:"true",forecast_relation:"SAME",plan_semantics_version:2}}) as Extract<ReviewDecisionProposal,{action_kind:"PLAN_DRAFT"}>;
+  const issue={code:"PLAN_FORECAST_CONFLICT",path:"/payload/draft/forecast_relation",message:"预测不同但关系为 SAME"};
+  s.review_cycle!.draft={ref:"plan:rejected",digest:"f".repeat(64),basis_digest:reviewPlanBasis(b,s),
+    status:"NEEDS_REVISION",proposal:p,compiled:null,issues:[issue]};
+  s.review_repair={status:"PENDING",root_proposal_id:p.proposal_id,latest_proposal_id:p.proposal_id,attempts_used:0,attempts_limit:2};
+  s.latest_feedback={status:"NEEDS_REVISION",issues:[issue],correction:"Submit a complete replacement"};
+  const original=structuredClone(s),view=contextView(b,s);
+  const projected=(view.review_cycle as Json).draft as Json;
+  assert.deepEqual(projected.raw_draft,p.payload.draft);
+  assert.equal(projected.original_proposal_id,p.proposal_id);
+  assert.equal(projected.proposal,undefined,"完整原提案只存账本，不在每一层重复相同 decision_frame");
+  assert.deepEqual((view.repair_focus as Json).issues,[issue]);
+  assert.deepEqual(s,original,"模型投影不能裁剪持久化证据");
+  const reference=contextRef(b,s);s.review_repair.attempts_used++;
+  assert.equal(contextRef(b,s),reference,"本次模型预留不能使自己的上下文失效");
+});
 function body(value: ReviewDecisionProposal): Json {
   const transport = new Set(["schema_version", "proposal_id", "based_on_decision_revision", "candidate_epoch", "context_view_ref"]);
   return Object.fromEntries(Object.entries(value).filter(([key]) => !transport.has(key) &&

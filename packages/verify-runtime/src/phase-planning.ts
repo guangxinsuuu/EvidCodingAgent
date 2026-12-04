@@ -4,7 +4,7 @@ import { bindPhaseAssertion } from "./phase-assertions.js";
 import { assessReviewBasis, type PlanDraftCompilation } from "./review-planning.js";
 import { digest, type Json, type ReleaseBundle } from "./types.js";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
-import { assessPlanSemantics } from "./plan-semantics.js";
+import { assessPlanSemantics, forecastConflictMessage } from "./plan-semantics.js";
 
 /**
  * PLAN_DRAFT → 固定阶段能力编译。只绑定已有 runner 的两个 profile，不能编造参数/阶段。
@@ -54,7 +54,7 @@ export function compilePhasePlan(bundle: ReleaseBundle,
   if (d.plan_semantics_version === 2) {
     if (d.expected_baseline !== undefined && d.expected_candidate !== undefined &&
         d.forecast_relation !== (d.expected_baseline === d.expected_candidate ? "SAME" : "DIFFERENT"))
-      add("PLAN_FORECAST_CONFLICT","forecast_relation","SAME/DIFFERENT 只需与 B/C 预测一致；PRESERVE 规则允许预测候选违反规则");
+      add("PLAN_FORECAST_CONFLICT","forecast_relation",forecastConflictMessage(d,d.expected_baseline === d.expected_candidate));
   } else if (d.claim === "SHOULD_PRESERVE" && d.expected_baseline !== d.expected_candidate)
     add("PHASE_PRESERVATION_CONFLICT", "claim", "历史 claim 的保持预测须在 B/C 上一致；新计划可显式使用语义 v2");
   const change = bundle.changes.find(c => c.diff_material_ref === d.diff_ref);

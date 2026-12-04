@@ -3,7 +3,7 @@ import { assessCheckQuality, type CheckQualityAssessment, type CheckQualityIssue
 import { assessCheckBinding, type CheckBindingAssessment } from "./check-binding.js";
 import { digest, type Json, type ReleaseBundle } from "./types.js";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
-import { assessPlanSemantics } from "./plan-semantics.js";
+import { assessPlanSemantics, forecastConflictMessage } from "./plan-semantics.js";
 
 type DraftProposal = Extract<ReviewDecisionProposal, { action_kind: "PLAN_DRAFT" }>;
 type CheckProposal = Extract<DecisionProposal, { action_kind: "CHECK_INTENT" }>;
@@ -177,7 +177,8 @@ export function compilePlanDraft(bundle: ReleaseBundle, proposal: DraftProposal,
   const quality = assessCheckQuality(bundle, check);
   const binding = assessCheckBinding(bundle, check, authorityContract);
   for (const issue of [...quality.issues, ...binding.issues]) issues.push(draft.plan_semantics_version === 2 && issue.code === "CHANGE_EXPECTED_RELATION_INCONSISTENT"
-    ? {code:"PLAN_FORECAST_CONFLICT",path:"/payload/draft/forecast_relation",message:"预测关系与按真实类型解析的 B/C 值不一致；保留要求允许预测回归，不要求 B/C 相同"}
+    // 此错误仅在类型解析成功且相等关系与声明相反时返回；无需再猜字符串的业务类型。
+    ? {code:"PLAN_FORECAST_CONFLICT",path:"/payload/draft/forecast_relation",message:forecastConflictMessage(draft,draft.forecast_relation === "DIFFERENT")}
     : { ...issue, path: draftPath(issue.path) });
   return finish(check, quality, binding);
 }

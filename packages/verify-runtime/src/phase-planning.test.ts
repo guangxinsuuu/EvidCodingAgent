@@ -94,7 +94,11 @@ test("语义 v2：保留规则允许预测回归；预测、断言和委托意�
   assert.equal(result.phase_plan!.expected_value,"true");assert.equal(result.phase_plan!.claim,undefined);
   assert.equal(result.execution_ready,false);
   d.forecast_relation="SAME";
-  assert.ok(compilePhasePlan(b,p,confirmation).issues.some(i=>i.code==="PLAN_FORECAST_CONFLICT"));
+  const conflict=compilePhasePlan(b,p,confirmation).issues.find(i=>i.code==="PLAN_FORECAST_CONFLICT")!;
+  assert.match(conflict.message,/expected_baseline="true"/);
+  assert.match(conflict.message,/expected_candidate="false"/);
+  assert.match(conflict.message,/比较为 DIFFERENT/);
+  assert.equal(d.forecast_relation,"SAME","诊断信息不能替模型修正提案");
   d.forecast_relation="DIFFERENT";d.expected_value="false";
   assert.ok(compilePhasePlan(b,p,confirmation).issues.some(i=>i.code==="PHASE_RULE_ASSERTION_MISMATCH"));
 });

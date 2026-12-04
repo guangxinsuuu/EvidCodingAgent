@@ -1,5 +1,6 @@
 """离线评估只见证被主图接受、且业务值仍来自模型原草案的计划。"""
 from copy import deepcopy
+from datetime import datetime, timedelta
 import importlib.util
 import json
 from pathlib import Path
@@ -36,7 +37,48 @@ def ledger_fixture():
             "operations": [original, accepted], "calls": []}
 
 
+def versioned_ledger_fixture():
+    """v2 原提案、兼容 CHECK 与三个持久化回执同时绑定冻结委托。"""
+    ledger = ledger_fixture()
+    request = {"requirements": [{"id": "REQ-1", "kind": "PRESERVE", "material_ref": "rule:1"}]}
+    bundle = {"frozen": True, "review_request": request}
+    ledger["run"]["bundle"] = bundle
+    draft = ledger["run"]["state"]["review_cycle"]["draft"]
+    raw = draft["proposal"]["payload"]["draft"]
+    del raw["claim"]
+    raw.update(plan_semantics_version=2, forecast_relation="SAME")
+    semantics = {"version": 2, "requirement_intent": {"requirement_ref": "REQ-1", "kind": "PRESERVE",
+        "material_ref": "rule:1", "request_digest": _EVAL._H.digest(request)},
+        "forecast": {"baseline": "1", "candidate": "1", "relation": "SAME"},
+        "assertion": {"operator": "EQUALS", "value": "1"}, "observation_status": "NOT_EXECUTED", "candidate_pass": False}
+    for record in (draft, *(op["result"] for op in ledger["operations"])):
+        record["planning_semantics"] = deepcopy(semantics)
+    return ledger, bundle
+
+
 class ReviewEvaluationIdentityTests(unittest.TestCase):
+    def test_v2_compatibility_mapping_preserves_original_values_and_frozen_intent(self):
+        ledger, bundle = versioned_ledger_fixture()
+        compiled, _ = _EVAL._accepted_check(ledger, bundle)
+        self.assertIsNotNone(compiled)
+        # 即使三个回执一起被改写，也不能把公司的 PRESERVE 委托改成 NEW。
+        draft = ledger["run"]["state"]["review_cycle"]["draft"]
+        for record in (draft, *(op["result"] for op in ledger["operations"])):
+            record["planning_semantics"]["requirement_intent"]["kind"] = "NEW"
+        with self.assertRaisesRegex(ValueError, "planning semantics changed"):
+            _EVAL._accepted_check(ledger, bundle)
+
+    def test_v2_cannot_hide_a_forecast_rewrite_in_compatibility_encoding(self):
+        ledger, bundle = versioned_ledger_fixture()
+        draft = ledger["run"]["state"]["review_cycle"]["draft"]
+        draft["proposal"]["payload"]["draft"]["forecast_relation"] = "DIFFERENT"
+        with self.assertRaisesRegex(ValueError, "forecast compatibility encoding"):
+            _EVAL._accepted_check(ledger, bundle)
+        ledger, bundle = versioned_ledger_fixture()
+        ledger["operations"][1]["result"].pop("planning_semantics")
+        with self.assertRaisesRegex(ValueError, "planning semantics changed"):
+            _EVAL._accepted_check(ledger, bundle)
+
     def test_bound_but_not_accepted_draft_never_becomes_effective_plan(self):
         ledger = ledger_fixture()
         ledger["operations"] = ledger["operations"][:1]
@@ -100,7 +142,7 @@ class ReviewEvaluationSuiteTests(unittest.TestCase):
         self.assertTrue(all(row["expected_matches"] for case in qualifications for row in case["rows"]))
 
     def test_witness_requires_own_relation_and_distinct_control(self):
-        for suite in ("initial", "followup"):
+        for suite in ("initial", "followup", "convergence"):
             definitions = _EVAL.suite_definitions(self.source, suite)
             qualifications = _EVAL.qualify_suite(self.source, definitions, self.contract, suite)
             for definition, qualification in zip(definitions, qualifications):
@@ -114,6 +156,25 @@ class ReviewEvaluationSuiteTests(unittest.TestCase):
                     contexts["control"] = deepcopy(contexts["primary"])
                     # 即便结果文字被填成参考答案，没有模型自己的有效对照也不能通过。
                     self.assertFalse(_EVAL.relation_witness(definition, contexts, outputs))
+
+    def test_convergence_cases_are_distinct_and_qualify_real_payment_conditions(self):
+        prior = [case for suite in ("initial", "followup") for case in _EVAL.suite_definitions(self.source, suite)]
+        cases = _EVAL.suite_definitions(self.source, "convergence")
+        self.assertFalse({case["candidate"] for case in prior} & {case["candidate"] for case in cases})
+        qualified = _EVAL.qualify_suite(self.source, cases, self.contract, "convergence")
+        self.assertEqual(sum(len(case["rows"]) for case in qualified), 4)
+        self.assertTrue(all(row["expected_matches"] for case in qualified for row in case["rows"]))
+
+    def test_payment_time_witness_requires_inclusive_boundary_not_an_easy_far_before_case(self):
+        definition = _EVAL.suite_definitions(self.source, "convergence")[1]
+        contexts = {label: _EVAL._H._override(self.contract["fixture"]["context"], definition["input_field"],
+                    definition[label], self.contract) for label in ("primary", "control")}
+        before = (datetime.fromisoformat(definition["primary"].replace("Z", "+00:00")) - timedelta(seconds=1)).isoformat()
+        contexts["primary"] = _EVAL._H._override(contexts["primary"], definition["input_field"], before, self.contract)
+        outputs = {version: {label: _EVAL._H.reviewed_function(source)(deepcopy(context)) for label, context in contexts.items()}
+                   for version, source in (("baseline", self.source), ("candidate", definition["candidate"]))}
+        self.assertEqual(outputs["baseline"]["primary"]["eligibility"], "ELIGIBLE")
+        self.assertFalse(_EVAL.relation_witness(definition, contexts, outputs))
 
 
 if __name__ == "__main__":
