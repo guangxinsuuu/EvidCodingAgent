@@ -142,6 +142,13 @@ export function compilePlanDraft(bundle: ReleaseBundle, proposal: DraftProposal,
     if (proposal.requirement_refs.length !== 1 || proposal.requirement_refs[0] !== draft.requirement_ref)
       add("DRAFT_REQUIREMENT_SCOPE_MISMATCH", "requirement_ref", "当前草案只形成一项要求的检查；提案 requirement_refs 必须准确对应，不能夹带未检查义务。");
   }
+  const output = rows(authorityContract.outputs).find(row => row.field === draft.observation_field);
+  // v2 版本行为检查要求布尔/枚举结果的准确值。PRESENT 只能证明字段存在，
+  // 不能区分 true/false 或两个业务状态；缺失态仍可通过显式 EQUALS null 表达。
+  // 这是计划的可判定性约束，不提供某个业务字段应该取 true 还是 false。
+  if (draft.plan_semantics_version === 2 && output && (output.type === "boolean" || Array.isArray(output.enum)) &&
+      draft.operator !== undefined && draft.operator !== "EQUALS")
+    add("SCALAR_BEHAVIOR_EXACT_ASSERTION_REQUIRED", "operator", "布尔或枚举业务结果需要 EQUALS 准确值；字段存在或不等于某值不能替代本项行为要求。期望值仍须由规则支持。");
   const fixture = authorityContract["fixture"];
   if (!["id", "capability_ref", "scenario_ref", "stage_ref", "source_ref"].every(key =>
     typeof authorityContract[key] === "string" && (authorityContract[key] as string).length > 0) ||

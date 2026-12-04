@@ -77,6 +77,26 @@ function body(value: ReviewDecisionProposal): Json {
   return Object.fromEntries(Object.entries(value).filter(([key]) => !transport.has(key) &&
     (value.action_kind !== "PLAN_DRAFT" || key !== "requirement_refs")));
 }
+
+test("大编译反馈只折叠两份 fixture，保留全部冲突与断言且不改变原证据",()=>{
+  const b=bundle(),s=state(true);
+  const inputs={payment:{customer_id:"different-customer"},document:"fixture-data".repeat(4000)};
+  const control={payment:{customer_id:"original-customer"},document:"fixture-data".repeat(4000)};
+  const issues=[{code:"INPUT_VALUE_REQUIRED",path:"/draft/control_inputs/0/value",message:"必须提供具体值"}];
+  const assertions=[{field:"decision.billing_paid",operator:"EQUALS",value:true}];
+  s.latest_feedback={status:"NEEDS_REVISION",issues,binding:{status:"BOUND_PLAN",issues:[],
+    compiled_plan:{primary_context:inputs,control_context:control,assertions,semantic_correctness:"NOT_ESTABLISHED"}}};
+  const original=structuredClone(s),view=contextView(b,s),feedback=view.latest_feedback as Json;
+  const compiled=(feedback.binding as Json).compiled_plan as Json;
+  assert.deepEqual(feedback.issues,issues);assert.deepEqual(compiled.assertions,assertions);
+  assert.equal(compiled.primary_context,undefined);assert.equal(compiled.control_context,undefined);
+  assert.equal((compiled.expanded_contexts as Json).primary,digest(inputs));
+  assert.equal((compiled.expanded_contexts as Json).control,digest(control));
+  assert.equal((compiled.expanded_contexts as Json).business_observation,false);
+  assert.equal(compiled.semantic_correctness,"NOT_ESTABLISHED");
+  assert.ok(JSON.stringify(view).length<JSON.stringify(s.latest_feedback).length/4);
+  assert.deepEqual(s,original,"完整 fixture 和反馈继续留在权威账本中");
+});
 function validator(b: ReleaseBundle, s: RunState, grounded: readonly string[] = []) {
   return new Ajv2020({ strict: true, allErrors: true }).compile(reviewModelSchema(b, s, grounded));
 }

@@ -200,16 +200,17 @@ test("单能力草案只生成该工具的业务参数，阶段顺序和预期�
   assert.equal(pureCheck(incomplete), false, "首次选择纯函数也应要求完整草案");
 });
 
-test("纯函数生成类型跟随已选观察，存在性空串与可空预测保持不同语义",()=>{
+test("纯函数生成类型跟随已选观察，准确空值断言与存在性空串保持不同语义",()=>{
   const f=fixture(true);select(f,true);const check=validate(f);
   for(const mutation of [{expected_value:"decision.usage_within_limit"},{expected_baseline:"True"},
     {expected_candidate:"ELIGIBLE"},{operator:"CONTAINS",expected_value:"true"},
-    {operator:"PRESENT",expected_value:"true"}]){
+    {operator:"PRESENT",expected_value:"true"},{operator:"PRESENT",expected_value:""},
+    {operator:"ABSENT",expected_value:""}]){
     const invalid=planBody(true);Object.assign((invalid.payload as Json).draft as Json,mutation);
     assert.equal(check(invalid),false,JSON.stringify(mutation));
   }
   const nullable=planBody(true);Object.assign((nullable.payload as Json).draft as Json,
-    {operator:"ABSENT",expected_value:"",expected_baseline:"null",expected_candidate:"false"});
+    {operator:"EQUALS",expected_value:"null",expected_baseline:"null",expected_candidate:"false"});
   assert.equal(check(nullable),true,JSON.stringify(check.errors));
   const view=contextView(f.bundle,f.state),contract=(view.planning_contracts as Json[])[0]!;
   assert.equal((contract.input_semantics as Json).mode,"OVERRIDES_ON_TWO_INDEPENDENT_FROZEN_FIXTURE_COPIES");

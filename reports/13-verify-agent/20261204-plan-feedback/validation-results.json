@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "runtime_tests": {
+    "passed": 424,
+    "skipped": 0
+  },
+  "typecheck": "PASSED",
+  "build": "PASSED",
+  "historical_failure": {
+    "run_id": "ea5f5eaa-f400-4967-929a-13322fbd1576",
+    "request_bytes": 108896,
+    "status": "PRESERVED_NOT_REWRITTEN"
+  },
+  "new_phase_model_evaluation": "RUNNING_AT_COMMIT",
+  "current_candidate_coverage": [],
+  "final_eligible": false
+}

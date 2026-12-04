@@ -130,6 +130,24 @@ test("完整草案机械编译到真实接口并复用质量门禁；不改变�
   assert.deepEqual(compilePlanDraft(b, p, authority), result, "纯编译必须确定性");
 });
 
+test("v2 布尔和枚举行为必须给准确断言，字段存在不能替代业务值",()=>{
+  const {claim:_legacyClaim,...v2Base}=draft();
+  for(const field of ["decision.billing_paid","decision.eligibility"]) {
+    const value:PlanDraft={...v2Base,plan_semantics_version:2,forecast_relation:"DIFFERENT",observation_field:field,
+      operator:"PRESENT",expected_value:""};
+    const result=compilePlanDraft(bundle(),proposal(value),authority);
+    assert.ok(result.issues.some(i=>i.code === "SCALAR_BEHAVIOR_EXACT_ASSERTION_REQUIRED" && i.path === "/payload/draft/operator"));
+    assert.equal(result.status,"NEEDS_REVISION");
+    assert.equal(value.expected_value,"","不能从业务规则猜值填回模型提案");
+  }
+  const exact:PlanDraft={...v2Base,plan_semantics_version:2,forecast_relation:"DIFFERENT"};
+  assert.equal(compilePlanDraft(bundle(),proposal(exact),authority).status,"BOUND_PLAN");
+  const legacy={...draft(),observation_field:"decision.billing_paid",operator:"PRESENT" as const,expected_value:"",
+    expected_baseline:"false",expected_candidate:"true"};
+  assert.ok(!compilePlanDraft(bundle(),proposal(legacy),authority).issues.some(i=>i.code === "SCALAR_BEHAVIOR_EXACT_ASSERTION_REQUIRED"),
+    "旧编码的历史语义保持可读，不回写旧评估");
+});
+
 test("输入非法和未触及diff会定位到草案字段，不能被结构完整掩盖", () => {
   const result = compilePlanDraft(bundle(), proposal({ ...draft(), inputs: [{ name: "commercial_source.contracts.0.acceptance.accepted_at", value: "2026-02-30T00:00:00Z" }], changed_fields: ["not_changed"] }), authority);
   assert.equal(result.status, "NEEDS_REVISION");

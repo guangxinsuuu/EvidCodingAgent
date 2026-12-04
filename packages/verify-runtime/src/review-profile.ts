@@ -75,6 +75,25 @@ function cycleContext(state: RunState): Json {
       expected_information:draftProposal.expected_information}} : {})};
 }
 /**
+ * 模型修正只需要原草案、实际编译关系和缺项；重复展开的两份完整 fixture
+ * 保存在原操作回执，模型视图用各自摘要定位。不能裁掉 issues、断言或预期，
+ * 也不能提高调用上限去掩盖重复数据造成的 CONTEXT_TOO_LARGE。
+ */
+function compilationFeedback(feedback: Json): Json {
+  const binding=feedback.binding as Json | undefined;
+  const compiled=binding?.compiled_plan as Json | undefined;
+  if(!compiled || typeof compiled !== "object" || Array.isArray(compiled)) return feedback;
+  const {primary_context,control_context,...rest}=compiled;
+  if(primary_context === undefined && control_context === undefined) return feedback;
+  return {...feedback,binding:{...binding,compiled_plan:{...rest,
+    expanded_contexts:{encoding:"FINGERPRINTS_WITH_ORIGINAL_LEDGER_RECEIPT",
+      primary:primary_context === undefined ? null : digest(primary_context),
+      control:control_context === undefined ? null : digest(control_context),
+      location:"Original operation.result.binding.compiled_plan",
+      input_basis:"The complete model-selected overrides remain in review_cycle.draft.raw_draft; defaults remain in the pinned capability fixture.",
+      business_observation:false}}}};
+}
+/**
  * contextView → 此投影 → Runtime.decide。只投影已冻结的任务与权威回执；
  * 主图假设、条件推演和计划都标作工作产物，不能冒充来源事实或执行结果。
  */
@@ -94,7 +113,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
     issues:state.latest_feedback?.issues ?? [],correction:state.latest_feedback?.correction ?? null,
     draft_ref:state.review_cycle?.draft?.ref ?? null,
     instruction:"Read these conflicts first. Return a complete corrected proposal; copying the rejected values unchanged is not progress."} : null;
-  const feedback={...(base.latest_feedback as Json ?? {})};
+  const feedback=compilationFeedback({...((base.latest_feedback as Json) ?? {})});
   if (state.latest_feedback?.status === "CAPABILITY_SELECTED" && state.latest_feedback.selection && selected &&
       digest(state.latest_feedback.selection) === digest(selected)) {
     delete feedback.selection; feedback.selection_details_ref="current_selection";
@@ -338,7 +357,9 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
           .concat(["input_encoding", "input_contrasts", "shared_inputs"]);
         // 每个算子分支自包含，避免 Provider 忽略父层继承。没有填入候选答案，
         // 只是让 bool 不能变成字段名、PRESENT 不能带一个编造的事实值。
-        return (output.operators as string[]).map(operator=>({...variant,properties:{...properties,
+        const operators=(output.operators as string[]).filter(operator=>
+          !(output.type === "boolean" || Array.isArray(output.enum)) || operator === "EQUALS");
+        return operators.map(operator=>({...variant,properties:{...properties,
           operator:{const:operator},expected_baseline:outputValueSchema(output),expected_candidate:outputValueSchema(output),
           expected_value:["PRESENT","ABSENT"].includes(operator) ? {const:""}
             : operator==="CONTAINS" && output.type==="string[]" ? {type:"string",minLength:1,maxLength:2000}
@@ -562,6 +583,7 @@ After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planni
 A new READ receipt or hypothesis change invalidates the selection and draft. When planning_stage is REVIEW_BOUND_PLAN, review the existing plan instead of generating it again. Accept only if its inputs reach the changed relationship, observations can distinguish it, and assertions follow rules. If a concrete flaw remains, use REOPEN_PLANNING with a current artifact and precise issue_paths; otherwise READ an identified missing source, report a capability gap, clarify or stop. Reopening consumes discovery budget, is capped, and is not new evidence. There is no automatic acceptance. You cannot silently reselect or overwrite a bound plan. ACCEPT_PLAN refers to the current bound draft only; inspect its feedback and remaining obligations. Acceptance is scoped planning, not coverage, business correctness or release permission.
 When normative_assertions is present, its expected_value is the unchanged, version-bound rule assertion. It is not a prediction: expected_baseline and expected_candidate remain your uncertain forecasts. A suspected bug can predict false while the rule still requires true. Never relax the assertion to match a suspected failure. A different rule version requires a new trusted binding, not a model override.
 For PURE_FIXTURE, use input_encoding=PAIRED_OVERRIDES_V1. input_contrasts lists 1 to 4 factors: each has one exact input name, main_value and control_value. Choose values that distinguish the changed business relationship, with at least one genuinely different pair. shared_inputs contains only necessary common overrides, usually an empty array; defaults are already retained. Runtime expands these exact values into two independent fixture copies; it does not choose values for you. Do not copy the default input catalog or repeat a name across shared_inputs/input_contrasts. For phase capabilities keep the registered inputs/control_inputs case profiles instead. B versus C predicts the code change; main versus control varies the experimental condition. expected_value is an actual value of the chosen output type, never the output field's name.
+For boolean and enumerated behavior outputs, v2 requires an exact EQUALS assertion. Merely finding a field present cannot distinguish correct and incorrect truth values or business states. Select the rule-supported value yourself; a nullable output can be checked against explicit null when the applicable requirement calls for missing information.
 Use decision_frame to name the current evidence gap, select its question and give two distinguishable possible observations with their implications/next actions. Explanations are brief auditable work products, not evidence.
 Discovery, shared finite repair and one review-close call are within the same total budget. The last two discovery turns preserve selection then draft. A repair must be a complete replacement, never a field-only patch. Reads, invalid output and unsuccessful retries still cost budget. Re-selecting does not reset repair allowance. Never fabricate results to finish. CLARIFY and STOP retain uncertainty; neither sends a message or passes the candidate.`;
 

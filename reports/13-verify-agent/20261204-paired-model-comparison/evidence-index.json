@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "private_files": [
+    {
+      "path": "artifacts/verify-agent/20261204-paired-review_e-run/full-evidence.json",
+      "sha256": "d6ca33185c3edf034477f5576acb97f9dde6601f12cf7d5cca25c0d1d31248dc",
+      "bytes": 954845
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-paired-review_e-run/independent-evaluation.private.json",
+      "sha256": "23dd477e7f21743e2b5fabbb7dae21aec4178e46a5de1d6843da5ab38b9bf724",
+      "bytes": 643
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-paired-review_e-run/summary.json",
+      "sha256": "9b1523d69f1d2ef444d0c1c677a484bf9eb1f2569569fbf2a823458c3ad93d05",
+      "bytes": 2596
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-paired-review_f-run/full-evidence.json",
+      "sha256": "83c184b9f7af179d0c34b8dbeb7486676782ae1e2fd7163d208d4e061ea0ba5e",
+      "bytes": 917508
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-paired-review_f-run/independent-evaluation.private.json",
+      "sha256": "c0f6af8f7cacf1e143a2e98a25fe43c99dcc5738926f5e285309a14b6094a322",
+      "bytes": 643
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-paired-review_f-run/summary.json",
+      "sha256": "815cfac3e0d7256061af2bcb2fc669d320851000144d953cf116e99f8649d1ad",
+      "bytes": 2596
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-paired-14b-review_e-run/full-evidence.json",
+      "sha256": "68993fb73491228ee9c2b1416d947aee18b8fabda8afac0cb4d255bf739a94ad",
+      "bytes": 720381
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-paired-14b-review_e-run/independent-evaluation.private.json",
+      "sha256": "c9475f82162270f5873dedac0ec483164537258a6e8d8cb54a536e7c76172854",
+      "bytes": 643
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-paired-14b-review_e-run/summary.json",
+      "sha256": "6c7e676aeb9f41601be22078183db1f044f13332217d858514a48e8927dc4978",
+      "bytes": 2597
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-paired-14b-review_f-run/full-evidence.json",
+      "sha256": "c8468ce809d89eac8c41308fba7c9804a86d0a0017f31aa057219cf56bfc39f6",
+      "bytes": 793635
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-paired-14b-review_f-run/independent-evaluation.private.json",
+      "sha256": "5f66096835bcfacaa27aa501443fe8691f8b20f28b9afb694cdfa70934b83a9c",
+      "bytes": 7552
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-paired-14b-review_f-run/summary.json",
+      "sha256": "4233b65232195ecf6700099a8b9b3d8992c00299b461ac4044fb1521d96aba5d",
+      "bytes": 2594
+    }
+  ]
+}
