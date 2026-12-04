@@ -2,6 +2,7 @@
 from datetime import datetime, timezone
 from unittest import TestCase
 from unittest.mock import MagicMock, patch
+from pathlib import Path
 from uuid import UUID
 
 import psycopg
@@ -47,3 +48,15 @@ class ReviewHandoffTests(TestCase):
             with self.assertRaisesRegex(handoff.EvidenceError, "REVISION_REQUIRED"):
                 handoff.load_handoff(None, str(UUID(int=1)), "main", "b" * 40)
             read.assert_not_called()
+
+    def test_source_rejection_has_no_cached_or_partial_handoff_fallback(self):
+        response = MagicMock(returncode=2, stdout='{"error_code":"SOURCE_ACCESS_UNAVAILABLE"}')
+        with patch.object(handoff.subprocess, "run", return_value=response) as run:
+            with self.assertRaisesRegex(handoff.EvidenceError, "SOURCE_ACCESS_UNAVAILABLE"):
+                handoff.validate_snapshot({}, {}, [Path("/private/reader.json")])
+        self.assertEqual(run.call_count, 1)
+        self.assertIn('"source_config_files": ["/private/reader.json"]', run.call_args.kwargs["input"])
+        with patch.object(handoff.subprocess, "run") as run:
+            with self.assertRaisesRegex(handoff.EvidenceError, "SOURCE_READER_LIMIT"):
+                handoff.validate_snapshot({}, {}, [Path("/private/reader.json")] * 5)
+            run.assert_not_called()

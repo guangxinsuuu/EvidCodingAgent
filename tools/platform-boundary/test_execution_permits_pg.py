@@ -1,0 +1,266 @@
+"""真实 PostgreSQL 的许可并发/撤销/恢复；不调用模型或写业务系统。"""
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+import os
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+from uuid import uuid4
+
+from execution_permits import ExecutionPermits, PermitError
+from phase_evidence import read_private, digest
+
+DSN_FILE = os.environ.get("EGAP_PHASE_PERMITS_TEST_DSN_FILE")
+
+
+@unittest.skipUnless(DSN_FILE, "dedicated private PostgreSQL test connection required")
+class PermitPostgresTests(unittest.TestCase):
+    def setUp(self):
+        self.dsn = read_private(Path(DSN_FILE)).decode().strip()
+        self.schema = "phase_review_permits_test_" + uuid4().hex[:12]
+        self.store = ExecutionPermits(self.dsn, schema=self.schema)
+        self.binding = {"run_id": str(uuid4()), "plan_binding_digest": "a" * 64, "qa_binding_digest": "b" * 64, "executor_digest": "e" * 64,
+            **{side: {"experiment_id": "fixture_" + side, "candidate_sha": char * 40,
+                      "deployment_binding_digest": char * 64, "model_call_cap": 4}
+               for side, char in (("baseline", "c"), ("candidate", "d"))}}
+        self.limits = {"product_requests": 1, "source_steps": 1, "observations": 1, "reconciliation": 1}
+        self.permit = self.store.admit(self.binding, actor_ref="lab:test", limits=self.limits, ttl_seconds=300)
+        self.id = self.permit["id"]
+
+    def tearDown(self):
+        # 仅清理本测试创建且带随机后缀的专有 schema；不触碰业务或 Runtime 表。
+        with self.store.connect() as conn:
+            conn.execute(self.store.q("DROP SCHEMA {s} CASCADE"))
+
+    def reserve(self, key="submit", **kwargs):
+        return self.store.reserve(self.id, "fixture_candidate", key,
+                                  descriptor={"kind": "PRODUCT_REQUEST", "identity": key},
+                                  pool="product_requests", **kwargs)
+
+    def test_concurrent_reservations_cannot_overspend_or_borrow_other_pools(self):
+        def attempt(key):
+            try:
+                return self.reserve(key)["status"]
+            except PermitError as error:
+                return error.code
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(attempt, ("one", "two")))
+        self.assertCountEqual(results, ["RESERVED", "PERMIT_BUDGET_EXHAUSTED"])
+        state = self.store.snapshot(self.id)
+        self.assertEqual(state["permit"]["used"]["product_requests"], 1)
+        self.assertEqual(state["permit"]["used"]["reconciliation"], 0)
+        with self.assertRaisesRegex(PermitError, "POOL_NOT_BORROWABLE"):
+            self.store.reserve(self.id, "fixture_candidate", "borrow", descriptor={"kind": "READ"}, pool="reconciliation")
+
+    def test_revocation_after_reservation_blocks_dispatch_without_refunding(self):
+        action = self.reserve()
+        self.store.revoke(self.id, actor_ref="lab:test")
+        with self.assertRaisesRegex(PermitError, "NOT_DISPATCHABLE"):
+            self.store.begin_dispatch(self.id, action["id"])
+        with self.assertRaisesRegex(PermitError, "MUST_BE_READ_ONLY"):
+            self.store.reserve(self.id, "fixture_candidate", "not_a_read", descriptor={"method": "POST"},
+                               pool="reconciliation", reconcile_target=action["id"])
+        state = self.store.snapshot(self.id)
+        self.assertEqual(state["actions"][0]["status"], "CANCELLED")
+        self.assertEqual(state["permit"]["used"]["product_requests"], 1)
+        with self.assertRaisesRegex(PermitError, "NOT_ACTIVE"):
+            self.reserve("another")
+
+    def test_expiry_at_dispatch_commits_cancellation_before_raising(self):
+        action = self.reserve()
+        with self.store.connect() as conn:
+            conn.execute(self.store.q("UPDATE {s}.permits SET expires_at=now()-interval '1 second' WHERE id=%s"), (self.id,))
+        with self.assertRaisesRegex(PermitError, "REVOKED_BEFORE_DISPATCH"):
+            self.store.begin_dispatch(self.id, action["id"])
+        self.assertEqual(self.store.snapshot(self.id)["actions"][0]["status"], "CANCELLED")
+
+    def test_inflight_revocation_keeps_bounded_reconciliation_and_original_unknown(self):
+        action = self.reserve()
+        self.store.begin_dispatch(self.id, action["id"])
+        unknown = {"error_code": "TIMEOUT", "original_operation": "submit"}
+        self.store.record_outcome(self.id, action["id"], status="UNKNOWN", receipt=unknown)
+        self.store.revoke(self.id, actor_ref="lab:test")
+        with self.assertRaisesRegex(PermitError, "NOT_DISPATCHABLE"):
+            self.store.begin_dispatch(self.id, action["id"])
+        observer = self.store.reserve(self.id, "fixture_candidate", "observe_original",
+            descriptor={"method": "GET", "original": str(action["id"])}, pool="reconciliation", reconcile_target=str(action["id"]))
+        self.store.begin_dispatch(self.id, observer["id"])
+        self.store.record_outcome(self.id, observer["id"], status="COMPLETED", receipt={"observed": "APPLIED"})
+        with self.assertRaisesRegex(PermitError, "BUDGET_EXHAUSTED"):
+            self.store.reserve(self.id, "fixture_candidate", "second_observation", descriptor={"method": "GET"},
+                               pool="reconciliation", reconcile_target=action["id"])
+        completed = self.store.record_outcome(self.id, action["id"], status="COMPLETED", receipt={"observed": "APPLIED"})
+        self.assertEqual(completed["unknown_receipt"], unknown)
+        state = self.store.snapshot(self.id)
+        self.assertEqual(state["permit"]["status"], "REVOKED")
+        self.assertEqual(len([e for e in state["events"] if e["kind"] == "UNKNOWN"]), 1)
+
+    def test_restart_replays_reservation_but_never_reenters_dispatched_action(self):
+        action = self.reserve()
+        resumed = ExecutionPermits(self.dsn, schema=self.schema)
+        replay = resumed.reserve(self.id, "fixture_candidate", "submit", descriptor=action["descriptor"], pool="product_requests")
+        self.assertEqual(replay["id"], action["id"])
+        resumed.begin_dispatch(self.id, action["id"])
+        with self.assertRaisesRegex(PermitError, "NOT_DISPATCHABLE"):
+            self.store.begin_dispatch(self.id, action["id"])
+        with self.assertRaisesRegex(PermitError, "IDENTITY_CONFLICT"):
+            resumed.reserve(self.id, "fixture_candidate", "submit", descriptor={"kind": "DIFFERENT"}, pool="product_requests")
+        self.assertEqual(resumed.snapshot(self.id)["permit"]["used"]["product_requests"], 1)
+
+    def test_admission_replay_never_extends_ttl_and_experiment_cannot_be_reassigned(self):
+        again = self.store.admit(self.binding, actor_ref="lab:test", limits=self.limits, ttl_seconds=14400)
+        self.assertEqual(again["id"], self.id)
+        self.assertEqual(again["expires_at"], self.permit["expires_at"])
+        different = deepcopy(self.binding)
+        different["plan_binding_digest"] = "f" * 64
+        with self.assertRaisesRegex(PermitError, "EXPERIMENT_ALREADY_ASSIGNED"):
+            self.store.admit(different, actor_ref="lab:test", limits=self.limits, ttl_seconds=300)
+        self.store.revoke(self.id, actor_ref="lab:test")
+        self.assertEqual(self.store.admit(self.binding, actor_ref="lab:test", limits=self.limits, ttl_seconds=300)["status"], "REVOKED")
+
+    def test_terminal_receipt_immutable_and_cross_scope_reconciliation_rejected(self):
+        action = self.reserve()
+        self.store.begin_dispatch(self.id, action["id"])
+        with self.assertRaisesRegex(PermitError, "TARGET_INVALID"):
+            self.store.reserve(self.id, "fixture_baseline", "other_scope", descriptor={"method": "GET"},
+                               pool="reconciliation", reconcile_target=action["id"])
+        self.store.record_outcome(self.id, action["id"], status="COMPLETED", receipt={"digest": "a"})
+        self.store.record_outcome(self.id, action["id"], status="COMPLETED", receipt={"digest": "a"})
+        with self.assertRaisesRegex(PermitError, "RECEIPT_CONFLICT"):
+            self.store.record_outcome(self.id, action["id"], status="UNKNOWN", receipt={"error_code": "LATE_TIMEOUT"})
+        with self.assertRaisesRegex(PermitError, "RESERVATION_INVALID"):
+            self.reserve("negative", units=-1)
+
+    def guarded(self):
+        """真实两个 PG 账本 + 合成业务 callback；不声称完成真实产品实验。"""
+        from guarded_phase import GuardedPhaseExecution, executor_digest
+        from experiment_ledger import ExperimentLedger
+        from psycopg import sql
+
+        basis = {"candidate": {"sut_commit": "d" * 40}, "model": {"max_calls": 4}}
+        binding = deepcopy(self.binding)
+        binding.update(run_id=str(uuid4()), executor_digest=executor_digest())
+        for side in ("baseline", "candidate"):
+            binding[side]["experiment_id"] = "guard_" + side
+        binding["candidate"]["deployment_binding_digest"] = digest(basis)
+        permit = self.store.admit(binding, actor_ref="lab:test", limits=self.limits, ttl_seconds=300)
+        folder = tempfile.TemporaryDirectory(prefix="evid-permit-test-")
+        self.addCleanup(folder.cleanup)
+        schema = "phase_guard_test_" + uuid4().hex[:12]
+        ledger = ExperimentLedger(self.dsn, Path(folder.name) / "evidence", schema=schema)
+
+        def cleanup_schema():
+            with self.store.connect() as conn:
+                conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+        self.addCleanup(cleanup_schema)
+        ledger.register_experiment("guard_candidate", candidate=basis["candidate"], configuration=basis, inputs={"scope": "PROTOCOL_ONLY"})
+        execution = GuardedPhaseExecution.__new__(GuardedPhaseExecution)
+        execution.permits, execution.permit_id, execution.side = self.store, permit["id"], "candidate"
+        execution.permit_binding, execution.basis = binding, basis
+        execution.fresh_authority = Mock(return_value=binding["plan_binding_digest"])
+        execution.args, execution.experiment, execution.ledger, execution.replayed = object(), "guard_candidate", ledger, []
+        return execution
+
+    def test_guarded_callback_revocation_between_reserve_and_dispatch_is_known_not_sent(self):
+        from experiment_ledger import LedgerError
+        execution = self.guarded()
+        real_reserve = self.store.reserve
+
+        def revoke_after_reserve(*args, **kwargs):
+            action = real_reserve(*args, **kwargs)
+            self.store.revoke(execution.permit_id, actor_ref="lab:test")
+            return action
+
+        callback = Mock(return_value={"submitted": True})
+        with patch("phase_runtime.bind_candidate"), patch.object(self.store, "reserve", side_effect=revoke_after_reserve):
+            with self.assertRaisesRegex(LedgerError, "FAILED_NOT_SENT"):
+                execution.step("late_usage.submit", "PRODUCT_REQUEST", "WRITE", {"id": "fixed"}, callback)
+        callback.assert_not_called()
+        self.assertEqual(execution.ledger.get_operation(execution.experiment, "late_usage.submit")["status"], "FAILED")
+        self.assertEqual(self.store.snapshot(execution.permit_id)["actions"][0]["status"], "CANCELLED")
+
+    def test_guarded_child_committed_before_parent_receipt_recovers_without_second_callback(self):
+        execution = self.guarded()
+        callback = Mock(return_value={"accepted": "same-job"})
+        with patch("phase_runtime.bind_candidate"), patch.object(self.store, "record_outcome", side_effect=PermitError("SIMULATED_AFTER_CHILD_COMMIT")):
+            with self.assertRaisesRegex(PermitError, "SIMULATED_AFTER_CHILD_COMMIT"):
+                execution.step("late_usage.submit", "PRODUCT_REQUEST", "WRITE", {"id": "fixed"}, callback)
+        child = execution.ledger.get_operation(execution.experiment, "late_usage.submit")
+        self.assertEqual(child["status"], "COMPLETED")
+        self.assertEqual(self.store.snapshot(execution.permit_id)["actions"][0]["status"], "DISPATCHED")
+        self.store.revoke(execution.permit_id, actor_ref="lab:test")
+        with patch("phase_runtime.bind_candidate"):
+            result = execution.step("late_usage.submit", "PRODUCT_REQUEST", "WRITE", {"id": "fixed"}, callback)
+        self.assertEqual(result, {"accepted": "same-job"})
+        self.assertEqual(callback.call_count, 1)
+        self.assertEqual(self.store.snapshot(execution.permit_id)["actions"][0]["status"], "COMPLETED")
+        self.assertEqual(execution.ledger.get_operation(execution.experiment, "late_usage.submit")["dispatch_count"], 1)
+
+    def test_guarded_unknown_and_changed_basis_never_resend_business(self):
+        from experiment_ledger import OperationUnknown
+        execution = self.guarded()
+        callback = Mock(side_effect=TimeoutError())
+        with patch("phase_runtime.bind_candidate"):
+            for _ in range(2):
+                with self.assertRaises(OperationUnknown):
+                    execution.step("late_usage.submit", "PRODUCT_REQUEST", "WRITE", {"id": "fixed"}, callback)
+        self.assertEqual(callback.call_count, 1)
+        self.assertEqual(self.store.snapshot(execution.permit_id)["actions"][0]["status"], "UNKNOWN")
+        execution.fresh_authority.return_value = "f" * 64
+        with self.assertRaisesRegex(PermitError, "PLAN_CHANGED"):
+            execution.step("late_usage.retry", "PRODUCT_REQUEST", "WRITE", {"id": "fixed"}, callback)
+        self.assertIsNone(execution.ledger.get_operation(execution.experiment, "late_usage.retry"))
+
+    def test_real_child_exit_after_ledger_commit_recovers_one_durable_effect(self):
+        """真的退出新进程，不仅在同一对象上抛异常；效果表属于本测试专有 schema。"""
+        execution = self.guarded()
+        config = {"dsn": self.dsn, "permit_schema": self.schema, "ledger_schema": execution.ledger.schema,
+                  "permit_id": str(execution.permit_id), "binding": execution.permit_binding,
+                  "basis": execution.basis, "evidence_dir": str(execution.ledger.evidence_dir)}
+        path = execution.ledger.evidence_dir.parent / "child.private.json"
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(config, stream)
+        with execution.ledger._connect() as conn:
+            conn.execute(execution.ledger._query("CREATE TABLE {schema}.test_effects (id integer PRIMARY KEY)"))
+        code = '''
+import json,os,sys
+from pathlib import Path
+from unittest.mock import patch
+from guarded_phase import GuardedPhaseExecution
+from execution_permits import ExecutionPermits
+from experiment_ledger import ExperimentLedger
+c=json.loads(Path(sys.argv[1]).read_text())
+e=GuardedPhaseExecution.__new__(GuardedPhaseExecution)
+e.permits=ExecutionPermits(c['dsn'],schema=c['permit_schema']);e.permit_id=c['permit_id'];e.side='candidate'
+e.permit_binding=c['binding'];e.basis=c['basis'];e.fresh_authority=lambda:c['binding']['plan_binding_digest']
+e.args=object();e.experiment='guard_candidate';e.replayed=[]
+e.ledger=ExperimentLedger(c['dsn'],Path(c['evidence_dir']),schema=c['ledger_schema'])
+def effect(dispatch):
+    with e.ledger._connect() as conn:
+        conn.execute(e.ledger._query('INSERT INTO {schema}.test_effects(id) VALUES(1)'))
+    return {'accepted':'original'}
+e.permits.record_outcome=lambda *a,**k:os._exit(75)
+with patch('phase_runtime.bind_candidate'):
+    e.step('late_usage.submit','PRODUCT_REQUEST','WRITE',{'id':'fixed'},effect)
+'''
+        env = dict(os.environ, PYTHONPATH=str(Path(__file__).parent.resolve()))
+        process = subprocess.run([sys.executable, "-c", code, str(path)], env=env, capture_output=True, timeout=30)
+        self.assertEqual(process.returncode, 75, process.stderr.decode()[-2000:])
+        self.assertEqual(execution.ledger.get_operation(execution.experiment, "late_usage.submit")["status"], "COMPLETED")
+        self.assertEqual(self.store.snapshot(execution.permit_id)["actions"][0]["status"], "DISPATCHED")
+        callback = Mock(side_effect=AssertionError("must not execute the effect twice"))
+        with patch("phase_runtime.bind_candidate"):
+            self.assertEqual(execution.step("late_usage.submit", "PRODUCT_REQUEST", "WRITE", {"id": "fixed"}, callback), {"accepted": "original"})
+        callback.assert_not_called()
+        with execution.ledger._connect() as conn:
+            self.assertEqual(conn.execute(execution.ledger._query("SELECT count(*) AS n FROM {schema}.test_effects")).fetchone()["n"], 1)
+        self.assertEqual(self.store.snapshot(execution.permit_id)["actions"][0]["status"], "COMPLETED")
+
+
+if __name__ == "__main__":
+    unittest.main()

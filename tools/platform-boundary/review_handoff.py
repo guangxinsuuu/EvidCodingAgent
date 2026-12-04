@@ -2,8 +2,8 @@
 """从实时规划账本导出准确阶段计划；这是执行前交接，不是执行入口。
 
 CLI → read_review_snapshot(只读一致性快照) → 已构建 TS 编译/绑定器 → 私有交接件。
-不接受离线 full-evidence 作为执行依据，不读取 DSN 以外的配置，不启动产品或模型。
-下游必须再次检查来源访问、准确部署和执行许可；本文件不签发这些权限。
+不接受离线 full-evidence 作为执行依据；凭据只从操作员配置文件加载，不启动产品或模型。
+当前来源使用必须重新授权；下游派发仍须重查来源访问、准确部署和执行许可。
 """
 from __future__ import annotations
 
@@ -22,9 +22,19 @@ ROOT = Path(__file__).resolve().parents[2]
 NODE_VALIDATOR = """
 import {readFileSync} from 'node:fs';
 import {buildAcceptedPhaseHandoff} from './packages/verify-runtime/dist/phase-handoff.js';
+import {SourceReaderSet} from './packages/verify-runtime/dist/source-authority.js';
 try {
   const input=JSON.parse(readFileSync(0,'utf8'));
-  process.stdout.write(JSON.stringify(buildAcceptedPhaseHandoff(input.snapshot,input.expected)));
+  const result=buildAcceptedPhaseHandoff(input.snapshot,input.expected);
+  const bundle=input.snapshot.run.bundle;
+  let receipts=[];
+  if(bundle.external_sources?.length) {
+    if(!input.source_config_files?.length) throw new Error('PHASE_HANDOFF_SOURCE_READER_REQUIRED');
+    receipts=await SourceReaderSet.fromFiles(input.source_config_files).authorize(bundle);
+  }
+  result.source_access={status:receipts.length ? 'REAUTHORIZED' : 'NO_EXTERNAL_SOURCES',receipts,
+    reusable_authorization:false};
+  process.stdout.write(JSON.stringify(result));
 } catch(error) {
   const code=/^[A-Z][A-Z0-9_]{2,100}$/.test(error?.message ?? '') ? error.message : 'PHASE_HANDOFF_VALIDATION_FAILED';
   process.stdout.write(JSON.stringify({error_code:code}));process.exitCode=2;
@@ -67,10 +77,13 @@ def read_review_snapshot(dsn, run_id):
     return json.loads(value)
 
 
-def validate_snapshot(snapshot, expected):
-    """复用 TypeScript 权威编译器；不在 Python 重写一套会漂移的规划约束。"""
+def validate_snapshot(snapshot, expected, source_config_files=()):
+    """复用 TS 编译器与来源 reader；缺 reader、ACL 拒绝、源不可用都不回退旧包。"""
+    require(len(source_config_files) <= 4, "PHASE_HANDOFF_SOURCE_READER_LIMIT")
     response = subprocess.run(["node", "--input-type=module", "-e", NODE_VALIDATOR], cwd=ROOT,
-                              input=json.dumps({"snapshot": snapshot, "expected": expected}, ensure_ascii=False, allow_nan=False),
+                              input=json.dumps({"snapshot": snapshot, "expected": expected,
+                                                "source_config_files": [str(path) for path in source_config_files]},
+                                               ensure_ascii=False, allow_nan=False),
                               text=True, capture_output=True, timeout=20, check=False)
     require(len(response.stdout.encode()) <= 512 * 1024, "PHASE_HANDOFF_RESPONSE_LIMIT")
     try:
@@ -85,13 +98,13 @@ def validate_snapshot(snapshot, expected):
     return result
 
 
-def load_handoff(dsn_file, run_id, baseline, candidate):
+def load_handoff(dsn_file, run_id, baseline, candidate, source_config_files=()):
     """受信调用者提供准确期望身份；不得把现有 run 中的版本自动当作用户目标。"""
     require(all(re.fullmatch(r"[a-f0-9]{40}", value or "") for value in (baseline, candidate)),
             "PHASE_HANDOFF_REVISION_REQUIRED")
     dsn = read_private(dsn_file, limit=16384).decode().strip()
     return validate_snapshot(read_review_snapshot(dsn, run_id),
-                             {"run_id": run_id, "baseline_sha": baseline, "candidate_sha": candidate})
+                             {"run_id": run_id, "baseline_sha": baseline, "candidate_sha": candidate}, source_config_files)
 
 
 def main():
@@ -100,6 +113,7 @@ def main():
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--expected-baseline", required=True)
     parser.add_argument("--expected-candidate", required=True)
+    parser.add_argument("--source-reader-config", type=Path, action="append", default=[])
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     output = args.output.absolute()
@@ -107,7 +121,7 @@ def main():
     require(output.parent == folder and output.resolve() == output and
             not any(p.is_symlink() for p in (output, *output.parents)) and
             re.fullmatch(r"[a-zA-Z0-9_-]{3,100}\.private\.json", output.name), "PHASE_HANDOFF_OUTPUT_INVALID")
-    result = load_handoff(args.ledger_dsn_file, args.run_id, args.expected_baseline, args.expected_candidate)
+    result = load_handoff(args.ledger_dsn_file, args.run_id, args.expected_baseline, args.expected_candidate, args.source_reader_config)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     # 交接件一次创建、拒绝覆盖；变更后的权威快照应获得新文件，不能篡改原交接历史。
     fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)

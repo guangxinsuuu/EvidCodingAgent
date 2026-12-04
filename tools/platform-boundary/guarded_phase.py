@@ -1,0 +1,111 @@
+"""把撤销/预算屏障接在既有 PhaseExecution 的真实副作用前，不修改旧执行协议。
+
+GuardedPhaseExecution.step → 原 ExperimentLedger → callback 内许可派发屏障 →
+原受控端口 → 原账本 COMMITTED → 许可完成。两个账本不假装一个分布式事务；
+崩溃留下的差异只能通过查询原子操作来对账，不能重新派发业务来“修复”账本。
+"""
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+import re
+
+from execution_permits import ExecutionPermits, PermitError, require
+from phase_evidence import digest
+from phase_runtime import PhaseExecution
+from experiment_ledger import NotSentError
+
+
+def executor_digest():
+    """许可绑定当前受信适配器及其原执行器；代码漂移不能接管在途动作。"""
+    folder = Path(__file__).parent
+    return digest({name: hashlib.sha256((folder / name).read_bytes()).hexdigest() for name in
+                   ("guarded_phase.py", "execution_permits.py", "review_handoff.py", "phase_runtime.py",
+                    "phase_experiment.py", "phase_observe.py", "phase_plan.py", "phase_evidence.py")})
+
+
+def step_pool(key, kind, effect):
+    """只接受真实固定阶段的 key/kind/effect 三元组，不给 Agent 任意命令接口。"""
+    match = re.fullmatch(r"(late_usage|post_claim_usage)\.(.+)", key or "")
+    require(match is not None, "GUARDED_PHASE_STEP_UNKNOWN")
+    stage = match.group(2)
+    if stage in {"submit", "retry", "reevaluate"} and (kind, effect) == ("PRODUCT_REQUEST", "WRITE"):
+        return "product_requests"
+    sources = {"dispatch": "SEND_USAGE", "receive": "RECEIVE_USAGE", "reconcile": "RECONCILE_USAGE", "seal": "SEAL_COVERAGE"}
+    if stage in sources and (kind, effect) == (sources[stage], "WRITE"):
+        return "source_steps"
+    if effect == "READ" and ((stage == "initial" and kind == "OBSERVE_INITIAL") or
+        (stage == "observe.old" and kind == "READ_OLD_SNAPSHOT") or
+        (re.fullmatch(r"observe\.(j1|j2)\.[1-3]", stage) and kind == "OBSERVE_JOB") or
+        (re.fullmatch(r"aggregate\.([1-9]|[1-8][0-9]|90)", stage) and kind == "OBSERVE_AGGREGATE")):
+        return "observations"
+    raise PermitError("GUARDED_PHASE_STEP_NOT_REGISTERED")
+
+
+class GuardedPhaseExecution(PhaseExecution):
+    """由受信控制器注入 fresh_authority；每个动作重读计划/来源，不缓存批准。
+
+    fresh_authority 返回经实时 PG 与来源 ACL 重新核验的 plan binding_digest。
+    模型提案不能提供这个回调、连接串、许可或端口；它们不属于工具参数。
+    当前类还需由后续准入 CLI 完成新 B/C 资源登记后使用，不能单靠导入即执行。
+    """
+    def __init__(self, args, *, permits: ExecutionPermits, permit_id, side, fresh_authority):
+        require(side in {"baseline", "candidate"}, "GUARDED_PHASE_SIDE_INVALID")
+        self.permits, self.permit_id, self.side, self.fresh_authority = permits, permit_id, side, fresh_authority
+        permit = permits.snapshot(permit_id)["permit"]
+        self.permit_binding = permit["binding"]
+        require(self.permit_binding["executor_digest"] == executor_digest(), "GUARDED_PHASE_EXECUTOR_CHANGED")
+        require(fresh_authority() == self.permit_binding["plan_binding_digest"], "GUARDED_PHASE_PLAN_CHANGED")
+        require(args.directory.name == self.permit_binding[side]["experiment_id"], "GUARDED_PHASE_EXPERIMENT_MISMATCH")
+        super().__init__(args)
+        self.check_basis()
+
+    def check_basis(self):
+        """计划身份、部署身份与额度上限分别核验；旧工具/配置不能复用许可。"""
+        expected = self.permit_binding[self.side]
+        require(self.permit_binding["executor_digest"] == executor_digest(), "GUARDED_PHASE_EXECUTOR_CHANGED")
+        require(expected["experiment_id"] == self.experiment and expected["candidate_sha"] == self.basis["candidate"]["sut_commit"] and
+                expected["deployment_binding_digest"] == digest(self.basis) and
+                expected["model_call_cap"] == self.basis["model"]["max_calls"], "GUARDED_PHASE_BASIS_CHANGED")
+        require(self.fresh_authority() == self.permit_binding["plan_binding_digest"], "GUARDED_PHASE_PLAN_CHANGED")
+
+    def step(self, key, kind, effect, body, callback):
+        """复用原操作幂等键；许可检查位于原 callback 内，未派发即可确定拒绝。
+
+        原账本完成后的 replay 不再次消费许可。若进程在原账本 COMMITTED 后、许可
+        完成前退出，下次只读原记录便可补齐许可回执。UNKNOWN 不调用业务 callback。
+        """
+        pool = step_pool(key, kind, effect)
+        self.check_basis()
+        action = self.permits.action(self.permit_id, self.experiment, key)
+
+        def authorized(dispatch):
+            nonlocal action
+            try:
+                self.check_basis()
+                action = self.permits.reserve(self.permit_id, self.experiment, key,
+                    descriptor={"kind": kind, "effect": effect, "request_digest": digest(body), "basis_digest": digest(self.basis)}, pool=pool)
+                self.permits.begin_dispatch(self.permit_id, action["id"])
+            except PermitError as error:
+                # 尚未调用业务端口，原子账本可登记确定未发送；已在途重复派发则仍
+                # 必须由原账本 UNKNOWN 阻断，不能通过新许可/新 operation_key 绕开。
+                raise NotSentError(error.code) from None
+            return callback(dispatch)
+
+        try:
+            result = super().step(key, kind, effect, body, authorized)
+        except BaseException:
+            if action is not None:
+                current = self.permits.action(self.permit_id, self.experiment, key)
+                if current and current["status"] in {"DISPATCHED", "UNKNOWN"}:
+                    self.permits.record_outcome(self.permit_id, current["id"], status="UNKNOWN",
+                        receipt={"experiment_id": self.experiment, "operation_key": key, "source": "PHASE_LEDGER_RECONCILIATION_REQUIRED"})
+            raise
+        action = self.permits.action(self.permit_id, self.experiment, key)
+        require(action is not None, "GUARDED_PHASE_ORPHAN_LEDGER_OPERATION")
+        original = self.ledger.get_operation(self.experiment, key)
+        require(original and original["status"] == "COMPLETED" and original["result"] == result and
+                all(self.ledger.verify_evidence(ref) for ref in original["evidence_refs"]), "GUARDED_PHASE_RECEIPT_UNCONFIRMED")
+        self.permits.record_outcome(self.permit_id, action["id"], status="COMPLETED", receipt={
+            "phase_operation_id": original["operation_id"], "result_digest": digest(result), "evidence_refs": original["evidence_refs"]})
+        return result

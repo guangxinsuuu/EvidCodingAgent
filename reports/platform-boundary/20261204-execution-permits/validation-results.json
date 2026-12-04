@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "status": "PROTOCOL_VERIFIED",
+  "tests": {
+    "platform_boundary": {
+      "passed": 39,
+      "skipped": 0,
+      "real_postgresql_permit_tests": 11
+    }
+  },
+  "actual_child_process_exit_code": 75,
+  "durable_effect_count_after_recovery": 1,
+  "new_business_experiments": 0,
+  "model_calls": 0,
+  "current_candidate_coverage": [],
+  "final_eligible": false
+}

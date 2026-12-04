@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "files": [
+    {
+      "path": "tools/platform-boundary/execution_permits.py",
+      "sha256": "055e4dec2e73f88b7d6a0fa68b3681052111390df6fe8cd4f5561c78b25ffbd3"
+    },
+    {
+      "path": "tools/platform-boundary/guarded_phase.py",
+      "sha256": "f42ba31ecf0ee20cf8375bca3f3d0c9713c4e1f7075645bbb3043d34ffd9e49d"
+    },
+    {
+      "path": "tools/platform-boundary/review_handoff.py",
+      "sha256": "f93db6dab88bf3c2e20be49ad1c63a1afec3ab5ff67f6bc9b6ec5c401da65121"
+    },
+    {
+      "path": "tools/platform-boundary/test_execution_permits_pg.py",
+      "sha256": "bc00c2770e50a80f713bfaa403c15a88dd7213ec2543dab73a608a09443be4fa"
+    },
+    {
+      "path": "tools/platform-boundary/test_review_handoff.py",
+      "sha256": "110843d4cce6abf96e4de71d394eeee6d270e3c6d70b6e1e7c7e17356f605e91"
+    }
+  ]
+}
