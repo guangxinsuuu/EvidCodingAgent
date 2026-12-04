@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "platform_tests": {
+    "passed": 52,
+    "skipped": 0,
+    "real_postgresql_permit_tests": 13
+  },
+  "historical_completion_read": {
+    "run_id": "41eda86d44954badbd46d0e5b0b3c520",
+    "status": "VALIDATED_ONLY_NOT_REEXECUTED"
+  },
+  "new_business_experiments": 0,
+  "new_qa_executions": 0,
+  "agent_coverage_updated": false,
+  "final_eligible": false
+}

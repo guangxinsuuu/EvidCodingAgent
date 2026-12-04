@@ -16,7 +16,7 @@ from psycopg.types.json import Jsonb
 
 from phase_evidence import digest
 
-POOLS = {"product_requests", "source_steps", "observations", "reconciliation"}
+POOLS = {"product_requests", "source_steps", "observations", "reconciliation", "qa_checks"}
 
 
 class PermitError(RuntimeError):
@@ -81,7 +81,7 @@ class ExecutionPermits:
         require(re.fullmatch(r"lab:[A-Za-z0-9_.-]{1,64}", actor_ref or ""), "PERMIT_LOCAL_ACTOR_REQUIRED")
         require(type(ttl_seconds) is int and 1 <= ttl_seconds <= 14400, "PERMIT_TTL_INVALID")
         require(set(limits) == POOLS and all(type(v) is int and 0 <= v <= 1000 for v in limits.values())
-                and limits["reconciliation"] > 0, "PERMIT_LIMITS_INVALID")
+                and limits["reconciliation"] > 0 and limits["qa_checks"] >= 2, "PERMIT_LIMITS_INVALID")
         require(set(binding) == {"run_id", "plan_binding_digest", "baseline", "candidate", "qa_binding_digest", "executor_digest", "execution_config_digest"}, "PERMIT_BINDING_INVALID")
         try:
             UUID(binding["run_id"])
@@ -131,10 +131,14 @@ class ExecutionPermits:
         require(isinstance(descriptor, dict) and 0 < len(descriptor) <= 20 and len(str(descriptor)) <= 16384, "PERMIT_DESCRIPTOR_INVALID")
         require(re.fullmatch(r"[A-Za-z0-9_.:-]{1,160}", operation_key or "") and pool in POOLS and
                 type(units) is int and 1 <= units <= 1000, "PERMIT_RESERVATION_INVALID")
-        purpose = "RECONCILE" if reconcile_target is not None else "EXECUTE"
+        purpose = "RECONCILE" if reconcile_target is not None else "VERIFY" if pool == "qa_checks" else "EXECUTE"
         require((pool == "reconciliation") == (purpose == "RECONCILE"), "PERMIT_POOL_NOT_BORROWABLE")
         require(purpose != "RECONCILE" or descriptor.get("method") in {"GET", "HEAD", "SELECT"},
                 "PERMIT_RECONCILIATION_MUST_BE_READ_ONLY")
+        require(purpose != "VERIFY" or (operation_key == "verify.qa" and units == 1 and
+                descriptor.get("kind") == "INDEPENDENT_PHASE_QA" and descriptor.get("method") == "READ_ONLY_CHECKER" and
+                re.fullmatch(r"[a-f0-9]{64}", descriptor.get("input_digest", "")) and
+                re.fullmatch(r"[a-f0-9]{32}", descriptor.get("attempt_id", ""))), "PERMIT_QA_DESCRIPTOR_INVALID")
         if reconcile_target is not None:
             try:
                 reconcile_target = UUID(str(reconcile_target))
@@ -145,10 +149,18 @@ class ExecutionPermits:
             require(experiment_id in {permit["binding"][side]["experiment_id"] for side in ("baseline", "candidate")}, "PERMIT_EXPERIMENT_MISMATCH")
             if purpose == "EXECUTE":
                 require(permit["status"] == "ACTIVE" and not permit["expired"], "PERMIT_NOT_ACTIVE")
-            else:
+            elif purpose == "RECONCILE":
                 target = conn.execute(self.q("SELECT * FROM {s}.actions WHERE id=%s AND permit_id=%s"), (reconcile_target, permit_id)).fetchone()
                 require(target is not None and target["purpose"] == "EXECUTE" and target["experiment_id"] == experiment_id and
                         target["status"] in {"DISPATCHED", "UNKNOWN"}, "PERMIT_RECONCILIATION_TARGET_INVALID")
+            else:
+                # 只检查已经完成阶段的原件，不产生新的业务副作用；即使探索额度耗尽、
+                # 许可过期/撤销，单独预留的两次 QA 仍可有界结算，不能借给普通动作。
+                require(descriptor.get("qa_binding_digest") == permit["binding"]["qa_binding_digest"], "PERMIT_QA_IDENTITY_CHANGED")
+                ready = conn.execute(self.q("SELECT operation_key FROM {s}.actions WHERE permit_id=%s AND experiment_id=%s "
+                    "AND purpose='EXECUTE' AND status='COMPLETED' AND pool='observations' AND operation_key=ANY(%s)"),
+                    (permit_id, experiment_id, ["late_usage.observe.old", "post_claim_usage.observe.old"])).fetchall()
+                require(len(ready) == 2, "PERMIT_QA_PHASES_INCOMPLETE")
             existing = conn.execute(self.q("SELECT * FROM {s}.actions WHERE permit_id=%s AND experiment_id=%s AND operation_key=%s"),
                                     (permit_id, experiment_id, operation_key)).fetchone()
             if existing:

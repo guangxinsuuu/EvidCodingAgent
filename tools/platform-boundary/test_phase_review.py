@@ -14,7 +14,7 @@ from execution_permits import PermitError
 
 def fixture():
     config = {"run_id": str(uuid4()), "baseline_sha": "a" * 40, "candidate_sha": "b" * 40,
-              "actor_ref": "lab:review", "limits": {"product_requests": 12, "source_steps": 16, "observations": 40, "reconciliation": 4},
+              "actor_ref": "lab:review", "limits": {"product_requests": 12, "source_steps": 16, "observations": 40, "reconciliation": 4, "qa_checks": 2},
               "ttl_seconds": 3600}
     handoff = {"status": "ACCEPTED_PHASE_PLAN_REVALIDATED", "binding_digest": "c" * 64,
         "binding": {k: config[k] for k in ("run_id", "baseline_sha", "candidate_sha")}}

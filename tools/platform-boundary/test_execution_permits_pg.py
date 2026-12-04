@@ -27,7 +27,7 @@ class PermitPostgresTests(unittest.TestCase):
             **{side: {"experiment_id": "fixture_" + side, "candidate_sha": char * 40,
                       "deployment_binding_digest": char * 64, "model_call_cap": 4}
                for side, char in (("baseline", "c"), ("candidate", "d"))}}
-        self.limits = {"product_requests": 1, "source_steps": 1, "observations": 1, "reconciliation": 1}
+        self.limits = {"product_requests": 1, "source_steps": 1, "observations": 2, "reconciliation": 1, "qa_checks": 2}
         self.permit = self.store.admit(self.binding, actor_ref="lab:test", limits=self.limits, ttl_seconds=300)
         self.id = self.permit["id"]
 
@@ -134,6 +134,34 @@ class PermitPostgresTests(unittest.TestCase):
             self.store.record_outcome(self.id, action["id"], status="UNKNOWN", receipt={"error_code": "LATE_TIMEOUT"})
         with self.assertRaisesRegex(PermitError, "RESERVATION_INVALID"):
             self.reserve("negative", units=-1)
+
+    def test_qa_pool_survives_stop_but_cannot_run_before_complete_original_phases(self):
+        descriptor = {"kind": "INDEPENDENT_PHASE_QA", "method": "READ_ONLY_CHECKER", "input_digest": "1" * 64,
+                      "qa_binding_digest": self.binding["qa_binding_digest"], "attempt_id": uuid4().hex}
+        with self.assertRaisesRegex(PermitError, "PHASES_INCOMPLETE"):
+            self.store.reserve(self.id, "fixture_candidate", "verify.qa", pool="qa_checks", descriptor=descriptor)
+        for label in ("late_usage", "post_claim_usage"):
+            action = self.store.reserve(self.id, "fixture_candidate", label + ".observe.old", pool="observations",
+                                        descriptor={"kind": "READ_OLD_SNAPSHOT", "effect": "READ"})
+            self.store.begin_dispatch(self.id, action["id"])
+            self.store.record_outcome(self.id, action["id"], status="COMPLETED", receipt={"original": label})
+        self.store.revoke(self.id, actor_ref="lab:test")
+        qa = self.store.reserve(self.id, "fixture_candidate", "verify.qa", pool="qa_checks", descriptor=descriptor)
+        self.assertEqual(qa["purpose"], "VERIFY")
+        self.store.begin_dispatch(self.id, qa["id"])
+        self.store.record_outcome(self.id, qa["id"], status="COMPLETED", receipt={"scoped_result": "FAIL"})
+        self.assertEqual(self.store.snapshot(self.id)["permit"]["used"]["qa_checks"], 1)
+        with self.assertRaisesRegex(PermitError, "QA_DESCRIPTOR_INVALID"):
+            self.store.reserve(self.id, "fixture_candidate", "second-check", pool="qa_checks", descriptor=descriptor)
+        with self.assertRaisesRegex(PermitError, "QA_DESCRIPTOR_INVALID"):
+            self.store.reserve(self.id, "fixture_candidate", "verify.qa", pool="qa_checks", descriptor={"method": "POST"})
+
+    def test_missing_qa_reserve_is_rejected_and_original_binding_lookup_is_readonly(self):
+        changed = deepcopy(self.binding); changed["run_id"] = str(uuid4())
+        with self.assertRaisesRegex(PermitError, "LIMITS_INVALID"):
+            self.store.admit(changed, actor_ref="lab:test", limits={**self.limits, "qa_checks": 1}, ttl_seconds=300)
+        self.assertEqual(self.store.find_binding(self.binding)["id"], self.id)
+        self.assertIsNone(self.store.find_binding(changed))
 
     def guarded(self):
         """真实两个 PG 账本 + 合成业务 callback；不声称完成真实产品实验。"""

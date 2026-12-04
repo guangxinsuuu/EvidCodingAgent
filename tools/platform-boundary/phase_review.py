@@ -209,13 +209,13 @@ def run_side(config, store, permit_id, side):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("admit", "run", "status", "revoke"))
+    parser.add_argument("action", choices=("admit", "run", "check", "status", "revoke"))
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--permit-id")
     parser.add_argument("--side", choices=SIDES)
     args = parser.parse_args()
     require((args.action == "admit") == (args.permit_id is None) and
-            (args.action == "run") == (args.side is not None), "PHASE_REVIEW_COMMAND_INVALID")
+            (args.action in {"run", "check"}) == (args.side is not None), "PHASE_REVIEW_COMMAND_INVALID")
     config = load_config(args.config, check_resources=args.action in {"admit", "run"})
     store = ExecutionPermits(read_private(Path(config["experiment_dsn_file"]), limit=16384).decode().strip())
     if args.action == "admit":
@@ -225,6 +225,9 @@ def main():
         require(permit["binding"]["execution_config_digest"] == digest(config), "PHASE_REVIEW_CONFIG_CHANGED")
         if args.action == "run":
             result = run_side(config, store, args.permit_id, args.side)
+        elif args.action == "check":
+            from phase_verification import check_side
+            result = check_side(config, store, args.permit_id, args.side)
         else:
             # 撤销/状态不依赖来源 ACL、模型服务或 Docker 在线；不能因依赖故障失去止损入口。
             if args.action == "revoke":

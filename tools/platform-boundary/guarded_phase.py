@@ -18,10 +18,20 @@ from experiment_ledger import NotSentError
 
 def executor_digest():
     """许可绑定当前受信适配器及其原执行器；代码漂移不能接管在途动作。"""
-    folder = Path(__file__).parent
-    return digest({name: hashlib.sha256((folder / name).read_bytes()).hexdigest() for name in
-                   ("guarded_phase.py", "execution_permits.py", "phase_review.py", "review_handoff.py", "phase_qa.py", "phase_runtime.py",
-                    "phase_experiment.py", "phase_observe.py", "phase_plan.py", "phase_evidence.py")})
+    root = Path(__file__).resolve().parents[2]
+    groups = {
+        "tools/platform-boundary": ("guarded_phase.py", "execution_permits.py", "phase_review.py", "phase_verification.py",
+            "review_handoff.py", "phase_qa.py", "phase_runtime.py", "phase_experiment.py", "phase_observe.py", "phase_plan.py",
+            "phase_evidence.py", "bind_platform.py", "prepare_commercial.py"),
+        "tools/multi-system": ("experiment_ledger.py", "release_seed.py", "business_source.py", "seed.py", "late_usage_observer.py", "release_oracle.py"),
+        "tools/product-boundary": ("product.py", "deployment.py", "observe_native.py", "observe_product.py", "model_attachment.py",
+            "commercial_attachment.py", "platform_attachment.py"),
+        "tools/source-platform": ("client.py", "host.py"),
+        "tools/registry": ("product_repository.py", "reference_resolver.py"),
+    }
+    # 不只绑定最外层 wrapper：实际派发、凭据装配、账本和来源客户端也属于受信代码。
+    return digest({folder + "/" + name: hashlib.sha256((root / folder / name).read_bytes()).hexdigest()
+                   for folder, names in groups.items() for name in names})
 
 
 def step_pool(key, kind, effect):

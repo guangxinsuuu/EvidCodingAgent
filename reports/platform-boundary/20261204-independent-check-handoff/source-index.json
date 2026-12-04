@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "files": [
+    {
+      "path": "tools/platform-boundary/phase_verification.py",
+      "sha256": "58b24b407ee4a3a6d8c978f5c5c02874454d0fb74213d0e1a0c66095e038de8b"
+    },
+    {
+      "path": "tools/platform-boundary/phase_review.py",
+      "sha256": "bc9deccd5ad6626f1e30001c43ac802a6413c007c9a480d70c4dada91aba0a14"
+    },
+    {
+      "path": "tools/platform-boundary/execution_permits.py",
+      "sha256": "5d8e52420be3f8b4e0fb10943333786717ac6d03d9b4679f18c75ecd6ba626dc"
+    },
+    {
+      "path": "tools/platform-boundary/guarded_phase.py",
+      "sha256": "0be5d8f9e8ab98c2ed3f2521bdb662b3ed9dc96b9b2f54d0984deb0b9a338a4e"
+    },
+    {
+      "path": "tools/platform-boundary/test_phase_verification.py",
+      "sha256": "b4720ed400095cc080798ea0d886b17adca49f475b521e6efebe6dbc22284646"
+    },
+    {
+      "path": "tools/platform-boundary/test_execution_permits_pg.py",
+      "sha256": "7165f679879a30043a5cc9b7b273b5cc082ca86ecb949329647ffce6d96f4920"
+    },
+    {
+      "path": "tools/platform-boundary/test_phase_review.py",
+      "sha256": "55d7a846af8e6cdff7559a89a08c281c250c6c8cf49213bab17af8c6d4812f86"
+    }
+  ]
+}
