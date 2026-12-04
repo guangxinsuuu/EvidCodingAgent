@@ -1168,6 +1168,243 @@
           ]
         }
       }
+    },
+    {
+      "name": "valid_plan_semantics_v2",
+      "valid": true,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "PLAN_DRAFT",
+        "requirement_refs": [
+          "SUP-R5"
+        ],
+        "hypothesis_refs": [],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [
+          {
+            "id": "H1",
+            "statement": "业务拒绝理由可能在投影中丢失。",
+            "status": "OPEN",
+            "evidence_refs": [
+              "diff:current"
+            ]
+          }
+        ],
+        "payload": {
+          "draft": {
+            "objective": "用申请前后事件区分截止点行为",
+            "plan_semantics_version": 2,
+            "forecast_relation": "DIFFERENT"
+          }
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "invalid_mixed_plan_semantics",
+      "valid": false,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "PLAN_DRAFT",
+        "requirement_refs": [
+          "SUP-R5"
+        ],
+        "hypothesis_refs": [],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [
+          {
+            "id": "H1",
+            "statement": "业务拒绝理由可能在投影中丢失。",
+            "status": "OPEN",
+            "evidence_refs": [
+              "diff:current"
+            ]
+          }
+        ],
+        "payload": {
+          "draft": {
+            "objective": "用申请前后事件区分截止点行为",
+            "plan_semantics_version": 2,
+            "forecast_relation": "DIFFERENT",
+            "claim": "SHOULD_PRESERVE"
+          }
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "invalid_unversioned_forecast",
+      "valid": false,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "PLAN_DRAFT",
+        "requirement_refs": [
+          "SUP-R5"
+        ],
+        "hypothesis_refs": [],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [
+          {
+            "id": "H1",
+            "statement": "业务拒绝理由可能在投影中丢失。",
+            "status": "OPEN",
+            "evidence_refs": [
+              "diff:current"
+            ]
+          }
+        ],
+        "payload": {
+          "draft": {
+            "objective": "用申请前后事件区分截止点行为",
+            "forecast_relation": "DIFFERENT"
+          }
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "valid_reopen_planning",
+      "valid": true,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "REOPEN_PLANNING",
+        "requirement_refs": [
+          "SUP-R5"
+        ],
+        "hypothesis_refs": [],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "target": "PLAN",
+          "artifact_ref": "plan:current",
+          "artifact_digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "issue_paths": [
+            "/control_inputs"
+          ],
+          "reason": "现有对照未覆盖具体的业务时间条件，需要修改。"
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
     }
   ]
 }

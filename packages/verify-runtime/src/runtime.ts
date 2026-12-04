@@ -41,7 +41,7 @@ export class Runtime {
     requireThat(config.model.seed === undefined || Number.isSafeInteger(config.model.seed) && config.model.seed >= 0 && config.model.seed <= 2147483647, "INVALID_MODEL_SEED", 400);
     this.store = new Store(config.databaseUrl);
     const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
-      "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "phase-assertions.js", "capability-selection.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
+      "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "phase-assertions.js", "plan-semantics.js", "capability-selection.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
     this.identities = { runtime_build_sha256: digest(modules), module_sha256: modules,
       planner_prompt_sha256: sha(config.plannerPrompt), action_schema_sha256: digest(decisionProposalSchema), evidence_action_schema_sha256: digest(evidenceDecisionProposalSchema),
       review_planning_mode: config.reviewPlanningMode ?? "CAPABILITY_FIRST",
@@ -561,6 +561,19 @@ export class Runtime {
             semantic_correctness:"NOT_ESTABLISHED",execution_authorized:false,current_candidate_coverage:[],next_step:"PLAN_SELECTED_CAPABILITY"};
         }
       }
+      else if (p.schema_version === 3 && row.bundle.task_mode === "RELEASE_VERIFICATION" && p.action_kind === "REOPEN_PLANNING") {
+        // 主图明确指出当前产物的具体问题后才重新开放；原件留在 operations，
+        // 状态投影只撤销其当前资格。理由不是新事实，不能刷新无进展或退还额度。
+        const cycle=s.review_cycle!;
+        cycle.reopen_count=(cycle.reopen_count ?? 0)+1;
+        cycle.last_reopening={operation_id:opId,...p.payload};
+        if (p.payload.target === "CAPABILITY") cycle.selection!.status="REOPENED";
+        if (cycle.draft) cycle.draft.status="REOPENED";
+        result={status:"PLANNING_REOPENED",...p.payload,reopen_count:cycle.reopen_count,
+          execution_authorized:false,current_candidate_coverage:[],
+          next_step:p.payload.target === "CAPABILITY" ? "SELECT_CAPABILITY" : "PLAN_DRAFT"};
+        reviewProgress=false;
+      }
       else if (p.schema_version === 3 && row.bundle.task_mode === "RELEASE_VERIFICATION" && p.action_kind === "PLAN_DRAFT") {
         // 阶段计划与纯函数计划分别编译。未知能力不能悄悄回退为另一种实验。
         const requested = p.payload.draft.capability_ref;
@@ -574,13 +587,19 @@ export class Runtime {
         const nextHypotheses = [...s.hypotheses.filter(h => !p.hypothesis_updates.some(next => next.id === h.id)), ...p.hypothesis_updates];
         const basis = reviewPlanBasis(row.bundle, { ...s, hypotheses: nextHypotheses });
         const phase = "phase_plan" in compilation ? compilation.phase_plan : undefined;
+        const planningSemantics="planning_semantics" in compilation ? compilation.planning_semantics : undefined;
         const selected=currentSelection(row.bundle,s);
         const planDigest = digest({ basis, draft: p.payload.draft, compiled: compilation.proposal?.payload ?? null, phase: phase ?? null,
           ...(capabilityFirst(s) ? {selection:selected ? {ref:selected.ref,digest:selected.digest} : null} : {}) });
+        // 操作 ID/选择回执 ID 改变不等于计划进步；比较实质内容，防止 reopen 后
+        // 复制同一草案仅靠新身份重置无进展计数。原 digest 仍用于不可变引用绑定。
+        const {selection_ref: _selectionRef,selection_digest:_selectionDigest,...substance}=p.payload.draft;
+        const fingerprint=digest({basis,draft:substance,selection:selected?.digest ?? null});
         const record = { ref: "plan:" + opId, digest: planDigest, basis_digest: basis, status: compilation.status,
-          proposal: structuredClone(p), compiled: compilation.proposal, ...(phase ? { phase_plan: phase } : {}), issues: compilation.issues };
+          proposal: structuredClone(p), compiled: compilation.proposal, ...(phase ? { phase_plan: phase } : {}),
+          ...(planningSemantics ? {planning_semantics:planningSemantics} : {}),progress_fingerprint:fingerprint,issues: compilation.issues };
         s.review_cycle!.draft = record;
-        reviewProgress = previous?.digest !== planDigest;
+        reviewProgress = previous?.progress_fingerprint ? previous.progress_fingerprint !== fingerprint : previous?.digest !== planDigest;
         if (compilation.status === "NEEDS_REVISION") {
           this.beginReviewRepair(s,p.proposal_id);
           status = "REJECTED";
@@ -590,6 +609,7 @@ export class Runtime {
         } else {
           if (s.review_repair) { s.review_repair.status = "SATISFIED"; s.review_repair.latest_proposal_id = p.proposal_id; }
           result = { status: "BOUND_PLAN", draft_ref: record.ref, draft_digest: planDigest, compiled_check: compilation.proposal?.payload ?? null, compiled_phase_plan: phase ?? null,
+            planning_semantics:planningSemantics ?? null,
             semantic_correctness: "NOT_ESTABLISHED", execution_authorized: false, current_candidate_coverage: [],
             next_step: "MAIN_AGENT_REVIEW_REQUIRED" };
         }
@@ -599,6 +619,7 @@ export class Runtime {
         s.review_cycle!.accepted_plan_ref = draft.ref;
         result = { status: "PLAN_ACCEPTED_FOR_REVIEW", draft_ref: draft.ref, draft_digest: draft.digest,
           compiled_check: draft.compiled?.payload ?? null, compiled_phase_plan: draft.phase_plan ?? null, semantic_correctness: "NOT_ESTABLISHED", experiment_executed: false,
+          planning_semantics:draft.planning_semantics ?? null,
           remaining_requirement_refs: row.bundle.requirement_refs.filter(ref => !(draft.compiled?.requirement_refs ?? [draft.phase_plan?.requirement_ref]).includes(ref)),
           final_eligibility: finalEligibility() };
         s.status = "PLANNED"; s.stop_reason = "SCOPED_PLAN_ACCEPTED";

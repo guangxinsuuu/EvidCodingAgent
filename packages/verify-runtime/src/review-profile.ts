@@ -4,13 +4,37 @@ import { capabilitySelectionCatalog, selectableCapabilityDiffs } from "./capabil
 import { bindPhaseAssertion } from "./phase-assertions.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
-const actions = ["UPDATE_DIRECTION", "READ", "SELECT_CAPABILITY", "PLAN_DRAFT", "ACCEPT_PLAN", "CLARIFY", "NOVEL_CHECK", "STOP"];
+const actions = ["UPDATE_DIRECTION", "READ", "SELECT_CAPABILITY", "PLAN_DRAFT", "ACCEPT_PLAN", "REOPEN_PLANNING", "CLARIFY", "NOVEL_CHECK", "STOP"];
+export const planningReopenLimit = 2;
 export const capabilityFirst = (state: RunState): boolean => state.review_planning_mode === "CAPABILITY_FIRST";
 /** 选择与草案共用证据/假设依据，选择身份不放入自身 basis，避免自我失效。 */
 export function currentSelection(bundle: ReleaseBundle, state: RunState): NonNullable<RunState["review_cycle"]>["selection"] {
   const selection = state.review_cycle?.selection;
-  return selection?.basis_digest === reviewPlanBasis(bundle, state) && bundle.planning_contracts?.some(c =>
+  return selection?.status === "BOUND_CAPABILITY" && selection.basis_digest === reviewPlanBasis(bundle, state) && bundle.planning_contracts?.some(c =>
     c.capability_ref === selection.capability_ref && digest(c) === selection.contract_digest) ? selection : undefined;
+}
+/** 主图阶段由权威回执导出，不由模型自由声明；有效草案优先进入审查。 */
+export function reviewPlanningStage(bundle: ReleaseBundle, state: RunState): string {
+  if (currentPlanReady(bundle,state)) return "REVIEW_BOUND_PLAN";
+  if (state.review_repair?.status === "PENDING") return "REPAIR_REJECTED_PROPOSAL";
+  if (currentSelection(bundle,state)) return "DRAFT_SELECTED_CAPABILITY";
+  return state.review_cycle?.directions.length ? "INVESTIGATE_OR_SELECT" : "ANALYZE_CHANGE";
+}
+function discoveryRemaining(state: RunState): number {
+  const limit=Math.max(0,state.limits.model_calls-(state.limits.plan_repairs ?? 0)-1);
+  const used=Math.max(0,(state.review_cycle?.decisions_completed ?? 0)-(state.review_repair?.attempts_used ?? 0)-(state.review_cycle?.closure_calls_used ?? 0));
+  return Math.max(0,limit-used);
+}
+/** 重新审议只能指出当前产物已有的可编辑字段，不能借理由修改验收规则或身份。 */
+export function planningReopenTargets(bundle: ReleaseBundle, state: RunState): Json[] {
+  const selected=currentSelection(bundle,state),draft=state.review_cycle?.draft;
+  if (!selected || (state.review_cycle?.reopen_count ?? 0) >= planningReopenLimit) return [];
+  const result: Json[] = discoveryRemaining(state)>=3 ? [{target:"CAPABILITY",artifact_ref:selected.ref,artifact_digest:selected.digest,
+    issue_paths:["/capability_ref","/requirement_ref","/hypothesis_ref","/diff_ref","/changed_fields","/observation_field","/reachability_reason","/discrimination_reason"]}] : [];
+  if (discoveryRemaining(state)>=2 && currentPlanReady(bundle,state) && draft) result.push({target:"PLAN",artifact_ref:draft.ref,artifact_digest:draft.digest,
+    issue_paths:["/objective","/inputs","/control_inputs","/expected_baseline","/expected_candidate","/forecast_relation","/control_relation","/control_reason","/change_reason",
+      ...(bindPhaseAssertion(bundle,selected.requirement_ref,selected.observation_field).status === "BOUND" ? [] : ["/expected_value","/operator"])]});
+  return result;
 }
 /** 相同证据下重选工具也必须使旧草案失效；只比 basis 不足以发现这种替换。 */
 export function currentPlanReady(bundle: ReleaseBundle, state: RunState): boolean {
@@ -51,7 +75,13 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
       selection_status: selected ? "CURRENT" : state.review_cycle?.selection ? "STALE_RESELECT_REQUIRED" : "NOT_SELECTED",
       reference_catalog: { hypothesis_refs: state.hypotheses.map(h=>({ref:h.id,status:h.status,statement:h.statement})),
         requirement_refs: bundle.requirement_refs, evidence_refs: base.allowed_evidence_refs },
-      planning_stage: selected ? "DRAFT_SELECTED_CAPABILITY" : "SELECT_AFTER_RULE_READ" } : {}),
+      planning_stage: reviewPlanningStage(bundle,state),
+      planning_semantics_version:2,
+      requirement_intents: bundle.review_request?.requirements.map(r=>({requirement_ref:r.id,kind:r.kind,material_ref:r.material_ref})),
+      reopen_targets:planningReopenTargets(bundle,state),
+      reopening_allowance:{limit:planningReopenLimit,used:state.review_cycle?.reopen_count ?? 0},
+      plan_review:currentPlanReady(bundle,state) ? {draft_ref:state.review_cycle!.draft!.ref,draft_digest:state.review_cycle!.draft!.digest,
+        compiler_status:"BOUND_PLAN",semantic_correctness:"NOT_ESTABLISHED",decision_required:"Accept, identify a concrete revision, investigate a remaining gap, or stop; acceptance never executes or passes the candidate."} : null } : {}),
     profile: "LOCAL_REACT_REVIEW_V3", review_planning_mode: state.review_planning_mode ?? "DIRECT_DRAFT", review_request: bundle.review_request,
     review_basis: basis, review_cycle: state.review_cycle ?? { directions: [] },
     // 调用预留会增加 attempts_used；它不能改变同次请求的 context_ref。
@@ -102,7 +132,7 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
   if (state.review_repair?.status === "PENDING") {
     const repairActions = ["READ", "CLARIFY", "STOP"];
     if (capabilityFirst(state)) {
-      if (maySelect) repairActions.push("SELECT_CAPABILITY");
+      if (maySelect && !selected) repairActions.push("SELECT_CAPABILITY");
       if (selected) repairActions.push("PLAN_DRAFT");
       // 只针对选择门禁已指出的缺失关联，开放原修正池内的一次方向更新。
       // 不把所有规划错误当成新调查依据；已补齐关联后也不能靠改写措辞反复更新。
@@ -114,10 +144,8 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
     if (state.read_receipts.length) repairActions.push("NOVEL_CHECK");
     return repairActions;
   }
-  const discoveryLimit = Math.max(0, state.limits.model_calls - (state.limits.plan_repairs ?? 0) - 1);
-  const discoveryUsed = Math.max(0, (cycle?.decisions_completed ?? 0) - (state.review_repair?.attempts_used ?? 0) - (cycle?.closure_calls_used ?? 0));
-  const discoveryRemaining = Math.max(0, discoveryLimit - discoveryUsed);
-  if (discoveryRemaining === 0) return terminal;
+  const remaining = discoveryRemaining(state);
+  if (remaining === 0) return terminal;
   if (!cycle?.directions.length) return ["UPDATE_DIRECTION", "CLARIFY", "STOP"];
   if (capabilityFirst(state)) {
     const result = ["CLARIFY", "STOP"];
@@ -125,9 +153,12 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
     if (planReady) result.push("ACCEPT_PLAN");
     // 尚未选择时保留两次探索给选择→草案。已有选择后读新材料会使它失效，
     // 所以最后两次探索不再开放会产生重选义务的 READ/UPDATE。
-    if (selected) result.push("PLAN_DRAFT");
-    if (maySelect && discoveryRemaining >= 2) result.push("SELECT_CAPABILITY");
-    if (discoveryRemaining > 2 || !maySelect && !selected) {
+    // 先审查再决定修改；不能以新 ID 重复起草或重选并使旧草案自动失效。
+    if (selected && !planReady) result.push("PLAN_DRAFT");
+    if (!selected && maySelect && remaining >= 2) result.push("SELECT_CAPABILITY");
+    if (selected && planningReopenTargets(bundle,state).length)
+      result.push("REOPEN_PLANNING");
+    if (remaining > 2 || !maySelect && !selected) {
       result.push("READ");
       if (cycle.directions.at(-1)?.observation_basis_digest !== reviewObservationBasis(bundle,state)) result.push("UPDATE_DIRECTION");
     }
@@ -135,7 +166,7 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
   }
   // 最后一次探索已有可读依据时优先形成可审提案；继续缺资料仍可明确澄清或停止。
   // 不能强制模型填出“正确答案”，只撤去继续漫游的动作，并保留退出/能力缺口分支。
-  if (discoveryRemaining <= 1 && basis.eligible_requirement_refs.some(ref => grounded.includes(ref))) {
+  if (remaining <= 1 && basis.eligible_requirement_refs.some(ref => grounded.includes(ref))) {
     const lastDiscovery = ["PLAN_DRAFT", "CLARIFY", "STOP"];
     if (state.read_receipts.length) lastDiscovery.push("NOVEL_CHECK");
     if (planReady) lastDiscovery.push("ACCEPT_PLAN");
@@ -178,6 +209,12 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
   ((questions.items as Json).properties as Json).evidence_refs = references(observed);
   const defs = schema.$defs as Json;
   const draft = (defs.planDraft as Json).properties as Json;
+  if (capabilityFirst(state)) {
+    // 新生成路径显式采用 v2；共享协议仍保留历史提案读取能力。
+    delete draft.claim;
+    draft.plan_semantics_version={const:2}; draft.forecast_relation={enum:["SAME","DIFFERENT"]};
+    delete (defs.planDraft as Json).allOf;
+  }
   const selected = currentSelection(bundle,state);
   const contracts = (bundle.planning_contracts ?? []).filter(c=>!capabilityFirst(state) || c.capability_ref === selected?.capability_ref);
   delete draft.selection_ref; delete draft.selection_digest;
@@ -202,7 +239,7 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
     // 一些 Provider 的 grammar 转换器不会把 oneOf 父层的 properties/required 合并
     // 到子分支。每个分支必须自包含，不能只靠 AJV 认可“继承式”Schema 就认为线上可用。
     // 生成端要求完整草案；共享传输仍允许缺项，由 Runtime 给非原生响应返回修正回执。
-    const complete = ["objective", "capability_ref", "requirement_ref", "diff_ref", "changed_fields", "claim", "inputs", "control_inputs",
+    const complete = ["objective", "capability_ref", "requirement_ref", "diff_ref", "changed_fields", ...(capabilityFirst(state) ? ["plan_semantics_version","forecast_relation"] : ["claim"]), "inputs", "control_inputs",
       "observation_field", "operator", "expected_value", "expected_baseline", "expected_candidate", "control_relation", "control_reason", "change_reason"];
     defs.planDraft = { oneOf: contracts.map((c, index) => {
       const inputRef = "capabilityInput" + index;
@@ -245,6 +282,14 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
   }
   const branches = schema.allOf as { if: { properties: { action_kind: { const: string } } }; then: { properties: { payload: Json } } }[];
   for (const branch of branches) {
+    if (branch.if.properties.action_kind.const === "REOPEN_PLANNING") {
+      const template=branch.then.properties.payload;
+      template.oneOf=planningReopenTargets(bundle,state).map(target=>({type:"object",additionalProperties:false,
+        required:template.required,properties:{...(template.properties as Json),target:{const:target.target},
+          artifact_ref:{const:target.artifact_ref},artifact_digest:{const:target.artifact_digest},
+          issue_paths:{type:"array",minItems:1,maxItems:8,uniqueItems:true,items:{enum:target.issue_paths}}}}));
+      delete template.properties;delete template.required;delete template.additionalProperties;delete template.type;
+    }
     if (branch.if.properties.action_kind.const === "SELECT_CAPABILITY") {
       const eligible = assessReviewBasis(bundle,state.planning_confirmation).eligible_requirement_refs.filter(ref=>grounded.includes(ref));
       const hypotheses = state.hypotheses.filter(h=>h.status === "OPEN");
@@ -308,7 +353,7 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
   // 曾把既有假设 ID 写进更新数组。接收端只补缺失的 []，显式错误仍原样拒绝。
   const omit = (action: string, key: string): boolean => key === "requirement_refs" && action === "PLAN_DRAFT" || capabilityFirst(state) && (
     ["SELECT_CAPABILITY","PLAN_DRAFT"].includes(action) && ["requirement_refs","hypothesis_refs"].includes(key) ||
-    ["SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN"].includes(action) && key === "hypothesis_updates" ||
+    ["SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN","REOPEN_PLANNING"].includes(action) && key === "hypothesis_updates" ||
     state.hypotheses.length === 0 && key === "hypothesis_refs");
   const oneOf = branches.filter(b => allowed.includes(b.if.properties.action_kind.const)).map(b => ({
     // PLAN 的范围只有 draft.requirement_ref 一个来源；外层重复引用由 Runtime 复制。
@@ -342,7 +387,7 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
  */
 export function expandReviewModelBody(body: Json, bundle?: ReleaseBundle, state?: RunState): Json {
   if (state && capabilityFirst(state)) body = {...body,
-    ...(!("hypothesis_updates" in body) && ["SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN"].includes(String(body.action_kind)) ? {hypothesis_updates:[]} : {}),
+    ...(!("hypothesis_updates" in body) && ["SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN","REOPEN_PLANNING"].includes(String(body.action_kind)) ? {hypothesis_updates:[]} : {}),
     ...(!("hypothesis_refs" in body) && state.hypotheses.length === 0 ? {hypothesis_refs:[]} : {})};
   const payload = body.payload;
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return body;
@@ -376,6 +421,12 @@ export function reviewProposalError(bundle: ReleaseBundle, state: RunState, p: R
   if (capabilityFirst(state) && p.action_kind === "PLAN_DRAFT" && !currentSelection(bundle,state)) return "PLAN_CAPABILITY_SELECTION_REQUIRED";
   if (capabilityFirst(state) && p.action_kind === "ACCEPT_PLAN" && state.review_cycle?.draft && !currentPlanReady(bundle,state)) return "PLAN_SELECTION_STALE";
   if (!allowedReviewActions(bundle, state, grounded).includes(p.action_kind)) return "REVIEW_ACTION_NOT_AVAILABLE";
+  if (p.action_kind === "REOPEN_PLANNING") {
+    if(p.hypothesis_updates.length) return "REOPEN_HYPOTHESIS_UPDATE_NOT_ALLOWED";
+    const target=planningReopenTargets(bundle,state).find(t=>t.target===p.payload.target && t.artifact_ref===p.payload.artifact_ref && t.artifact_digest===p.payload.artifact_digest);
+    if(!target) return "REOPEN_ARTIFACT_STALE";
+    if(p.payload.issue_paths.some(path=>!(target.issue_paths as string[]).includes(path))) return "REOPEN_ISSUE_PATH_INVALID";
+  }
   const frame = p.decision_frame;
   const questions = frame.unresolved_questions.map(q => q.id);
   if (new Set(questions).size !== questions.length || !questions.includes(frame.selected_question_id)) return "UNRESOLVED_QUESTION_REFERENCE_INVALID";
@@ -426,8 +477,8 @@ Start UPDATE_DIRECTION: register a falsifiable OPEN hypothesis about the changed
 READ the applicable rule fully. Read further source only for a concrete unresolved gap; do not read every rule or restate direction after every read. Material-local line numbers differ from diff source coordinates. Existing requirements are not approved by baseline behavior or an upstream incident summary. planning_confirmation is local calibration only.
 After grounding a rule, SELECT_CAPABILITY: choose an existing OPEN hypothesis, an applicable requirement, actual diff symbols and a registered capability/observation. Explain briefly how its real operation reaches the changed relationship and which observations could distinguish the hypothesis. Capability navigation is not evidence that an experiment can expose this change. Consider fixed profile conditions, short circuits, retry keys, actual call order, and what the tool cannot observe. If profiles cannot distinguish the change, READ needed source and report NOVEL_CHECK with the missing operation/observation. Do not substitute a convenient but unrelated test.
 For SELECT_CAPABILITY omit outer requirement_refs/hypothesis_refs: Runtime copies your selected references. Omit hypothesis_updates on SELECT_CAPABILITY, PLAN_DRAFT and ACCEPT_PLAN: Runtime supplies the fixed empty array. Use UPDATE_DIRECTION separately when new evidence warrants a hypothesis change. If no hypotheses exist yet, omit outer hypothesis_refs. Selection errors return concrete issue paths and allowed references.
-After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planning_contracts. Runtime copies the selected capability, requirement, hypothesis, diff, changed_fields, observation and selection identity. Do not repeat or replace those fields. Choose objective, main/control inputs, rule-backed expected_value, B/C predictions, claim and control/change reasons. Values are strings. For a phase capability copy its full ordered phase_stages; use only its registered case profiles. Different main/control inputs must answer a business question, not merely fill columns. Equal outcomes may be meaningful if the design tests a required invariant. expected_value is the unchanged rule assertion; predictions can be wrong. SHOULD_PRESERVE requires equal B/C predictions.
-A new READ receipt or hypothesis change invalidates the selection and draft. Selecting again also invalidates an older draft even with the same evidence. ACCEPT_PLAN refers to the current bound draft only; inspect its feedback and remaining obligations. Acceptance is scoped planning, not coverage, business correctness or release permission.
+After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planning_contracts. Runtime copies the selected capability, requirement, hypothesis, diff, changed_fields, observation and selection identity. Do not repeat or replace those fields. Use plan_semantics_version=2. Choose objective, main/control inputs, rule-backed expected_value, B/C predictions, forecast_relation and control/change reasons. requirement_intents comes from the frozen request and is not a model choice. Values are strings. For a phase capability copy its full ordered phase_stages; use only its registered case profiles. Different main/control inputs must answer a business question, not merely fill columns. Equal outcomes may be meaningful if the design tests a required invariant. expected_value is the unchanged rule assertion; predictions can be wrong. forecast_relation describes only your predictions: SAME means equal B/C values; DIFFERENT means different values. A PRESERVE requirement can legitimately have DIFFERENT predictions when you suspect a regression. Do not emit legacy claim.
+A new READ receipt or hypothesis change invalidates the selection and draft. When planning_stage is REVIEW_BOUND_PLAN, review the existing plan instead of generating it again. Accept only if its inputs reach the changed relationship, observations can distinguish it, and assertions follow rules. If a concrete flaw remains, use REOPEN_PLANNING with a current artifact and precise issue_paths; otherwise READ an identified missing source, report a capability gap, clarify or stop. Reopening consumes discovery budget, is capped, and is not new evidence. There is no automatic acceptance. You cannot silently reselect or overwrite a bound plan. ACCEPT_PLAN refers to the current bound draft only; inspect its feedback and remaining obligations. Acceptance is scoped planning, not coverage, business correctness or release permission.
 When normative_assertions is present, its expected_value is the unchanged, version-bound rule assertion. It is not a prediction: expected_baseline and expected_candidate remain your uncertain forecasts. A suspected bug can predict false while the rule still requires true. Never relax the assertion to match a suspected failure. A different rule version requires a new trusted binding, not a model override.
 Use decision_frame to name the current evidence gap, select its question and give two distinguishable possible observations with their implications/next actions. Explanations are brief auditable work products, not evidence.
 Discovery, shared finite repair and one review-close call are within the same total budget. The last two discovery turns preserve selection then draft. A repair must be a complete replacement, never a field-only patch. Reads, invalid output and unsuccessful retries still cost budget. Re-selecting does not reset repair allowance. Never fabricate results to finish. CLARIFY and STOP retain uncertainty; neither sends a message or passes the candidate.`;

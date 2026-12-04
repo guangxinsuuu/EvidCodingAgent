@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { DecisionProposalError, type DecisionValidationIssue, type CheckExpectation, type CheckInput, type HypothesisUpdate } from "./verify.js";
 
-export type ReviewAction = "READ" | "CLARIFY" | "NOVEL_CHECK" | "STOP" | "UPDATE_DIRECTION" | "SELECT_CAPABILITY" | "PLAN_DRAFT" | "ACCEPT_PLAN";
+export type ReviewAction = "READ" | "CLARIFY" | "NOVEL_CHECK" | "STOP" | "UPDATE_DIRECTION" | "SELECT_CAPABILITY" | "PLAN_DRAFT" | "ACCEPT_PLAN" | "REOPEN_PLANNING";
 /** 简短、可核验的决策工作产物；不是要求模型披露隐藏推理过程。 */
 export interface DecisionFrame {
   readonly unresolved_questions: readonly {
@@ -40,6 +40,10 @@ export interface PlanDraft {
   readonly requirement_ref?: string;
   readonly diff_ref?: string;
   readonly changed_fields?: readonly string[];
+  /** 显式嵌套版本；缺省仍按历史 claim 语义解析，不重写旧账本。 */
+  readonly plan_semantics_version?: 2;
+  /** 仅表达预测关系。新增/保留要求由 Runtime 从冻结审查请求绑定。 */
+  readonly forecast_relation?: "SAME" | "DIFFERENT";
   readonly claim?: "MAY_CHANGE" | "SHOULD_PRESERVE";
   readonly inputs?: readonly CheckInput[];
   readonly control_inputs?: readonly CheckInput[];
@@ -75,6 +79,10 @@ export type ReviewDecisionProposal = ReviewDecisionBasis & (
   | { readonly action_kind: "SELECT_CAPABILITY"; readonly payload: { readonly selection: CapabilitySelection } }
   | { readonly action_kind: "PLAN_DRAFT"; readonly payload: { readonly draft: PlanDraft } }
   | { readonly action_kind: "ACCEPT_PLAN"; readonly payload: { readonly draft_ref: string; readonly draft_digest: string } }
+  | { readonly action_kind: "REOPEN_PLANNING"; readonly payload: {
+      readonly target: "CAPABILITY" | "PLAN"; readonly artifact_ref: string; readonly artifact_digest: string;
+      readonly issue_paths: readonly string[]; readonly reason: string;
+    } }
 );
 function freezeTree<T>(value: T): T {
   if (value !== null && typeof value === "object") {

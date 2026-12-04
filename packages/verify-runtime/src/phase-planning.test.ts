@@ -26,7 +26,7 @@ function fixture(): { b:B; p:P; confirmation:PlanningConfirmation } {
     materials:[{material_ref:"diff:persistence",kind:"UNTRUSTED_DIFF",content:diff,sha256:sha(diff)},
       {material_ref:"rule:R6",kind:"REGISTERED_RULE_EXCERPT",content:phaseAssertionPolicy.source_fragment,sha256:phaseAssertionPolicy.source_fragment_sha256}],
     catalog:{requirements:[{id:"R6",material_ref:"rule:R6"}]},
-    review_request:{requirements:[{id:"R6",status:"PENDING",authority:"LOCAL_CALIBRATION",material_ref:"rule:R6"}],
+    review_request:{requirements:[{id:"R6",kind:"PRESERVE",status:"PENDING",authority:"LOCAL_CALIBRATION",material_ref:"rule:R6"}],
       known_gaps:[{id:"source:pending-review",requirement_refs:["R6"],description:"来源待本地确认"}]},
   } as unknown as B;
   const p = {requirement_refs:["R6"],evidence_refs:["diff:persistence","rule:R6"],payload:{draft:{
@@ -81,6 +81,32 @@ test("预测候选失败可以保留，但换规则原文不能继续套用同�
   b.materials[1]!.content+="新版本：不同标准";
   assert.ok(compilePhasePlan(b,p,confirmation).issues.some(i=>i.code === "PHASE_ASSERTION_SOURCE_MISMATCH"));
   assert.equal(p.payload.draft.expected_value,"true","不静默修改原提案");
+});
+
+test("语义 v2：保留规则允许预测回归；预测、断言和委托意图均保留各自来源",()=>{
+  const {b,p,confirmation}=fixture();
+  const d=p.payload.draft as unknown as Record<string,unknown>;
+  delete d.claim;Object.assign(d,{plan_semantics_version:2,forecast_relation:"DIFFERENT"});
+  const result=compilePhasePlan(b,p,confirmation);
+  assert.equal(result.status,"BOUND_PLAN");
+  assert.equal((result.planning_semantics!.requirement_intent as {kind:string}).kind,"PRESERVE");
+  assert.deepEqual(result.planning_semantics!.forecast,{baseline:"true",candidate:"false",relation:"DIFFERENT"});
+  assert.equal(result.phase_plan!.expected_value,"true");assert.equal(result.phase_plan!.claim,undefined);
+  assert.equal(result.execution_ready,false);
+  d.forecast_relation="SAME";
+  assert.ok(compilePhasePlan(b,p,confirmation).issues.some(i=>i.code==="PLAN_FORECAST_CONFLICT"));
+  d.forecast_relation="DIFFERENT";d.expected_value="false";
+  assert.ok(compilePhasePlan(b,p,confirmation).issues.some(i=>i.code==="PHASE_RULE_ASSERTION_MISMATCH"));
+});
+
+test("语义 v2：未知委托意图、混用旧 claim 和未版本化预测必须拒绝",()=>{
+  const f=fixture(),d=f.p.payload.draft as unknown as Record<string,unknown>;
+  Object.assign(d,{plan_semantics_version:2,forecast_relation:"DIFFERENT"});
+  assert.ok(compilePhasePlan(f.b,f.p,f.confirmation).issues.some(i=>i.code==="PLAN_SEMANTICS_MIXED"));
+  delete d.claim;delete (f.b.review_request.requirements[0] as unknown as Record<string,unknown>).kind;
+  assert.ok(compilePhasePlan(f.b,f.p,f.confirmation).issues.some(i=>i.code==="PLAN_REQUIREMENT_INTENT_UNBOUND"));
+  delete d.plan_semantics_version;
+  assert.ok(compilePhasePlan(f.b,f.p,f.confirmation).issues.some(i=>i.code==="PLAN_SEMANTICS_VERSION_REQUIRED"));
 });
 test("本地确认只覆盖准确包：拒绝漂移、冲突、全局缺项和越权字段",()=>{
   const {b,confirmation}=fixture();

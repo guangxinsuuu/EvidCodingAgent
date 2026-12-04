@@ -3,6 +3,7 @@ import { assessCheckQuality, type CheckQualityAssessment, type CheckQualityIssue
 import { assessCheckBinding, type CheckBindingAssessment } from "./check-binding.js";
 import { digest, type Json, type ReleaseBundle } from "./types.js";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
+import { assessPlanSemantics } from "./plan-semantics.js";
 
 type DraftProposal = Extract<ReviewDecisionProposal, { action_kind: "PLAN_DRAFT" }>;
 type CheckProposal = Extract<DecisionProposal, { action_kind: "CHECK_INTENT" }>;
@@ -24,6 +25,8 @@ export interface PlanDraftCompilation {
   /** 仅机械展开的传统检查提案，供现有质量/绑定规则审查；不是新获准操作。 */
   readonly proposal: CheckProposal | null;
   readonly phase_plan?: Json;
+  /** 与内部旧 CHECK 编码并存的明确语义；不能把预测标签解释成业务授权。 */
+  readonly planning_semantics?: Json;
   readonly issues: readonly CheckQualityIssue[];
   readonly quality?: CheckQualityAssessment;
   readonly binding?: CheckBindingAssessment;
@@ -114,6 +117,8 @@ function draftPath(path: string): string {
 export function compilePlanDraft(bundle: ReleaseBundle, proposal: DraftProposal, authorityContract: Json, confirmation?: PlanningConfirmation): PlanDraftCompilation {
   const draft = proposal.payload.draft;
   const issues: CheckQualityIssue[] = [];
+  const semantics = assessPlanSemantics(bundle,draft);
+  issues.push(...semantics.issues);
   const add = (code: string, field: string, message: string): void => { issues.push({ code, path: "/payload/draft/" + field, message }); };
   if (draft.phase_stages !== undefined || (draft.capability_ref !== undefined && draft.capability_ref !== authorityContract.capability_ref))
     add("PLAN_CAPABILITY_MISMATCH", "capability_ref", "阶段字段不能被纯函数编译器忽略；请选择准确能力。");
@@ -122,12 +127,15 @@ export function compilePlanDraft(bundle: ReleaseBundle, proposal: DraftProposal,
   const finish = (compiled: CheckProposal | null = null, quality?: CheckQualityAssessment, binding?: CheckBindingAssessment): PlanDraftCompilation => ({
     status: issues.length ? "NEEDS_REVISION" : "BOUND_PLAN", proposal: compiled, issues,
     ...(quality ? { quality } : {}), ...(binding ? { binding } : {}),
+    ...(semantics.semantics ? {planning_semantics:semantics.semantics} : {}),
     execution_ready: false, semantic_correctness: "NOT_ESTABLISHED", dispatch_qualified: false,
   });
-  const required = ["requirement_ref", "diff_ref", "changed_fields", "claim", "inputs", "control_inputs", "observation_field",
+  const required = ["requirement_ref", "diff_ref", "changed_fields", "inputs", "control_inputs", "observation_field",
     "operator", "expected_value", "expected_baseline", "expected_candidate", "control_relation", "control_reason", "change_reason"] as const;
   for (const field of required) if (draft[field] === undefined)
     add("PLAN_DRAFT_FIELD_REQUIRED", field, `补充 ${field}；该业务选择必须由提案明确给出。`);
+  if (draft.plan_semantics_version === undefined && draft.claim === undefined)
+    add("PLAN_DRAFT_FIELD_REQUIRED","claim","历史计划须保留 claim；新计划显式使用语义 v2");
   if (draft.requirement_ref !== undefined) {
     if (!assessReviewBasis(bundle, confirmation).eligible_requirement_refs.includes(draft.requirement_ref))
       add("REQUIREMENT_NOT_PLANNING_ELIGIBLE", "requirement_ref", "该项要求仍有来源、材料或冲突缺项，先阅读或澄清再规划。");
@@ -158,13 +166,18 @@ export function compilePlanDraft(bundle: ReleaseBundle, proposal: DraftProposal,
         control: { scenario_ref: String(authorityContract["scenario_ref"]), stage_ref: String(authorityContract["stage_ref"]),
           inputs: structuredClone(draft.control_inputs!), observation_ref: "primary", expected_relation: draft.control_relation!, reason: draft.control_reason! },
         change_relation: { diff_ref: draft.diff_ref!, changed_fields: [...draft.changed_fields!], input_refs: draft.inputs!.map(input => input.name),
-          output_refs: ["primary"], requirement_ref: draft.requirement_ref!, claim: draft.claim!, expected_baseline: draft.expected_baseline!,
+          // 旧 CHECK 的 claim 本来只检查预测关系。这里机械编码 SAME/DIFFERENT，
+          // 不改变预测或断言；新增/保留意图另存 planning_semantics，旧协议保持原样。
+          output_refs: ["primary"], requirement_ref: draft.requirement_ref!, claim: draft.plan_semantics_version === 2
+            ? draft.forecast_relation === "SAME" ? "SHOULD_PRESERVE" : "MAY_CHANGE" : draft.claim!, expected_baseline: draft.expected_baseline!,
           expected_candidate: draft.expected_candidate!, reason: draft.change_reason! },
       },
     },
   };
   const quality = assessCheckQuality(bundle, check);
   const binding = assessCheckBinding(bundle, check, authorityContract);
-  for (const issue of [...quality.issues, ...binding.issues]) issues.push({ ...issue, path: draftPath(issue.path) });
+  for (const issue of [...quality.issues, ...binding.issues]) issues.push(draft.plan_semantics_version === 2 && issue.code === "CHANGE_EXPECTED_RELATION_INCONSISTENT"
+    ? {code:"PLAN_FORECAST_CONFLICT",path:"/payload/draft/forecast_relation",message:"预测关系与按真实类型解析的 B/C 值不一致；保留要求允许预测回归，不要求 B/C 相同"}
+    : { ...issue, path: draftPath(issue.path) });
   return finish(check, quality, binding);
 }

@@ -4,6 +4,7 @@ import { bindPhaseAssertion } from "./phase-assertions.js";
 import { assessReviewBasis, type PlanDraftCompilation } from "./review-planning.js";
 import { digest, type Json, type ReleaseBundle } from "./types.js";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
+import { assessPlanSemantics } from "./plan-semantics.js";
 
 /**
  * PLAN_DRAFT → 固定阶段能力编译。只绑定已有 runner 的两个 profile，不能编造参数/阶段。
@@ -14,11 +15,13 @@ export function compilePhasePlan(bundle: ReleaseBundle,
   proposal: Extract<ReviewDecisionProposal, { action_kind: "PLAN_DRAFT" }>, confirmation?: PlanningConfirmation): PlanDraftCompilation {
   const d = proposal.payload.draft;
   const issues: {code:string;path:string;message:string}[] = [];
+  const semantics=assessPlanSemantics(bundle,d); issues.push(...semantics.issues);
   const add = (code: string, field: string, message: string) => issues.push({code,path:"/payload/draft/"+field,message});
   if (d.capability_ref !== phaseContract.capability_ref) add("PHASE_CAPABILITY_MISMATCH", "capability_ref", "必须明确选择登记的阶段能力");
-  for (const key of ["requirement_ref", "diff_ref", "changed_fields", "claim", "inputs", "control_inputs", "observation_field",
+  for (const key of ["requirement_ref", "diff_ref", "changed_fields", "inputs", "control_inputs", "observation_field",
     "operator", "expected_value", "expected_baseline", "expected_candidate", "control_relation", "control_reason", "change_reason", "phase_stages"] as const)
     if (d[key] === undefined) add("PHASE_FIELD_REQUIRED", key, "补充阶段计划字段 " + key);
+  if (d.plan_semantics_version === undefined && d.claim === undefined) add("PHASE_FIELD_REQUIRED","claim","历史计划须提供 claim，或显式升级语义 v2");
   if (!bundle.planning_contracts?.some(c => digest(c) === digest(phaseContract))) add("PHASE_AUTHORITY_MISSING", "capability_ref", "本任务未登记阶段能力");
   if (!d.requirement_ref || !assessReviewBasis(bundle, confirmation).eligible_requirement_refs.includes(d.requirement_ref) ||
       !(phaseContract.supported_requirements as string[]).includes(d.requirement_ref)) add("PHASE_REQUIREMENT_NOT_ELIGIBLE", "requirement_ref", "选择已确认且阶段能力支持的规则");
@@ -48,7 +51,12 @@ export function compilePhasePlan(bundle: ReleaseBundle,
   for (const key of ["expected_value", "expected_baseline", "expected_candidate"] as const)
     if (!values.includes(d[key] ?? "")) add("PHASE_EXPECTATION_TYPE_INVALID", key, "预期必须符合所选观察字段的类型和枚举");
   // 规则要求与候选预测必须分开：怀疑缺陷时可以预测 false，同时仍断言应为 true。
-  if (d.claim === "SHOULD_PRESERVE" && d.expected_baseline !== d.expected_candidate) add("PHASE_PRESERVATION_CONFLICT", "claim", "保持行为的预测应在 B/C 上一致");
+  if (d.plan_semantics_version === 2) {
+    if (d.expected_baseline !== undefined && d.expected_candidate !== undefined &&
+        d.forecast_relation !== (d.expected_baseline === d.expected_candidate ? "SAME" : "DIFFERENT"))
+      add("PLAN_FORECAST_CONFLICT","forecast_relation","SAME/DIFFERENT 只需与 B/C 预测一致；PRESERVE 规则允许预测候选违反规则");
+  } else if (d.claim === "SHOULD_PRESERVE" && d.expected_baseline !== d.expected_candidate)
+    add("PHASE_PRESERVATION_CONFLICT", "claim", "历史 claim 的保持预测须在 B/C 上一致；新计划可显式使用语义 v2");
   const change = bundle.changes.find(c => c.diff_material_ref === d.diff_ref);
   const diff = bundle.materials.find(m => m.material_ref === d.diff_ref)?.content ?? "";
   const changed = diff.split("\n").filter(l => /^[+-]/.test(l) && !/^(---|\+\+\+)/.test(l)).join("\n");
@@ -62,9 +70,11 @@ export function compilePhasePlan(bundle: ReleaseBundle,
     coverage_claim: "SCOPED_OBSERVATION_ONLY", operator: d.operator, expected_value: d.expected_value,
     ...(assertion.status === "BOUND" ? {normative_assertion:assertion.assertion} : {}),
     expected_baseline: d.expected_baseline, expected_candidate: d.expected_candidate, control_relation: d.control_relation,
-    claim: d.claim, diff_ref: d.diff_ref, changed_fields: d.changed_fields, change_reason: d.change_reason, control_reason: d.control_reason,
+    ...(d.plan_semantics_version === 2 ? {plan_semantics_version:2,forecast_relation:d.forecast_relation,planning_semantics:semantics.semantics} : {claim:d.claim}),
+    diff_ref: d.diff_ref, changed_fields: d.changed_fields, change_reason: d.change_reason, control_reason: d.control_reason,
     preconditions: phaseContract.preconditions, estimated_cost: phaseContract.cost,
     admission_status: "REQUIRES_FRESH_B_C_DEPLOYMENTS_AND_EXECUTION_PERMIT", dispatch_qualified: false };
   return {status:issues.length ? "NEEDS_REVISION" : "BOUND_PLAN", proposal:null, issues,
+    ...(semantics.semantics ? {planning_semantics:semantics.semantics} : {}),
     ...(issues.length ? {} : {phase_plan:phase}), execution_ready:false,semantic_correctness:"NOT_ESTABLISHED",dispatch_qualified:false};
 }

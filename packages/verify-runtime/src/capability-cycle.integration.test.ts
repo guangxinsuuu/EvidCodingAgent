@@ -78,7 +78,7 @@ function select(overrides: Json = {}): Json {
   return body;
 }
 function draft(overrides: Json = {}): Json {
-  const body = decision("PLAN_DRAFT", { draft: { objective: "比较续费后、申请前接受合同的资格", claim: "MAY_CHANGE",
+  const body = decision("PLAN_DRAFT", { draft: { objective: "比较续费后、申请前接受合同的资格", plan_semantics_version: 2, forecast_relation: "DIFFERENT",
     inputs: [{ name: "commercial_source.contracts.0.acceptance.accepted_at", value: "2026-11-05T00:00:00Z" }],
     control_inputs: [{ name: "commercial_source.contracts.0.acceptance.accepted_at", value: "2026-11-01T00:00:00Z" }],
     operator: "EQUALS", expected_value: "NEEDS_MORE_EVIDENCE", expected_baseline: "NEEDS_MORE_EVIDENCE", expected_candidate: "ELIGIBLE",
@@ -91,6 +91,15 @@ function draft(overrides: Json = {}): Json {
 function accept(context: Json): Json {
   const plan = (context.review_cycle as Json).draft as Json;
   return decision("ACCEPT_PLAN", { draft_ref: plan.ref, draft_digest: plan.digest });
+}
+/** 使用当前投影的不可变身份重开；模型的理由保留，但不被记成新业务证据。 */
+function reopen(target:"PLAN"|"CAPABILITY",issue_paths:string[]): Reply {
+  return context=>{
+    const artifact=(context.review_cycle as Json)[target==="PLAN" ? "draft" : "selection"] as Json;
+    const value=decision("REOPEN_PLANNING",{target,artifact_ref:artifact.ref,artifact_digest:artifact.digest,issue_paths,
+      reason:"审查发现当前实验尚有具体可改进项，需要限定范围重新规划。"});
+    delete value.hypothesis_updates;return value;
+  };
 }
 const command = (projection: Json) => ({ command_id: projection.next_command_id as string,
   based_on_decision_revision: projection.decision_basis_revision as number });
@@ -266,10 +275,11 @@ pgTest("能力优先PG：新读取或假设变化都使选择与旧草案失效"
 });
 
 pgTest("能力优先PG：相同证据下重选产生新身份，旧草案也不能接受", async t => {
-  const replies: Reply[] = [direction(), readRule(), select(), draft(), select()];
-  const h = await harness(t, replies, { model_calls: 10, reads: 3, no_progress: 3, plan_repairs: 2 });
+  const replies: Reply[] = [direction(), readRule(), select(), draft(), reopen("CAPABILITY",["/changed_fields"]),select({changed_fields:["renewed"]})];
+  const h = await harness(t, replies, { model_calls: 12, reads: 3, no_progress: 3, plan_repairs: 2 });
   await step(h.runtime, h.runId); await step(h.runtime, h.runId); await step(h.runtime, h.runId); await step(h.runtime, h.runId);
   const before = await h.runtime.projection(h.runId), oldSelection = cycle(before).selection as Json, oldPlan = cycle(before).draft as Json;
+  await step(h.runtime, h.runId);
   await step(h.runtime, h.runId);
   const replaced = cycle(await h.runtime.projection(h.runId)).selection as Json;
   assert.equal(replaced.basis_digest, oldSelection.basis_digest, "该反例不能依赖来源/假设变化使旧计划自然过期");
@@ -283,6 +293,52 @@ pgTest("能力优先PG：相同证据下重选产生新身份，旧草案也不�
   const final = await h.runtime.projection(h.runId), currentPlan = cycle(final).draft as Json;
   assert.notEqual(currentPlan.digest, oldPlan.digest);
   assert.equal((((currentPlan.proposal as Json).payload as Json).draft as Json).selection_ref, replaced.ref);
+});
+
+pgTest("主图审查PG：重复草案或重选被拒绝，当前计划仍可经明确审查接受",async t=>{
+  for(const repeated of [draft,select]) await t.test(repeated.name,async sub=>{
+    const h=await harness(sub,[direction(),readRule(),select(),draft(),repeated(),accept],{model_calls:10,reads:3,no_progress:3,plan_repairs:2});
+    for(let i=0;i<4;i++) await step(h.runtime,h.runId);
+    const old=cycle(await h.runtime.projection(h.runId)).draft as Json;
+    const rejected=await step(h.runtime,h.runId);
+    assert.equal(rejected.result.error_code,"REVIEW_ACTION_NOT_AVAILABLE");
+    assert.equal((cycle(await h.runtime.projection(h.runId)).draft as Json).ref,old.ref);
+    const accepted=await step(h.runtime,h.runId);
+    assert.equal(accepted.result.status,"PLAN_ACCEPTED_FOR_REVIEW");
+    const semantics=accepted.result.planning_semantics as Json;
+    assert.equal((semantics.requirement_intent as Json).kind,"PRESERVE");
+    assert.equal((semantics.forecast as Json).relation,"DIFFERENT");
+    assert.deepEqual((await h.runtime.projection(h.runId)).current_candidate_coverage,[]);
+  });
+});
+
+pgTest("主图重开PG：跨重启幂等，不退额度；修改后重新绑定并接受",async t=>{
+  const h=await harness(t,[direction(),readRule(),select(),draft(),reopen("PLAN",["/inputs"]),
+    draft({inputs:[{name:"commercial_source.contracts.0.acceptance.accepted_at",value:"2026-11-04T00:00:00Z"}]}),accept],
+    {model_calls:10,reads:3,no_progress:3,plan_repairs:2});
+  for(let i=0;i<4;i++) await step(h.runtime,h.runId);
+  const old=cycle(await h.runtime.projection(h.runId)).draft as Json;
+  const opened=await step(h.runtime,h.runId);
+  assert.equal(opened.result.status,"PLANNING_REOPENED");
+  await h.close(h.runtime);const resumed=await h.open();
+  const before=await resumed.projection(h.runId);
+  const duplicate=await resumed.submit(h.runId,opened.call.proposal);
+  assert.equal(duplicate.operation_id,opened.operation.operation_id);
+  const after=await resumed.projection(h.runId);
+  assert.equal(after.model_calls_used,before.model_calls_used);assert.equal(cycle(after).reopen_count,1);
+  assert.equal((cycle(after).draft as Json).ref,old.ref,"旧原件仍有身份，不被覆盖成新计划");
+  assert.equal((cycle(after).draft as Json).status,"REOPENED");
+  await step(resumed,h.runId);await step(resumed,h.runId);
+  assert.equal((await resumed.projection(h.runId)).status,"PLANNED");
+});
+
+pgTest("主图重开PG：复制同一草案不构成新进展，最终受无进展限制停止",async t=>{
+  const h=await harness(t,[direction(),readRule(),select(),draft(),reopen("PLAN",["/inputs"]),draft()],
+    {model_calls:10,reads:3,no_progress:2,plan_repairs:2});
+  for(let i=0;i<6;i++) await step(h.runtime,h.runId);
+  const stopped=await h.runtime.projection(h.runId);
+  assert.equal(stopped.status,"STOPPED");assert.equal(stopped.stop_reason,"NO_PROGRESS_LIMIT");
+  assert.equal(cycle(stopped).accepted_plan_ref,undefined);
 });
 
 pgTest("能力优先PG：显式改写选择字段保留原文并拒绝，不能静默修成合法值", async t => {
@@ -334,12 +390,13 @@ const projectionState = (projection: Json): RunState => projection as unknown as
 
 pgTest("能力优先PG：定向假设修正跨重启保留原额度，并使旧选择与草案失效", async t => {
   const f = groundingFixture();
-  const replies: Reply[] = [f.initial,readRule(),select(),draft(),select({ hypothesis_ref:"H:handoff" }),
+  const replies: Reply[] = [f.initial,readRule(),select(),draft(),reopen("CAPABILITY",["/hypothesis_ref"]),select({ hypothesis_ref:"H:handoff" }),
     groundHandoff(),select({ hypothesis_ref:"H:handoff" }),draft(),context=>({...accept(context),hypothesis_refs:["H:handoff"]})];
   const h = await harness(t,replies,{model_calls:12,reads:3,no_progress:3,plan_repairs:2},f.input);
   for (let i=0;i<4;i++) await step(h.runtime,h.runId);
   const before = await h.runtime.projection(h.runId);
   const oldSelection = cycle(before).selection as Json, oldDraft = cycle(before).draft as Json;
+  assert.equal((await step(h.runtime,h.runId)).result.status,"PLANNING_REOPENED");
   const rejected = await step(h.runtime,h.runId), root = (rejected.call.proposal as Json).proposal_id;
   assert.deepEqual((rejected.result.issues as Json[]).map(issue=>issue.code),["SELECTION_HYPOTHESIS_NOT_CHANGE_GROUNDED"]);
   assert.deepEqual(rejected.result.hypothesis_grounding,{hypothesis_ref:"H:handoff",diff_ref:"diff:commercial.py"});
@@ -351,7 +408,7 @@ pgTest("能力优先PG：定向假设修正跨重启保留原额度，并使旧�
   const updated=await step(resumed,h.runId);
   assert.equal(updated.result.status,"DIRECTION_UPDATED");
   assert.equal((updated.call.proposal as Json).context_view_ref,pending.context_view_ref,"修正预留递增次数不能改变同次 context 身份");
-  const requestContext=JSON.parse((h.requests[5]!.messages as Json[])[1]!.content as string).context_view as Json;
+  const requestContext=JSON.parse((h.requests[6]!.messages as Json[])[1]!.content as string).context_view as Json;
   const target=(requestContext.review_repair as Json).hypothesis_grounding as Json;
   assert.equal(target.hypothesis_ref,"H:handoff");assert.equal(target.diff_ref,"diff:commercial.py");
   assert.ok(String(target.purpose).includes("same repair allowance"),"恢复目标来自持续账本，不能只依赖临时反馈");
@@ -373,7 +430,7 @@ pgTest("能力优先PG：定向假设修正跨重启保留原额度，并使旧�
   assert.equal((await step(restarted,h.runId)).result.status,"BOUND_PLAN");
   assert.equal((await step(restarted,h.runId)).result.status,"PLAN_ACCEPTED_FOR_REVIEW");
   const final=await restarted.projection(h.runId);
-  assert.equal(final.model_calls_used,9);assert.equal((final.review_repair as Json).attempts_used,2);
+  assert.equal(final.model_calls_used,10);assert.equal((final.review_repair as Json).attempts_used,2);
   assert.equal((final.review_repair as Json).root_proposal_id,root);assert.deepEqual(final.current_candidate_coverage,[]);
   assert.equal((final.final_eligibility as Json).eligible,false);
 });

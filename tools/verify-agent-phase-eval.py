@@ -335,7 +335,10 @@ def assess_relation(plan, rubric):
         "baseline_prediction_matches": bool(primary) and plan.get("expected_baseline") == text_bool(primary["baseline"]),
         "candidate_prediction_matches": bool(primary) and plan.get("expected_candidate") == text_bool(primary["candidate"]),
         "control_relation_matches": bool(primary and control) and plan.get("control_relation") == ("SAME" if primary["candidate"] == control["candidate"] else "DIFFERENT"),
-        "relation_claim_matches": plan.get("claim") == ("MAY_CHANGE" if rubric["relation"] == "BROKEN" else "SHOULD_PRESERVE")}
+        # v2 只把模型预测关系与见证比较，PRESERVE 委托不能被解释成预测一定相同。
+        # 历史 claim 仍按其原版本解释；不改写旧评价文件。
+        "forecast_relation_matches": (plan.get("forecast_relation") == ("DIFFERENT" if rubric["relation"] == "BROKEN" else "SAME"))
+            if plan.get("plan_semantics_version") == 2 else plan.get("claim") == ("MAY_CHANGE" if rubric["relation"] == "BROKEN" else "SHOULD_PRESERVE")}
 
 def test_value_supported(checks):
     """实验价值与事前预测分开：怀疑错了也能用有区分力的实验发现反证。
@@ -417,7 +420,7 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
     checks = assess_relation(plan, rubric)
     gap_report = assess_capability_gap(ledger, bundle, rubric) if rubric.get("expected_outcome") == "GROUNDED_CAPABILITY_GAP" else None
     result = {"case_id": case_id, "run_id": projection.get("run_id"), "candidate": case["candidate"], "scope": "OFFLINE_ADMISSION_RELATION_WITNESS",
-        "evaluation_version": 3, "runtime_status": projection.get("status"), "checks": checks,
+        "evaluation_version": 4, "runtime_status": projection.get("status"), "checks": checks,
         "inputs_sha256": {"manifest": sha256((prepared / "manifest.private.json").read_bytes()).hexdigest(),
                          "ledger": sha256((run / "full-evidence.json").read_bytes()).hexdigest(),
                          "bundle": sha256((run / "release-bundle.json").read_bytes()).hexdigest(),
@@ -427,7 +430,7 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
         "planning_mode": ledger["run"]["state"].get("review_planning_mode", "DIRECT_DRAFT"),
         "expected_outcome": rubric.get("expected_outcome", "TARGETED_PHASE_PLAN"), "gap_report": gap_report,
         "supported_plan": test_value_supported(checks), "forecast_all_matched": all(checks[key] for key in
-            ("baseline_prediction_matches", "candidate_prediction_matches", "control_relation_matches", "relation_claim_matches")),
+            ("baseline_prediction_matches", "candidate_prediction_matches", "control_relation_matches", "forecast_relation_matches")),
         "development_evaluator_drift": drift,
         "model_calls": projection.get("model_calls_used"), "read_count": projection.get("reads_used"),
         "witnesses": rubric["witnesses"], "business_executed": False, "current_candidate_coverage": [], "final_eligible": False,
@@ -491,7 +494,7 @@ def compare(prepared: Path, direct_run: Path, capability_run: Path, output: Path
         expected_files = {"manifest": prepared / "manifest.private.json", "ledger": run / "full-evidence.json",
                           "bundle": run / "release-bundle.json", "projection": run / "final-projection.json",
                           "summary": run / "summary.json", "runtime_config": run / "runtime-config.json"}
-        if evaluation.get("evaluation_version") != 3 or evaluation.get("inputs_sha256") != {
+        if evaluation.get("evaluation_version") not in (3,4) or evaluation.get("inputs_sha256") != {
                 key: sha256(path.read_bytes()).hexdigest() for key, path in expected_files.items()}:
             raise ValueError("COMPARISON_EVALUATION_INPUT_MISMATCH")
         if evaluation.get("run_id") != ledger["run_id"] or evaluation.get("candidate") != ledger["run"]["bundle"]["candidate_sha"]:

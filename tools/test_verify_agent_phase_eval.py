@@ -14,6 +14,19 @@ SOURCE = '''class IntegrationStore:
 '''
 
 class PhaseEvaluatorTests(unittest.TestCase):
+    def test_v2_preservation_intent_does_not_force_equal_candidate_forecast(self):
+        rubric={"relation":"BROKEN","qualification":{"discriminating":True},"witnesses":{
+            name:{"baseline":True,"candidate":False} for name in ("late_usage","post_claim_usage")}}
+        plan={"plan_semantics_version":2,"forecast_relation":"DIFFERENT","main_case":"late_usage","control_case":"post_claim_usage",
+              "observation_field":"new_job_created","requirement_ref":"R6","expected_value":"true","expected_baseline":"true",
+              "expected_candidate":"false","control_relation":"SAME","planning_semantics":{"requirement_intent":{"kind":"PRESERVE"}}}
+        checks=module.assess_relation(plan,rubric)
+        self.assertTrue(all(checks.values()))
+        plan["expected_candidate"]="true";plan["forecast_relation"]="SAME"
+        checks=module.assess_relation(plan,rubric)
+        self.assertTrue(module.test_value_supported(checks))
+        self.assertFalse(checks["forecast_relation_matches"])
+
     def test_quality_gate_qualifies_three_new_changes_and_distinct_unchanged_facts_gap(self):
         before, after = {"coverage":"OPEN"}, {"coverage":"SEALED"}
         archive={"cases":[{"before":{"context":before},"after":{"context":after}}]}

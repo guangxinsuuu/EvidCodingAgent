@@ -67,7 +67,7 @@ function selectionBody(pure = false): Json {
   return value;
 }
 function planBody(pure = false): Json {
-  const value = body("PLAN_DRAFT", { draft: { objective: "为选定观察形成主实验及对照", claim: "MAY_CHANGE",
+  const value = body("PLAN_DRAFT", { draft: { objective: "为选定观察形成主实验及对照", plan_semantics_version: 2, forecast_relation: "DIFFERENT",
     inputs: pure ? [{ name: "billing.total_amount_cents", value: "100" }] : [{ name: "case", value: "late_usage" }],
     control_inputs: pure ? [{ name: "billing.total_amount_cents", value: "101" }] : [{ name: "case", value: "post_claim_usage" }],
     ...(pure ? {} : { phase_stages: phaseContract.stages }), operator: "EQUALS", expected_value: "true", expected_baseline: "true", expected_candidate: "false",
@@ -251,6 +251,34 @@ test("最后两次探索留给选择和草案，接受额度不被重选或探�
   const context = contextRef(f.bundle, f.state);
   f.state.model_calls_used += 1; f.state.review_close_calls_reserved = 1;
   assert.equal(contextRef(f.bundle, f.state), context, "收尾调用预留不能使自己的上下文过期");
+});
+
+test("有效草案必须进入审查；不重复开放起草或选择，也不自动接受",()=>{
+  const f=fixture();select(f);boundPlan(f);
+  const view=contextView(f.bundle,f.state),actions=allowedReviewActions(f.bundle,f.state,f.grounded);
+  assert.equal(view.planning_stage,"REVIEW_BOUND_PLAN");
+  assert.ok(actions.includes("ACCEPT_PLAN"));assert.ok(actions.includes("REOPEN_PLANNING"));
+  assert.ok(!actions.includes("PLAN_DRAFT"));assert.ok(!actions.includes("SELECT_CAPABILITY"));
+  assert.equal(validate(f)(planBody()),false);
+  assert.equal(f.state.status,"ACTIVE");assert.equal(f.state.review_cycle!.accepted_plan_ref,undefined);
+  const old=f.state.review_cycle!.draft!;
+  const reopen=body("REOPEN_PLANNING",{target:"PLAN",artifact_ref:old.ref,artifact_digest:old.digest,
+    issue_paths:["/control_inputs"],reason:"发现对照输入尚不能排除相邻业务条件，需要明确修改。"});
+  delete reopen.hypothesis_updates;
+  assert.equal(validate(f)(reopen),true);
+  assert.equal(reviewProposalError(f.bundle,f.state,full(f,reopen),new Set(["diff:changed","rule:R6"]),f.grounded),null);
+  ((reopen.payload as Json).issue_paths as string[])[0]="/expected_value";
+  assert.equal(validate(f)(reopen),false,"不能借重新规划申请降低受保护断言");
+  assert.equal(reviewProposalError(f.bundle,f.state,full(f,reopen),new Set(["diff:changed","rule:R6"]),f.grounded),"REOPEN_ISSUE_PATH_INVALID");
+});
+
+test("重开目标须保留完成所需额度；次数和预留收口不能被模型扩大",()=>{
+  const f=fixture();select(f);boundPlan(f);f.state.review_cycle!.decisions_completed=5;
+  const targets=contextView(f.bundle,f.state).reopen_targets as Json[];
+  assert.deepEqual(targets.map(t=>t.target),["PLAN"],"两次探索只能重开草案并修改，不能重选再起草");
+  f.state.review_cycle!.reopen_count=2;
+  assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("REOPEN_PLANNING"));
+  assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("ACCEPT_PLAN"));
 });
 
 test("新READ和假设变化使选择失效，同依据重选也不能接受旧计划", () => {
