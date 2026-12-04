@@ -7,6 +7,7 @@ import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./typ
 import { sourceInvestigation, validateSourceStructures } from "./source-investigation.js";
 import {invocationPolicy,invocationRelevance,validateInvocationAnalysis} from "./invocation-relevance.js";
 import {reviewModelSchema} from "./review-profile.js";
+import {assessCapabilityGap} from "./capability-gap.js";
 
 type Proposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
 function fixture(pure = false): { bundle: ReleaseBundle; state: RunState; proposal: Proposal; grounded: string[]; observed: Set<string> } {
@@ -56,6 +57,69 @@ function fixture(pure = false): { bundle: ReleaseBundle; state: RunState; propos
 const assess = (f: ReturnType<typeof fixture>) => assessCapabilitySelection(f.bundle, f.state, f.proposal, f.grounded, f.observed);
 const codes = (f: ReturnType<typeof fixture>) => assess(f).issues.map(issue => issue.code);
 
+/** 缺口与选择使用同一真实安装清单；这里只检验接口限制，不把合成业务理由当成正确需求。 */
+function gap(f:ReturnType<typeof fixture>,details:Json) {
+  const value={...f.proposal,action_kind:"NOVEL_CHECK",payload:{objective:"为本变化提出所需观察",capability_gap:"核对工具是否具有所需接口。",
+    gap_spec:{version:1,requirement_ref:f.grounded[0],hypothesis_ref:"H:changed",diff_ref:"diff:changed",
+      capability_ref:phaseContract.capability_ref,...details}}};
+  if(details.kind==="NO_REGISTERED_CAPABILITY")delete (value.payload.gap_spec as Json).capability_ref;
+  return value as Extract<ReviewDecisionProposal,{action_kind:"NOVEL_CHECK"}>;
+}
+const assessGap=(f:ReturnType<typeof fixture>,p:ReturnType<typeof gap>)=>assessCapabilityGap(f.bundle,f.state,p,f.grounded,f.observed);
+
+test("能力缺口：未知结果不能代替具体接口缺项，已有字段、取值、阶段均返回确定性反证",()=>{
+  const f=fixture();
+  const vague=gap(f,{kind:"OBSERVATION_MISSING",observation_field:"new_job_created"});delete (vague.payload as Json).gap_spec;
+  assert.equal(assessGap(f,vague).issues[0]!.code,"CAPABILITY_GAP_SPEC_REQUIRED");
+  for(const [details,expected] of [
+    [{kind:"INPUT_FIELD_MISSING",input_name:"case"},"CAPABILITY_GAP_INPUT_ALREADY_SUPPORTED"],
+    [{kind:"INPUT_VALUE_UNSUPPORTED",input_name:"case",required_value:"late_usage"},"CAPABILITY_GAP_VALUE_ALREADY_SUPPORTED"],
+    [{kind:"OBSERVATION_MISSING",observation_field:"new_job_created"},"CAPABILITY_GAP_OBSERVATION_ALREADY_SUPPORTED"],
+    [{kind:"STAGE_MISSING",stage_ref:(phaseContract.stages as string[])[0]},"CAPABILITY_GAP_STAGE_ALREADY_SUPPORTED"],
+    [{kind:"INVOCATION_MASKS_CHANGE",observation_field:"new_job_created"},"CAPABILITY_GAP_MASKING_NOT_ESTABLISHED"],
+    [{kind:"NO_REGISTERED_CAPABILITY",required_operation:"执行当前实验"},"CAPABILITY_GAP_REGISTERED_SCOPE_EXISTS"],
+  ] as [Json,string][])assert.ok(assessGap(f,gap(f,details)).issues.some(i=>i.code===expected),expected);
+});
+
+test("能力缺口：真实接口限制只生成待审主张，不签发全局缺口、业务必要性或执行权限",()=>{
+  const f=fixture(),before=digest(f);
+  for(const details of [
+    {kind:"INPUT_FIELD_MISSING",input_name:"message_override"},
+    {kind:"INPUT_VALUE_UNSUPPORTED",input_name:"case",required_value:"unchanged_facts_new_key"},
+    {kind:"OBSERVATION_MISSING",observation_field:"delivery_lag_ms"},
+    {kind:"STAGE_MISSING",stage_ref:"explicit_identity_revocation"},
+  ]) {
+    const result=assessGap(f,gap(f,details));assert.equal(result.status,"INTERFACE_LIMIT_IDENTIFIED");
+    assert.equal(result.binding?.contract_digest,digest(phaseContract));
+    assert.equal(result.semantic_correctness,"NOT_ESTABLISHED");assert.equal(result.global_capability_gap_confirmed,false);
+    assert.equal(result.execution_authorized,false);assert.equal(result.business_executed,false);
+  }
+  assert.equal(digest(f),before,"接口核对不改动来源、假设或已选工具");
+  const unknown=gap(f,{kind:"INPUT_VALUE_UNSUPPORTED",input_name:"nonexistent",required_value:"true"});
+  assert.ok(assessGap(f,unknown).issues.some(i=>i.code==="CAPABILITY_GAP_INPUT_NOT_REGISTERED"));
+  const pure=fixture(true),freeInput=(capabilityContract.inputs as Json[]).find(i=>!Array.isArray(i.enum))!;
+  const free=gap(pure,{kind:"INPUT_VALUE_UNSUPPORTED",capability_ref:capabilityContract.capability_ref,input_name:freeInput.name,required_value:"anything"});
+  assert.ok(assessGap(pure,free).issues.some(i=>i.code==="CAPABILITY_GAP_VALUE_LIMIT_NOT_ESTABLISHED"));
+});
+
+test("能力缺口：错误规则、假设、diff、漂移合同不能组成可信关联；无注册范围与不可达源码分开",()=>{
+  for(const [mutate,code] of [
+    [(f:ReturnType<typeof fixture>)=>{f.grounded=[];},"CAPABILITY_GAP_RULE_NOT_GROUNDED"],
+    [(f:ReturnType<typeof fixture>)=>{f.state.hypotheses=f.state.hypotheses.map(h=>({...h,evidence_refs:[]}));},"CAPABILITY_GAP_HYPOTHESIS_NOT_GROUNDED"],
+    [(f:ReturnType<typeof fixture>)=>{f.observed.clear();},"CAPABILITY_GAP_DIFF_NOT_OBSERVED"],
+    [(f:ReturnType<typeof fixture>)=>{f.bundle.planning_contracts=f.bundle.planning_contracts!.map(c=>({...c,id:"drift"}));},"CAPABILITY_GAP_CONTRACT_NOT_APPLICABLE"],
+  ] as [(f:ReturnType<typeof fixture>)=>void,string][]) {
+    const f=fixture(),p=gap(f,{kind:"OBSERVATION_MISSING",observation_field:"new_signal"});mutate(f);
+    assert.ok(assessGap(f,p).issues.some(i=>i.code===code),code);
+  }
+  const f=fixture();f.bundle.planning_contracts=[];
+  const p=gap(f,{kind:"NO_REGISTERED_CAPABILITY",required_operation:"独立观察新的接口"});
+  assert.equal(assessGap(f,p).status,"INTERFACE_LIMIT_IDENTIFIED");
+  const update=gap(f,{kind:"OBSERVATION_MISSING",observation_field:"new_signal"});
+  (update as unknown as Json).hypothesis_updates=[{id:"H:changed",statement:"悄悄改为已验证",status:"SUPPORTED",evidence_refs:[]}];
+  assert.ok(assessGap(f,update).issues.some(i=>i.code==="CAPABILITY_GAP_HYPOTHESIS_UPDATE_NOT_ALLOWED"));
+});
+
 test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；未读、未知或漂移不能冒充证明",()=>{
   const f=fixture(),change=f.bundle.changes[0]!,path=String(change.path);
   const originals=["baseline","candidate"].map((side,i)=>({material_ref:side+":source",kind:side.toUpperCase()+"_SOURCE",
@@ -99,6 +163,8 @@ test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；�
   assert.deepEqual([...new Set(allowedFields)].sort(),["new_job_created","old_context_unchanged"],"原生模型选择空间和接收门禁保持同一排除范围");
   Object.assign(f.proposal.payload.selection,{observation_field:"retry_reused"});
   assert.ok(codes(f).includes("SELECTION_CHANGE_MASKED_BY_INVOCATION"));
+  assert.equal(assessGap(f,gap(f,{kind:"INVOCATION_MASKS_CHANGE",observation_field:"retry_reused"})).status,"INTERFACE_LIMIT_IDENTIFIED");
+  assert.ok(assessGap(f,gap(f,{kind:"INVOCATION_MASKS_CHANGE",observation_field:"new_job_created"})).issues.some(i=>i.code==="CAPABILITY_GAP_MASKING_NOT_ESTABLISHED"));
   for(const field of ["new_job_created","old_context_unchanged"]) {
     Object.assign(f.proposal.payload.selection,{observation_field:field});assert.equal(assess(f).status,"BOUND_CAPABILITY");
     assert.equal(assess(f).semantic_correctness,"NOT_ESTABLISHED");

@@ -1,0 +1,20 @@
+{
+  "scope": "INTERFACE_GAP_BINDING_AND_BOUNDED_REPAIR",
+  "build": "PASSED",
+  "typecheck": "PASSED",
+  "typescript": {"distinct_passed": 552, "failed": 0, "skipped": 0, "initial_full_suite": 551, "subsequent_group_including_one_new_case": 34},
+  "graph_python": {"passed": 41},
+  "driver_evaluator_python": {"passed": 17},
+  "total_distinct_checks": 610,
+  "original_proposal_replay": {
+    "source_run_id": "5144022d-ea46-4ca6-ba9f-2e695faadbc4",
+    "assessment": "NEEDS_REVISION",
+    "issue": "CAPABILITY_GAP_SPEC_REQUIRED",
+    "ledger_unchanged": true,
+    "model_rerun": false
+  },
+  "planning_quality_gate": "CLOSED",
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false
+}

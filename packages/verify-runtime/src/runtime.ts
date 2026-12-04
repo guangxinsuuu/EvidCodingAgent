@@ -1,6 +1,7 @@
 import { validateConfirmation } from "./planning-confirmation.js";
 import { allowedReviewActions, capabilityFirst, capabilityFirstPrompt, currentSelection, currentPlanReady, expandReviewModelBody, reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
 import { assessCapabilitySelection } from "./capability-selection.js";
+import {assessCapabilityGap} from "./capability-gap.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
 import type {PhaseResultReviewBundle} from "./phase-result-source.js";
 import { assessReviewBasis, compilePlanDraft } from "./review-planning.js";
@@ -56,6 +57,7 @@ export class Runtime {
       "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "phase-assertions.js", "plan-semantics.js", "capability-selection.js", "source-investigation.js", "read-windows.js", "investigation-reading.js", "phase-result-source.js", "paired-inputs.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
     modules["invocation-relevance.js"]=sha(readFileSync(new URL("invocation-relevance.js",import.meta.url),"utf8"));
     modules["structure-context.js"]=sha(readFileSync(new URL("structure-context.js",import.meta.url),"utf8"));
+    modules["capability-gap.js"]=sha(readFileSync(new URL("capability-gap.js",import.meta.url),"utf8"));
     this.identities = { runtime_build_sha256: digest(modules), module_sha256: modules,
       planner_prompt_sha256: sha(config.plannerPrompt), action_schema_sha256: digest(decisionProposalSchema), evidence_action_schema_sha256: digest(evidenceDecisionProposalSchema),
       review_planning_mode: config.reviewPlanningMode ?? "CAPABILITY_FIRST",
@@ -358,7 +360,7 @@ export class Runtime {
         const reviewMode = !evidenceMode && row.bundle.schema_version === 2;
         // 仅为本轮已开放的规划动作修正结构错误。身份覆盖、错误模型回执、
         // 不可解析 JSON 和 UNKNOWN 都不能借此获得新的探索/修复授权。
-        if (reviewMode && capabilityFirst(s) && ["SELECT_CAPABILITY","PLAN_DRAFT"].includes(String(body.action_kind)) &&
+        if (reviewMode && capabilityFirst(s) && ["SELECT_CAPABILITY","PLAN_DRAFT","NOVEL_CHECK"].includes(String(body.action_kind)) &&
             allowedReviewActions(row.bundle as ReleaseBundle,s,groundedRequirements(row.bundle as ReleaseBundle,s)).includes(String(body.action_kind)))
           repairAction = String(body.action_kind);
         const expanded = reviewMode ? expandReviewModelBody(body,row.bundle as ReleaseBundle,s,
@@ -519,10 +521,11 @@ export class Runtime {
   /** 仅可修的规划工作产物错误开放修正；候选过期、访问拒绝、权限和来源故障不在此白名单。 */
   private reviewReferenceRepair(row: RunRow, p: RuntimeProposal, error: string): Json | undefined {
     if (row.bundle.task_mode !== "RELEASE_VERIFICATION" || p.schema_version !== 3 || !capabilityFirst(row.state) ||
-        !["SELECT_CAPABILITY","PLAN_DRAFT"].includes(p.action_kind)) return;
+        !["SELECT_CAPABILITY","PLAN_DRAFT","NOVEL_CHECK"].includes(p.action_kind)) return;
     const paths:Record<string,string>={HYPOTHESIS_REFERENCE_INVALID:"/hypothesis_refs",REQUIREMENT_OUT_OF_SCOPE:"/requirement_refs",
       EVIDENCE_NOT_OBSERVED:"/evidence_refs",PLAN_SELECTION_BINDING_MISMATCH:"/payload/draft",PLAN_CAPABILITY_SELECTION_REQUIRED:"/payload/draft/selection_ref",
-      PLAN_HYPOTHESIS_UPDATE_NOT_ALLOWED:"/hypothesis_updates",SELECTION_HYPOTHESIS_UPDATE_NOT_ALLOWED:"/hypothesis_updates"};
+      PLAN_HYPOTHESIS_UPDATE_NOT_ALLOWED:"/hypothesis_updates",SELECTION_HYPOTHESIS_UPDATE_NOT_ALLOWED:"/hypothesis_updates",
+      CAPABILITY_GAP_HYPOTHESIS_UPDATE_NOT_ALLOWED:"/hypothesis_updates"};
     const path=paths[error];if(!path)return;
     this.beginReviewRepair(row.state,p.proposal_id);
     const selected=currentSelection(row.bundle,row.state);
@@ -626,6 +629,24 @@ export class Runtime {
           result={status:"CAPABILITY_SELECTED",selection_ref:selection.ref,selection_digest:selection.digest,selection,
             semantic_correctness:"NOT_ESTABLISHED",execution_authorized:false,current_candidate_coverage:[],next_step:"PLAN_SELECTED_CAPABILITY"};
         }
+      }
+      else if(p.schema_version===3&&row.bundle.task_mode==="RELEASE_VERIFICATION"&&capabilityFirst(s)&&p.action_kind==="NOVEL_CHECK") {
+        const assessment=assessCapabilityGap(row.bundle,s,p,groundedRequirements(row.bundle,s),new Set(evidenceRefs(row.bundle,s)));
+        if(assessment.status==="NEEDS_REVISION") {
+          this.beginReviewRepair(s,p.proposal_id);status="REJECTED";
+          if(assessment.issues.length===1&&assessment.issues[0]!.code==="CAPABILITY_GAP_HYPOTHESIS_NOT_GROUNDED"&&
+              p.payload.gap_spec&&s.hypotheses.some(h=>h.id===p.payload.gap_spec!.hypothesis_ref&&h.status==="OPEN"))
+            s.review_repair!.hypothesis_grounding={hypothesis_ref:p.payload.gap_spec.hypothesis_ref,diff_ref:p.payload.gap_spec.diff_ref};
+          result={status:"NEEDS_REVISION",issues:assessment.issues,capability_gap_assessment:assessment,
+            ...(s.review_repair!.hypothesis_grounding ? {hypothesis_grounding:s.review_repair!.hypothesis_grounding} : {}),
+            correction:"Identify a concrete unsupported interface dimension using gap_spec, or continue planning with the current supported capability. Needing an experiment/result or execution permission is not a capability gap. A limitation of one interface is not proof of a global gap. Preserve requirements; use the same remaining repair allowance. Return a complete action."};
+        } else {
+          if(s.review_repair){s.review_repair.status="SATISFIED";s.review_repair.latest_proposal_id=p.proposal_id;}
+          result={status:"PROPOSED_ONLY",action_kind:p.action_kind,proposal:p.payload,capability_gap_assessment:assessment,
+            trusted_capability_gap:false,trusted_finding:false,external_message_sent:false,experiment_executed:false};
+          s.status="BLOCKED";s.stop_reason="CAPABILITY_GAP";
+        }
+        // 接口缺项不改写假设或选择；纠错后仍可用原选择起草，不凭模型文字制造新证据。
       }
       else if (p.schema_version === 3 && row.bundle.task_mode === "RELEASE_VERIFICATION" && p.action_kind === "REOPEN_PLANNING") {
         // 主图明确指出当前产物的具体问题后才重新开放；原件留在 operations，

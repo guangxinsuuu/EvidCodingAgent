@@ -1,0 +1,134 @@
+import type {ReviewDecisionProposal} from "@egap/contracts";
+import {registeredContracts,selectableCapabilityDiffs} from "./capability-selection.js";
+import {assessReviewBasis} from "./review-planning.js";
+import {sourceInvestigation} from "./source-investigation.js";
+import {digest,type Json,type ReleaseBundle,type RunState} from "./types.js";
+
+type GapProposal=Extract<ReviewDecisionProposal,{action_kind:"NOVEL_CHECK"}>;
+type Issue={code:string;path:string;message:string};
+const strings=(v:unknown):string[]=>Array.isArray(v)?v.filter((x):x is string=>typeof x==="string"):[];
+const rows=(v:unknown):Json[]=>Array.isArray(v)?v as Json[]:[];
+
+/** 只看本机构建已安装、当前规则和真实 diff 范围内的合同；目录文字不能安装能力。 */
+function scopedContracts(bundle:ReleaseBundle,requirement:string,diff:string):Json[] {
+  return registeredContracts(bundle).filter(c=>strings(c.supported_requirements).includes(requirement)&&
+    selectableCapabilityDiffs(bundle,c).includes(diff));
+}
+
+/** 动作目录与生成器共用前提；缺少规则或源码时保留 READ/CLARIFY，不凭空产生能力结论。 */
+export function canDeclareCapabilityGap(bundle:ReleaseBundle,state:RunState,grounded:readonly string[]):boolean {
+  const eligible=assessReviewBasis(bundle,state.planning_confirmation).eligible_requirement_refs.filter(r=>grounded.includes(r));
+  return eligible.length>0&&state.hypotheses.some(h=>h.status==="OPEN")&&bundle.changes.some(c=>
+    sourceInvestigation(bundle,state,String(c.diff_material_ref)).status!=="READ_REQUIRED"||
+    eligible.some(r=>!scopedContracts(bundle,r,String(c.diff_material_ref)).length));
+}
+
+/**
+ * Runtime.submit → 此接口核对 → 有限修正或待审查缺口。只证明声明与接口清单的关系，
+ * 不证明新增能力的业务必要性、其他工具无法替代，更不把模型解释升级成业务事实。
+ * “尚未执行”“没有结果”“需要授权”不属于任何接口缺项类型。
+ */
+export function assessCapabilityGap(bundle:ReleaseBundle,state:RunState,p:GapProposal,
+  grounded:readonly string[],observed:ReadonlySet<string>) {
+  const issues:Issue[]=[],add=(code:string,field:string,message:string)=>issues.push({code,path:"/payload/gap_spec"+field,message});
+  const spec=p.payload.gap_spec;
+  let binding:Json|undefined;
+  const finish=()=>({status:issues.length ? "NEEDS_REVISION" as const : "INTERFACE_LIMIT_IDENTIFIED" as const,issues,
+    ...(binding&&!issues.length?{binding}:{}),semantic_correctness:"NOT_ESTABLISHED",global_capability_gap_confirmed:false,
+    execution_authorized:false,business_executed:false});
+  if(!spec) {
+    add("CAPABILITY_GAP_SPEC_REQUIRED","","必须指出真实合同缺少的输入字段、枚举值、观察或阶段。已有工具尚未执行、结果未知或未获执行授权，不是能力缺口；可继续形成实验计划。");
+    return finish();
+  }
+  if(!assessReviewBasis(bundle,state.planning_confirmation).eligible_requirement_refs.includes(spec.requirement_ref)||!grounded.includes(spec.requirement_ref))
+    add("CAPABILITY_GAP_RULE_NOT_GROUNDED","/requirement_ref","先读取并绑定本任务已确认的适用规则，不能凭工具名称声明业务需要。");
+  if(p.requirement_refs.length!==1||p.requirement_refs[0]!==spec.requirement_ref||p.hypothesis_refs.length!==1||p.hypothesis_refs[0]!==spec.hypothesis_ref)
+    add("CAPABILITY_GAP_SCOPE_MISMATCH","","外层要求与假设范围必须与缺口声明一致。");
+  const hypothesis=state.hypotheses.find(h=>h.id===spec.hypothesis_ref&&h.status==="OPEN");
+  if(!hypothesis||!hypothesis.evidence_refs.includes(spec.diff_ref))
+    add("CAPABILITY_GAP_HYPOTHESIS_NOT_GROUNDED","/hypothesis_ref","引用已有 OPEN 假设，并先让该假设关联当前实际 diff。");
+  if(p.hypothesis_updates.length)add("CAPABILITY_GAP_HYPOTHESIS_UPDATE_NOT_ALLOWED","/hypothesis_ref","声明缺口时不能同时改写假设；先单独更新方向。");
+  const change=bundle.changes.find(c=>c.diff_material_ref===spec.diff_ref);
+  const material=bundle.materials.find(m=>m.material_ref===spec.diff_ref&&m.kind==="UNTRUSTED_DIFF");
+  if(!change||!material||material.path!==change.path||!observed.has(spec.diff_ref)||!p.evidence_refs.includes(spec.diff_ref))
+    add("CAPABILITY_GAP_DIFF_NOT_OBSERVED","/diff_ref","必须引用本候选已观察的真实代码差异。");
+  const source=sourceInvestigation(bundle,state,spec.diff_ref);
+  // 注册范围为空可由安装清单直接核对，不强迫读完尚无法执行的源码来证明“未安装”。
+  if(spec.kind!=="NO_REGISTERED_CAPABILITY"&&source.status==="READ_REQUIRED")add("CAPABILITY_GAP_SOURCE_READ_REQUIRED","/diff_ref","先读取这处变化的结构依据，再判断操作和观察是否缺失。");
+  const applicable=scopedContracts(bundle,spec.requirement_ref,spec.diff_ref);
+  if(spec.kind==="NO_REGISTERED_CAPABILITY") {
+    if(applicable.length)add("CAPABILITY_GAP_REGISTERED_SCOPE_EXISTS","/kind","当前规则和变化范围存在已安装合同。检查其具体输入、观察和阶段限制，不能把未知执行结果解释成没有工具。");
+    binding={kind:spec.kind,requirement_ref:spec.requirement_ref,diff_ref:spec.diff_ref,
+      checked_contracts:registeredContracts(bundle).map(c=>({capability_ref:c.capability_ref,digest:digest(c)})),
+      limitation:"No contract declares this exact requirement/source scope; the proposed new operation still needs human review."};
+    return finish();
+  }
+  const contract=applicable.find(c=>c.capability_ref===spec.capability_ref);
+  if(!contract) {add("CAPABILITY_GAP_CONTRACT_NOT_APPLICABLE","/capability_ref","绑定本机构建已安装且支持该要求与 diff 范围的同一合同；漂移、未登记或范围不匹配的文字不是接口依据。");return finish();}
+  const inputs=rows(contract.inputs),outputs=rows(contract.outputs);
+  switch(spec.kind) {
+    case "INPUT_FIELD_MISSING":
+      if(inputs.some(i=>i.name===spec.input_name))add("CAPABILITY_GAP_INPUT_ALREADY_SUPPORTED","/input_name","该输入字段已存在。需要特定枚举值时说明其值限制；仅尚未提供输入或运行不构成缺口。");
+      break;
+    case "INPUT_VALUE_UNSUPPORTED": {
+      const input=inputs.find(i=>i.name===spec.input_name);
+      if(!input)add("CAPABILITY_GAP_INPUT_NOT_REGISTERED","/input_name","所引用输入不存在；字段缺失与已有字段的取值限制是不同主张。");
+      else if(!Array.isArray(input.enum))add("CAPABILITY_GAP_VALUE_LIMIT_NOT_ESTABLISHED","/required_value","该输入没有登记有限枚举，不能据此证明所需值不可表达。其他类型或组合限制需要具体来源，不能猜测。");
+      else if(input.enum.map(String).includes(spec.required_value))add("CAPABILITY_GAP_VALUE_ALREADY_SUPPORTED","/required_value","该值已经在真实接口枚举内。未知结果应由实验取得，不能登记为输入能力缺口。");
+      break;
+    }
+    case "OBSERVATION_MISSING":
+      if(outputs.some(o=>o.field===spec.observation_field))add("CAPABILITY_GAP_OBSERVATION_ALREADY_SUPPORTED","/observation_field","该观察已由合同返回。尚未观察其实际取值不是缺少观察能力；为当前假设设计实验或继续调查具体前提。");
+      break;
+    case "STAGE_MISSING":
+      if([...strings(contract.stages),contract.stage_ref].includes(spec.stage_ref))add("CAPABILITY_GAP_STAGE_ALREADY_SUPPORTED","/stage_ref","该阶段已经登记；尚未执行、前提尚未满足或缺少执行授权不是阶段能力缺口。");
+      break;
+    case "INVOCATION_MASKS_CHANGE": {
+      const relevance=source.invocation_relevance as Json|undefined;
+      if(!outputs.some(o=>o.field===spec.observation_field)||relevance?.capability_ref!==spec.capability_ref||
+          !strings(relevance.excluded_observations).includes(spec.observation_field))
+        add("CAPABILITY_GAP_MASKING_NOT_ESTABLISHED","/observation_field","只有已读、已绑定的调用前提分析明确排除该观察，才能提出此类限制。NOT_ESTABLISHED 或未执行不能被解释成被屏蔽。");
+      break;
+    }
+  }
+  binding={kind:spec.kind,capability_ref:spec.capability_ref,contract_ref:contract.id,contract_digest:digest(contract),
+    requirement_ref:spec.requirement_ref,diff_ref:spec.diff_ref,baseline_sha:bundle.baseline_sha,candidate_sha:bundle.candidate_sha,
+    alternatives_to_assess:applicable.filter(c=>c.capability_ref!==spec.capability_ref).map(c=>c.capability_ref),
+    limitation:"Interface limitation only; business necessity and alternative tools remain unverified."};
+  return finish();
+}
+
+/**
+ * reviewModelSchema 的生成约束。仅提供真实引用和可提出的限制类型，不给候选答案或标准实验。
+ * 对“字段不存在”等否定主张仍由上面的确定性门禁核对；Schema 本身不能证明业务适用性。
+ */
+export function capabilityGapModelSchema(bundle:ReleaseBundle,state:RunState,grounded:readonly string[],template:Json):Json|undefined {
+  const requirements=assessReviewBasis(bundle,state.planning_confirmation).eligible_requirement_refs.filter(r=>grounded.includes(r));
+  const hypotheses=state.hypotheses.filter(h=>h.status==="OPEN").map(h=>h.id);
+  const diffs=bundle.changes.map(c=>String(c.diff_material_ref)).filter(ref=>sourceInvestigation(bundle,state,ref).status!=="READ_REQUIRED"||
+    requirements.some(r=>!scopedContracts(bundle,r,ref).length));
+  if(!requirements.length||!hypotheses.length||!diffs.length)return;
+  const applicable=registeredContracts(bundle).filter(c=>requirements.some(r=>strings(c.supported_requirements).includes(r))&&
+    diffs.some(d=>selectableCapabilityDiffs(bundle,c).includes(d)));
+  const noneAvailable=requirements.some(r=>diffs.some(d=>!scopedContracts(bundle,r,d).length));
+  const variants=rows(template.oneOf).flatMap(original=>{
+    const branch=structuredClone(original),props=branch.properties as Json;
+    const kind=(props.kind as Json).const;
+    props.requirement_ref={enum:requirements};props.hypothesis_ref={enum:hypotheses};props.diff_ref={enum:diffs};
+    if(kind==="NO_REGISTERED_CAPABILITY")return noneAvailable ? [branch] : [];
+    let contracts=applicable;
+    if(kind==="INPUT_VALUE_UNSUPPORTED") {
+      contracts=contracts.filter(c=>rows(c.inputs).some(i=>Array.isArray(i.enum)));
+      props.input_name={enum:[...new Set(contracts.flatMap(c=>rows(c.inputs).filter(i=>Array.isArray(i.enum)).map(i=>i.name)))]};
+    }
+    if(kind==="INVOCATION_MASKS_CHANGE") {
+      const exclusions=diffs.map(d=>sourceInvestigation(bundle,state,d).invocation_relevance as Json|undefined).filter(x=>x&&strings(x.excluded_observations).length);
+      contracts=contracts.filter(c=>exclusions.some(x=>x!.capability_ref===c.capability_ref));
+      props.observation_field={enum:[...new Set(exclusions.flatMap(x=>strings(x!.excluded_observations)))]};
+    }
+    if(!contracts.length)return [];
+    props.capability_ref={enum:contracts.map(c=>c.capability_ref)};
+    return [branch];
+  });
+  return variants.length ? {oneOf:variants} : undefined;
+}

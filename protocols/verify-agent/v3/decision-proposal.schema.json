@@ -434,6 +434,229 @@
           "$ref": "#/$defs/text"
         }
       }
+    },
+    "capabilityGapSpec": {
+      "$comment": "仅描述可核验接口限制；历史缺省允许解析，新 CAPABILITY_FIRST 由 Runtime 强制要求。",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "requirement_ref",
+            "hypothesis_ref",
+            "diff_ref",
+            "kind",
+            "required_operation"
+          ],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "requirement_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "hypothesis_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "diff_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "kind": {
+              "const": "NO_REGISTERED_CAPABILITY"
+            },
+            "required_operation": {
+              "$ref": "#/$defs/text"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "requirement_ref",
+            "hypothesis_ref",
+            "diff_ref",
+            "kind",
+            "capability_ref",
+            "input_name"
+          ],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "requirement_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "hypothesis_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "diff_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "kind": {
+              "const": "INPUT_FIELD_MISSING"
+            },
+            "capability_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "input_name": {
+              "$ref": "#/$defs/reference"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "requirement_ref",
+            "hypothesis_ref",
+            "diff_ref",
+            "kind",
+            "capability_ref",
+            "input_name",
+            "required_value"
+          ],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "requirement_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "hypothesis_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "diff_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "kind": {
+              "const": "INPUT_VALUE_UNSUPPORTED"
+            },
+            "capability_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "input_name": {
+              "$ref": "#/$defs/reference"
+            },
+            "required_value": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "requirement_ref",
+            "hypothesis_ref",
+            "diff_ref",
+            "kind",
+            "capability_ref",
+            "observation_field"
+          ],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "requirement_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "hypothesis_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "diff_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "kind": {
+              "const": "OBSERVATION_MISSING"
+            },
+            "capability_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "observation_field": {
+              "$ref": "#/$defs/reference"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "requirement_ref",
+            "hypothesis_ref",
+            "diff_ref",
+            "kind",
+            "capability_ref",
+            "stage_ref"
+          ],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "requirement_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "hypothesis_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "diff_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "kind": {
+              "const": "STAGE_MISSING"
+            },
+            "capability_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "stage_ref": {
+              "$ref": "#/$defs/reference"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "version",
+            "requirement_ref",
+            "hypothesis_ref",
+            "diff_ref",
+            "kind",
+            "capability_ref",
+            "observation_field"
+          ],
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "requirement_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "hypothesis_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "diff_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "kind": {
+              "const": "INVOCATION_MASKS_CHANGE"
+            },
+            "capability_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "observation_field": {
+              "$ref": "#/$defs/reference"
+            }
+          }
+        }
+      ]
     }
   },
   "allOf": [
@@ -503,6 +726,9 @@
               },
               "capability_gap": {
                 "$ref": "#/$defs/text"
+              },
+              "gap_spec": {
+                "$ref": "#/$defs/capabilityGapSpec"
               }
             }
           }

@@ -28,7 +28,7 @@ const objects = (value: unknown): Json[] => Array.isArray(value)
   ? value.filter((item): item is Json => item !== null && typeof item === "object" && !Array.isArray(item)) : [];
 
 /** 只返回本机构建认识、且与任务冻结合同逐字义相同的能力。Bundle 文字不能安装新工具。 */
-function registeredContracts(bundle: ReleaseBundle): Json[] {
+export function registeredContracts(bundle: ReleaseBundle): Json[] {
   return installed.filter(authority => {
     const declared = bundle.planning_contracts?.filter(c => c.capability_ref === authority.capability_ref);
     return declared?.length === 1 && digest(declared[0]) === digest(authority);

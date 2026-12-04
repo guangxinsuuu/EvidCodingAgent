@@ -6,6 +6,7 @@ import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./pa
 import { sourceInvestigation } from "./source-investigation.js";
 import { investigationReadingFocus, investigationReadCatalog } from "./investigation-reading.js";
 import {phaseResultReadStatus} from "./phase-result-source.js";
+import {canDeclareCapabilityGap,capabilityGapModelSchema} from "./capability-gap.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 const actions = ["UPDATE_DIRECTION", "READ", "SELECT_CAPABILITY", "PLAN_DRAFT", "ACCEPT_PLAN", "REOPEN_PLANNING", "CLARIFY", "NOVEL_CHECK", "STOP"];
@@ -223,6 +224,7 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
   const terminal = planReady ? ["ACCEPT_PLAN", ...exits] : exits;
   const selected = currentSelection(bundle, state);
   const groundedEligible=basis.eligible_requirement_refs.filter(ref=>grounded.includes(ref));
+  const mayDeclareGap=state.read_receipts.length>0&&(!capabilityFirst(state)||canDeclareCapabilityGap(bundle,state,grounded));
   const maySelect = phaseResultReadStatus(bundle,state).status!=="PAIRED_RESULTS_READ_REQUIRED" &&
     groundedEligible.length > 0 && state.hypotheses.some(h=>h.status === "OPEN") &&
     (bundle.planning_contracts ?? []).some(c=>selectableCapabilityDiffs(bundle,c).some(ref=>sourceInvestigation(bundle,state,ref).status !== "READ_REQUIRED") &&
@@ -239,7 +241,7 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
       if (grounding && hypothesis?.status === "OPEN" && !hypothesis.evidence_refs.includes(grounding.diff_ref))
         repairActions.push("UPDATE_DIRECTION");
     } else if (basis.local_planning_ready) repairActions.push("PLAN_DRAFT");
-    if (state.read_receipts.length) repairActions.push("NOVEL_CHECK");
+    if (mayDeclareGap) repairActions.push("NOVEL_CHECK");
     return repairActions;
   }
   const remaining = discoveryRemaining(state);
@@ -247,7 +249,7 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
   if (!cycle?.directions.length) return ["UPDATE_DIRECTION", ...exits];
   if (capabilityFirst(state)) {
     const result = [...exits];
-    if (state.read_receipts.length) result.push("NOVEL_CHECK");
+    if (mayDeclareGap) result.push("NOVEL_CHECK");
     if (planReady) result.push("ACCEPT_PLAN");
     // 尚未选择时保留两次探索给选择→草案。已有选择后读新材料会使它失效，
     // 所以最后两次探索不再开放会产生重选义务的 READ/UPDATE。
@@ -456,6 +458,14 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
         const index=allowed.indexOf("SELECT_CAPABILITY");if(index>=0)allowed.splice(index,1);
       }
     }
+    if(branch.if.properties.action_kind.const==="NOVEL_CHECK"&&capabilityFirst(state)) {
+      const gap=capabilityGapModelSchema(bundle,state,grounded,defs.capabilityGapSpec as Json);
+      if(gap) {
+        const payload=branch.then.properties.payload;
+        payload.required=["objective","capability_gap","gap_spec"];
+        (payload.properties as Json).gap_spec=gap;
+      } else {const index=allowed.indexOf("NOVEL_CHECK");if(index>=0)allowed.splice(index,1);}
+    }
     if (branch.if.properties.action_kind.const === "READ") {
       const catalog=investigationReadCatalog(bundle,state,grounded);
       branch.then.properties.payload = capabilityFirst(state) ? {
@@ -487,8 +497,8 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
   // 固定空值不交给 Provider 生成。部分 grammar 对 maxItems:0 支持不完整，
   // 曾把既有假设 ID 写进更新数组。接收端只补缺失的 []，显式错误仍原样拒绝。
   const omit = (action: string, key: string): boolean => key === "requirement_refs" && action === "PLAN_DRAFT" || capabilityFirst(state) && (
-    ["SELECT_CAPABILITY","PLAN_DRAFT"].includes(action) && ["requirement_refs","hypothesis_refs"].includes(key) ||
-    ["SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN","REOPEN_PLANNING"].includes(action) && key === "hypothesis_updates" ||
+    ["SELECT_CAPABILITY","PLAN_DRAFT","NOVEL_CHECK"].includes(action) && ["requirement_refs","hypothesis_refs"].includes(key) ||
+    ["SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN","REOPEN_PLANNING","NOVEL_CHECK"].includes(action) && key === "hypothesis_updates" ||
     state.hypotheses.length === 0 && key === "hypothesis_refs");
   const oneOf = branches.filter(b => allowed.includes(b.if.properties.action_kind.const)).map(b => ({
     // PLAN 的范围只有 draft.requirement_ref 一个来源；外层重复引用由 Runtime 复制。
@@ -523,7 +533,7 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
  */
 export function expandReviewModelBody(body: Json, bundle?: ReleaseBundle, state?: RunState, grounded:readonly string[]=[]): Json {
   if (state && capabilityFirst(state)) body = {...body,
-    ...(!("hypothesis_updates" in body) && ["SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN","REOPEN_PLANNING"].includes(String(body.action_kind)) ? {hypothesis_updates:[]} : {}),
+    ...(!("hypothesis_updates" in body) && ["SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN","REOPEN_PLANNING","NOVEL_CHECK"].includes(String(body.action_kind)) ? {hypothesis_updates:[]} : {}),
     ...(!("hypothesis_refs" in body) && state.hypotheses.length === 0 ? {hypothesis_refs:[]} : {})};
   const payload = body.payload;
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return body;
@@ -535,8 +545,8 @@ export function expandReviewModelBody(body: Json, bundle?: ReleaseBundle, state?
     const {material_ref,start_line,end_line}=matches[0]!;
     return {...body,payload:{material_ref,start_line,end_line}};
   }
-  if (body.action_kind === "SELECT_CAPABILITY" && state && capabilityFirst(state)) {
-    const selection=(payload as Json).selection as Json | undefined;
+  if (["SELECT_CAPABILITY","NOVEL_CHECK"].includes(String(body.action_kind)) && state && capabilityFirst(state)) {
+    const selection=(payload as Json)[body.action_kind==="NOVEL_CHECK" ? "gap_spec" : "selection"] as Json | undefined;
     if (!selection || typeof selection !== "object") return body;
     return {...body, ...(!("requirement_refs" in body) && typeof selection.requirement_ref === "string" ? {requirement_refs:[selection.requirement_ref]} : {}),
       ...(!("hypothesis_refs" in body) && typeof selection.hypothesis_ref === "string" ? {hypothesis_refs:[selection.hypothesis_ref]} : {})};
@@ -563,6 +573,7 @@ export function reviewProposalError(bundle: ReleaseBundle, state: RunState, p: R
   if (p.action_kind === "ACCEPT_PLAN" && state.review_cycle?.draft?.status === "BOUND_PLAN" &&
       state.review_cycle.draft.basis_digest !== reviewPlanBasis(bundle, state)) return "PLAN_BASIS_STALE";
   if (capabilityFirst(state) && p.action_kind === "SELECT_CAPABILITY" && p.hypothesis_updates.length) return "SELECTION_HYPOTHESIS_UPDATE_NOT_ALLOWED";
+  if (capabilityFirst(state) && p.action_kind === "NOVEL_CHECK" && p.hypothesis_updates.length) return "CAPABILITY_GAP_HYPOTHESIS_UPDATE_NOT_ALLOWED";
   if (capabilityFirst(state) && p.action_kind === "PLAN_DRAFT" && !currentSelection(bundle,state)) return "PLAN_CAPABILITY_SELECTION_REQUIRED";
   if (capabilityFirst(state) && p.action_kind === "ACCEPT_PLAN" && state.review_cycle?.draft && !currentPlanReady(bundle,state)) return "PLAN_SELECTION_STALE";
   if (!allowedReviewActions(bundle, state, grounded).includes(p.action_kind)) return "REVIEW_ACTION_NOT_AVAILABLE";
@@ -627,6 +638,7 @@ Use the actual B/C diff, registered requirements, observations and allowed_actio
 Start UPDATE_DIRECTION: register a falsifiable OPEN hypothesis about the changed business relationship and cite its diff. New hypothesis IDs go in hypothesis_updates; hypothesis_refs refer only to already registered IDs. A rule reference is never a hypothesis ID. Keep reference classes separate using reference_catalog.
 READ the applicable rule fully. source_investigation identifies the changed function structure view: READ it before selecting an experiment. It records B/C conditions, assignments and early returns from actual source, not business answers. Check which operation reaches the edit and which returns before it; an unchanged observation on a bypass path cannot establish preservation of the changed relation. Truncated or complex-flow markers require reading the referenced source if relevant. material_index.read_windows prioritizes CHANGED_FUNCTION source coordinates; choose a focused window for the unresolved question instead of unrelated module setup. Read further source only for a concrete unresolved gap; do not read every rule or restate direction after every read. Material-local line numbers differ from diff source coordinates. Existing requirements are not approved by baseline behavior or an upstream incident summary. planning_confirmation is local calibration only.
 After grounding a rule, SELECT_CAPABILITY: choose an existing OPEN hypothesis, an applicable requirement, actual diff symbols and a registered capability/observation. Explain briefly how its real operation reaches the changed relationship and which observations could distinguish the hypothesis. Capability navigation is not evidence that an experiment can expose this change. Consider fixed profile conditions, short circuits, retry keys, actual call order, and what the tool cannot observe. If profiles cannot distinguish the change, READ needed source and report NOVEL_CHECK with the missing operation/observation. Do not substitute a convenient but unrelated test.
+NOVEL_CHECK requires gap_spec version=1 bound to an existing OPEN hypothesis, a read eligible requirement, an observed diff and the installed capability. Name the actual missing input field, unsupported enum value, missing observation or missing stage. INVOCATION_MASKS_CHANGE requires an explicit exclusion in the read invocation analysis; NOT_ESTABLISHED is not an exclusion. NO_REGISTERED_CAPABILITY is only for a scope with no installed applicable contract. A supported tool not yet executed, an unknown business result or absent execution permission is not a capability gap: continue PLAN_DRAFT when a current selection can obtain the evidence. Runtime does not execute during planning. Explain why the missing interface is necessary; the explanation remains unverified. Omit outer requirement_refs/hypothesis_refs and hypothesis_updates on NOVEL_CHECK; Runtime copies exact gap_spec scope and supplies an empty update list. Concrete rejections share the same finite repair pool as selection and planning. A corrected limitation remains a proposal for review, not proof that no alternative tool exists.
 When source_investigation includes invocation_relevance, inspect its exact argument conditions and excluded observations. MASKED means equal contributions of every edited expression under all registered invocation profiles feeding that observation; it is not a passing candidate. NOT_ESTABLISHED means the analyzer cannot prove exclusion, not that your plan has test value. Choose the remaining observation only with a business hypothesis and discriminating experiment.
 Some read_receipts use content_view with ORDERED_JSONL_TABLES_V1: each table's rows follow its columns in order; literal records and block order preserve the exact original JSONL. No content is summarized. RELATED_DEFINITION read windows identify lexical matches to local helper functions, not proven calls. Read a specific helper to answer an unresolved question instead of loading unrelated module setup.
 For READ, select exactly one window_ref from material_index.read_windows. Its name identifies the material, function or purpose and exact range. Runtime resolves only that selected window; do not supply line coordinates or invent a window. investigation_focus restricts the menu only while a required investigation prerequisite is missing. After it is met, choose further source reads only for an unresolved question. A helper that is available in read_windows is an information gap to investigate, not a missing execution capability.

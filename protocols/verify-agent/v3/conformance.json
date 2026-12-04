@@ -1405,6 +1405,598 @@
           ]
         }
       }
+    },
+    {
+      "name": "valid_legacy_novel_gap",
+      "valid": true,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "NOVEL_CHECK",
+        "requirement_refs": [
+          "R6"
+        ],
+        "hypothesis_refs": [
+          "H:gap"
+        ],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "objective": "审查缺少的观察",
+          "capability_gap": "具体接口限制需独立核验"
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "valid_gap_spec_no_registered_capability",
+      "valid": true,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "NOVEL_CHECK",
+        "requirement_refs": [
+          "R6"
+        ],
+        "hypothesis_refs": [
+          "H:gap"
+        ],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "objective": "审查缺少的观察",
+          "capability_gap": "具体接口限制需独立核验",
+          "gap_spec": {
+            "version": 1,
+            "requirement_ref": "R6",
+            "hypothesis_ref": "H:gap",
+            "diff_ref": "diff:changed",
+            "kind": "NO_REGISTERED_CAPABILITY",
+            "required_operation": "读取尚未登记的系统"
+          }
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "valid_gap_spec_input_field_missing",
+      "valid": true,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "NOVEL_CHECK",
+        "requirement_refs": [
+          "R6"
+        ],
+        "hypothesis_refs": [
+          "H:gap"
+        ],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "objective": "审查缺少的观察",
+          "capability_gap": "具体接口限制需独立核验",
+          "gap_spec": {
+            "version": 1,
+            "requirement_ref": "R6",
+            "hypothesis_ref": "H:gap",
+            "diff_ref": "diff:changed",
+            "kind": "INPUT_FIELD_MISSING",
+            "capability_ref": "experiment.usage_reassessment",
+            "input_name": "message_override"
+          }
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "valid_gap_spec_input_value_unsupported",
+      "valid": true,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "NOVEL_CHECK",
+        "requirement_refs": [
+          "R6"
+        ],
+        "hypothesis_refs": [
+          "H:gap"
+        ],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "objective": "审查缺少的观察",
+          "capability_gap": "具体接口限制需独立核验",
+          "gap_spec": {
+            "version": 1,
+            "requirement_ref": "R6",
+            "hypothesis_ref": "H:gap",
+            "diff_ref": "diff:changed",
+            "kind": "INPUT_VALUE_UNSUPPORTED",
+            "capability_ref": "experiment.usage_reassessment",
+            "input_name": "case",
+            "required_value": "unchanged_facts_new_key"
+          }
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "valid_gap_spec_observation_missing",
+      "valid": true,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "NOVEL_CHECK",
+        "requirement_refs": [
+          "R6"
+        ],
+        "hypothesis_refs": [
+          "H:gap"
+        ],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "objective": "审查缺少的观察",
+          "capability_gap": "具体接口限制需独立核验",
+          "gap_spec": {
+            "version": 1,
+            "requirement_ref": "R6",
+            "hypothesis_ref": "H:gap",
+            "diff_ref": "diff:changed",
+            "kind": "OBSERVATION_MISSING",
+            "capability_ref": "experiment.usage_reassessment",
+            "observation_field": "delivery_lag_ms"
+          }
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "valid_gap_spec_stage_missing",
+      "valid": true,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "NOVEL_CHECK",
+        "requirement_refs": [
+          "R6"
+        ],
+        "hypothesis_refs": [
+          "H:gap"
+        ],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "objective": "审查缺少的观察",
+          "capability_gap": "具体接口限制需独立核验",
+          "gap_spec": {
+            "version": 1,
+            "requirement_ref": "R6",
+            "hypothesis_ref": "H:gap",
+            "diff_ref": "diff:changed",
+            "kind": "STAGE_MISSING",
+            "capability_ref": "experiment.usage_reassessment",
+            "stage_ref": "identity_revoke"
+          }
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "valid_gap_spec_invocation_masks_change",
+      "valid": true,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "NOVEL_CHECK",
+        "requirement_refs": [
+          "R6"
+        ],
+        "hypothesis_refs": [
+          "H:gap"
+        ],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "objective": "审查缺少的观察",
+          "capability_gap": "具体接口限制需独立核验",
+          "gap_spec": {
+            "version": 1,
+            "requirement_ref": "R6",
+            "hypothesis_ref": "H:gap",
+            "diff_ref": "diff:changed",
+            "kind": "INVOCATION_MASKS_CHANGE",
+            "capability_ref": "experiment.usage_reassessment",
+            "observation_field": "retry_reused"
+          }
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "invalid_gap_spec_unknown_kind",
+      "valid": false,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "NOVEL_CHECK",
+        "requirement_refs": [
+          "R6"
+        ],
+        "hypothesis_refs": [
+          "H:gap"
+        ],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "objective": "审查缺少的观察",
+          "capability_gap": "具体接口限制需独立核验",
+          "gap_spec": {
+            "version": 1,
+            "requirement_ref": "R6",
+            "hypothesis_ref": "H:gap",
+            "diff_ref": "diff:changed",
+            "kind": "RESULT_UNKNOWN",
+            "capability_ref": "experiment.usage_reassessment",
+            "observation_field": "delivery_lag_ms"
+          }
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "invalid_gap_spec_wrong_type",
+      "valid": false,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "NOVEL_CHECK",
+        "requirement_refs": [
+          "R6"
+        ],
+        "hypothesis_refs": [
+          "H:gap"
+        ],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "objective": "审查缺少的观察",
+          "capability_gap": "具体接口限制需独立核验",
+          "gap_spec": {
+            "version": 1,
+            "requirement_ref": "R6",
+            "hypothesis_ref": "H:gap",
+            "diff_ref": "diff:changed",
+            "kind": "OBSERVATION_MISSING",
+            "capability_ref": "experiment.usage_reassessment",
+            "observation_field": 42
+          }
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "invalid_gap_spec_authority_override",
+      "valid": false,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "NOVEL_CHECK",
+        "requirement_refs": [
+          "R6"
+        ],
+        "hypothesis_refs": [
+          "H:gap"
+        ],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "objective": "审查缺少的观察",
+          "capability_gap": "具体接口限制需独立核验",
+          "gap_spec": {
+            "version": 1,
+            "requirement_ref": "R6",
+            "hypothesis_ref": "H:gap",
+            "diff_ref": "diff:changed",
+            "kind": "OBSERVATION_MISSING",
+            "capability_ref": "experiment.usage_reassessment",
+            "observation_field": "delivery_lag_ms",
+            "execution_authorized": true
+          }
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
     }
   ]
 }

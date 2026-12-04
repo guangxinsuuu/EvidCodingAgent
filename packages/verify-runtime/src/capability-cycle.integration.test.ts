@@ -89,6 +89,13 @@ function draft(overrides: Json = {}): Json {
   delete body.requirement_refs; delete body.hypothesis_refs; delete body.hypothesis_updates;
   return body;
 }
+function novel(spec?:Json):Json {
+  const body=decision("NOVEL_CHECK",{objective:"需要观察合同接受时点影响",capability_gap:"需要实验来确认结果。",
+    ...(spec?{gap_spec:{version:1,requirement_ref:"R4",hypothesis_ref:"H:acceptance",diff_ref:"diff:commercial.py",
+      capability_ref:capabilityContract.capability_ref,...spec}}:{})});
+  if(spec){delete body.requirement_refs;delete body.hypothesis_refs;delete body.hypothesis_updates;}
+  return body;
+}
 function accept(context: Json): Json {
   const plan = (context.review_cycle as Json).draft as Json;
   return decision("ACCEPT_PLAN", { draft_ref: plan.ref, draft_digest: plan.digest });
@@ -138,6 +145,80 @@ async function step(runtime: Runtime, runId: string) {
   return { call, operation, result: operation.result as Json };
 }
 const cycle = (projection: Json) => projection.review_cycle as Json;
+
+pgTest("能力缺口PG：笼统退出跨重启修正为真实绑定计划，原选择、提案和成本保留",async t=>{
+  const h=await harness(t,[direction(),readRule(),select(),novel(),draft(),accept],{model_calls:8,reads:3,no_progress:2,plan_repairs:2});
+  for(let i=0;i<3;i++)await step(h.runtime,h.runId);
+  const selection=cycle(await h.runtime.projection(h.runId)).selection;
+  const rejected=await step(h.runtime,h.runId);
+  assert.equal(rejected.operation.status,"REJECTED");assert.equal(rejected.result.status,"NEEDS_REVISION");
+  assert.equal((rejected.result.issues as Json[])[0]!.code,"CAPABILITY_GAP_SPEC_REQUIRED");
+  const state=await h.runtime.projection(h.runId),repair=state.review_repair as Json;
+  assert.equal(state.status,"ACTIVE");assert.equal(repair.attempts_used,0);assert.deepEqual(cycle(state).selection,selection);
+  const replay=await h.runtime.submit(h.runId,rejected.call.proposal);assert.equal(replay.operation_id,rejected.operation.operation_id);
+  await h.close(h.runtime);const resumed=await h.open();
+  assert.equal((await step(resumed,h.runId)).result.status,"BOUND_PLAN");
+  assert.equal((await step(resumed,h.runId)).result.status,"PLAN_ACCEPTED_FOR_REVIEW");
+  const after=await resumed.projection(h.runId);assert.equal(after.status,"PLANNED");assert.equal(after.model_calls_used,6);
+  assert.equal((after.review_repair as Json).attempts_used,1);assert.equal((after.review_repair as Json).root_proposal_id,repair.root_proposal_id);
+  assert.deepEqual(after.current_candidate_coverage,[]);
+  const calls=(await resumed.store.pool.query("SELECT raw_response,usage FROM verify_runtime.calls WHERE run_id=$1 ORDER BY created_at,id",[h.runId])).rows;
+  assert.equal(calls.length,6);assert.equal(JSON.parse(JSON.parse(calls[3].raw_response).message.content).payload.gap_spec,undefined);
+  assert.ok(calls.every(c=>c.usage.prompt_tokens===100&&c.usage.output_tokens===40));
+});
+
+pgTest("能力缺口PG：已支持观察不能冒充缺项，重复主张耗尽原修正池且不改假设",async t=>{
+  const falseGap=novel({kind:"OBSERVATION_MISSING",observation_field:"decision.eligibility"});
+  const h=await harness(t,[direction(),readRule(),select(),falseGap,falseGap],{model_calls:6,reads:2,no_progress:2,plan_repairs:1});
+  for(let i=0;i<3;i++)await step(h.runtime,h.runId);
+  const before=await h.runtime.projection(h.runId);
+  const first=await step(h.runtime,h.runId);assert.equal(first.operation.status,"REJECTED");
+  assert.ok((first.result.issues as Json[]).some(i=>i.code==="CAPABILITY_GAP_OBSERVATION_ALREADY_SUPPORTED"));
+  await h.close(h.runtime);const resumed=await h.open();
+  assert.equal((await step(resumed,h.runId)).operation.status,"REJECTED");
+  const after=await resumed.projection(h.runId);
+  assert.equal(after.status,"STOPPED");assert.equal(after.stop_reason,"CHECK_REPAIR_LIMIT");
+  assert.equal(after.model_calls_used,5);assert.equal((after.review_repair as Json).attempts_used,1);
+  assert.deepEqual(after.hypotheses,before.hypotheses);assert.deepEqual(after.current_candidate_coverage,[]);
+  await assert.rejects(resumed.decide(h.runId,command(after)));assert.equal(h.requests.length,5);
+});
+
+pgTest("能力缺口PG：合法的接口限制留作待审提案，不冒充业务证据或确认的全局缺口",async t=>{
+  const h=await harness(t,[direction(),readRule(),novel({kind:"OBSERVATION_MISSING",observation_field:"contract_signature_audit"})]);
+  await step(h.runtime,h.runId);await step(h.runtime,h.runId);
+  const registered=await step(h.runtime,h.runId),assessment=registered.result.capability_gap_assessment as Json;
+  assert.equal(registered.result.status,"PROPOSED_ONLY");assert.equal(registered.result.trusted_capability_gap,false);
+  assert.equal(assessment.status,"INTERFACE_LIMIT_IDENTIFIED");assert.equal(assessment.semantic_correctness,"NOT_ESTABLISHED");
+  assert.equal(assessment.global_capability_gap_confirmed,false);assert.equal(assessment.execution_authorized,false);
+  const after=await h.runtime.projection(h.runId);assert.equal(after.status,"BLOCKED");assert.equal(after.stop_reason,"CAPABILITY_GAP");
+  assert.deepEqual(after.current_candidate_coverage,[]);assert.equal(after.model_calls_used,3);
+});
+
+pgTest("能力缺口PG：坏结构使用同一有限修正根，不能写入假设状态",async t=>{
+  const malformed=novel({kind:"OBSERVATION_MISSING",observation_field:42});
+  const h=await harness(t,[direction(),readRule(),select(),malformed,draft(),accept]);
+  for(let i=0;i<3;i++)await step(h.runtime,h.runId);
+  const invalid=await h.runtime.decide(h.runId,command(await h.runtime.projection(h.runId)));
+  assert.equal(invalid.status,"INVALID");const root="model-call:"+invalid.model_call_id;
+  assert.equal(((await h.runtime.projection(h.runId)).review_repair as Json).root_proposal_id,root);
+  assert.equal((await step(h.runtime,h.runId)).result.status,"BOUND_PLAN");
+  assert.equal((await step(h.runtime,h.runId)).result.status,"PLAN_ACCEPTED_FOR_REVIEW");
+  const after=await h.runtime.projection(h.runId);assert.equal((after.review_repair as Json).attempts_used,1);
+  assert.equal((after.review_repair as Json).root_proposal_id,root);assert.equal(h.requests.length,6);
+});
+
+pgTest("能力缺口PG：拒绝附带的假设改写，避免失败提案通过统一回写分支污染依据",async t=>{
+  const attempt=novel({kind:"OBSERVATION_MISSING",observation_field:"contract_signature_audit"});
+  attempt.hypothesis_updates=[{id:"H:acceptance",statement:"没有实验也已经证实",status:"SUPPORTED",evidence_refs:["diff:commercial.py"]}];
+  const h=await harness(t,[direction(),readRule(),select(),attempt]);
+  for(let i=0;i<3;i++)await step(h.runtime,h.runId);
+  const before=await h.runtime.projection(h.runId);
+  const denied=await step(h.runtime,h.runId);
+  assert.equal(denied.operation.status,"REJECTED");assert.equal(denied.result.error_code,"CAPABILITY_GAP_HYPOTHESIS_UPDATE_NOT_ALLOWED");
+  const after=await h.runtime.projection(h.runId);
+  assert.deepEqual(after.hypotheses,before.hypotheses);assert.deepEqual(cycle(after).selection,cycle(before).selection);
+  assert.equal(after.status,"ACTIVE");assert.equal((after.review_repair as Json).attempts_used,0);
+});
 
 pgTest("窗口READ经真实HTTP和PG跨重启展开，持久化原始引用与准确来源回执",async t=>{
   const input=bundle(),change=input.changes[0]!,path=String(change.path);

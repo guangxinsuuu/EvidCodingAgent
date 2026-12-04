@@ -27,6 +27,25 @@ export interface CapabilitySelection {
   readonly discrimination_reason: string;
 }
 /**
+ * 能力缺口的可核验接口主张；不是“业务结果尚未知”，也不是安装或执行新工具的授权。
+ * 已有 v3 归档仍可缺少此对象；CAPABILITY_FIRST Runtime 对新提案强制绑定真实合同。
+ */
+export type CapabilityGapSpec = {
+  readonly version: 1;
+  readonly requirement_ref: string;
+  readonly hypothesis_ref: string;
+  readonly diff_ref: string;
+} & (
+  | {readonly kind:"NO_REGISTERED_CAPABILITY";readonly required_operation:string}
+  | ({readonly capability_ref:string} & (
+    | {readonly kind:"INPUT_FIELD_MISSING";readonly input_name:string}
+    | {readonly kind:"INPUT_VALUE_UNSUPPORTED";readonly input_name:string;readonly required_value:string}
+    | {readonly kind:"OBSERVATION_MISSING";readonly observation_field:string}
+    | {readonly kind:"STAGE_MISSING";readonly stage_ref:string}
+    | {readonly kind:"INVOCATION_MASKS_CHANGE";readonly observation_field:string}
+  ))
+);
+/**
  * Planner 提交业务选择，可信编译器填入固定能力/阶段/观察身份。
  * 部分草案合法，缺项由 Runtime 一次反馈；编译器不得替模型猜输入、断言和对照。
  */
@@ -73,7 +92,7 @@ interface ReviewDecisionBasis {
 export type ReviewDecisionProposal = ReviewDecisionBasis & (
   | { readonly action_kind: "READ"; readonly payload: { readonly material_ref: string; readonly start_line: number; readonly end_line: number } }
   | { readonly action_kind: "CLARIFY"; readonly payload: { readonly question: string } }
-  | { readonly action_kind: "NOVEL_CHECK"; readonly payload: { readonly objective: string; readonly capability_gap: string } }
+  | { readonly action_kind: "NOVEL_CHECK"; readonly payload: { readonly objective: string; readonly capability_gap: string; readonly gap_spec?:CapabilityGapSpec } }
   | { readonly action_kind: "STOP"; readonly payload: { readonly reason: string } }
   | { readonly action_kind: "UPDATE_DIRECTION"; readonly payload: { readonly focus: string } }
   | { readonly action_kind: "SELECT_CAPABILITY"; readonly payload: { readonly selection: CapabilitySelection } }
