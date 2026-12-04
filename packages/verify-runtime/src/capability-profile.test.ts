@@ -272,6 +272,17 @@ test("有效草案必须进入审查；不重复开放起草或选择，也不�
   assert.equal(reviewProposalError(f.bundle,f.state,full(f,reopen),new Set(["diff:changed","rule:R6"]),f.grounded),"REOPEN_ISSUE_PATH_INVALID");
 });
 
+test("有来源的规则问题先读取，真实缺项或读后歧义才开放澄清",()=>{
+  const f=fixture();f.grounded=[];f.state.read_receipts=[];
+  let actions=allowedReviewActions(f.bundle,f.state,f.grounded);
+  assert.ok(actions.includes("READ"));assert.ok(!actions.includes("CLARIFY"));assert.ok(actions.includes("STOP"));
+  assert.equal((contextView(f.bundle,f.state).clarification_policy as Json).available,false);
+  actions=allowedReviewActions(f.bundle,f.state,["R6"]);
+  assert.ok(actions.includes("CLARIFY"));
+  Object.assign(f.bundle.review_request!,{known_gaps:[{id:"missing:authority",requirement_refs:["R6"],description:"规则适用对象需要负责人确认"}]});
+  assert.ok(allowedReviewActions(f.bundle,f.state,[]).includes("CLARIFY"),"真正缺项不能强迫模型继续猜测");
+});
+
 test("重开目标须保留完成所需额度；次数和预留收口不能被模型扩大",()=>{
   const f=fixture();select(f);boundPlan(f);f.state.review_cycle!.decisions_completed=5;
   const targets=contextView(f.bundle,f.state).reopen_targets as Json[];

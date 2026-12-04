@@ -312,6 +312,19 @@ pgTest("主图审查PG：重复草案或重选被拒绝，当前计划仍可经�
   });
 });
 
+pgTest("主图调查PG：可读规则未调查时不能直接交给人，拒绝后仍能读取并完成计划",async t=>{
+  const h=await harness(t,[direction(),decision("CLARIFY",{question:"现成规则要求如何判断？"}),readRule(),select(),draft(),accept],
+    {model_calls:10,reads:3,no_progress:3,plan_repairs:2});
+  await step(h.runtime,h.runId);
+  const rejected=await step(h.runtime,h.runId);
+  assert.equal(rejected.result.error_code,"REVIEW_ACTION_NOT_AVAILABLE");
+  assert.equal((await h.runtime.projection(h.runId)).status,"ACTIVE");
+  for(let i=0;i<4;i++) await step(h.runtime,h.runId);
+  const final=await h.runtime.projection(h.runId);
+  assert.equal(final.status,"PLANNED");assert.equal(final.model_calls_used,6);
+  assert.deepEqual(final.current_candidate_coverage,[]);
+});
+
 pgTest("主图重开PG：跨重启幂等，不退额度；修改后重新绑定并接受",async t=>{
   const h=await harness(t,[direction(),readRule(),select(),draft(),reopen("PLAN",["/inputs"]),
     draft({inputs:[{name:"commercial_source.contracts.0.acceptance.accepted_at",value:"2026-11-04T00:00:00Z"}]}),accept],

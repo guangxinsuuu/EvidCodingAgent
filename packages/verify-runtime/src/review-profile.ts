@@ -25,6 +25,15 @@ function discoveryRemaining(state: RunState): number {
   const used=Math.max(0,(state.review_cycle?.decisions_completed ?? 0)-(state.review_repair?.attempts_used ?? 0)-(state.review_cycle?.closure_calls_used ?? 0));
   return Math.max(0,limit-used);
 }
+/**
+ * 可查询的规则事实先调查，再请求人员裁定。已有权威/材料缺项直接允许澄清；
+ * 完整读取任一适用规则后仍保留澄清出口，不要求读完全部资料，也不猜测人类答案。
+ */
+function clarificationReady(bundle: ReleaseBundle,state: RunState,grounded: readonly string[]): boolean {
+  if(!capabilityFirst(state)) return true;
+  const basis=assessReviewBasis(bundle,state.planning_confirmation);
+  return basis.gaps.length>0 || grounded.some(ref=>basis.eligible_requirement_refs.includes(ref));
+}
 /** 重新审议只能指出当前产物已有的可编辑字段，不能借理由修改验收规则或身份。 */
 export function planningReopenTargets(bundle: ReleaseBundle, state: RunState): Json[] {
   const selected=currentSelection(bundle,state),draft=state.review_cycle?.draft;
@@ -76,6 +85,8 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
       reference_catalog: { hypothesis_refs: state.hypotheses.map(h=>({ref:h.id,status:h.status,statement:h.statement})),
         requirement_refs: bundle.requirement_refs, evidence_refs: base.allowed_evidence_refs },
       planning_stage: reviewPlanningStage(bundle,state),
+      clarification_policy:{available:clarificationReady(bundle,state,grounded),
+        reason:"If an eligible rule is available and no authority/material gap is recorded, READ the applicable rule before asking a human what it says. After reading, genuine ambiguity may be clarified. STOP remains available."},
       planning_semantics_version:2,
       requirement_intents: bundle.review_request?.requirements.map(r=>({requirement_ref:r.id,kind:r.kind,material_ref:r.material_ref})),
       reopen_targets:planningReopenTargets(bundle,state),
@@ -123,14 +134,15 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
   const cycle = state.review_cycle;
   const basis = assessReviewBasis(bundle, state.planning_confirmation);
   const planReady = currentPlanReady(bundle,state);
-  const terminal = planReady ? ["ACCEPT_PLAN", "CLARIFY", "STOP"] : ["CLARIFY", "STOP"];
+  const exits=clarificationReady(bundle,state,grounded) ? ["CLARIFY","STOP"] : ["STOP"];
+  const terminal = planReady ? ["ACCEPT_PLAN", ...exits] : exits;
   const selected = currentSelection(bundle, state);
   const groundedEligible=basis.eligible_requirement_refs.filter(ref=>grounded.includes(ref));
   const maySelect = groundedEligible.length > 0 && state.hypotheses.some(h=>h.status === "OPEN") &&
     (bundle.planning_contracts ?? []).some(c=>selectableCapabilityDiffs(bundle,c).length > 0 &&
       (c.supported_requirements as string[]).some(ref=>groundedEligible.includes(ref)));
   if (state.review_repair?.status === "PENDING") {
-    const repairActions = ["READ", "CLARIFY", "STOP"];
+    const repairActions = ["READ", ...exits];
     if (capabilityFirst(state)) {
       if (maySelect && !selected) repairActions.push("SELECT_CAPABILITY");
       if (selected) repairActions.push("PLAN_DRAFT");
@@ -146,9 +158,9 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
   }
   const remaining = discoveryRemaining(state);
   if (remaining === 0) return terminal;
-  if (!cycle?.directions.length) return ["UPDATE_DIRECTION", "CLARIFY", "STOP"];
+  if (!cycle?.directions.length) return ["UPDATE_DIRECTION", ...exits];
   if (capabilityFirst(state)) {
-    const result = ["CLARIFY", "STOP"];
+    const result = [...exits];
     if (state.read_receipts.length) result.push("NOVEL_CHECK");
     if (planReady) result.push("ACCEPT_PLAN");
     // 尚未选择时保留两次探索给选择→草案。已有选择后读新材料会使它失效，

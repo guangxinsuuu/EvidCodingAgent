@@ -239,6 +239,12 @@ def main(argv: list[str] | None = None) -> int:
         if (not args.database_url_file.is_file() or args.database_url_file.is_symlink()
                 or args.database_url_file.stat().st_mode & 0o077):
             raise DriverError("PRIVATE_DATABASE_URL_FILE_REQUIRED")
+        # 本轮曾因漏传校准文件启动后才失败。先检查输入存在性/权限，避免启动模型
+        # 或 Runtime；内容、来源和包摘要仍由受信 Runtime 校验，不能在此放宽准入。
+        if args.planning_confirmation_file and (not args.planning_confirmation_file.is_file()
+                or args.planning_confirmation_file.is_symlink()
+                or args.planning_confirmation_file.stat().st_mode & 0o077):
+            raise DriverError("PRIVATE_PLANNING_CONFIRMATION_FILE_REQUIRED")
         if (not 1 <= args.max_model_calls <= 12 or not 1 <= args.max_reads <= 8
                 or not 0 <= args.max_plan_repairs <= 2 or args.max_plan_repairs >= args.max_model_calls
                 or not 0 <= args.seed <= 2147483647 or not 1 <= args.model_timeout_seconds <= 180 or not 128 <= args.max_output_tokens <= 3000):
