@@ -1,0 +1,39 @@
+{
+  "scope": "EXACT_CLOSED_NAVIGATION_TRANSFORM_ON_EXPOSED_W_CONTEXTS_NOT_MODEL_REEVALUATION",
+  "rows": [
+    {
+      "call": 5,
+      "read_available": true,
+      "before_context_bytes": 38395,
+      "after_context_bytes": 38536,
+      "difference_bytes": 141,
+      "originals_unchanged": true
+    },
+    {
+      "call": 6,
+      "read_available": false,
+      "before_context_bytes": 41738,
+      "after_context_bytes": 37175,
+      "difference_bytes": -4563,
+      "originals_unchanged": true
+    },
+    {
+      "call": 7,
+      "read_available": false,
+      "before_context_bytes": 47437,
+      "after_context_bytes": 42874,
+      "difference_bytes": -4563,
+      "originals_unchanged": true
+    },
+    {
+      "call": 8,
+      "read_available": true,
+      "before_context_bytes": 49327,
+      "after_context_bytes": 49468,
+      "difference_bytes": 141,
+      "originals_unchanged": true
+    }
+  ],
+  "token_savings": "NOT_MEASURED",
+  "latency_change": "NOT_ESTABLISHED"
+}

@@ -157,7 +157,12 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
   const selected = currentSelection(bundle, state);
   const assertion = selected ? bindPhaseAssertion(bundle,selected.requirement_ref,selected.observation_field) : undefined;
   const cycle=cycleContext(state);
-  const readCatalog=capabilityFirst(state) ? investigationReadCatalog(bundle,state,grounded) : [];
+  const allowedActions=allowedReviewActions(bundle,state,grounded);
+  const readAvailable=allowedActions.includes("READ");
+  // 计划起草/收尾可能已没有 READ 额度。此时窗口只是不可调用的导航，发送几十个
+  // 坐标会挤占真实规则与观察的上下文；仅收起窗口菜单，材料身份、缺项及所有
+  // 已读正文继续保留。后续进入有 READ 权限的修正状态会重新投影同一准确目录。
+  const readCatalog=capabilityFirst(state) && readAvailable ? investigationReadCatalog(bundle,state,grounded) : [];
   // 修正反馈置于上下文前部；READ/缓存命中会改 latest_feedback，但不会清除拒绝说明。
   // 历史记录没有快照时回退旧反馈/草案，不给历史失败虚构新的纠错证据。
   const rejection=state.review_repair?.latest_rejection;
@@ -226,6 +231,8 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
       reference_catalog: { hypothesis_refs: state.hypotheses.map(h=>({ref:h.id,status:h.status,statement:h.statement})),
         requirement_refs: bundle.requirement_refs, evidence_refs: base.allowed_evidence_refs },
       planning_stage: reviewPlanningStage(bundle,state),
+      read_navigation:{status:readAvailable ? "AVAILABLE" : "NOT_AVAILABLE_THIS_DECISION",
+        scope:"Navigation only; original materials, evidence receipts and unresolved gaps are unchanged."},
       clarification_policy:reviewClarificationPolicy(bundle,state,grounded),
       planning_semantics_version:2,
       requirement_intents: bundle.review_request?.requirements.map(r=>({requirement_ref:r.id,kind:r.kind,material_ref:r.material_ref})),
@@ -242,7 +249,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
       pending_action:state.review_repair.pending_action??null,
       ...(state.review_repair.hypothesis_grounding ? { hypothesis_grounding: { ...state.review_repair.hypothesis_grounding,
         purpose: "UPDATE_DIRECTION may update only this existing OPEN hypothesis to cite this observed diff, using the same repair allowance." } } : {}) } : null,
-    allowed_actions: allowedReviewActions(bundle, state, grounded).map(name=>capabilityFirst(state)?modelActionName(name):name),
+    allowed_actions: allowedActions.map(name=>capabilityFirst(state)?modelActionName(name):name),
     ...(capabilityFirst(state)?{model_action_encoding:modelActionEncoding,
       action_name_aliases:[{model_name:capabilityGapModelName,ledger_name:capabilityGapLedgerName,
         meaning:"Declare a concrete missing tool input, observation or stage. Designing a test with an existing interface is PLAN_DRAFT."}]}:{}),

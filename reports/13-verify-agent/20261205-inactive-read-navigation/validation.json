@@ -1,0 +1,20 @@
+{
+  "build": "PASSED",
+  "typecheck": "PASSED",
+  "typescript": {
+    "files": 43,
+    "passed": 635,
+    "failed": 0,
+    "skipped": 0,
+    "duration_ms": 101033.98975
+  },
+  "model_reevaluated": false,
+  "planning_quality_gate": "CLOSED",
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false,
+  "source_sha256": {
+    "packages/verify-runtime/src/review-profile.ts": "b88be6e5b75d564c2eede2324b651f7a32fdbfb795ee384e0028e2215a5006ff",
+    "packages/verify-runtime/src/capability-profile.test.ts": "98ece335f7f0ba5812d8f8de1fe2d43ec6abd5147482786e1c363d0f2a46e8aa"
+  }
+}

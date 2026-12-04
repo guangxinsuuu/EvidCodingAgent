@@ -454,6 +454,24 @@ test("最后两次探索留给选择和草案，接受额度不被重选或探�
   assert.equal(contextRef(f.bundle, f.state), context, "收尾调用预留不能使自己的上下文过期");
 });
 
+test("READ 关闭时只收起不可执行导航，规则/原件/断言不删；修正状态恢复准确窗口",()=>{
+  const f=fixture();select(f);
+  const opened=contextView(f.bundle,f.state);
+  assert.ok((opened.allowed_actions as string[]).includes("READ"));
+  assert.ok((opened.material_index as Json[]).some(m=>(m.read_windows as Json[]).length));
+  f.state.review_cycle!.decisions_completed=6;f.state.model_calls_used=6;
+  const closed=contextView(f.bundle,f.state);
+  assert.ok(!(closed.allowed_actions as string[]).includes("READ"));
+  assert.equal((closed.read_navigation as Json).status,"NOT_AVAILABLE_THIS_DECISION");
+  assert.ok((closed.material_index as Json[]).every(m=>(m.read_windows as Json[]).length===0));
+  for(const key of ["read_receipts","normative_assertions","planning_contracts","changes","review_request","source_investigation"])
+    assert.deepEqual(closed[key],opened[key],key+"不能因收起菜单被摘要或丢弃");
+  f.state.review_repair={status:"PENDING",root_proposal_id:"gap:1",latest_proposal_id:"gap:1",attempts_used:0,attempts_limit:2,pending_action:"NOVEL_CHECK"};
+  const repaired=contextView(f.bundle,f.state);
+  assert.equal((repaired.read_navigation as Json).status,"AVAILABLE");
+  assert.deepEqual(repaired.material_index,opened.material_index);
+});
+
 test("有效草案必须进入审查；不重复开放起草或选择，也不自动接受",()=>{
   const f=fixture();select(f);boundPlan(f);
   const view=contextView(f.bundle,f.state),actions=allowedReviewActions(f.bundle,f.state,f.grounded);
