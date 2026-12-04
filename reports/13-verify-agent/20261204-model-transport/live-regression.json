@@ -1,0 +1,335 @@
+{
+  "scope": "EXPOSED_P_LOCAL_MODEL_REGRESSION_NOT_UNSEEN",
+  "implementation_commit": "0a3b7a86bd0227bcebb29e1255dccbb338c5db48",
+  "same_frozen_candidate_rules_prompt_schema_limits_and_evaluator": true,
+  "changed_axis_between_runs": "MODEL_IDENTITY",
+  "limits": {
+    "model_calls": 10,
+    "reads": 6,
+    "plan_repairs": 2,
+    "timeout_seconds": 180,
+    "output_tokens": 3000,
+    "seed": 19
+  },
+  "runs": [
+    {
+      "run_id": "62103573-f3f9-4a89-8f2d-a996d6ee3220",
+      "model": "qwen2.5:14b",
+      "elapsed_seconds": 561.099592,
+      "runtime_status": "BLOCKED",
+      "stop_reason": "MODEL_EXECUTION_UNCERTAIN",
+      "model_calls": 5,
+      "reads": 2,
+      "known_prompt_tokens": 31332,
+      "known_output_tokens": 1765,
+      "unknown_usage_calls": 1,
+      "supported_plan": false,
+      "cleanup_verified": true,
+      "calls": [
+        {
+          "status": "COMPLETED",
+          "action": "UPDATE_DIRECTION",
+          "usage": {
+            "cost": null,
+            "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+            "output_tokens": 422,
+            "prompt_tokens": 5630
+          },
+          "transport": {
+            "phase": "RESPONSE_COMPLETE",
+            "outcome": "COMPLETED",
+            "elapsed_ms": 76095.654,
+            "clock_basis": "CLIENT_MONOTONIC_ELAPSED_MS",
+            "http_status": 200,
+            "failure_code": null,
+            "schema_version": 1,
+            "response_bytes_received": 2121,
+            "identity_check_elapsed_ms": 7.911,
+            "first_body_byte_elapsed_ms": 76095.402,
+            "dispatch_started_elapsed_ms": 7.912,
+            "response_headers_elapsed_ms": 76095.293
+          }
+        },
+        {
+          "status": "COMPLETED",
+          "action": "READ",
+          "usage": {
+            "cost": null,
+            "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+            "output_tokens": 412,
+            "prompt_tokens": 6066
+          },
+          "transport": {
+            "phase": "RESPONSE_COMPLETE",
+            "outcome": "COMPLETED",
+            "elapsed_ms": 66251.616,
+            "clock_basis": "CLIENT_MONOTONIC_ELAPSED_MS",
+            "http_status": 200,
+            "failure_code": null,
+            "schema_version": 1,
+            "response_bytes_received": 2001,
+            "identity_check_elapsed_ms": 8.582,
+            "first_body_byte_elapsed_ms": 66251.526,
+            "dispatch_started_elapsed_ms": 8.583,
+            "response_headers_elapsed_ms": 66251.424
+          }
+        },
+        {
+          "status": "COMPLETED",
+          "action": "READ",
+          "usage": {
+            "cost": null,
+            "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+            "output_tokens": 424,
+            "prompt_tokens": 6805
+          },
+          "transport": {
+            "phase": "RESPONSE_COMPLETE",
+            "outcome": "COMPLETED",
+            "elapsed_ms": 73706.053,
+            "clock_basis": "CLIENT_MONOTONIC_ELAPSED_MS",
+            "http_status": 200,
+            "failure_code": null,
+            "schema_version": 1,
+            "response_bytes_received": 2013,
+            "identity_check_elapsed_ms": 9.094,
+            "first_body_byte_elapsed_ms": 73706.002,
+            "dispatch_started_elapsed_ms": 9.096,
+            "response_headers_elapsed_ms": 73705.93
+          }
+        },
+        {
+          "status": "COMPLETED",
+          "action": "SELECT_CAPABILITY",
+          "usage": {
+            "cost": null,
+            "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+            "output_tokens": 507,
+            "prompt_tokens": 12831
+          },
+          "transport": {
+            "phase": "RESPONSE_COMPLETE",
+            "outcome": "COMPLETED",
+            "elapsed_ms": 162162.411,
+            "clock_basis": "CLIENT_MONOTONIC_ELAPSED_MS",
+            "http_status": 200,
+            "failure_code": null,
+            "schema_version": 1,
+            "response_bytes_received": 2513,
+            "identity_check_elapsed_ms": 7.839,
+            "first_body_byte_elapsed_ms": 162162.37,
+            "dispatch_started_elapsed_ms": 7.84,
+            "response_headers_elapsed_ms": 162162.314
+          }
+        },
+        {
+          "status": "UNKNOWN",
+          "action": null,
+          "usage": null,
+          "transport": {
+            "phase": "AWAITING_RESPONSE_HEADERS",
+            "outcome": "FAILED",
+            "elapsed_ms": 180012.126,
+            "clock_basis": "CLIENT_MONOTONIC_ELAPSED_MS",
+            "http_status": null,
+            "failure_code": "MODEL_TRANSPORT_TIMEOUT",
+            "schema_version": 1,
+            "response_bytes_received": 0,
+            "identity_check_elapsed_ms": 8.478,
+            "first_body_byte_elapsed_ms": null,
+            "dispatch_started_elapsed_ms": 8.479,
+            "response_headers_elapsed_ms": null
+          }
+        }
+      ]
+    },
+    {
+      "run_id": "5144022d-ea46-4ca6-ba9f-2e695faadbc4",
+      "model": "qwen2.5:7b",
+      "elapsed_seconds": 452.316322,
+      "runtime_status": "BLOCKED",
+      "stop_reason": "CAPABILITY_GAP",
+      "model_calls": 7,
+      "reads": 3,
+      "known_prompt_tokens": 76791,
+      "known_output_tokens": 3224,
+      "unknown_usage_calls": 0,
+      "supported_plan": false,
+      "cleanup_verified": true,
+      "calls": [
+        {
+          "status": "COMPLETED",
+          "action": "UPDATE_DIRECTION",
+          "usage": {
+            "cost": null,
+            "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+            "output_tokens": 447,
+            "prompt_tokens": 5623
+          },
+          "transport": {
+            "phase": "RESPONSE_COMPLETE",
+            "outcome": "COMPLETED",
+            "elapsed_ms": 38088.31,
+            "clock_basis": "CLIENT_MONOTONIC_ELAPSED_MS",
+            "http_status": 200,
+            "failure_code": null,
+            "schema_version": 1,
+            "response_bytes_received": 2224,
+            "identity_check_elapsed_ms": 7.501,
+            "first_body_byte_elapsed_ms": 38088.066,
+            "dispatch_started_elapsed_ms": 7.502,
+            "response_headers_elapsed_ms": 38087.943
+          }
+        },
+        {
+          "status": "COMPLETED",
+          "action": "READ",
+          "usage": {
+            "cost": null,
+            "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+            "output_tokens": 422,
+            "prompt_tokens": 6058
+          },
+          "transport": {
+            "phase": "RESPONSE_COMPLETE",
+            "outcome": "COMPLETED",
+            "elapsed_ms": 30757.603,
+            "clock_basis": "CLIENT_MONOTONIC_ELAPSED_MS",
+            "http_status": 200,
+            "failure_code": null,
+            "schema_version": 1,
+            "response_bytes_received": 1944,
+            "identity_check_elapsed_ms": 2.077,
+            "first_body_byte_elapsed_ms": 30757.552,
+            "dispatch_started_elapsed_ms": 2.078,
+            "response_headers_elapsed_ms": 30757.494
+          }
+        },
+        {
+          "status": "COMPLETED",
+          "action": "READ",
+          "usage": {
+            "cost": null,
+            "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+            "output_tokens": 431,
+            "prompt_tokens": 6781
+          },
+          "transport": {
+            "phase": "RESPONSE_COMPLETE",
+            "outcome": "COMPLETED",
+            "elapsed_ms": 35609.432,
+            "clock_basis": "CLIENT_MONOTONIC_ELAPSED_MS",
+            "http_status": 200,
+            "failure_code": null,
+            "schema_version": 1,
+            "response_bytes_received": 1964,
+            "identity_check_elapsed_ms": 2.248,
+            "first_body_byte_elapsed_ms": 35609.394,
+            "dispatch_started_elapsed_ms": 2.249,
+            "response_headers_elapsed_ms": 35609.346
+          }
+        },
+        {
+          "status": "COMPLETED",
+          "action": "SELECT_CAPABILITY",
+          "usage": {
+            "cost": null,
+            "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+            "output_tokens": 560,
+            "prompt_tokens": 12847
+          },
+          "transport": {
+            "phase": "RESPONSE_COMPLETE",
+            "outcome": "COMPLETED",
+            "elapsed_ms": 77496.556,
+            "clock_basis": "CLIENT_MONOTONIC_ELAPSED_MS",
+            "http_status": 200,
+            "failure_code": null,
+            "schema_version": 1,
+            "response_bytes_received": 2689,
+            "identity_check_elapsed_ms": 2.096,
+            "first_body_byte_elapsed_ms": 77496.509,
+            "dispatch_started_elapsed_ms": 2.096,
+            "response_headers_elapsed_ms": 77496.448
+          }
+        },
+        {
+          "status": "COMPLETED",
+          "action": "READ",
+          "usage": {
+            "cost": null,
+            "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+            "output_tokens": 412,
+            "prompt_tokens": 14315
+          },
+          "transport": {
+            "phase": "RESPONSE_COMPLETE",
+            "outcome": "COMPLETED",
+            "elapsed_ms": 79620.291,
+            "clock_basis": "CLIENT_MONOTONIC_ELAPSED_MS",
+            "http_status": 200,
+            "failure_code": null,
+            "schema_version": 1,
+            "response_bytes_received": 1863,
+            "identity_check_elapsed_ms": 5.806,
+            "first_body_byte_elapsed_ms": 79620.25,
+            "dispatch_started_elapsed_ms": 5.807,
+            "response_headers_elapsed_ms": 79620.201
+          }
+        },
+        {
+          "status": "COMPLETED",
+          "action": "SELECT_CAPABILITY",
+          "usage": {
+            "cost": null,
+            "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+            "output_tokens": 537,
+            "prompt_tokens": 15168
+          },
+          "transport": {
+            "phase": "RESPONSE_COMPLETE",
+            "outcome": "COMPLETED",
+            "elapsed_ms": 93996.306,
+            "clock_basis": "CLIENT_MONOTONIC_ELAPSED_MS",
+            "http_status": 200,
+            "failure_code": null,
+            "schema_version": 1,
+            "response_bytes_received": 2626,
+            "identity_check_elapsed_ms": 1.953,
+            "first_body_byte_elapsed_ms": 93996.279,
+            "dispatch_started_elapsed_ms": 1.953,
+            "response_headers_elapsed_ms": 93996.232
+          }
+        },
+        {
+          "status": "COMPLETED",
+          "action": "NOVEL_CHECK",
+          "usage": {
+            "cost": null,
+            "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+            "output_tokens": 415,
+            "prompt_tokens": 15999
+          },
+          "transport": {
+            "phase": "RESPONSE_COMPLETE",
+            "outcome": "COMPLETED",
+            "elapsed_ms": 93318.271,
+            "clock_basis": "CLIENT_MONOTONIC_ELAPSED_MS",
+            "http_status": 200,
+            "failure_code": null,
+            "schema_version": 1,
+            "response_bytes_received": 2030,
+            "identity_check_elapsed_ms": 1.973,
+            "first_body_byte_elapsed_ms": 93318.238,
+            "dispatch_started_elapsed_ms": 1.975,
+            "response_headers_elapsed_ms": 93318.192
+          }
+        }
+      ]
+    }
+  ],
+  "planning_quality_gate": "CLOSED",
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false
+}
