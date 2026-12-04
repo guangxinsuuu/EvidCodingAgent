@@ -1,0 +1,66 @@
+{
+  "implementation_commit": "551f3c444306bb9cf1f926f50fdb9013659a9627",
+  "run_id": "45c606f9-575b-4d90-bf4e-2f8806d36732",
+  "sample_exposure": "EXPOSED_GAP_CORRECTION_REGRESSION_NOT_UNSEEN",
+  "model": "qwen2.5:7b",
+  "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+  "seed": 19,
+  "runtime_status": "STOPPED",
+  "stop_reason": "DISCOVERY_BUDGET_EXHAUSTED",
+  "elapsed_seconds": 645.767726,
+  "limits": {
+    "model_calls": 10,
+    "reads": 6,
+    "repairs": 2,
+    "timeout_seconds": 180
+  },
+  "used": {
+    "model_calls": 9,
+    "reads": 5,
+    "repairs": 2,
+    "prompt_tokens": 109069,
+    "output_tokens": 4117,
+    "unknown_calls": 0
+  },
+  "actions": [
+    "UPDATE_DIRECTION",
+    "READ",
+    "READ",
+    "READ",
+    "READ",
+    "SELECT_CAPABILITY",
+    "PLAN_DRAFT",
+    "READ",
+    "SELECT_CAPABILITY"
+  ],
+  "independent_evaluation_version": 5,
+  "supported_plan": false,
+  "gap_correction_path_exercised": false,
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false,
+  "global_planning_gate": "CLOSED",
+  "owned_process_cleanup": [
+    {
+      "name": "graph",
+      "status": "ALREADY_EXITED",
+      "returncode": 0
+    },
+    {
+      "name": "runtime",
+      "status": "STOPPED_OWNED_PROCESS",
+      "returncode": 0
+    },
+    {
+      "name": "ollama",
+      "status": "STOPPED_OWNED_PROCESS",
+      "returncode": 0
+    }
+  ],
+  "evidence_sha256": {
+    "summary.json": "7504e6711b25d38698c414710bb819b7c3c40f4e1488b55b1c8e9baefbc8fbaf",
+    "full-evidence.json": "459b72ec085d1f19c3e55f62eac2a4d924b5b4c0e76da18b76f9423cc7bf1714",
+    "independent-evaluation.private.json": "338a59739d256ed7c426249641b94a6d349b2520f85240a0b0c88a9ef0bb2d61",
+    "build-provenance.private.json": "a8bf488c7f7d53e8a0a5b9937a74296320a874c4d68aa0fae3398d8385f33bd9"
+  }
+}
