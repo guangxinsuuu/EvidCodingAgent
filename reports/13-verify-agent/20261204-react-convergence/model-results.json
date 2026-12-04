@@ -1,0 +1,190 @@
+{
+  "schema_version": 1,
+  "runs": [
+    {
+      "artifact_directory": "artifacts/verify-agent/20261204-convergence-dev-r3-run",
+      "run_id": "ef610150-7369-42dd-acd3-c888d6e04588",
+      "sample_role": "EXPOSED_DEVELOPMENT",
+      "runtime_status": "BLOCKED",
+      "stop_reason": "CLARIFICATION_REQUIRED",
+      "completed_model_calls": 2,
+      "all_model_calls": 2,
+      "actions": [
+        {
+          "action": "UPDATE_DIRECTION",
+          "status": "COMPLETED",
+          "issue_codes": []
+        },
+        {
+          "action": "CLARIFY",
+          "status": "COMPLETED",
+          "issue_codes": []
+        }
+      ],
+      "supported_plan": false,
+      "business_execution": false,
+      "candidate_coverage_added": false,
+      "prompt_tokens": 12607,
+      "output_tokens": 885
+    },
+    {
+      "artifact_directory": "artifacts/verify-agent/20261204-investigate-dev-run",
+      "run_id": "8e36d504-36b1-4560-8e26-f53364a4f8b8",
+      "sample_role": "EXPOSED_DEVELOPMENT",
+      "runtime_status": "STOPPED",
+      "stop_reason": "CHECK_REPAIR_LIMIT",
+      "completed_model_calls": 6,
+      "all_model_calls": 6,
+      "actions": [
+        {
+          "action": "UPDATE_DIRECTION",
+          "status": "COMPLETED",
+          "issue_codes": []
+        },
+        {
+          "action": "READ",
+          "status": "COMPLETED",
+          "issue_codes": []
+        },
+        {
+          "action": "SELECT_CAPABILITY",
+          "status": "COMPLETED",
+          "issue_codes": []
+        },
+        {
+          "action": "PLAN_DRAFT",
+          "status": "REJECTED",
+          "issue_codes": [
+            "PLAN_FORECAST_CONFLICT"
+          ]
+        },
+        {
+          "action": "PLAN_DRAFT",
+          "status": "REJECTED",
+          "issue_codes": [
+            "PLAN_FORECAST_CONFLICT"
+          ]
+        },
+        {
+          "action": "PLAN_DRAFT",
+          "status": "REJECTED",
+          "issue_codes": [
+            "PLAN_FORECAST_CONFLICT"
+          ]
+        }
+      ],
+      "supported_plan": false,
+      "business_execution": false,
+      "candidate_coverage_added": false,
+      "prompt_tokens": 57906,
+      "output_tokens": 3180
+    },
+    {
+      "artifact_directory": "artifacts/verify-agent/20261204-payment-review_e-run",
+      "run_id": "800a5840-fc24-4ffb-bcfe-1a5b8625c42a",
+      "sample_role": "ISOLATED_FIRST_RUN_NOW_REGRESSION",
+      "runtime_status": "STOPPED",
+      "stop_reason": "CHECK_REPAIR_LIMIT",
+      "completed_model_calls": 5,
+      "all_model_calls": 5,
+      "actions": [
+        {
+          "action": "UPDATE_DIRECTION",
+          "status": "COMPLETED",
+          "issue_codes": []
+        },
+        {
+          "action": "READ",
+          "status": "COMPLETED",
+          "issue_codes": []
+        },
+        {
+          "action": "SELECT_CAPABILITY",
+          "status": "REJECTED",
+          "issue_codes": [
+            "SELECTION_CHANGED_FIELD_NOT_IN_DIFF"
+          ]
+        },
+        {
+          "action": "SELECT_CAPABILITY",
+          "status": "REJECTED",
+          "issue_codes": [
+            "SELECTION_CHANGED_FIELD_NOT_IN_DIFF"
+          ]
+        },
+        {
+          "action": "SELECT_CAPABILITY",
+          "status": "REJECTED",
+          "issue_codes": [
+            "SELECTION_CHANGED_FIELD_NOT_IN_DIFF"
+          ]
+        }
+      ],
+      "supported_plan": false,
+      "business_execution": false,
+      "candidate_coverage_added": false,
+      "prompt_tokens": 28442,
+      "output_tokens": 2232
+    },
+    {
+      "artifact_directory": "artifacts/verify-agent/20261204-payment-review_f-run",
+      "run_id": "5cbc8ac3-263e-45b7-aa88-9504bec83d66",
+      "sample_role": "ISOLATED_FIRST_RUN_NOW_REGRESSION",
+      "runtime_status": "STOPPED",
+      "stop_reason": "CHECK_REPAIR_LIMIT",
+      "completed_model_calls": 6,
+      "all_model_calls": 6,
+      "actions": [
+        {
+          "action": "UPDATE_DIRECTION",
+          "status": "COMPLETED",
+          "issue_codes": []
+        },
+        {
+          "action": "READ",
+          "status": "COMPLETED",
+          "issue_codes": []
+        },
+        {
+          "action": "SELECT_CAPABILITY",
+          "status": "REJECTED",
+          "issue_codes": [
+            "SELECTION_CHANGED_FIELD_NOT_IN_DIFF"
+          ]
+        },
+        {
+          "action": "SELECT_CAPABILITY",
+          "status": "COMPLETED",
+          "issue_codes": []
+        },
+        {
+          "action": "PLAN_DRAFT",
+          "status": "REJECTED",
+          "issue_codes": [
+            "CONTROL_NOT_DISTINGUISHABLE",
+            "BOUND_CONTROL_NOT_DISTINGUISHABLE",
+            "ASSERTION_VALUE_TYPE_INVALID"
+          ]
+        },
+        {
+          "action": "PLAN_DRAFT",
+          "status": "REJECTED",
+          "issue_codes": [
+            "CONTROL_NOT_DISTINGUISHABLE",
+            "BOUND_CONTROL_NOT_DISTINGUISHABLE",
+            "ASSERTION_VALUE_TYPE_INVALID"
+          ]
+        }
+      ],
+      "supported_plan": false,
+      "business_execution": false,
+      "candidate_coverage_added": false,
+      "prompt_tokens": 45102,
+      "output_tokens": 4479
+    }
+  ],
+  "accepted_plans": 0,
+  "model_calls": 19,
+  "population_accuracy_claim": false,
+  "evaluation_result": "PLANNING_GATE_NOT_MET"
+}

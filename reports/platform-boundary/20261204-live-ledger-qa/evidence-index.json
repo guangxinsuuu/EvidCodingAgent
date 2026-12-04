@@ -1,0 +1,58 @@
+{
+  "private_evidence": [
+    {
+      "path": "artifacts/phase-qa/41eda86d44954badbd46d0e5b0b3c520/result.json",
+      "sha256": "b8e539dc3b44f05ce0409805ede2edd72a9887a3da69a35b23f14cea53ec3cbb",
+      "bytes": 2930,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/phase-qa/41eda86d44954badbd46d0e5b0b3c520/ledger-snapshot.private.json",
+      "sha256": "4feab8899fa12de282be0c5e9647a5fd37b4748dd24ba295163b8f603163f37e",
+      "bytes": 1172602,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/phase-qa/41eda86d44954badbd46d0e5b0b3c520/input.private.json",
+      "sha256": "c89534a5b16ab3a6c66ccea408f4a4b87e3aa947b6958c466a2ae0a89017f664",
+      "bytes": 982644,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/phase-qa/41eda86d44954badbd46d0e5b0b3c520/publications.private.json",
+      "sha256": "b9bdd22c369f936cc0b93c3ca8a433c41665b272d54a1168c334b2219930a441",
+      "bytes": 146240,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/phase-qa/41eda86d44954badbd46d0e5b0b3c520/reuse-build.private.json",
+      "sha256": "898dd4a4927affad5ba8b22cca6cc2102d392b51073a133255ea159bb217129e",
+      "bytes": 1143,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/phase-qa/41eda86d44954badbd46d0e5b0b3c520/execution.json",
+      "sha256": "429b5fcbb2ed41ac8cc60a0650385170437b91eab20ba9826d3160957de5b64d",
+      "bytes": 728,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/phase-qa/41eda86d44954badbd46d0e5b0b3c520/stdout.private.json",
+      "sha256": "11613de9e808ebb323a7f29b0c7eb919412c81b1e7fa5f168bb8b94078cf2b78",
+      "bytes": 27038,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/phase-qa/4a446fcbc6184ffc8bc998bd3268e118/build-state.json",
+      "sha256": "a7421053483921caf0d527052dc908d518bc7c0478450777e6704cb0d4fd071b",
+      "bytes": 144,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/phase-qa/4a446fcbc6184ffc8bc998bd3268e118/build-reconciliation.private.json",
+      "sha256": "3000d230240d8f707155aa5b839e45e8784e2690a750ee3ae307ec72ce83c1cd",
+      "bytes": 486,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    }
+  ]
+}

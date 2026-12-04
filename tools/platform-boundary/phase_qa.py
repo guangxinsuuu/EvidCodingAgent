@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""从独立 QA 发布源读取固定检查器，对已归档的阶段原件作可复核重审。
+"""从独立 QA 发布源读取固定检查器，复核归档或实时账本中的阶段原件。
 
-CLI → load_archive（Git 锚定索引/原件/账本）→ fetch_bundle（实时对象 ACL）
+CLI → load_archive（Git 锚定）或 load_live（PG 一致性快照）→ fetch_bundle（实时对象 ACL）
 → build_checker → run_checker（无网络、无挂载容器）。不重跑产品或调用模型，
 也不把旧候选证据升级成当前候选覆盖；输出与原执行报告分别保留。
 """
@@ -16,6 +16,8 @@ import re
 import subprocess
 import sys
 from uuid import uuid4
+
+from phase_evidence import load_live, read_private
 
 ROOT=Path(__file__).resolve().parents[2]
 sys.path.insert(0,str(ROOT/"tools/source-platform"))
@@ -157,6 +159,30 @@ def build_checker(directory,commit):
     return receipt
 
 
+def reuse_checker(directory,commit,receipt_path):
+    """复用显式选择的已构建镜像；规则仍实时授权读取，原件摘要和镜像 ID 逐项核对。
+
+    这是复用执行工具，不是复用旧 verdict。不存在“任意一个旧镜像”或 ACL 失败缓存兜底。
+    本机受信操作员的构建回执是来源边界，不声称远端签名构建或企业供应链证明。
+    """
+    path=Path(receipt_path).absolute()
+    require(path.name=="build-state.json" and path.parent.parent==ROOT/"artifacts/phase-qa",
+            "QA_REUSE_RECEIPT_SCOPE_INVALID")
+    raw=read_private(path);prior=json.loads(raw)
+    require(prior.get("status")=="CONFIRMED" and prior.get("qa_commit")==commit
+        and re.fullmatch(r"sha256:[a-f0-9]{64}",prior.get("image_id", "")),"QA_REUSE_BUILD_NOT_CONFIRMED")
+    inputs={p.name:{"sha256":sha(p),"mode":oct(p.stat().st_mode&0o777)} for p in (directory/"context").iterdir()}
+    require(set(inputs)==FILES and prior.get("inputs")==inputs,"QA_REUSE_PUBLICATION_CHANGED")
+    image=json.loads(command(["docker","image","inspect",prior["image_id"]]))[0]
+    require(image["Id"]==prior["image_id"] and image["Config"]["Labels"].get("org.opencontainers.image.revision")==commit
+        and image["Config"]["User"]=="10001:10001","QA_REUSE_IMAGE_CHANGED")
+    receipt={"status":"VERIFIED_LOCAL_BUILD_REUSE","image_id":image["Id"],"qa_commit":commit,"inputs":inputs,
+        "original_build_receipt":{"path":str(path.relative_to(ROOT)),"sha256":hashlib.sha256(raw).hexdigest()},
+        "prior_verdict_reused":False}
+    save(directory/"reuse-build.private.json",receipt)
+    return receipt
+
+
 def run_checker(directory,image_id,request):
     """固定容器只接收 stdin。无网络、宿主机挂载、发布凭据和 Docker socket。
 
@@ -215,22 +241,36 @@ Docker 仍由本机受信操作员管理；该隔离不是独立企业 QA 管理
 def main():
     parser=argparse.ArgumentParser()
     parser.add_argument("--qa-repo",type=Path,required=True);parser.add_argument("--qa-commit",required=True)
-    parser.add_argument("--reader-config",type=Path,required=True);parser.add_argument("--execution-commit",required=True)
+    parser.add_argument("--reader-config",type=Path,required=True)
+    origin=parser.add_mutually_exclusive_group(required=True)
+    origin.add_argument("--execution-commit")
+    origin.add_argument("--experiment-directory",type=Path)
+    parser.add_argument("--ledger-dsn-file",type=Path)
+    parser.add_argument("--expected-candidate")
+    parser.add_argument("--reuse-checker-build",type=Path)
     args=parser.parse_args()
     require(re.fullmatch(r"[a-f0-9]{40}",args.qa_commit),"QA_FIXED_COMMIT_REQUIRED")
+    require(bool(args.experiment_directory)==bool(args.ledger_dsn_file)==bool(args.expected_candidate),"QA_LIVE_ARGUMENTS_REQUIRED")
     directory=ROOT/"artifacts/phase-qa"/uuid4().hex;directory.mkdir(parents=True,mode=0o700)
     save(directory/"run-identity.json",{"egap_parent_commit":command(["git","rev-parse","HEAD"]),
         "host_sources":{str(p.relative_to(ROOT)):sha(p) for p in
-            (Path(__file__),ROOT/"tools/source-platform/host.py",ROOT/"tools/source-platform/client.py")},
+            (Path(__file__),Path(__file__).with_name("phase_evidence.py"),ROOT/"tools/source-platform/host.py",ROOT/"tools/source-platform/client.py")},
         "qa_commit":args.qa_commit,"execution_index_commit":args.execution_commit})
-    request,prior,archive=load_archive(args.execution_commit)
+    # 两种入口都从原操作构造 QA 输入，实时入口无需先伪造一份历史 Git 报告。
+    # 新入口仍只读；旧实验通过这个入口重审，也不会变成新候选验证。
+    if args.experiment_directory:
+        request,archive,snapshot=load_live(args.experiment_directory,args.ledger_dsn_file,args.expected_candidate)
+        save(directory/"ledger-snapshot.private.json",snapshot)
+        prior=None
+    else:
+        request,prior,archive=load_archive(args.execution_commit)
     publication=fetch_bundle(args.qa_repo,args.qa_commit,args.reader_config,directory)
-    build=build_checker(directory,args.qa_commit)
+    build=reuse_checker(directory,args.qa_commit,args.reuse_checker_build) if args.reuse_checker_build else build_checker(directory,args.qa_commit)
     verdict=run_checker(directory,build["image_id"],request)
-    old=[{k:row[k] for k in ("label","status","initial_verdict","final_verdict","transition")} for row in prior["cases"]]
-    summary={"run_id":directory.name,"scope":"ARCHIVED_KNOWN_CANDIDATE_QA_REREVIEW","archive":archive,
+    old=[{k:row[k] for k in ("label","status","initial_verdict","final_verdict","transition")} for row in prior["cases"]] if prior else None
+    summary={"run_id":directory.name,"scope":"LIVE_LEDGER_EXPERIMENT_QA_REVIEW" if args.experiment_directory else "ARCHIVED_KNOWN_CANDIDATE_QA_REREVIEW","archive":archive,
         "publication":publication,"image_id":build["image_id"],"scoped_result":verdict["scoped_result"],
-        "original_phase_verdicts_identical":verdict["cases"]==old,
+        "original_phase_verdicts_identical":verdict["cases"]==old if old is not None else None,
         "structured_checks":sum(len(c[k]["checks"]) for c in verdict["cases"] for k in ("initial_verdict","final_verdict","transition")),
         "review_required_findings":len(verdict.get("findings",[])),"gaps":verdict.get("gaps",[]),
         "model_calls":0,"business_writes":0,"protected_final":False,"release_authorized":False}

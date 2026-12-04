@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "run_id": "41eda86d44954badbd46d0e5b0b3c520",
+  "scope": "KNOWN_EXISTING_EXPERIMENT_LIVE_LEDGER_CONNECTOR_VALIDATION",
+  "experiment_id": "evidphase20261126a1",
+  "candidate_sha": "76076dd17368a8cf5627e45758db25300b2a2bd2",
+  "structured_checks": 193,
+  "scoped_result": "PASS_SCOPED_DETERMINISTIC_CHECKS",
+  "review_required_findings": 3,
+  "verified_operations": 24,
+  "verified_evidence_files": 112,
+  "platform_boundary_tests": 24,
+  "qa_commit": "be8b133d665ac1d7be93a8dec2b7eb203657aca6",
+  "image_id": "sha256:ab8e3901a878c94379f5d1857c5d84607256205f6ec32b09bd2e79c716dc24fd",
+  "model_calls": 0,
+  "business_writes": 0,
+  "new_candidate_coverage": false,
+  "protected_final": false,
+  "current_deployment_freshness_established": false,
+  "build_attempt": {
+    "status": "UNKNOWN_RECONCILED_TERMINAL_ERROR",
+    "evidence_preserved": true
+  },
+  "checker_execution": "REVALIDATED_LOCAL_BUILD_IMAGE_NEW_QA_INVOCATION"
+}

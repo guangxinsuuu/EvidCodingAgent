@@ -1,0 +1,18 @@
+{
+  "typescript_typecheck": "PASS",
+  "typescript_build": "PASS",
+  "verify_tests": {
+    "passed": 412,
+    "failed": 0,
+    "skipped": 0,
+    "log": "/private/tmp/egap-20261204-convergence-context-verify.log"
+  },
+  "python_graph_tests": 40,
+  "phase_evaluator_tests": 10,
+  "commercial_evaluator_tests": 13,
+  "driver_preflight_tests": {
+    "tests": 1,
+    "cases": 3
+  },
+  "test_scope": "harness_correctness_does_not_establish_model_competence"
+}

@@ -11,6 +11,31 @@ from client import SourceClientError
 
 
 class PublishedQATests(unittest.TestCase):
+    def test_build_reuse_requires_exact_fresh_publication_and_immutable_image_identity(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root=Path(temp).resolve();prior=root/'artifacts/phase-qa/old';prior.mkdir(parents=True)
+            current=root/'artifacts/phase-qa/new';(current/'context').mkdir(parents=True)
+            for name in phase_qa.FILES:
+                path=current/'context'/name;path.write_text('fixed QA code');path.chmod(0o644)
+            image='sha256:'+'a'*64;commit='b'*40
+            inputs={p.name:{'sha256':phase_qa.sha(p),'mode':'0o644'} for p in (current/'context').iterdir()}
+            receipt={'status':'CONFIRMED','image_id':image,'qa_commit':commit,'inputs':inputs}
+            path=prior/'build-state.json';path.write_text(json.dumps(receipt));path.chmod(0o600)
+            actual={'Id':image,'Config':{'User':'10001:10001','Labels':{'org.opencontainers.image.revision':commit}}}
+            with patch.object(phase_qa,'ROOT',root),patch.object(phase_qa,'command',return_value=json.dumps([actual])) as command:
+                result=phase_qa.reuse_checker(current,commit,path)
+                self.assertFalse(result['prior_verdict_reused'])
+                self.assertEqual(command.call_args.args[0],['docker','image','inspect',image])
+                # 同名新版代码或可变标签均不能取得旧构建资格。
+                (current/'context'/'phase_entry.py').write_text('different code')
+                command.reset_mock()
+                with self.assertRaisesRegex(SourceClientError,'QA_REUSE_PUBLICATION_CHANGED'):
+                    phase_qa.reuse_checker(current,commit,path)
+                command.assert_not_called()
+                receipt['status']='UNKNOWN';path.write_text(json.dumps(receipt))
+                with self.assertRaisesRegex(SourceClientError,'QA_REUSE_BUILD_NOT_CONFIRMED'):
+                    phase_qa.reuse_checker(current,commit,path)
+
     def test_publisher_profile_and_approval_are_not_interchangeable(self):
         obj={"profile":"PHASE_JSON_ENTRY","content_type":"text/plain"}
         source={"commit":"a"*40,"path":"oracles/phase_entry.py"}

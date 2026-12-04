@@ -1,0 +1,91 @@
+{
+  "schema_version": 1,
+  "private_evidence": [
+    {
+      "path": "artifacts/verify-agent/20261204-convergence-dev-r3-run/full-evidence.json",
+      "sha256": "18ebbe8da4a7545e244532d5857afa58bc5a36c7ec458afb2037f52cf595c226",
+      "bytes": 412214,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-convergence-dev-r3-run/independent-evaluation.private.json",
+      "sha256": "9f892a7078af26de3a5ee4d2f6e79cfce88fe337b6a0c416a147a4f9fb34d433",
+      "bytes": 2510,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-convergence-dev-r3-run/summary.json",
+      "sha256": "4be0467e1efe08fc1f9614ed39f04830a257c397beaac5f25a46fc3d96bc3deb",
+      "bytes": 3326,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-investigate-dev-run/full-evidence.json",
+      "sha256": "006247c6794cdde53f76d8f389fdcaa3ca90da8f0fa3dadc99de494195ab98b8",
+      "bytes": 1020876,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-investigate-dev-run/independent-evaluation.private.json",
+      "sha256": "06ed2977ddc421e17b00047367b04a048153445f264d4334febe49f0d52f2097",
+      "bytes": 2510,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-investigate-dev-run/summary.json",
+      "sha256": "44d529ea4062b45a507e6b3b6e2cc0288b3988433f371b25b0458701cd813122",
+      "bytes": 3326,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-payment-review_e-run/full-evidence.json",
+      "sha256": "f476f90dea8fdab9746efafe9ff4bf1f364663807fd68bdedb700ba593d517da",
+      "bytes": 598721,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-payment-review_e-run/independent-evaluation.private.json",
+      "sha256": "f1735c788b78433ab5f5132ea4fcd6438c1b767f8510ddf9cb817b6ac0f89b7e",
+      "bytes": 607,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-payment-review_e-run/summary.json",
+      "sha256": "8a2d3152e9e131b666e0371f15b62e8bad26b00e0577b10482f377b0fc5530ad",
+      "bytes": 2596,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-payment-review_f-run/full-evidence.json",
+      "sha256": "c3814f7b137abbccc149e8bd5f2bae997867a0dced2ea854248ca759c0df0da9",
+      "bytes": 898495,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-payment-review_f-run/independent-evaluation.private.json",
+      "sha256": "a52b0b31682fc6cee87deed037d624a0a9de9673e5780e3c9705700cdceaff76",
+      "bytes": 607,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-payment-review_f-run/summary.json",
+      "sha256": "12029e44afb6a0925b7f95b7bd55c746df410e5d264ffbb396091e110867fe3e",
+      "bytes": 2596,
+      "availability": "LOCAL_PRIVATE_NOT_UPLOADED"
+    }
+  ],
+  "startup_failures": [
+    {
+      "artifact_directory": "artifacts/verify-agent/20261204-convergence-dev-run",
+      "model_calls": 0,
+      "reason": "MISSING_LOCAL_PLANNING_CONFIRMATION",
+      "classification": "PREPARATION_FAILURE_NOT_MODEL_FAILURE"
+    },
+    {
+      "artifact_directory": "artifacts/verify-agent/20261204-convergence-dev-r2-run",
+      "model_calls": 0,
+      "reason": "MISSING_LOCAL_PLANNING_CONFIRMATION",
+      "classification": "PREPARATION_FAILURE_NOT_MODEL_FAILURE"
+    }
+  ]
+}
