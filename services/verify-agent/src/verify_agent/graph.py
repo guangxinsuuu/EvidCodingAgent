@@ -170,7 +170,7 @@ max_iterations 只是进程保护，不增加模型/读取预算，也不把暂�
         # 选能力与填计划保留不同的职责节点，恢复时仍按 Runtime 的原提案身份交接。
         # 选择节点不偷偷执行工具；其适用性、失效与预算均由 Runtime 处理。
         return {"READ": "investigate_evidence", "SELECT_CAPABILITY": "select_capability",
-                "PLAN_DRAFT": "plan_experiment"}.get(action, "update_review_direction")
+                "PLAN_DRAFT": "plan_experiment", "REPORT_FINDING": "propose_scoped_finding"}.get(action, "update_review_direction")
 
     def review_branch(name: str):
         """逻辑职责节点共用一个 ReAct 决策者；分支只交接提案，Runtime 才能登记/读取/编译。"""
@@ -198,7 +198,7 @@ max_iterations 只是进程保护，不增加模型/读取预算，也不把暂�
     graph.add_node("register_action", register_action)
     graph.add_node("ingest_and_update", ingest_and_update)
     graph.add_node("finish", finish)
-    review_nodes = ["analyze_change_impact", "investigate_evidence", "select_capability", "plan_experiment", "update_review_direction"]
+    review_nodes = ["analyze_change_impact", "investigate_evidence", "select_capability", "plan_experiment", "update_review_direction", "propose_scoped_finding"]
     for name in review_nodes:
         graph.add_node(name, review_branch(name))
         graph.add_edge(name, "register_action")
@@ -235,6 +235,8 @@ def run_agent(runtime: RuntimePort, run_id: str, *, max_iterations: int = 32) ->
             "outcome": state["outcome"], "iterations_this_process": state["iterations"],
             "authority": "TS_POSTGRESQL_RUNTIME", "checkpoint_mode": "REBUILD_FROM_RUNTIME_PROJECTION",
             "business_verdict": "NOT_EVALUATED",
+            # 限定反例登记与全业务验收分离；此值来自 Runtime 终态，不解析模型文案。
+            "scoped_finding_registered": projection.get("status") == "STOPPED" and projection.get("stop_reason") == "SCOPED_FINDING_REGISTERED",
             # 同一图的 evidence profile 以 PLANNED 交付草稿；不是 QA 接受或发布 PASS。
             "task_identity": projection.get("task_identity"),
             "evidence_response_proposed": projection.get("stop_reason") == "EVIDENCE_RESPONSE_PROPOSED", "trace": state["trace"],

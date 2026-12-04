@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { DecisionProposalError, type DecisionValidationIssue, type CheckExpectation, type CheckInput, type HypothesisUpdate } from "./verify.js";
 
-export type ReviewAction = "READ" | "CLARIFY" | "NOVEL_CHECK" | "STOP" | "UPDATE_DIRECTION" | "SELECT_CAPABILITY" | "PLAN_DRAFT" | "ACCEPT_PLAN" | "REOPEN_PLANNING";
+export type ReviewAction = "READ" | "CLARIFY" | "NOVEL_CHECK" | "STOP" | "UPDATE_DIRECTION" | "SELECT_CAPABILITY" | "PLAN_DRAFT" | "ACCEPT_PLAN" | "REOPEN_PLANNING" | "REPORT_FINDING";
 /** 简短、可核验的决策工作产物；不是要求模型披露隐藏推理过程。 */
 export interface DecisionFrame {
   readonly unresolved_questions: readonly {
@@ -98,6 +98,10 @@ export type ReviewDecisionProposal = ReviewDecisionBasis & (
   | { readonly action_kind: "SELECT_CAPABILITY"; readonly payload: { readonly selection: CapabilitySelection } }
   | { readonly action_kind: "PLAN_DRAFT"; readonly payload: { readonly draft: PlanDraft } }
   | { readonly action_kind: "ACCEPT_PLAN"; readonly payload: { readonly draft_ref: string; readonly draft_digest: string } }
+  /** 只引用 Runtime 已核验的限定反例；summary 和原因仍是模型注解，不是独立裁决。 */
+  | { readonly action_kind: "REPORT_FINDING"; readonly payload: {
+      readonly version: 1; readonly basis_ref: string; readonly summary: string; readonly unresolved_causes: readonly string[];
+    } }
   | { readonly action_kind: "REOPEN_PLANNING"; readonly payload: {
       readonly target: "CAPABILITY" | "PLAN"; readonly artifact_ref: string; readonly artifact_digest: string;
       readonly issue_paths: readonly string[]; readonly reason: string;

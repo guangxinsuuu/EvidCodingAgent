@@ -54,7 +54,7 @@ export function contextView(bundle: RuntimeBundle, state: RunState): Json {
     task: { goal: bundle.goal, task_mode: bundle.task_mode, scope: bundle.scope,
       input_provenance: bundle.input_provenance, baseline_sha: bundle.baseline_sha,
       ...(bundle.phase_result_source ? {phase_result_source:bundle.phase_result_source,
-        result_review_goal:"Use the exact completed paired experiment and independent QA observations to update hypotheses and decide useful follow-up checks or an explicit scoped stop. Predictions and model explanations are not acceptance criteria or findings approval."} : {}),
+        result_review_goal:"Use the exact completed paired experiment and independent QA observations to update hypotheses, choose useful follow-up work, or report a Runtime-validated scoped finding. Predictions and model explanations are not acceptance criteria, root-cause proof or release approval."} : {}),
       ...(bundle.product_binding ? { product_binding: bundle.product_binding } : {}),
       ...(bundle.external_sources ? { external_sources: bundle.external_sources,
         source_qualification: "SIMULATED_PENDING_REVIEW_NOT_COMPANY_APPROVAL" } : {}),

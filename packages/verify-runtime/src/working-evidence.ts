@@ -31,10 +31,17 @@ export function planningReceiptContext(receipt:Json,material:Material|undefined)
  */
 export function verifiedReadReceipt(bundle:ReleaseBundle,state:RunState,receipt:Json):Material|undefined {
   const material=bundle.materials.find(m=>m.material_ref===receipt.material_ref);
+  // 实验结果 JSON 并非 Git 文件。phase-result-task 的 git_commit 只是材料接口
+  // 兼容字段，实际 READ 保存的是父 Run/permit/配对版本等 provenance。
+  // 只对已登记的此类材料采用完整来源绑定，不能因缺 Git 字段拒绝真实 MCP 回执，
+  // 也不能让普通内存读取通过填一个 candidate_sha 冒充实际结果。
+  const sourceMatches=material?.kind==="CURRENT_PHASE_RESULT" ?
+    receipt.transport==="MCP_PHASE_RESULT"&&material.provenance!==undefined&&
+      digest(receipt.provenance??null)===digest(material.provenance) : receipt.git_commit===material?.git_commit;
   if(!material || receipt.status!=="COMPLETED" || typeof receipt.receipt_ref!=="string" ||
     state.read_receipts.filter(r=>r.receipt_ref===receipt.receipt_ref).length!==1 ||
     receipt.candidate_epoch!==state.candidate_epoch || receipt.source_sha256!==material.sha256 ||
-    receipt.git_commit!==material.git_commit || sha(material.content)!==material.sha256 ||
+    !sourceMatches || sha(material.content)!==material.sha256 ||
     typeof receipt.content!=="string" || sha(receipt.content)!==receipt.fragment_sha256 ||
     !Number.isSafeInteger(receipt.start_line)||!Number.isSafeInteger(receipt.end_line))return;
   const start=Number(receipt.start_line),end=Number(receipt.end_line),lines=material.content.split("\n");

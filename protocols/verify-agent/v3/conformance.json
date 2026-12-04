@@ -1997,6 +1997,326 @@
           ]
         }
       }
+    },
+    {
+      "name": "valid_scoped_finding_proposal",
+      "valid": true,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "REPORT_FINDING",
+        "requirement_refs": [
+          "SUP-R5"
+        ],
+        "hypothesis_refs": [],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "version": 1,
+          "basis_ref": "finding-basis:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "summary": "当前观察与限定规则冲突，根因仍待调查。",
+          "unresolved_causes": [
+            "需要核对原生调用和条件分支。"
+          ]
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "invalid_finding_basis_ref",
+      "valid": false,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "REPORT_FINDING",
+        "requirement_refs": [
+          "SUP-R5"
+        ],
+        "hypothesis_refs": [],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "version": 1,
+          "basis_ref": "finding-basis:short",
+          "summary": "当前观察与限定规则冲突，根因仍待调查。",
+          "unresolved_causes": [
+            "需要核对原生调用和条件分支。"
+          ]
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "invalid_finding_unresolved_causes",
+      "valid": false,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "REPORT_FINDING",
+        "requirement_refs": [
+          "SUP-R5"
+        ],
+        "hypothesis_refs": [],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "version": 1,
+          "basis_ref": "finding-basis:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "summary": "当前观察与限定规则冲突，根因仍待调查。",
+          "unresolved_causes": []
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "invalid_finding_release_authorized",
+      "valid": false,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "REPORT_FINDING",
+        "requirement_refs": [
+          "SUP-R5"
+        ],
+        "hypothesis_refs": [],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "version": 1,
+          "basis_ref": "finding-basis:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "summary": "当前观察与限定规则冲突，根因仍待调查。",
+          "unresolved_causes": [
+            "需要核对原生调用和条件分支。"
+          ],
+          "release_authorized": true
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "invalid_finding_actual",
+      "valid": false,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "REPORT_FINDING",
+        "requirement_refs": [
+          "SUP-R5"
+        ],
+        "hypothesis_refs": [],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "version": 1,
+          "basis_ref": "finding-basis:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "summary": "当前观察与限定规则冲突，根因仍待调查。",
+          "unresolved_causes": [
+            "需要核对原生调用和条件分支。"
+          ],
+          "actual": {
+            "main": false
+          }
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "name": "invalid_finding_version",
+      "valid": false,
+      "value": {
+        "schema_version": 3,
+        "proposal_id": "b700a836-eb63-4b59-a9f8-bc37f3011275",
+        "based_on_decision_revision": 0,
+        "candidate_epoch": 1,
+        "context_view_ref": "context:sha256:abc123",
+        "action_kind": "REPORT_FINDING",
+        "requirement_refs": [
+          "SUP-R5"
+        ],
+        "hypothesis_refs": [],
+        "evidence_refs": [
+          "diff:current"
+        ],
+        "expected_information": "确认当前候选传入模型的字段。",
+        "rationale": "变化触及业务事实投影，需要先获取当前版本的实现。",
+        "hypothesis_updates": [],
+        "payload": {
+          "version": 2,
+          "basis_ref": "finding-basis:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "summary": "当前观察与限定规则冲突，根因仍待调查。",
+          "unresolved_causes": [
+            "需要核对原生调用和条件分支。"
+          ]
+        },
+        "decision_frame": {
+          "unresolved_questions": [
+            {
+              "id": "q:cutoff",
+              "question": "申请截止点是否仍然生效？",
+              "why_unresolved": "diff只能显示条件变化，尚未读取适用规则。",
+              "evidence_refs": []
+            }
+          ],
+          "selected_question_id": "q:cutoff",
+          "outcome_branches": [
+            {
+              "observation": "规则要求原申请截止点",
+              "implication": "继续核对候选是否保留该关系。",
+              "next_action": "READ"
+            },
+            {
+              "observation": "规则未确认或相互冲突",
+              "implication": "请求责任人澄清，不能猜测验收标准。",
+              "next_action": "CLARIFY"
+            }
+          ]
+        }
+      }
     }
   ]
 }

@@ -3,6 +3,7 @@ import { allowedReviewActions, capabilityFirst, capabilityFirstPrompt, currentSe
 import { assessCapabilitySelection } from "./capability-selection.js";
 import {assessCapabilityGap} from "./capability-gap.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
+import {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} from "./phase-finding.js";
 import type {PhaseResultReviewBundle} from "./phase-result-source.js";
 import { assessReviewBasis, compilePlanDraft } from "./review-planning.js";
 import { compilePhasePlan } from "./phase-planning.js";
@@ -52,6 +53,7 @@ export class Runtime {
     validateModelConfig(config.model);
     verifyCapabilitySource();
     validatePhaseAssertionPolicy(phaseContract);
+    validatePhaseFindingPolicy();
     requireThat(config.reviewPlanningMode === undefined || ["CAPABILITY_FIRST","DIRECT_DRAFT"].includes(config.reviewPlanningMode),"INVALID_REVIEW_PLANNING_MODE",400);
     requireThat(config.model.seed === undefined || Number.isSafeInteger(config.model.seed) && config.model.seed >= 0 && config.model.seed <= 2147483647, "INVALID_MODEL_SEED", 400);
     this.store = new Store(config.databaseUrl);
@@ -62,6 +64,7 @@ export class Runtime {
     modules["capability-gap.js"]=sha(readFileSync(new URL("capability-gap.js",import.meta.url),"utf8"));
     modules["working-evidence.js"]=sha(readFileSync(new URL("working-evidence.js",import.meta.url),"utf8"));
     modules["decision-prompt.js"]=sha(readFileSync(new URL("decision-prompt.js",import.meta.url),"utf8"));
+    modules["phase-finding.js"]=sha(readFileSync(new URL("phase-finding.js",import.meta.url),"utf8"));
     this.identities = { runtime_build_sha256: digest(modules), module_sha256: modules,
       planner_prompt_sha256: sha(config.plannerPrompt), action_schema_sha256: digest(decisionProposalSchema), evidence_action_schema_sha256: digest(evidenceDecisionProposalSchema),
       review_planning_mode: config.reviewPlanningMode ?? "CAPABILITY_FIRST",
@@ -74,6 +77,7 @@ export class Runtime {
       capability_contract_sha256: capabilityContractDigest,
       phase_contract_sha256: digest(phaseContract),
       phase_assertion_policy_sha256: phaseAssertionPolicyDigest,
+      phase_finding_policy_sha256:phaseFindingPolicyDigest,
       product_registry_sha256: sha(readFileSync(new URL("../../../config/external-products.v1.json", import.meta.url), "utf8")),
       source_registry_sha256: sha(readFileSync(new URL("../../../config/source-publications.v1.json", import.meta.url), "utf8")),
       additional_source_registries_sha256: Object.fromEntries(["phase-acceptance-publications.v1.json", "upstream-publications.v1.json", "upstream-review-request.v1.json"]
@@ -247,9 +251,10 @@ export class Runtime {
       const reviewMode = row.bundle.task_mode === "RELEASE_VERIFICATION" && row.bundle.schema_version === 2;
       const discoveryLimit = s.limits.model_calls - (s.limits.plan_repairs ?? 0) - (reviewMode ? 1 : 0);
       const discoveryUsed = s.model_calls_used - (reviewMode ? (s.review_repair?.attempts_used ?? 0) + (s.review_close_calls_reserved ?? 0) : 0);
-      // 接受池只在探索用完且已有当前依据的绑定计划时开启；不让探索/修正挪用。
+      // 结束审查池只在已有当前绑定计划或核验反例时开启；不让探索/修正挪用。
       const closing = reviewMode && !pendingRepair && discoveryUsed >= discoveryLimit &&
-        (s.review_close_calls_reserved ?? 0) === 0 && currentPlanReady(row.bundle as ReleaseBundle,s);
+        (s.review_close_calls_reserved ?? 0) === 0 && (currentPlanReady(row.bundle as ReleaseBundle,s)||
+          assessPhaseFinding(row.bundle as ReleaseBundle,s).status==="SCOPED_FAILURE_SUPPORTED");
       const exhausted = pendingRepair ? pendingRepair.attempts_used >= pendingRepair.attempts_limit : discoveryUsed >= discoveryLimit && !closing;
       if (exhausted) {
         s.status = "STOPPED"; s.stop_reason = pendingRepair ? "CHECK_REPAIR_LIMIT" : "DISCOVERY_BUDGET_EXHAUSTED";
@@ -369,7 +374,7 @@ export class Runtime {
         const reviewMode = !evidenceMode && row.bundle.schema_version === 2;
         // 仅为本轮已开放的规划动作修正结构错误。身份覆盖、错误模型回执、
         // 不可解析 JSON 和 UNKNOWN 都不能借此获得新的探索/修复授权。
-        if (reviewMode && capabilityFirst(s) && ["SELECT_CAPABILITY","PLAN_DRAFT","NOVEL_CHECK"].includes(String(body.action_kind)) &&
+        if (reviewMode && capabilityFirst(s) && ["SELECT_CAPABILITY","PLAN_DRAFT","NOVEL_CHECK","REPORT_FINDING"].includes(String(body.action_kind)) &&
             allowedReviewActions(row.bundle as ReleaseBundle,s,groundedRequirements(row.bundle as ReleaseBundle,s)).includes(String(body.action_kind)))
           repairAction = String(body.action_kind) as ReviewRepairAction;
         const expanded = reviewMode ? expandReviewModelBody(body,row.bundle as ReleaseBundle,s,
@@ -549,13 +554,19 @@ export class Runtime {
   /** 仅可修的规划工作产物错误开放修正；候选过期、访问拒绝、权限和来源故障不在此白名单。 */
   private reviewReferenceRepair(row: RunRow, p: RuntimeProposal, error: string): Json | undefined {
     if (row.bundle.task_mode !== "RELEASE_VERIFICATION" || p.schema_version !== 3 || !capabilityFirst(row.state) ||
-        !["SELECT_CAPABILITY","PLAN_DRAFT","NOVEL_CHECK"].includes(p.action_kind)) return;
+        !["SELECT_CAPABILITY","PLAN_DRAFT","NOVEL_CHECK","REPORT_FINDING"].includes(p.action_kind)) return;
     const paths:Record<string,string>={HYPOTHESIS_REFERENCE_INVALID:"/hypothesis_refs",REQUIREMENT_OUT_OF_SCOPE:"/requirement_refs",
       EVIDENCE_NOT_OBSERVED:"/evidence_refs",PLAN_SELECTION_BINDING_MISMATCH:"/payload/draft",PLAN_CAPABILITY_SELECTION_REQUIRED:"/payload/draft/selection_ref",
       PLAN_HYPOTHESIS_UPDATE_NOT_ALLOWED:"/hypothesis_updates",SELECTION_HYPOTHESIS_UPDATE_NOT_ALLOWED:"/hypothesis_updates",
-      CAPABILITY_GAP_HYPOTHESIS_UPDATE_NOT_ALLOWED:"/hypothesis_updates"};
+      CAPABILITY_GAP_HYPOTHESIS_UPDATE_NOT_ALLOWED:"/hypothesis_updates",
+      FINDING_BASIS_STALE:"/payload/basis_ref",FINDING_HYPOTHESIS_UPDATE_NOT_ALLOWED:"/hypothesis_updates",
+      FINDING_REQUIREMENT_SCOPE_INVALID:"/requirement_refs",FINDING_ORIGINAL_REFERENCES_REQUIRED:"/evidence_refs"};
     const path=paths[error];if(!path)return;
     this.beginReviewRepair(row.state,p.proposal_id,p.action_kind as ReviewRepairAction);
+    if(p.action_kind==="REPORT_FINDING")return {status:"NEEDS_REVISION",error_code:error,
+      issues:[{code:error,path,message:"只能引用当前 finding_assessment.basis；不得扩大要求、遗漏原件或同步改写假设。"}],
+      current_basis_ref:assessPhaseFinding(row.bundle,row.state).basis?.ref??null,
+      correction:"Use the current finding_assessment.basis ref, exact requirement and all evidence_material_refs. Keep hypothesis_updates empty. Summary and unresolved causes remain unverified annotations. Return a complete corrected action within the same finite repair allowance."};
     const selected=currentSelection(row.bundle,row.state);
     return {status:"NEEDS_REVISION",error_code:error,issues:[{code:error,path,message:"修正当前规划引用或绑定；不要修改要求、伪造假设或复用过期选择。"}],
       allowed_references:{hypothesis_refs:row.state.hypotheses.map(h=>({ref:h.id,status:h.status})),requirement_refs:row.bundle.requirement_refs,
@@ -744,6 +755,20 @@ export class Runtime {
           final_eligibility: finalEligibility() };
         s.status = "PLANNED"; s.stop_reason = "SCOPED_PLAN_ACCEPTED";
         reviewProgress = true;
+      }
+      else if (p.schema_version===3 && row.bundle.task_mode==="RELEASE_VERIFICATION" && p.action_kind==="REPORT_FINDING") {
+        // Graph 仅交接提案。submit 已重新授权来源，在同一行锁下重新核验原件；
+        // 把可复核事实和未验证模型注解分开持久化，不把“怀疑根因”写成受信事实。
+        const assessment=assessPhaseFinding(row.bundle,s);
+        requireThat(assessment.basis?.ref===p.payload.basis_ref,"FINDING_BASIS_STALE");
+        const ref="finding:"+opId;
+        s.review_cycle!.registered_finding_ref=ref;
+        if(s.review_repair){s.review_repair.status="SATISFIED";s.review_repair.latest_proposal_id=p.proposal_id;}
+        result={status:"SCOPED_FINDING_REGISTERED_FOR_REVIEW",finding:{ref,basis:assessment.basis,
+          model_note:{summary:p.payload.summary,unresolved_causes:p.payload.unresolved_causes,authority:"UNVERIFIED_MODEL_ANNOTATION"}},
+          repair_authorized:false,release_authorized:false,final_eligibility:finalEligibility()};
+        s.status="STOPPED";s.stop_reason="SCOPED_FINDING_REGISTERED";reviewProgress=true;
+        await this.store.event(c,s,"SCOPED_FINDING_REGISTERED",{finding_ref:ref,basis_ref:assessment.basis.ref,operation_id:opId});
       }
       else if (p.action_kind === "PROPOSE_EVIDENCE_RESPONSE" && row.bundle.task_mode === "EVIDENCE_REVIEW") {
         result = { status: "PROPOSED", evidence_response: buildEvidenceResponse(row.bundle, s, p, opId), trusted_finding: false };

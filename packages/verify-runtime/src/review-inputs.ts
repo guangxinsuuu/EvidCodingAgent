@@ -9,3 +9,5 @@ export type {PhaseResultTaskBinding,PhaseResultReviewBundle,PhaseResultSourcePor
 export {SourceReaderSet} from "./source-authority.js";
 export type {SourceReader} from "./source-authority.js";
 export {validateModelConfig} from "./model.js";
+/** 只读反例评估供可信装配/测试复核；实际登记仍须 Runtime 鉴权和事务。 */
+export {assessPhaseFinding,validatePhaseFindingPolicy} from "./phase-finding.js";

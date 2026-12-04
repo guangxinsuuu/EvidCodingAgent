@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "base_commit": "eef629e80158064fbe0f3a343be6820b7e05165d",
+  "scope": "SCOPED_R6_FINDING_PROTOCOL_WITH_SYNTHETIC_PROVIDER_AND_QA",
+  "planning_quality_gate": "CLOSED",
+  "validation": {
+    "build": "PASSED",
+    "typecheck": "PASSED",
+    "typescript": {
+      "files": 42,
+      "passed": 621,
+      "failed": 0,
+      "skipped": 0,
+      "log_sha256": "d4b799d7754af3991386083680b66a10210711991e575ba675b4665f1785aa1a"
+    },
+    "python_graph": {
+      "passed": 41
+    },
+    "driver_and_independent_evaluator": {
+      "passed": 17
+    },
+    "diff_check": "PASSED"
+  },
+  "real_model_invoked": false,
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false,
+  "repair_authorized": false,
+  "release_authorized": false,
+  "implementation_sha256": {
+    "apps/review-workbench/src/phase-finding-test-fixtures.ts": "f3ead9ce1b40addbb4843ff385b0b3365dfa597bfd4b8f6451b6dd01b269d5dc",
+    "apps/review-workbench/src/phase-finding.integration.test.ts": "b9460dff179b861b9a2b1f6026c47b1e2b5bfebbd9e9edb3fb25e0b93e296c9a",
+    "apps/review-workbench/src/phase-finding.test.ts": "3fa2eced497ee0923af155bd8ba1f126d4db38798e21c29dddeb1ad5fcb786e6",
+    "apps/review-workbench/src/phase-result-worker.test.ts": "87d77caef82f9eea3eb14fd5e3ac43d21a607421b83f94d0a87a46f27bc8b285",
+    "apps/review-workbench/src/phase-result-worker.ts": "0e525a78a5938b83c24b1c1367382334eb4cf8b9757cb79e9cd486083ace4094",
+    "packages/contracts/src/review-decision.ts": "93f1a83f9d97b01b4889f00db0984df9d999bcdf5609b961b630bc50e8e62e76",
+    "packages/verify-runtime/src/context.ts": "a19280da15bbcdd803eae796a736ad2ccaa0630920fb098567cacd294849dbeb",
+    "packages/verify-runtime/src/decision-prompt.test.ts": "edcaecb31e858bdf454d2a18fa86a3745102c1ccaf06988e25a63402adb06107",
+    "packages/verify-runtime/src/decision-prompt.ts": "490e33df8e2dc0ecb7f7abb01a0f8ce8e79caa1b3188c063ab1582803b312077",
+    "packages/verify-runtime/src/phase-finding.ts": "d6c9741b7bbcdf68826d045fe307d65cbe0dfac9414d35910a96b1be3e345cec",
+    "packages/verify-runtime/src/review-inputs.ts": "09092fe102bbd90e503240e67da0e44fdde2d7ba3c52050fc6d8b7a3ba10cfae",
+    "packages/verify-runtime/src/review-profile.ts": "02d526df95959afa9892252340daa829fd0b20cf8aafac8bf67bcb76220c08c0",
+    "packages/verify-runtime/src/runtime.ts": "4f63448646ee3d76bc866f9705f8f2838dfd242a421db5cb5f0a6bbc420cd4d2",
+    "packages/verify-runtime/src/types.ts": "32e045e320a3c0194a81f691258c902aecd169559e5d3637e29bae101fbb1aca",
+    "packages/verify-runtime/src/working-evidence.ts": "c2fbbd874f5490c5a819119ca710b6cc4ce03e257cbf53dd8961c1941363c893",
+    "protocols/verify-agent/assertions/phase-r6-finding.v1.json": "b85528890e47b7f9d12b8ebdc1a8e5dc21e821c38941dd6a5b6d5d1d944121c7",
+    "protocols/verify-agent/v3/conformance.json": "4c0a318802cbd212c31e57cedf59a64f747ea127271b6fdc71734ab0fb9a7119",
+    "protocols/verify-agent/v3/decision-proposal.schema.json": "9b8db64d0c1fdede2289907c9009988069091362e76254538bca62c0772b62f1",
+    "services/verify-agent/src/verify_agent/graph.py": "d324e9867c0b5891e571a63c0f930e657c68eb7f5467a9763244f58be8957b7d",
+    "tools/verify-agent-phase-eval.py": "b1d65da5746796532b6a65385e21a8305ffd11d88095e9b4f416acac12b97526"
+  }
+}

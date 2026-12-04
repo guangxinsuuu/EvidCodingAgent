@@ -6,7 +6,7 @@ interface PromptScope {
 interface Section {id:string;prefix:string;include:(scope:PromptScope)=>boolean}
 const always=()=>true;
 const action=(...names:string[])=>(scope:PromptScope)=>names.some(name=>scope.actions.has(name));
-const knownActions=new Set(["UPDATE_DIRECTION","READ","SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN","REOPEN_PLANNING","NOVEL_CHECK","CLARIFY","STOP"]);
+const knownActions=new Set(["UPDATE_DIRECTION","READ","SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN","REOPEN_PLANNING","NOVEL_CHECK","CLARIFY","STOP","REPORT_FINDING"]);
 
 /**
  * 完整政策仍在 review-profile.capabilityFirstPrompt；本表只定义何时需要它的某段接口说明。
@@ -32,6 +32,7 @@ const sections:Section[]=[
   {id:"pure_fixture_inputs",prefix:"For PURE_FIXTURE, use input_encoding=",include:s=>s.mode==="PURE_FIXTURE"&&action("PLAN_DRAFT")(s)},
   {id:"typed_assertions",prefix:"For boolean and enumerated behavior outputs,",include:action("PLAN_DRAFT","ACCEPT_PLAN")},
   {id:"decision_frame",prefix:"Use decision_frame to name",include:always},
+  {id:"scoped_finding",prefix:"REPORT_FINDING is available only",include:action("REPORT_FINDING")},
   {id:"budget_and_closure",prefix:"Discovery, shared finite repair",include:always},
 ];
 

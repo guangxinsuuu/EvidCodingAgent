@@ -79,6 +79,14 @@ test("决策提示：政策增加、删段或重复时保守退回完整原文",
   }
 });
 
+test("决策提示：问题登记保留原件、规则与权限边界，未开放时不增加此动作说明",()=>{
+  const current=project(view(["REPORT_FINDING","READ","STOP"])),earlier=project(view(["READ","STOP"]));
+  assert.ok(current.receipt.included_sections.includes("scoped_finding"));
+  assert.ok(earlier.receipt.omitted_sections.includes("scoped_finding"));
+  assert.match(current.text,/Model forecast errors are not business failures/);
+  assert.match(current.text,/does not establish root cause/);
+});
+
 test("决策提示：未知动作、缺失合同和未知执行方式均不能静默省略规则",()=>{
   const inputs=[view([]),view(["FUTURE_ACTION"]),{},view(["PLAN_DRAFT"]),
     view(["PLAN_DRAFT"],{current_selection:{capability_ref:"missing"}}),

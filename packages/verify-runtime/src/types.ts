@@ -14,6 +14,8 @@ export interface Material {
   /** 独立产品的真实仓库/路径；path 保留历史能力合同使用的逻辑命名空间。 */
   repository_id?: string; source_path?: string;
   external_source_ref?: string; source_byte_start?: number; source_byte_end?: number;
+  /** 非 Git 的实验原件使用受信装配器登记的父 Run、permit 与 B/C 来源身份。 */
+  provenance?:Json;
 }
 export interface ReleaseBundle {
   schema_version: 1 | 2; task_mode: "RELEASE_VERIFICATION"; scope: "LOCAL_SYNTHETIC_PLANNING";
@@ -51,7 +53,7 @@ export interface RuntimeConfig {
 }
 /** plan_repairs 从 model_calls 总额内预留，不能作为额外、未计费调用。 */
 export interface Limits { model_calls: number; reads: number; no_progress: number; plan_repairs?: number }
-export type ReviewRepairAction = "SELECT_CAPABILITY"|"PLAN_DRAFT"|"NOVEL_CHECK";
+export type ReviewRepairAction = "SELECT_CAPABILITY"|"PLAN_DRAFT"|"NOVEL_CHECK"|"REPORT_FINDING";
 export interface CheckRepair {
   status: "PENDING" | "SATISFIED" | "EXHAUSTED";
   root_proposal_id: string; latest_proposal_id: string;
@@ -93,6 +95,8 @@ export interface RunState {
     reopen_count?: number;
     last_reopening?: {operation_id:string;target:"CAPABILITY"|"PLAN";artifact_ref:string;artifact_digest:string;issue_paths:readonly string[];reason:string};
     accepted_plan_ref?: string;
+    /** 限定反例登记身份；完整受信依据与模型注解保存在原 operation.result。 */
+    registered_finding_ref?: string;
   };
   review_repair?: { status: "PENDING" | "SATISFIED" | "EXHAUSTED"; root_proposal_id: string;
     latest_proposal_id: string; attempts_used: number; attempts_limit: number;

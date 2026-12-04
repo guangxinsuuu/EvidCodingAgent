@@ -1,0 +1,16 @@
+{
+  "id": "phase-r6-finding.v1",
+  "authority_scope": "LOCAL_CALIBRATION",
+  "assertion_policy_ref": "phase-r6-assertions.v1",
+  "required_profiles": ["late_usage", "post_claim_usage"],
+  "allowed_failed_checks": {
+    "new_job_created": ["reevaluation_new_job_and_parent", "reevaluation_uses_changed_facts"],
+    "retry_reused": ["ordinary_retries_reuse_original_job"],
+    "old_context_unchanged": ["old_snapshot_immutable"]
+  },
+  "limitations": [
+    "Only a complete paired observation under the version-bound R6 assertion is eligible.",
+    "Other QA failures, incomplete cases or evidence gaps require investigation before registration.",
+    "A scoped observation failure does not establish root cause, whole requirement coverage, repair authority or release authority."
+  ]
+}

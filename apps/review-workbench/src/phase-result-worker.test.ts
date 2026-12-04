@@ -20,6 +20,15 @@ import type {GraphLaunch} from "./evidence-worker.js";
 const databaseUrl=process.env.EGAP_REVIEW_TEST_DATABASE_URL;
 const privateTemp=async()=>mkdtemp(path.join(await realpath(tmpdir()),"egap-phase-worker-"));
 
+test("worker 摘要区分限定 Finding 登记与一般停止，不打印模型注解或原件",()=>{
+  for(const [status,reason,expected] of [["STOPPED","SCOPED_FINDING_REGISTERED",true],["STOPPED","DISCOVERY_BUDGET_EXHAUSTED",false],
+    ["ACTIVE","SCOPED_FINDING_REGISTERED",false]] as const){
+    const summary=phaseWorkerSummary(randomUUID(),{status,stop_reason:reason,latest_feedback:{summary:"private-business-text"}},false,false);
+    assert.equal(summary.scoped_finding_registered,expected);assert.equal(summary.final_eligible,false);
+    assert.doesNotMatch(JSON.stringify(summary),/private-business-text/);
+  }
+});
+
 test("atomic launch identity survives concurrent writers, incomplete orphan and missing token; no budget reset",async()=>{
   const dir=await privateTemp(),id=randomUUID(),spec={model:"fixed",limits:{calls:4}};
   try {

@@ -55,7 +55,8 @@
         "SELECT_CAPABILITY",
         "PLAN_DRAFT",
         "ACCEPT_PLAN",
-        "REOPEN_PLANNING"
+        "REOPEN_PLANNING",
+        "REPORT_FINDING"
       ]
     },
     "requirement_refs": {
@@ -192,7 +193,8 @@
                   "SELECT_CAPABILITY",
                   "PLAN_DRAFT",
                   "ACCEPT_PLAN",
-                  "REOPEN_PLANNING"
+                  "REOPEN_PLANNING",
+                  "REPORT_FINDING"
                 ]
               }
             }
@@ -961,6 +963,53 @@
                 "type": "string",
                 "minLength": 12,
                 "maxLength": 2000
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action_kind": {
+            "const": "REPORT_FINDING"
+          }
+        },
+        "required": [
+          "action_kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "payload": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "version",
+              "basis_ref",
+              "summary",
+              "unresolved_causes"
+            ],
+            "properties": {
+              "version": {
+                "const": 1
+              },
+              "basis_ref": {
+                "type": "string",
+                "pattern": "^finding-basis:[a-f0-9]{64}$"
+              },
+              "summary": {
+                "$ref": "#/$defs/text"
+              },
+              "unresolved_causes": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 6,
+                "uniqueItems": true,
+                "items": {
+                  "$ref": "#/$defs/text"
+                }
               }
             }
           }
