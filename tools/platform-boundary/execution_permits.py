@@ -82,12 +82,12 @@ class ExecutionPermits:
         require(type(ttl_seconds) is int and 1 <= ttl_seconds <= 14400, "PERMIT_TTL_INVALID")
         require(set(limits) == POOLS and all(type(v) is int and 0 <= v <= 1000 for v in limits.values())
                 and limits["reconciliation"] > 0, "PERMIT_LIMITS_INVALID")
-        require(set(binding) == {"run_id", "plan_binding_digest", "baseline", "candidate", "qa_binding_digest", "executor_digest"}, "PERMIT_BINDING_INVALID")
+        require(set(binding) == {"run_id", "plan_binding_digest", "baseline", "candidate", "qa_binding_digest", "executor_digest", "execution_config_digest"}, "PERMIT_BINDING_INVALID")
         try:
             UUID(binding["run_id"])
         except (ValueError, TypeError, AttributeError):
             raise PermitError("PERMIT_RUN_ID_INVALID") from None
-        require(all(re.fullmatch(r"[a-f0-9]{64}", binding[k] or "") for k in ("plan_binding_digest", "qa_binding_digest", "executor_digest")), "PERMIT_DIGEST_INVALID")
+        require(all(re.fullmatch(r"[a-f0-9]{64}", binding[k] or "") for k in ("plan_binding_digest", "qa_binding_digest", "executor_digest", "execution_config_digest")), "PERMIT_DIGEST_INVALID")
         for side in ("baseline", "candidate"):
             value = binding[side]
             require(set(value) == {"experiment_id", "candidate_sha", "deployment_binding_digest", "model_call_cap"} and
@@ -221,6 +221,12 @@ class ExecutionPermits:
             actions = conn.execute(self.q("SELECT * FROM {s}.actions WHERE permit_id=%s ORDER BY operation_key"), (permit_id,)).fetchall()
             events = conn.execute(self.q("SELECT * FROM {s}.events WHERE permit_id=%s ORDER BY seq"), (permit_id,)).fetchall()
             return {"permit": permit, "actions": actions, "events": events}
+
+    def find_binding(self, binding):
+        """只读查找准确准入身份；供恢复入口区分首次准入与已有许可，绝不续租。"""
+        with self.connect() as conn:
+            conn.execute("SET TRANSACTION READ ONLY")
+            return conn.execute(self.q("SELECT * FROM {s}.permits WHERE binding_digest=%s"), (digest(binding),)).fetchone()
 
     def action(self, permit_id, experiment_id, operation_key):
         """仅查原许可动作；不存在即返回 None，查询不隐式预留或恢复。"""

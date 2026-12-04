@@ -20,7 +20,7 @@ def executor_digest():
     """许可绑定当前受信适配器及其原执行器；代码漂移不能接管在途动作。"""
     folder = Path(__file__).parent
     return digest({name: hashlib.sha256((folder / name).read_bytes()).hexdigest() for name in
-                   ("guarded_phase.py", "execution_permits.py", "review_handoff.py", "phase_runtime.py",
+                   ("guarded_phase.py", "execution_permits.py", "phase_review.py", "review_handoff.py", "phase_qa.py", "phase_runtime.py",
                     "phase_experiment.py", "phase_observe.py", "phase_plan.py", "phase_evidence.py")})
 
 
@@ -47,7 +47,7 @@ class GuardedPhaseExecution(PhaseExecution):
 
     fresh_authority 返回经实时 PG 与来源 ACL 重新核验的 plan binding_digest。
     模型提案不能提供这个回调、连接串、许可或端口；它们不属于工具参数。
-    当前类还需由后续准入 CLI 完成新 B/C 资源登记后使用，不能单靠导入即执行。
+    phase_review.py 完成新 B/C 资源预检并注入回调；不能单靠导入或模型 JSON 执行。
     """
     def __init__(self, args, *, permits: ExecutionPermits, permit_id, side, fresh_authority):
         require(side in {"baseline", "candidate"}, "GUARDED_PHASE_SIDE_INVALID")

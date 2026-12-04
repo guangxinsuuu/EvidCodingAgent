@@ -23,7 +23,7 @@ class PermitPostgresTests(unittest.TestCase):
         self.dsn = read_private(Path(DSN_FILE)).decode().strip()
         self.schema = "phase_review_permits_test_" + uuid4().hex[:12]
         self.store = ExecutionPermits(self.dsn, schema=self.schema)
-        self.binding = {"run_id": str(uuid4()), "plan_binding_digest": "a" * 64, "qa_binding_digest": "b" * 64, "executor_digest": "e" * 64,
+        self.binding = {"run_id": str(uuid4()), "plan_binding_digest": "a" * 64, "qa_binding_digest": "b" * 64, "executor_digest": "e" * 64, "execution_config_digest": "f" * 64,
             **{side: {"experiment_id": "fixture_" + side, "candidate_sha": char * 40,
                       "deployment_binding_digest": char * 64, "model_call_cap": 4}
                for side, char in (("baseline", "c"), ("candidate", "d"))}}

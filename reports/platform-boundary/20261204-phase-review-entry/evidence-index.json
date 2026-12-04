@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "files": [
+    {
+      "path": "tools/platform-boundary/phase_review.py",
+      "sha256": "1c762470ca2ec6779f9de96abc8c0345bee115f864b35c6722860a37e8d52722"
+    },
+    {
+      "path": "tools/platform-boundary/execution_permits.py",
+      "sha256": "76f851a9e59a68f1e0e41f52b8f96bb64f31d9ca9d46a2dfc4448893b4d98703"
+    },
+    {
+      "path": "tools/platform-boundary/guarded_phase.py",
+      "sha256": "faa24430ddbe5ccaf694a16bcf93958cfd2cc9bc95643e44ae1b44d84210e8d7"
+    },
+    {
+      "path": "tools/platform-boundary/test_phase_review.py",
+      "sha256": "187f76c208f5f3388127452545430b39399892c46c61f3434e098bc8ef2bcb3a"
+    },
+    {
+      "path": "tools/platform-boundary/test_execution_permits_pg.py",
+      "sha256": "a723faaadb848bf6c743bb12fbadc0c8b0cf94dbed17264b1f44b39230b71914"
+    },
+    {
+      "path": "artifacts/phase-review-executions/fb00e56511324a5eaa7142846af5729e/qa-preflight.private.json",
+      "sha256": "af8ecb1d9781071c208328f2e540266516e47a080e5cdd1698f81708a8e6e427"
+    }
+  ]
+}

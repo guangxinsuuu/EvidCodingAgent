@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "platform_tests": {
+    "passed": 46,
+    "skipped": 0,
+    "real_postgresql_permit_tests": 11
+  },
+  "live_qa_preflight": {
+    "attempt": "fb00e56511324a5eaa7142846af5729e",
+    "publication_count": 5,
+    "qa_binding_digest": "21be1b2da579d0db3eaa99b9901fe87c8a66fd14571c46852eb3140e7eac27c0",
+    "image_id": "sha256:ab8e3901a878c94379f5d1857c5d84607256205f6ec32b09bd2e79c716dc24fd"
+  },
+  "new_business_experiments": 0,
+  "permits_admitted_for_real_business": 0,
+  "current_candidate_coverage": [],
+  "final_eligible": false
+}
