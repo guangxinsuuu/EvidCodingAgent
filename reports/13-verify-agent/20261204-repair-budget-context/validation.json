@@ -1,0 +1,19 @@
+{
+  "scope": "REPAIR_RESERVATION_CONTEXT_IDENTITY_FIX",
+  "original_run_id": "4b41bc7f-5ea8-4898-8d1c-9043ae5bd577",
+  "original_outcome": "STALE_DECISION_BINDING",
+  "root_cause": "Settled decision count minus newly reserved repair count changed derived reopen_targets within one decision revision",
+  "build": "PASSED",
+  "typecheck": "PASSED",
+  "typescript_full_run": {"passed": 574, "failed": 0, "skipped": 0},
+  "subsequently_added_python_graph_http_postgres_integration": {"passed": 1, "failed": 0, "model": "DETERMINISTIC_PROTOCOL_DOUBLE"},
+  "distinct_typescript_cases_verified": 575,
+  "python_graph_tests": 41,
+  "offline_original_state_context_stable": true,
+  "new_real_model_run": false,
+  "original_run_rewritten": false,
+  "global_planning_gate": "CLOSED",
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false
+}

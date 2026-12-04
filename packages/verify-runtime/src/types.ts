@@ -78,6 +78,8 @@ export interface RunState {
     directions: { proposal_id: string; focus: string; evidence_refs: readonly string[]; observation_basis_digest?: string }[];
     /** 仅动作/无效输出完成结算时递增，不能在模型预留时使本轮 context 自行改变。 */
     decisions_completed?: number;
+    /** 已结算的修正调用快照；不能用已预留 attempts_used 反算同轮决策上下文。 */
+    repair_calls_used?:number;
     closure_calls_used?: number;
     /** 能力选择不是已执行结果；新来源回执或假设改变后，basis_digest 立即失效。 */
     selection?: { ref: string; digest: string; basis_digest: string; status: "BOUND_CAPABILITY" | "REOPENED";

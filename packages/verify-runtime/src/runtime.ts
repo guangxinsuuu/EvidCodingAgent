@@ -111,7 +111,7 @@ export class Runtime {
       state.planning_confirmation = validateConfirmation(bundle, this.config.planningConfirmation);
     }
     if (bundle.task_mode === "RELEASE_VERIFICATION" && bundle.schema_version === 2) {
-      state.review_cycle = { directions: [], decisions_completed: 0, closure_calls_used: 0 };
+      state.review_cycle = { directions: [], decisions_completed: 0, repair_calls_used:0, closure_calls_used: 0 };
       state.review_planning_mode = this.config.reviewPlanningMode ?? "CAPABILITY_FIRST";
     }
     await this.store.transaction(async c => {
@@ -459,6 +459,9 @@ export class Runtime {
     state.no_progress = progress ? 0 : state.no_progress + 1;
     if (state.review_cycle) {
       state.review_cycle.decisions_completed = (state.review_cycle.decisions_completed ?? 0) + 1;
+      // 同 Run 一次只允许一个未消费决策/工具操作；反馈结算时才将已预留修正
+      // 数纳入完成快照。INVALID、拒绝及缓存命中也算消耗；UNKNOWN 不会走到这里。
+      state.review_cycle.repair_calls_used=state.review_repair?.attempts_used??0;
       state.review_cycle.closure_calls_used = state.review_close_calls_reserved ?? 0;
       if ((state.review_close_calls_reserved ?? 0) > 0 && state.status === "ACTIVE") {
         state.status = "STOPPED"; state.stop_reason = "REVIEW_CLOSE_EXHAUSTED";

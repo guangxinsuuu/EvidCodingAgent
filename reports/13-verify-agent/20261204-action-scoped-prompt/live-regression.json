@@ -1,0 +1,144 @@
+{
+  "implementation_commit": "2094cbaee078563ea16e06dc540e325359a31d92",
+  "sample_exposure": "EXPOSED_Q_ADAPTIVE_MODEL_COMPARISON_NOT_UNSEEN",
+  "seed": 19,
+  "model_comparison_selected_after_retained_14b_timeout": true,
+  "runs": [
+    {
+      "model": "qwen2.5:14b",
+      "model_digest": "7cdf5a0187d5c58cc5d369b255592f7841d1c4696d45a8c8a9489440385b22f6",
+      "run_id": "be425356-6066-41b3-b4aa-dd86f0219b32",
+      "runtime_status": "BLOCKED",
+      "stop_reason": "MODEL_EXECUTION_UNCERTAIN",
+      "agent_outcome": "BLOCKED",
+      "elapsed_seconds": 428.123676,
+      "calls_used": 4,
+      "reads_used": 2,
+      "known_prompt_tokens": 16186,
+      "known_output_tokens": 1596,
+      "unknown_usage_calls": 1,
+      "actions": [
+        {
+          "kind": "UPDATE_DIRECTION",
+          "status": "COMPLETED",
+          "applied": true
+        },
+        {
+          "kind": "READ",
+          "status": "COMPLETED",
+          "applied": true
+        },
+        {
+          "kind": "READ",
+          "status": "COMPLETED",
+          "applied": true
+        },
+        {
+          "kind": null,
+          "status": "UNKNOWN",
+          "applied": false
+        }
+      ],
+      "supported_plan": false,
+      "independent_evaluation_version": 5,
+      "owned_process_cleanup": [
+        {
+          "name": "graph",
+          "status": "ALREADY_EXITED",
+          "returncode": 2
+        },
+        {
+          "name": "runtime",
+          "status": "STOPPED_OWNED_PROCESS",
+          "returncode": 0
+        },
+        {
+          "name": "ollama",
+          "status": "STOPPED_OWNED_PROCESS",
+          "returncode": 0
+        }
+      ],
+      "evidence_sha256": {
+        "summary.json": "839d5186f4f4a752bde3ddf0e3ad5c6811c1d7ec3d2cadedc98995c36dc0e0aa",
+        "full-evidence.json": "4c335e1b85276a9e3b7b6e06f742697559fa3b5f4111bc7624f8b3b5318cbb89",
+        "independent-evaluation.private.json": "f240788e0bf4c3855fdd16c62ae008234abf489ae8873fc769fac5eaacd6837a",
+        "build-provenance.private.json": "03b1961a39c9a79757ce6d413a1e2fefb4d8cbff160f40252ee5a3239295ad5d"
+      }
+    },
+    {
+      "model": "qwen2.5:7b",
+      "model_digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+      "run_id": "4b41bc7f-5ea8-4898-8d1c-9043ae5bd577",
+      "runtime_status": "ACTIVE",
+      "stop_reason": null,
+      "agent_outcome": "STALE_DECISION_BINDING",
+      "elapsed_seconds": 371.077016,
+      "calls_used": 6,
+      "reads_used": 2,
+      "known_prompt_tokens": 57151,
+      "known_output_tokens": 2824,
+      "unknown_usage_calls": 0,
+      "actions": [
+        {
+          "kind": "UPDATE_DIRECTION",
+          "status": "COMPLETED",
+          "applied": true
+        },
+        {
+          "kind": "READ",
+          "status": "COMPLETED",
+          "applied": true
+        },
+        {
+          "kind": "READ",
+          "status": "COMPLETED",
+          "applied": true
+        },
+        {
+          "kind": "SELECT_CAPABILITY",
+          "status": "COMPLETED",
+          "applied": true
+        },
+        {
+          "kind": "NOVEL_CHECK",
+          "status": "COMPLETED",
+          "applied": true
+        },
+        {
+          "kind": "NOVEL_CHECK",
+          "status": "COMPLETED",
+          "applied": false
+        }
+      ],
+      "supported_plan": false,
+      "independent_evaluation_version": 5,
+      "owned_process_cleanup": [
+        {
+          "name": "graph",
+          "status": "ALREADY_EXITED",
+          "returncode": 2
+        },
+        {
+          "name": "runtime",
+          "status": "STOPPED_OWNED_PROCESS",
+          "returncode": 0
+        },
+        {
+          "name": "ollama",
+          "status": "STOPPED_OWNED_PROCESS",
+          "returncode": 0
+        }
+      ],
+      "evidence_sha256": {
+        "summary.json": "5dbac199571a3195a887bccd110a7220ae5bb1efd48764beeee5d17e65ca7535",
+        "full-evidence.json": "c48de54c07e1ba6e1ca4d28fceb2fed5d1823a080ed96afa8bab7fe8d4aefce0",
+        "independent-evaluation.private.json": "db0c967b29f464d9d0cd02e855e9a0d24f9e72f99fd580c954d58a220e83462f",
+        "build-provenance.private.json": "08fb18142f175ac2ef1171431f43fdba5b7b810889da28eb322cddb7375e19c4"
+      }
+    }
+  ],
+  "global_planning_gate": "CLOSED",
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false
+}

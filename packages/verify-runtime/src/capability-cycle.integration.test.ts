@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
+import {mkdtemp,mkdir,writeFile,readFile,rm} from "node:fs/promises";
+import {spawn} from "node:child_process";
+import {fileURLToPath} from "node:url";
+import {join} from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
 import type { ReviewRequest } from "@egap/contracts";
 import { capabilityContract } from "./capability-authority.js";
 import { Runtime } from "./runtime.js";
+import {createVerifyServer} from "./server.js";
 import {contextView} from "./context.js";
 import { allowedReviewActions, currentPlanReady, currentSelection,reviewPlanBasis,capabilityFirstPrompt } from "./review-profile.js";
 import {projectDecisionPrompt} from "./decision-prompt.js";
@@ -140,12 +145,85 @@ async function harness(t: TestContext, responses: Reply[], limits: Limits = { mo
   return { runtime, runId, input, limits, token, requests, open, close };
 }
 async function step(runtime: Runtime, runId: string) {
-  const call = await runtime.decide(runId, command(await runtime.projection(runId)));
+  const before=await runtime.projection(runId);
+  const call = await runtime.decide(runId, command(before));
   assert.equal(call.status, "COMPLETED");
+  // 与真实 Python Graph 相同：预算预留不是新业务依据，不能让返回提案换上下文身份。
+  assert.equal((call.proposal as Json).context_view_ref,before.context_view_ref);
+  assert.equal((call.proposal as Json).based_on_decision_revision,before.decision_basis_revision);
   const operation = await runtime.submit(runId, call.proposal);
   return { call, operation, result: operation.result as Json };
 }
 const cycle = (projection: Json) => projection.review_cycle as Json;
+
+pgTest("修正身份Graph：真实Python主图消费修正响应并完成审查，终态恢复不新增调用",async t=>{
+  const badGap=()=>novel({kind:"OBSERVATION_MISSING",observation_field:"decision.eligibility"});
+  const h=await harness(t,[direction(),readRule(),
+    decision("READ",{material_ref:"baseline:commercial.py",start_line:1,end_line:1}),select(),badGap(),badGap(),draft(),accept],
+    {model_calls:10,reads:3,no_progress:3,plan_repairs:2});
+  for(let i=0;i<5;i++)await step(h.runtime,h.runId);
+  const root=fileURLToPath(new URL("../../../",import.meta.url)),tmp=join(root,"tmp");
+  await mkdir(tmp,{recursive:true});const folder=await mkdtemp(join(tmp,"repair-graph-"));
+  const api=createVerifyServer(h.runtime);await api.listen({host:"127.0.0.1",port:0});
+  try {
+    const token=join(folder,"token.private");await writeFile(token,h.token,{mode:0o600});
+    const launch=async(name:string)=>{
+      const output=join(folder,name+".json"),address=api.server.address() as AddressInfo;
+      // Graph 只得到 scoped HTTP token，不继承测试 DSN 或模型凭据；模型响应仍为协议替身。
+      const code=await new Promise<number|null>((resolve,reject)=>{
+        const child=spawn(join(root,"services/verify-agent/.venv/bin/python"),["-m","verify_agent",
+          "--runtime",`http://127.0.0.1:${address.port}`,"--run-id",h.runId,"--token-file",token,"--output",output],
+          {cwd:root,env:{PATH:process.env.PATH,LANG:"en_US.UTF-8",PYTHONPATH:join(root,"services/verify-agent/src"),
+            LANGSMITH_TRACING:"false",LANGCHAIN_TRACING_V2:"false"},stdio:"ignore"});
+        const timer=setTimeout(()=>child.kill("SIGKILL"),12_000);
+        child.once("error",error=>{clearTimeout(timer);reject(error);});
+        child.once("exit",value=>{clearTimeout(timer);resolve(value);});
+      });
+      assert.equal(code,0);return JSON.parse(await readFile(output,"utf8")) as Json;
+    };
+    const result=await launch("first");assert.equal(result.outcome,"PLANNED");
+    assert.equal(result.iterations_this_process,3);
+    assert.ok(!(result.trace as Json[]).some(row=>row.error_code));
+    const after=await h.runtime.projection(h.runId);
+    assert.equal(after.model_calls_used,8);assert.equal(cycle(after).repair_calls_used,2);
+    assert.equal((after.review_repair as Json).status,"SATISFIED");
+    assert.deepEqual(after.current_candidate_coverage,[]);
+    const recovered=await launch("recovered");assert.equal(recovered.outcome,"PLANNED");
+    assert.equal(recovered.iterations_this_process,0);assert.equal(h.requests.length,8);
+  }finally{await api.close();await rm(folder,{recursive:true,force:true});}
+});
+
+for(const kind of ["SEMANTIC","SCHEMA"] as const)pgTest(`修正身份PG：${kind}结算不改变派发前上下文，跨重启保留真实探索余额`,async t=>{
+  const badGap=()=>novel({kind:"OBSERVATION_MISSING",observation_field:"decision.eligibility"});
+  const invalid=draft({inputs:[{name:"billing.total_amount_cents",value:42}]});
+  const h=await harness(t,[direction(),readRule(),
+    decision("READ",{material_ref:"baseline:commercial.py",start_line:1,end_line:1}),select(),badGap(),
+    kind==="SEMANTIC"?badGap():invalid,draft(),accept],
+    {model_calls:10,reads:3,no_progress:3,plan_repairs:2});
+  for(let i=0;i<5;i++)await step(h.runtime,h.runId);
+  const before=await h.runtime.projection(h.runId);
+  assert.equal(cycle(before).decisions_completed,5);assert.equal(cycle(before).repair_calls_used,0);
+  assert.deepEqual(contextView(h.input,before as unknown as RunState).reopen_targets,[],"剩余两轮探索不足以重选再起草审查");
+  const call=await h.runtime.decide(h.runId,command(before));
+  const reserved=(await h.runtime.store.pool.query("SELECT context_ref FROM verify_runtime.calls WHERE id=$1",[call.model_call_id])).rows[0]!;
+  assert.equal(reserved.context_ref,before.context_view_ref,"预留修正不能虚增剩余探索轮数");
+  if(kind==="SEMANTIC"){
+    assert.equal(call.status,"COMPLETED");assert.equal((call.proposal as Json).context_view_ref,before.context_view_ref);
+    await h.runtime.submit(h.runId,call.proposal);
+  }else assert.equal(call.status,"INVALID");
+  await h.close(h.runtime);const resumed=await h.open(),after=await resumed.projection(h.runId);
+  assert.equal(after.model_calls_used,6);assert.equal(cycle(after).decisions_completed,6);
+  assert.equal(cycle(after).repair_calls_used,1);assert.equal((after.review_repair as Json).attempts_used,1);
+  assert.deepEqual(contextView(h.input,after as unknown as RunState).reopen_targets,[]);
+  assert.equal((await step(resumed,h.runId)).result.status,"BOUND_PLAN");
+  const fixed=await resumed.projection(h.runId);
+  assert.equal(cycle(fixed).repair_calls_used,2);assert.equal((fixed.review_repair as Json).status,"SATISFIED");
+  assert.equal((await step(resumed,h.runId)).result.status,"PLAN_ACCEPTED_FOR_REVIEW");
+  const final=await resumed.projection(h.runId);assert.equal(final.model_calls_used,8);
+  assert.equal(cycle(final).repair_calls_used,2);assert.equal(cycle(final).decisions_completed,8);
+  assert.equal(cycle(final).closure_calls_used,0);assert.equal(final.status,"PLANNED");
+  assert.deepEqual(final.current_candidate_coverage,[]);
+});
 
 pgTest("决策提示PG：逐轮范围来自真实上下文，原样派发与政策回执在同一账本留存",async t=>{
   const h=await harness(t,[direction(),readRule(),select(),draft(),accept],

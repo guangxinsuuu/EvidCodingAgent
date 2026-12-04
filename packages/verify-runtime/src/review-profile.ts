@@ -27,7 +27,11 @@ export function reviewPlanningStage(bundle: ReleaseBundle, state: RunState): str
 }
 function discoveryRemaining(state: RunState): number {
   const limit=Math.max(0,state.limits.model_calls-(state.limits.plan_repairs ?? 0)-1);
-  const used=Math.max(0,(state.review_cycle?.decisions_completed ?? 0)-(state.review_repair?.attempts_used ?? 0)-(state.review_cycle?.closure_calls_used ?? 0));
+  // decisions_completed 只在反馈结算递增；各池的扣除项也必须是已结算数。
+  // attempts_used 在派发前预留，混用会让同一次调用凭空多出探索轮数、改变
+  // reopen_targets/context_ref，导致 Graph 拒绝刚返回的合法身份。旧快照缺项
+  // 按 0 保守计算；运行版本变更仍由 config_digest 拒绝直接续用旧 Run。
+  const used=Math.max(0,(state.review_cycle?.decisions_completed ?? 0)-(state.review_cycle?.repair_calls_used ?? 0)-(state.review_cycle?.closure_calls_used ?? 0));
   return Math.max(0,limit-used);
 }
 /**

@@ -353,9 +353,11 @@ test("已结算修正调用不重复算作探索；待修正预留不改变可�
   const b = bundle(), s = state(true);
   s.limits = { ...s.limits, model_calls: 8, plan_repairs: 2 };
   s.review_cycle!.decisions_completed = 6; // 其中2次修正，实际探索4/5，仍有一轮探索。
+  s.review_cycle!.repair_calls_used = 2;
   s.review_repair = { status: "SATISFIED", root_proposal_id: "root:plan", latest_proposal_id: "latest:plan", attempts_limit: 2, attempts_used: 2 };
   assert.equal(allowedReviewActions(b, s, ["R4"]).includes("PLAN_DRAFT"), true);
   s.review_repair = { ...s.review_repair, status: "PENDING", attempts_used: 1 };
+  s.review_cycle!.repair_calls_used = 1;
   const before = reviewModelSchema(b, s, ["R4"]), context = contextRef(b, s);
   s.review_repair.attempts_used += 1; s.model_calls_used += 1;
   assert.deepEqual(reviewModelSchema(b, s, ["R4"]), before);
