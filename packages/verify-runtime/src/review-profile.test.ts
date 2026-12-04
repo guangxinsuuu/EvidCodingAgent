@@ -5,6 +5,7 @@ import { Ajv2020 } from "ajv/dist/2020.js";
 import { parseReviewDecisionProposal, reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
 import { contextRef, contextView } from "./context.js";
 import { phaseContract } from "./capability-authority.js";
+import { investigationReadCatalog } from "./investigation-reading.js";
 import { expandReviewModelBody, allowedReviewActions, reviewModelSchema, reviewObservationBasis, reviewPlanBasis, reviewProposalError } from "./review-profile.js";
 import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
@@ -113,11 +114,13 @@ test("能力优先调查先读适用规则：上下文、原生工具 Schema 与
   assert.deepEqual((view.material_index as Json[]).find(m=>m.material_ref==="source:extra")!.read_windows,[]);
   assert.equal(validator(b,s)(body(source)),false);
   assert.equal(reviewProposalError(b,s,source,observed,[]),"APPLICABLE_RULE_INVESTIGATION_REQUIRED");
-  assert.equal(validator(b,s)(body(rule)),true);assert.equal(reviewProposalError(b,s,rule,observed,[]),null);
+  const readBody=(value:ReviewDecisionProposal,grounded:string[]=[])=>({...body(value),payload:{window_ref:
+    investigationReadCatalog(b,s,grounded).find(window=>window.material_ref===(value.payload as Json).material_ref)!.window_ref}});
+  assert.equal(validator(b,s)(readBody(rule)),true);assert.equal(reviewProposalError(b,s,rule,observed,[]),null);
   s.read_receipts=[{material_ref:"rule:R4",receipt_ref:"read:rule",status:"COMPLETED",start_line:1,end_line:2,content:b.materials[0]!.content}];
   view=contextView(b,s);
   assert.equal((view.investigation_focus as Json).status,"RULE_GROUNDED");
-  assert.equal(validator(b,s,["R4"])(body(source)),true);
+  assert.equal(validator(b,s,["R4"])(readBody(source,["R4"])),true);
   assert.equal(reviewProposalError(b,s,source,new Set([...observed,"read:rule","rule:R4"]),["R4"]),null);
 });
 

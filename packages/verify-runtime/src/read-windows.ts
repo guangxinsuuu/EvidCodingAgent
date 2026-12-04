@@ -67,7 +67,11 @@ function focusedRanges(bundle:Pick<ReleaseBundle,"changes"|"materials">, materia
 export function materialReadWindows(bundle:Pick<ReleaseBundle,"changes"|"materials">,state:Pick<RunState,"read_receipts">,material:Material):ReadWindow[] {
   const lines=material.content.split("\n"), covered=new Set<number>();
   for(const receipt of state.read_receipts.filter(r=>r.material_ref===material.material_ref &&
-      (r.status===undefined || r.status==="COMPLETED"))) {
+      (r.status===undefined || r.status==="COMPLETED") &&
+      // 结构视图是选择的明确前提，扣除窗口必须与 sourceInvestigation 的身份检查一致。
+      // 错版本/失败回执不能既无法满足前提、又把仍需读取的行从目录移除。
+      (material.kind!=="STATIC_SOURCE_STRUCTURE" || r.status==="COMPLETED" &&
+        r.source_sha256===material.sha256 && r.git_commit===material.git_commit))) {
     const start=Number(receipt.start_line),end=Number(receipt.end_line);
     if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<1||end<start||end>lines.length)continue;
     for(let n=start;n<=end;n++)covered.add(n);

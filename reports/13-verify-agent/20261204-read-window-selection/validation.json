@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "build": "PASSED",
+  "typecheck": "PASSED",
+  "tests": {
+    "focused": {
+      "passed": 46,
+      "failed": 0
+    },
+    "runtime_contracts_workbench": {
+      "passed": 524,
+      "failed": 0,
+      "skipped": 1,
+      "skip_reason": "Pinned private archive absent in isolated worktree; checked separately from original checkout."
+    },
+    "python_graph": {
+      "passed": 41,
+      "failed": 0
+    },
+    "pinned_archive_separate": {
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    }
+  },
+  "log_sha256": {
+    "build": "faeaa94bcf7012d86f91ca647580449f56a263fb7eaf572c54789764f60a9b8f",
+    "typecheck": "293367300d2c65a59d81cf7268060a5fe36ce9ae2e45a6b9efe031fb52e11d3b",
+    "focused": "534b1f4a7835f1a0c9696cd25cfd6839f3e93ecba234347f8794c53e4e8deafb",
+    "runtime_contracts_workbench": "e46fb61282706b4e1dfd3a6fcdd1940b86df39848e7c09453deb44a744fef300",
+    "python_graph": "a1c615a4cf11041c42f253bc23abb75a64261e98b56b9a41517b8ab888226bf3",
+    "pinned_archive_separate": "7690006127faa8d9b86ea733b9da9230f8d52e8d4d911226480ef84bec11fdd1"
+  },
+  "earlier_environment_failure": "Four worker integration tests failed because isolated checkout lacked the installed Python launch path; restored that path and reran all 525 affected TypeScript tests. No assertions weakened.",
+  "business_execution": false,
+  "production_readiness_claim": false,
+  "distinct_affected_checks_passed": 566
+}

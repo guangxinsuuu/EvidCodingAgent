@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "evaluated_implementation_commit": "60589680be45a703f258df2cbd4f837f7deb0742",
+  "scope": "FROZEN_SINGLE_FAMILY_DIAGNOSTIC",
+  "model": "qwen2.5:14b",
+  "seed": 19,
+  "run_policy_sha256": "e54391239e288d370d0ee9d30fe5e30b3bdac30c4b9a873b5116ecf392a43200",
+  "implementation_drift_at_final_evaluation": [],
+  "runs": [
+    {
+      "case": "phase_p",
+      "run_id": "4b758778-7f14-47c9-99dd-b88321fd0eda",
+      "runtime_status": "STOPPED",
+      "stop_reason": "DISCOVERY_BUDGET_EXHAUSTED",
+      "model_calls": 7,
+      "reads": 6,
+      "call_status_counts": {
+        "COMPLETED": 7
+      },
+      "prompt_tokens_known": 58951,
+      "output_tokens_known": 2860,
+      "unknown_usage_calls": 0,
+      "elapsed_seconds": 679.918,
+      "supported_plan": false,
+      "structural_gap_report": null,
+      "manual_failure_class": "DISCOVERY_EXHAUSTED_WITHOUT_READING_SELECTION_PREREQUISITE",
+      "owned_process_cleanup_complete": true,
+      "private_evaluation_sha256": "134c66489b73127e3bd00ede47340dd00fbc6b87292a45ecec21f7066dfdff07",
+      "private_ledger_sha256": "5d28df087f388efdcd210c383378e7b8b6d5ba430bb19788d8b693a70f8e60d4"
+    },
+    {
+      "case": "phase_q",
+      "run_id": "5f13cf2f-dcdd-40f8-8588-b7d8adf829d7",
+      "runtime_status": "BLOCKED",
+      "stop_reason": "CAPABILITY_GAP",
+      "model_calls": 5,
+      "reads": 3,
+      "call_status_counts": {
+        "COMPLETED": 5
+      },
+      "prompt_tokens_known": 42917,
+      "output_tokens_known": 2190,
+      "unknown_usage_calls": 0,
+      "elapsed_seconds": 527.189,
+      "supported_plan": false,
+      "structural_gap_report": null,
+      "manual_failure_class": "AVAILABLE_HELPER_READ_MISCLASSIFIED_AS_CAPABILITY_GAP",
+      "owned_process_cleanup_complete": true,
+      "private_evaluation_sha256": "c00a68ca017a49d3c13d0be618c31d149a880fa1461fb2ae54392d2918be409c",
+      "private_ledger_sha256": "be84564c6cc2bf45384e49513380c45a95395c7981751d0fa21e318781acf928"
+    },
+    {
+      "case": "phase_r",
+      "run_id": "fa66c773-4c9d-4678-9539-4938e63a7fa2",
+      "runtime_status": "BLOCKED",
+      "stop_reason": "CAPABILITY_GAP",
+      "model_calls": 6,
+      "reads": 4,
+      "call_status_counts": {
+        "COMPLETED": 6
+      },
+      "prompt_tokens_known": 56725,
+      "output_tokens_known": 2768,
+      "unknown_usage_calls": 0,
+      "elapsed_seconds": 719.972,
+      "supported_plan": false,
+      "structural_gap_report": false,
+      "manual_failure_class": "SOURCE_INFORMATION_GAP_WITHOUT_QUALIFIED_MISSING_PROBE",
+      "owned_process_cleanup_complete": true,
+      "private_evaluation_sha256": "bf6125c53b94d56058890f238a4a727107663d919233b83a1406485d0b002365",
+      "private_ledger_sha256": "45206717bc5b19acee8a13c2357e4637e4657cd5ae7b384498480e11c9ded0c1"
+    }
+  ],
+  "second_seed_status": "NOT_RUN_BY_FROZEN_FAIL_FAST_POLICY",
+  "global_execution_quality_gate": "CLOSED",
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false,
+  "limitations": [
+    "These three authored changes belong to one known business family.",
+    "A failed or incomplete plan is not candidate PASS.",
+    "A structural gap report is not a semantically correct capability diagnosis.",
+    "Local elapsed times are uncontrolled; no latency or token-efficiency causal claim."
+  ]
+}

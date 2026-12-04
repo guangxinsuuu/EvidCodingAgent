@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import {investigationReadCatalog,investigationReadingFocus} from "./investigation-reading.js";
 import { test } from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { parseReviewDecisionProposal, reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
@@ -76,7 +77,7 @@ function planBody(pure = false): Json {
   return value;
 }
 function full(f: Fixture, value: Json): ReviewDecisionProposal {
-  return parseReviewDecisionProposal({ ...expandReviewModelBody(value, f.bundle, f.state), schema_version: 3,
+  return parseReviewDecisionProposal({ ...expandReviewModelBody(value, f.bundle, f.state,f.grounded), schema_version: 3,
     proposal_id: "22222222-2222-4222-8222-222222222222", based_on_decision_revision: f.state.decision_basis_revision,
     candidate_epoch: f.state.candidate_epoch, context_view_ref: contextRef(f.bundle, f.state) });
 }
@@ -108,6 +109,84 @@ test("原生动作目录先要求函数结构 READ，完整回执后才出现能
     start_line:1,end_line:2,receipt_ref:"read:structure"});
   assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("SELECT_CAPABILITY"));
   assert.ok(JSON.stringify(reviewModelSchema(f.bundle,f.state,f.grounded)).includes('"const":"SELECT_CAPABILITY"'));
+});
+
+test("读取前提与选择门禁一致：任一相关结构完整后恢复自主调查，不强制所有 diff",()=>{
+  const f=fixture();
+  // 两项变化均可由已安装阶段能力选择；每项有独立结构原件。
+  for(const [index,path] of ["first.py","second.py"].entries()) {
+    const diff=`diff:${index}`,ref=`structure:${index}`,content='{"row":1}\n{"row":2}';
+    f.bundle.changes.push({path,diff_material_ref:diff,source_structure_material_ref:ref});
+    f.bundle.materials.push({material_ref:diff,kind:"UNTRUSTED_DIFF",title:"差异",path,git_commit:f.bundle.candidate_sha,content:"- old\n+ new",sha256:sha("- old\n+ new")},
+      {material_ref:ref,kind:"STATIC_SOURCE_STRUCTURE",title:"结构",path,git_commit:f.bundle.candidate_sha,content,sha256:sha(content)});
+  }
+  f.bundle.changes.shift(); // 排除没有结构的 legacy 路径，避免它已经满足选择前提。
+  f.state.read_receipts.forEach(receipt=>{receipt.end_line=f.bundle.materials.find(m=>m.material_ref===receipt.material_ref)!.content.split("\n").length;});
+  const refs=()=>investigationReadCatalog(f.bundle,f.state,f.grounded).map(window=>window.material_ref);
+  assert.deepEqual(refs(),["structure:0","structure:1"]);
+  assert.equal((contextView(f.bundle,f.state).investigation_focus as Json).status,"SOURCE_STRUCTURE_INVESTIGATION_REQUIRED");
+  const raw=full(f,body("READ",{material_ref:"source:changed",start_line:1,end_line:2}));
+  assert.equal(reviewProposalError(f.bundle,f.state,raw,new Set(["diff:changed","rule:R6"]),f.grounded),"SOURCE_STRUCTURE_INVESTIGATION_REQUIRED");
+  const material=f.bundle.materials.find(m=>m.material_ref==="structure:0")!;
+  const receipt={status:"COMPLETED",material_ref:material.material_ref,source_sha256:material.sha256,git_commit:material.git_commit,
+    start_line:1,end_line:2,receipt_ref:"read:structure"};
+  for(const bad of [{...receipt,end_line:1},{...receipt,status:"FAILED"},{...receipt,source_sha256:"wrong"}]) {
+    f.state.read_receipts.push(bad);
+    assert.equal(investigationReadingFocus(f.bundle,f.state,f.grounded).status,"SOURCE_STRUCTURE_INVESTIGATION_REQUIRED");
+    assert.ok(refs().includes("structure:0"),"未满足身份/完整度的回执不能移除必读原件");
+    assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("SELECT_CAPABILITY"));
+    f.state.read_receipts.pop();
+  }
+  f.state.read_receipts.push(receipt);
+  assert.equal(investigationReadingFocus(f.bundle,f.state,f.grounded).status,"RULE_GROUNDED");
+  assert.ok(refs().includes("source:changed"));assert.ok(refs().includes("structure:1"));
+  assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("SELECT_CAPABILITY"));
+});
+
+test("只有未安装或不支持的能力时不伪造必读结构，历史无结构包仍保留调查出口",()=>{
+  const f=fixture();
+  assert.equal(investigationReadingFocus(f.bundle,f.state,f.grounded).status,"RULE_GROUNDED");
+  f.bundle.changes[0]!.source_structure_material_ref="structure:unavailable";
+  f.bundle.materials.push({material_ref:"structure:unavailable",kind:"STATIC_SOURCE_STRUCTURE",title:"不可执行关系",path:"changed.py",
+    git_commit:f.bundle.candidate_sha,content:"metadata",sha256:sha("metadata")});
+  f.bundle.planning_contracts=f.bundle.planning_contracts!.map(contract=>({...contract,id:"unregistered"}));
+  assert.equal(investigationReadingFocus(f.bundle,f.state,f.grounded).status,"RULE_GROUNDED");
+  assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("SELECT_CAPABILITY"));
+  assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("NOVEL_CHECK"));
+});
+
+test("模型窗口引用来自当前上下文并精确展开，原文及共享坐标协议保持独立",()=>{
+  const f=fixture(),original=digest(f),catalog=investigationReadCatalog(f.bundle,f.state,f.grounded);
+  const window=catalog.find(w=>w.material_ref==="source:changed")!;
+  const wire=body("READ",{window_ref:window.window_ref}),check=validate(f);
+  assert.equal(check(wire),true,JSON.stringify(check.errors));
+  const expanded=full(f,wire);
+  assert.deepEqual(expanded.payload,{material_ref:window.material_ref,start_line:window.start_line,end_line:window.end_line});
+  assert.deepEqual(wire.payload,{window_ref:window.window_ref},"不覆盖原始模型响应");
+  assert.equal(digest(f),original,"展开不能产生读取回执或改写候选");
+  const view=contextView(f.bundle,f.state),source=(view.material_index as Json[]).find(m=>m.material_ref==="source:changed")!;
+  assert.ok((source.read_windows as Json[]).some(w=>w.window_ref===window.window_ref));
+  assert.equal(check(body("READ",expanded.payload)),false,"原生模型接口仅生成一次准确引用");
+  assert.doesNotThrow(()=>full(f,body("READ",expanded.payload)),"共享协议和历史原坐标提案仍可被解析");
+});
+
+test("窗口引用不能跨候选、Run、材料变化或已读状态复用，也不能夹带矛盾坐标",()=>{
+  const f=fixture(),window=investigationReadCatalog(f.bundle,f.state,f.grounded).find(w=>w.material_ref==="source:changed")!;
+  const wire=body("READ",{window_ref:window.window_ref});
+  for(const mutate of [
+    (other:Fixture)=>{other.bundle.candidate_sha="e".repeat(40);},
+    (other:Fixture)=>{other.state.run_id="33333333-3333-4333-8333-333333333333";},
+    (other:Fixture)=>{other.state.candidate_epoch++;},
+    (other:Fixture)=>{const m=other.bundle.materials.find(m=>m.material_ref===window.material_ref)!;m.content+="\n# newer";m.sha256=sha(m.content);},
+    (other:Fixture)=>{other.state.read_receipts.push({status:"COMPLETED",material_ref:window.material_ref,start_line:1,end_line:2,receipt_ref:"read:new"});},
+    (other:Fixture)=>{other.state.read_receipts=[];other.grounded=[];},
+  ]) {const other=structuredClone(f);mutate(other);assert.throws(()=>full(other,wire));}
+  for(const payload of [{window_ref:"invented"},{window_ref:window.window_ref,material_ref:window.material_ref},
+    {window_ref:window.window_ref,start_line:1,end_line:2},{window_ref:null}]) {
+    const invalid=body("READ",payload);assert.equal(validate(f)(invalid),false);assert.throws(()=>full(f,invalid));
+  }
+  f.state.review_planning_mode="DIRECT_DRAFT";
+  assert.throws(()=>full(f,wire),"不把新别名带入历史 DIRECT_DRAFT 协议");
 });
 
 test("已绑定计划的重复编译反馈仅替换完全相同部分，差异原件仍给模型",()=>{
@@ -201,7 +280,8 @@ test("SELECT 不重复生成外层范围；规则不能充当假设，选择与�
   }
   const selfUpdate = selectionBody(); selfUpdate.hypothesis_updates = f.state.hypotheses;
   assert.equal(check(selfUpdate), false);
-  const read = body("READ", { material_ref: "source:changed", start_line: 1, end_line: 2 });
+  const read = body("READ", { window_ref:investigationReadCatalog(f.bundle,f.state,f.grounded)
+    .find(window=>window.material_ref==="source:changed")!.window_ref });
   assert.equal(check(read), true, JSON.stringify(check.errors));
   read.hypothesis_refs = ["rule:R3"];
   assert.equal(check(read), false, "已读规则与已登记假设是不同引用类型");

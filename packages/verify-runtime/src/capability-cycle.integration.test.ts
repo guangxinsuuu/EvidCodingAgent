@@ -7,6 +7,7 @@ import { test, type TestContext } from "node:test";
 import type { ReviewRequest } from "@egap/contracts";
 import { capabilityContract } from "./capability-authority.js";
 import { Runtime } from "./runtime.js";
+import {contextView} from "./context.js";
 import { allowedReviewActions, currentPlanReady, currentSelection } from "./review-profile.js";
 import { sha, type Json, type Limits, type ReleaseBundle, type RuntimeConfig, type RunState } from "./types.js";
 
@@ -137,6 +138,51 @@ async function step(runtime: Runtime, runId: string) {
   return { call, operation, result: operation.result as Json };
 }
 const cycle = (projection: Json) => projection.review_cycle as Json;
+
+pgTest("窗口READ经真实HTTP和PG跨重启展开，持久化原始引用与准确来源回执",async t=>{
+  const input=bundle(),change=input.changes[0]!,path=String(change.path);
+  const originals=["baseline","candidate"].map(side=>input.materials.find(m=>m.material_ref===side+":commercial.py")!);
+  const content=JSON.stringify({schema_version:1,parser:"python-ast-structure.v1",authority:"STATIC_SYNTAX_NOT_EXECUTION_OR_BUSINESS_PROOF",
+    derived_sources:originals.map((m,i)=>({side:i?"candidate":"baseline",material_ref:m.material_ref,git_commit:m.git_commit,sha256:m.sha256}))})+
+    '\n'+JSON.stringify({purpose:"protocol fixture only; no business conclusion"});
+  const structure={material_ref:"structure:commercial.py",kind:"STATIC_SOURCE_STRUCTURE",title:"协议结构夹具",path,
+    git_commit:input.candidate_sha,content,sha256:sha(content)};
+  Object.assign(change,{baseline_material_ref:originals[0]!.material_ref,candidate_material_ref:originals[1]!.material_ref,
+    source_structure_material_ref:structure.material_ref});input.materials.push(structure);
+  const readWindow=(ref:string):Reply=>context=>{
+    const item=(context.material_index as Json[]).find(m=>m.material_ref===ref)!;
+    const windows=item.read_windows as Json[];assert.equal(windows.length,1);
+    return decision("READ",{window_ref:windows[0]!.window_ref});
+  };
+  const h=await harness(t,[direction(),readWindow("rule:R4"),readWindow(structure.material_ref),select(),draft(),accept],
+    {model_calls:8,reads:3,no_progress:3,plan_repairs:2},input);
+  await step(h.runtime,h.runId);
+  const rule=await step(h.runtime,h.runId);
+  assert.equal(rule.result.status,"COMPLETED");
+  const before=contextView(input,await h.runtime.projection(h.runId) as unknown as RunState);
+  assert.equal((before.investigation_focus as Json).status,"SOURCE_STRUCTURE_INVESTIGATION_REQUIRED");
+  assert.ok(!(before.allowed_actions as string[]).includes("SELECT_CAPABILITY"));
+  await h.close(h.runtime);const resumed=await h.open();
+  const source=await step(resumed,h.runId);assert.equal(source.result.status,"COMPLETED");
+  assert.equal((await step(resumed,h.runId)).result.status,"CAPABILITY_SELECTED");
+  assert.equal((await step(resumed,h.runId)).result.status,"BOUND_PLAN");
+  assert.equal((await step(resumed,h.runId)).result.status,"PLAN_ACCEPTED_FOR_REVIEW");
+  const calls=(await resumed.store.pool.query("SELECT raw_response,proposal,usage FROM verify_runtime.calls WHERE run_id=$1 AND proposal->>'action_kind'='READ' ORDER BY created_at",[h.runId])).rows;
+  assert.equal(calls.length,2);
+  for(const [index,call] of calls.entries()) {
+    const wire=JSON.parse(JSON.parse(call.raw_response).message.content);
+    assert.deepEqual(Object.keys(wire.payload),["window_ref"]);
+    assert.equal(call.proposal.payload.window_ref,undefined);
+    assert.equal(call.proposal.payload.material_ref,index===0?"rule:R4":structure.material_ref);
+    assert.ok(call.usage.output_tokens>0,"所有原始调用及成本保留");
+  }
+  const state=(await resumed.store.pool.query("SELECT state FROM verify_runtime.runs WHERE id=$1",[h.runId])).rows[0].state as RunState;
+  const receipt=state.read_receipts.find(r=>r.material_ref===structure.material_ref)!;
+  assert.equal(receipt.source_sha256,structure.sha256);assert.equal(receipt.content,content);
+  assert.equal(receipt.git_commit,input.candidate_sha);assert.equal(state.model_calls_used,6);
+  assert.equal(state.reads_used,2);
+  assert.deepEqual((await resumed.projection(h.runId)).current_candidate_coverage,[]);
+});
 
 pgTest("能力优先PG：结构错误以原调用为根跨重启修正，与后续计划错误共用额度",async t=>{
   const malformed=select({changed_fields:"accepted_at"});

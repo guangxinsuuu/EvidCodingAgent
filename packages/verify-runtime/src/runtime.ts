@@ -352,7 +352,8 @@ export class Runtime {
         if (reviewMode && capabilityFirst(s) && ["SELECT_CAPABILITY","PLAN_DRAFT"].includes(String(body.action_kind)) &&
             allowedReviewActions(row.bundle as ReleaseBundle,s,groundedRequirements(row.bundle as ReleaseBundle,s)).includes(String(body.action_kind)))
           repairAction = String(body.action_kind);
-        const expanded = reviewMode ? expandReviewModelBody(body,row.bundle as ReleaseBundle,s) : body;
+        const expanded = reviewMode ? expandReviewModelBody(body,row.bundle as ReleaseBundle,s,
+          groundedRequirements(row.bundle as ReleaseBundle,s)) : body;
         proposal = (evidenceMode ? parseEvidenceDecisionProposal : reviewMode ? parseReviewDecisionProposal : parseDecisionProposal)({ ...expanded, schema_version: evidenceMode ? 2 : reviewMode ? 3 : 1, proposal_id: randomUUID(),
           based_on_decision_revision: registered.basis, candidate_epoch: s.candidate_epoch, context_view_ref: registered.context_ref });
         status = "COMPLETED";

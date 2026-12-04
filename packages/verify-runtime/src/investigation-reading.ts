@@ -1,7 +1,9 @@
 import {assessReviewBasis} from "./review-planning.js";
 import {materialReadWindows} from "./read-windows.js";
 import {phaseResultReadStatus} from "./phase-result-source.js";
-import type {Json,Material,ReleaseBundle,RunState} from "./types.js";
+import {selectableCapabilityDiffs} from "./capability-selection.js";
+import {sourceInvestigation} from "./source-investigation.js";
+import {digest,type Json,type Material,type ReleaseBundle,type RunState} from "./types.js";
 
 /**
  * 主图 → 调查焦点 → READ 的上下文/原生 Schema/接收门禁共用一份策略。
@@ -16,6 +18,18 @@ export function investigationReadingFocus(bundle:ReleaseBundle,state:RunState,gr
     const result=phaseResultReadStatus(bundle,state);
     if(result.status==="PAIRED_RESULTS_READ_REQUIRED")return {...result,restricted_material_refs:result.unread_material_refs,
       next_question:"Read the paired observations, original plan and both QA follow-up materials before choosing another experiment. Keep assertion failures, forecasts and semantic gaps separate."};
+    const groundedEligible=basis.eligible_requirement_refs.filter(ref=>grounded.includes(ref));
+    const diffs=[...new Set((bundle.planning_contracts ?? []).filter(contract=>
+      (contract.supported_requirements as string[]).some(ref=>groundedEligible.includes(ref)))
+      .flatMap(contract=>selectableCapabilityDiffs(bundle,contract)))];
+    const sources=diffs.map(ref=>sourceInvestigation(bundle,state,ref));
+    // 与 SELECT_CAPABILITY 的真实前提一致：至少一条可选变化有完整结构依据。
+    // 只在所有可选变化都缺此前提时收窄 READ；读哪条仍由模型决定，不强制读完所有文件。
+    // 无可用合同或历史包无结构视图时不凭空增加门槛，保留调查/澄清/能力缺项出口。
+    if(sources.length && sources.every(source=>source.status==="READ_REQUIRED"))return {
+      status:"SOURCE_STRUCTURE_INVESTIGATION_REQUIRED",
+      restricted_material_refs:[...new Set(sources.map(source=>String(source.material_ref)))],
+      next_question:"Read the changed-function structure for an eligible diff before selecting a capability. Choose the diff relevant to your unresolved hypothesis; not every file is required."};
     return {status:"RULE_GROUNDED",restricted_material_refs:null,
       next_question:"Which remaining unknown actually prevents selecting a useful experiment? Reading all source files is not required."};
   }
@@ -31,4 +45,28 @@ export function investigationReadingFocus(bundle:ReleaseBundle,state:RunState,gr
 export function investigationReadWindows(bundle:ReleaseBundle,state:RunState,material:Material,grounded:readonly string[]) {
   const refs=investigationReadingFocus(bundle,state,grounded).restricted_material_refs as string[]|null;
   return refs && !refs.includes(material.material_ref) ? [] : materialReadWindows(bundle,state,material);
+}
+
+/**
+ * reviewContext/reviewModelSchema/expandReviewModelBody 共用的模型读取目录。
+ * window_ref 把模型选中的函数和范围机械展开为共享 READ 协议；它不是工具执行授权。
+ * 标识绑定 Run、候选及材料内容；已读、越过调查前提或其他候选的窗口不能重新解析。
+ * 完整显示的 diff 不重复提供读取动作，截断 diff 仍保留剩余读取能力。
+ */
+export function investigationReadCatalog(bundle:ReleaseBundle,state:RunState,grounded:readonly string[]) {
+  let remaining=12_000;
+  const visibleDiffs=new Set<string>();
+  for(const change of bundle.changes) {
+    const material=bundle.materials.find(m=>m.material_ref===change.diff_material_ref);
+    const size=Math.min(material?.content.length ?? 0,4000,remaining);remaining-=size;
+    if(material && material.content.length<=size)visibleDiffs.add(material.material_ref);
+  }
+  return bundle.materials.flatMap(material=>visibleDiffs.has(material.material_ref) ? [] :
+    investigationReadWindows(bundle,state,material,grounded).map(window=>({
+      ...window,material_ref:material.material_ref,
+      window_ref:`${material.material_ref}::${window.scope ?? window.purpose}@${window.start_line}-${window.end_line}#${digest({
+        encoding:"REVIEW_READ_WINDOW_V1",run_id:state.run_id,candidate_epoch:state.candidate_epoch,
+        baseline:bundle.baseline_sha,candidate:bundle.candidate_sha,material_ref:material.material_ref,
+        git_commit:material.git_commit,source_sha256:material.sha256,window}).slice(0,32)}`,
+    })));
 }

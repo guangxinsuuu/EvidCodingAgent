@@ -4,7 +4,7 @@ import { capabilitySelectionCatalog, selectableCapabilityDiffs, visibleDiffAncho
 import { bindPhaseAssertion } from "./phase-assertions.js";
 import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./paired-inputs.js";
 import { sourceInvestigation } from "./source-investigation.js";
-import { investigationReadingFocus, investigationReadWindows } from "./investigation-reading.js";
+import { investigationReadingFocus, investigationReadCatalog } from "./investigation-reading.js";
 import {phaseResultReadStatus} from "./phase-result-source.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
@@ -111,6 +111,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
   const selected = currentSelection(bundle, state);
   const assertion = selected ? bindPhaseAssertion(bundle,selected.requirement_ref,selected.observation_field) : undefined;
   const cycle=cycleContext(state);
+  const readCatalog=capabilityFirst(state) ? investigationReadCatalog(bundle,state,grounded) : [];
   // 修正反馈置于上下文前部，给出所有冲突；原草案保留在唯一位置供完整替换。
   const repairFocus=state.review_repair?.status === "PENDING" ? {
     issues:state.latest_feedback?.issues ?? [],correction:state.latest_feedback?.correction ?? null,
@@ -136,7 +137,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
     // 不重复每个源码路径的标题、仓库和整串提交摘要；来源正文和 READ 证明不裁剪。
     ...(capabilityFirst(state) ? {material_index:(base.material_index as Json[]).map(m=>({
       material_ref:m.material_ref,kind:m.kind,total_lines:m.total_lines,
-      read_windows:investigationReadWindows(bundle,state,bundle.materials.find(item=>item.material_ref===m.material_ref)!,grounded),
+      read_windows:readCatalog.filter(window=>window.material_ref===m.material_ref).map(({material_ref,...window})=>window),
       ...((m.read_window_gaps as unknown[])?.length ? {read_window_gaps:m.read_window_gaps} : {}),
       ...(["BASELINE_SOURCE","CANDIDATE_SOURCE","UNTRUSTED_DIFF"].includes(String(m.kind)) ? {} : {title:m.title}),
     }))} : {}),catalog: { ...catalog,
@@ -297,12 +298,10 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
   const required = (schema.required as string[]).filter(key => !identity.includes(key));
   const allowed = allowedReviewActions(bundle, state, grounded);
   let remainingDiff = 12_000;
-  const completeDiffs = new Set<string>();
   const visibleDiffs = bundle.changes.flatMap(change => {
     const material = bundle.materials.find(m => m.material_ref === change.diff_material_ref);
     const size = Math.min(material?.content.length ?? 0, 4000, remainingDiff);
     remainingDiff -= size;
-    if (material && material.content.length <= size) completeDiffs.add(material.material_ref);
     return size > 0 && material ? [material.material_ref] : [];
   });
   const observed = [...new Set([...visibleDiffs, ...state.read_receipts.flatMap(r => [String(r.receipt_ref), String(r.material_ref)])])];
@@ -458,13 +457,14 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
       }
     }
     if (branch.if.properties.action_kind.const === "READ") {
-      branch.then.properties.payload = { oneOf: bundle.materials.flatMap(material => {
-        if (completeDiffs.has(material.material_ref)) return [];
-        return investigationReadWindows(bundle,state,material,grounded).map(window=>({type:"object",additionalProperties:false,
-          required:["material_ref","start_line","end_line"],properties:{material_ref:{const:material.material_ref},
-            start_line:{const:window.start_line},end_line:{const:window.end_line}}}));
-      }) };
-      if (!(branch.then.properties.payload.oneOf as unknown[]).length && allowed.includes("READ")) allowed.splice(allowed.indexOf("READ"), 1);
+      const catalog=investigationReadCatalog(bundle,state,grounded);
+      branch.then.properties.payload = capabilityFirst(state) ? {
+        type:"object",additionalProperties:false,required:["window_ref"],properties:{window_ref:{type:"string",
+          ...(catalog.length ? {enum:catalog.map(window=>window.window_ref)} : {})}},
+      } : { oneOf: catalog.map(window=>({type:"object",additionalProperties:false,
+          required:["material_ref","start_line","end_line"],properties:{material_ref:{const:window.material_ref},
+            start_line:{const:window.start_line},end_line:{const:window.end_line}}})) };
+      if (!catalog.length && allowed.includes("READ")) allowed.splice(allowed.indexOf("READ"), 1);
     }
     if (branch.if.properties.action_kind.const === "ACCEPT_PLAN" && state.review_cycle?.draft) {
       branch.then.properties.payload = { type: "object", additionalProperties: false, required: ["draft_ref", "draft_digest"],
@@ -516,16 +516,25 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
   visit(oneOf);
   return { $defs: Object.fromEntries(Object.entries(defs).filter(([key]) => needed.has(key))), oneOf };
 }
-/** ModelPort 原文 → 完整 v3 提案前的机械展开；原文仍独立归档。
- * 只复制模型已选的单项要求。显式提供的引用（包括错误范围）原样保留给权威校验器，
- * 缺少 draft.requirement_ref 也不会补答案；HTTP 提案不能利用这里跳过共享协议。
+/** Runtime.decide → ModelPort 原文 → 完整 v3 提案前的机械展开；原文仍独立归档。
+ * grounded 与生成端使用同一份已读规则，由 Runtime 提供而非模型声明。
+ * 只展开选中的 READ 窗口或已选能力的重复身份；未知窗口、混合坐标和显式错误范围
+ * 留给共享解析器拒绝，不代填业务答案。HTTP 提案仍独立经过共享协议与准入检查。
  */
-export function expandReviewModelBody(body: Json, bundle?: ReleaseBundle, state?: RunState): Json {
+export function expandReviewModelBody(body: Json, bundle?: ReleaseBundle, state?: RunState, grounded:readonly string[]=[]): Json {
   if (state && capabilityFirst(state)) body = {...body,
     ...(!("hypothesis_updates" in body) && ["SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN","REOPEN_PLANNING"].includes(String(body.action_kind)) ? {hypothesis_updates:[]} : {}),
     ...(!("hypothesis_refs" in body) && state.hypotheses.length === 0 ? {hypothesis_refs:[]} : {})};
   const payload = body.payload;
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return body;
+  if(body.action_kind==="READ" && bundle && state && capabilityFirst(state) && "window_ref" in payload) {
+    // 不修正模型拼错的引用，不允许显式坐标与别名争夺身份。无效原文留给共享解析器拒绝。
+    if(Object.keys(payload).length!==1 || typeof payload.window_ref!=="string")return body;
+    const matches=investigationReadCatalog(bundle,state,grounded).filter(window=>window.window_ref===payload.window_ref);
+    if(matches.length!==1)return body;
+    const {material_ref,start_line,end_line}=matches[0]!;
+    return {...body,payload:{material_ref,start_line,end_line}};
+  }
   if (body.action_kind === "SELECT_CAPABILITY" && state && capabilityFirst(state)) {
     const selection=(payload as Json).selection as Json | undefined;
     if (!selection || typeof selection !== "object") return body;
@@ -560,7 +569,8 @@ export function reviewProposalError(bundle: ReleaseBundle, state: RunState, p: R
   if(p.action_kind==="READ") {
     const focus=investigationReadingFocus(bundle,state,grounded);
     if(Array.isArray(focus.restricted_material_refs) && !focus.restricted_material_refs.includes(p.payload.material_ref))
-      return focus.status==="PAIRED_RESULTS_READ_REQUIRED" ? "PAIRED_RESULT_INVESTIGATION_REQUIRED" : "APPLICABLE_RULE_INVESTIGATION_REQUIRED";
+      return focus.status==="PAIRED_RESULTS_READ_REQUIRED" ? "PAIRED_RESULT_INVESTIGATION_REQUIRED" :
+        focus.status==="SOURCE_STRUCTURE_INVESTIGATION_REQUIRED" ? "SOURCE_STRUCTURE_INVESTIGATION_REQUIRED" : "APPLICABLE_RULE_INVESTIGATION_REQUIRED";
   }
   if (p.action_kind === "REOPEN_PLANNING") {
     if(p.hypothesis_updates.length) return "REOPEN_HYPOTHESIS_UPDATE_NOT_ALLOWED";
@@ -619,6 +629,7 @@ READ the applicable rule fully. source_investigation identifies the changed func
 After grounding a rule, SELECT_CAPABILITY: choose an existing OPEN hypothesis, an applicable requirement, actual diff symbols and a registered capability/observation. Explain briefly how its real operation reaches the changed relationship and which observations could distinguish the hypothesis. Capability navigation is not evidence that an experiment can expose this change. Consider fixed profile conditions, short circuits, retry keys, actual call order, and what the tool cannot observe. If profiles cannot distinguish the change, READ needed source and report NOVEL_CHECK with the missing operation/observation. Do not substitute a convenient but unrelated test.
 When source_investigation includes invocation_relevance, inspect its exact argument conditions and excluded observations. MASKED means equal contributions of every edited expression under all registered invocation profiles feeding that observation; it is not a passing candidate. NOT_ESTABLISHED means the analyzer cannot prove exclusion, not that your plan has test value. Choose the remaining observation only with a business hypothesis and discriminating experiment.
 Some read_receipts use content_view with ORDERED_JSONL_TABLES_V1: each table's rows follow its columns in order; literal records and block order preserve the exact original JSONL. No content is summarized. RELATED_DEFINITION read windows identify lexical matches to local helper functions, not proven calls. Read a specific helper to answer an unresolved question instead of loading unrelated module setup.
+For READ, select exactly one window_ref from material_index.read_windows. Its name identifies the material, function or purpose and exact range. Runtime resolves only that selected window; do not supply line coordinates or invent a window. investigation_focus restricts the menu only while a required investigation prerequisite is missing. After it is met, choose further source reads only for an unresolved question. A helper that is available in read_windows is an information gap to investigate, not a missing execution capability.
 For SELECT_CAPABILITY omit outer requirement_refs/hypothesis_refs: Runtime copies your selected references. Omit hypothesis_updates on SELECT_CAPABILITY, PLAN_DRAFT and ACCEPT_PLAN: Runtime supplies the fixed empty array. Use UPDATE_DIRECTION separately when new evidence warrants a hypothesis change. If no hypotheses exist yet, omit outer hypothesis_refs. Selection errors return concrete issue paths and allowed references.
 For changed_fields copy literal anchors from the selected diff's changed_field_anchors. Do not invent a dotted property path to paraphrase a bracket/get expression. Anchors prove only a text reference; they do not establish business relevance.
 After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planning_contracts. Runtime copies the selected capability, requirement, hypothesis, diff, changed_fields, observation and selection identity. Do not repeat or replace those fields. Use plan_semantics_version=2. Choose objective, main/control inputs, rule-backed expected_value, B/C predictions, forecast_relation and control/change reasons. requirement_intents comes from the frozen request and is not a model choice. Values are strings. For a phase capability copy its full ordered phase_stages; use only its registered case profiles. Different main/control inputs must answer a business question, not merely fill columns. Equal outcomes may be meaningful if the design tests a required invariant. expected_value is the unchanged rule assertion; predictions can be wrong. forecast_relation describes only your predictions: SAME means equal B/C values; DIFFERENT means different values. A PRESERVE requirement can legitimately have DIFFERENT predictions when you suspect a regression. Do not emit legacy claim.
