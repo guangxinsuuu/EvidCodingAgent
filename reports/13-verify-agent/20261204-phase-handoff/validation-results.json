@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "typecheck": "PASS",
+  "build": "PASS",
+  "runtime_tests": {
+    "passed": 418,
+    "failed": 0,
+    "skipped": 0
+  },
+  "platform_boundary_tests": {
+    "passed": 27,
+    "failed": 0
+  },
+  "real_postgresql_cli": {
+    "status": "ACCEPTED_PHASE_PLAN_REVALIDATED",
+    "run_id": "103ff41f-a8d8-4da5-b1c7-716fd1013a40",
+    "binding_digest": "15613b251bce5c86efcfadce9d755c419eaf257ac529a9da44bdb4cd3d5574b2",
+    "scope": "SYNTHETIC_PROVIDER_PROTOCOL_FIXTURE",
+    "business_execution": false,
+    "model_quality_evidence": false
+  },
+  "execution_authorized": false,
+  "current_candidate_coverage": []
+}

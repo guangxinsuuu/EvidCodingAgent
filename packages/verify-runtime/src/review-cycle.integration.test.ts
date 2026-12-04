@@ -10,6 +10,7 @@ import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { digest, sha, type Json, type Limits, type ReleaseBundle } from "./types.js";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
+import { buildAcceptedPhaseHandoff, type PhaseReviewSnapshot } from "./phase-handoff.js";
 
 const databaseUrl = process.env["EGAP_VERIFY_TEST_DATABASE_URL"];
 const pgTest = (name: string, fn: (t: TestContext) => Promise<void>) => test(name, { skip: !databaseUrl, timeout: 20_000 }, fn);
@@ -154,6 +155,35 @@ pgTest("阶段计划实际PG循环：独立确认、缺项修正、重启、主�
     assert.equal(JSON.parse(JSON.parse(call.raw_response).message.content).requirement_refs,undefined);
     assert.deepEqual(call.proposal.requirement_refs,["R6"],"已解析提案绑定模型自己选择的要求，原文不变");
   }
+  // 接受回执只是下游交接依据。用真实 PG 的同一快照再编译，并证明它不能升级为执行权限。
+  const snapshot = await resumed.store.transaction(async client => {
+    await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const run = (await client.query("SELECT id,bundle,bundle_digest,state FROM verify_runtime.runs WHERE id=$1", [h.runId])).rows[0];
+    const operations = (await client.query("SELECT id,proposal_id,proposal,status,result FROM verify_runtime.operations WHERE run_id=$1", [h.runId])).rows;
+    const modelCalls = (await client.query("SELECT id,status,basis,context_ref,applied,proposal,raw_response FROM verify_runtime.calls WHERE run_id=$1", [h.runId])).rows;
+    return {run,operations,calls:modelCalls,observed_at:new Date().toISOString()} as PhaseReviewSnapshot;
+  });
+  const expected = {run_id:h.runId,baseline_sha:input.baseline_sha,candidate_sha:input.candidate_sha};
+  const handoff = buildAcceptedPhaseHandoff(snapshot, expected);
+  assert.equal(handoff.status,"ACCEPTED_PHASE_PLAN_REVALIDATED");
+  assert.equal(handoff.execution_authorized,false);assert.equal(handoff.final_eligible,false);
+  assert.deepEqual(handoff.current_candidate_coverage,[]);
+  assert.deepEqual((handoff.binding as Json).plan,snapshot.run.state.review_cycle?.draft?.phase_plan);
+  assert.notEqual((handoff.binding as Json).plan,snapshot.run.state.review_cycle?.draft?.phase_plan, "新编译内容不是共享引用");
+  const tampering: [string,(copy:PhaseReviewSnapshot)=>void][] = [
+    ["TASK_MISMATCH",copy=>{copy.run.bundle_digest="0".repeat(64);}],
+    ["NOT_ACCEPTED",copy=>{copy.run.state.status="CANCELLED";}],
+    ["UNRESOLVED_OPERATION",copy=>{copy.calls[0]!.status="UNKNOWN";}],
+    ["MODEL_ORIGIN_MISMATCH",copy=>{copy.calls.find(c=>(c.proposal as Json)?.action_kind==="ACCEPT_PLAN")!.applied=false;}],
+    ["RAW_RESPONSE_MISMATCH",copy=>{copy.calls.find(c=>(c.proposal as Json)?.action_kind==="ACCEPT_PLAN")!.raw_response='{"error":"failed"}';}],
+    ["ACCEPT_MISMATCH",copy=>{copy.operations.find(o=>(o.proposal as Json)?.action_kind==="ACCEPT_PLAN")!.result!.draft_ref="plan:other";}],
+    ["COMPILED_PLAN_MISMATCH",copy=>{copy.run.state.review_cycle!.draft!.phase_plan!.expected_value="false";}],
+    ["STALE_PLAN",copy=>{copy.run.state.read_receipts.push({receipt_ref:"new_fact"});}],
+    ["ACCEPT_AMBIGUOUS",copy=>{const op=structuredClone(copy.operations.find(o=>(o.proposal as Json)?.action_kind==="ACCEPT_PLAN")!);op.id=randomUUID();copy.operations.push(op);}],
+  ];
+  for(const [code,mutate] of tampering){const changed=structuredClone(snapshot);mutate(changed);
+    assert.throws(()=>buildAcceptedPhaseHandoff(changed,expected),new RegExp(code),code);}
+  assert.throws(()=>buildAcceptedPhaseHandoff(snapshot,{...expected,candidate_sha:"f".repeat(40)}),/TASK_MISMATCH/);
 });
 
 async function step(runtime: Runtime, runId: string) {

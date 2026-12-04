@@ -1,0 +1,123 @@
+import { parseReviewDecisionProposal } from "@egap/contracts";
+import { phaseContract, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
+import { compilePhasePlan } from "./phase-planning.js";
+import { validateConfirmation } from "./planning-confirmation.js";
+import { capabilityFirst, currentPlanReady, currentSelection, expandReviewModelBody, reviewPlanBasis } from "./review-profile.js";
+import { digest, requireThat, sha, validateBundle, type Json, type RunState } from "./types.js";
+
+/** 同一只读 PG 快照中的行；调用者不能以导出的报告或手工 JSON 替代权威读取。 */
+export interface PhaseReviewSnapshot {
+  run: { id: string; bundle: unknown; bundle_digest: string; state: RunState };
+  operations: { id: string; proposal_id: string; proposal: unknown; status: string; result: Json | null }[];
+  calls: { id: string; status: string; basis: number; context_ref: string;
+    applied: boolean; proposal: unknown; raw_response: string | null }[];
+  observed_at: string;
+}
+
+/**
+ * 只读交接 CLI → buildAcceptedPhaseHandoff → 现有编译器/身份校验器。
+ * 复核 ACCEPT_PLAN、原 PLAN_DRAFT、模型回执和当前状态四者一致；不会派发业务，
+ * 不创建执行 permit。后续准入仍须重新检查来源权限、B/C 实物、资源和预算。
+ * 数据库/本机操作员仍是信任边界；摘要不能抵御拥有数据库写权限的攻击者。
+ */
+export function buildAcceptedPhaseHandoff(snapshot: PhaseReviewSnapshot,
+  expected: { run_id: string; baseline_sha: string; candidate_sha: string }): Json {
+  const { run, operations, calls } = snapshot, state = run.state;
+  const bundle = validateBundle(run.bundle);
+  requireThat(run.id === expected.run_id && state.run_id === run.id && bundle.schema_version === 2 &&
+    bundle.baseline_sha === expected.baseline_sha && bundle.candidate_sha === expected.candidate_sha &&
+    run.bundle_digest === digest(bundle), "PHASE_HANDOFF_TASK_MISMATCH");
+  requireThat(state.status === "PLANNED" && state.stop_reason === "SCOPED_PLAN_ACCEPTED",
+    "PHASE_HANDOFF_NOT_ACCEPTED");
+  requireThat(operations.length > 0 && operations.length <= 256 && calls.length > 0 && calls.length <= 128 &&
+    new Set(operations.map(op => op.id)).size === operations.length && new Set(calls.map(call => call.id)).size === calls.length,
+    "PHASE_HANDOFF_HISTORY_INVALID");
+  requireThat(operations.every(op => ["COMPLETED", "REJECTED", "CANCELLED"].includes(op.status)) &&
+    calls.every(call => ["COMPLETED", "INVALID", "FAILED", "CANCELLED"].includes(call.status)),
+    "PHASE_HANDOFF_UNRESOLVED_OPERATION");
+  validatePlanningAuthority(bundle.planning_contracts ?? []); verifyCapabilitySource();
+  if (state.planning_confirmation) validateConfirmation(bundle, state.planning_confirmation);
+  requireThat(currentPlanReady(bundle, state), "PHASE_HANDOFF_STALE_PLAN");
+  const cycle = state.review_cycle!, draft = cycle.draft!, selected = currentSelection(bundle, state);
+
+  // 原模型提案仅证明“这是哪次规划产物”，不证明业务期望正确。已经拒绝/未消费的
+  // 原响应不能借一份相同形状的报告被提升为已接受计划。
+  const origin = (operation: PhaseReviewSnapshot["operations"][number]) => {
+    const proposal = parseReviewDecisionProposal(operation.proposal);
+    requireThat(operation.status === "COMPLETED" && operation.proposal_id === proposal.proposal_id,
+      "PHASE_HANDOFF_OPERATION_MISMATCH");
+    const originals = calls.filter(call => call.status === "COMPLETED" && call.applied &&
+      digest(call.proposal) === digest(proposal));
+    requireThat(originals.length === 1 && originals[0]!.basis === proposal.based_on_decision_revision &&
+      originals[0]!.context_ref === proposal.context_view_ref && proposal.candidate_epoch === state.candidate_epoch &&
+      typeof originals[0]!.raw_response === "string" && originals[0]!.raw_response!.length > 0,
+      "PHASE_HANDOFF_MODEL_ORIGIN_MISMATCH");
+    // 从原 wire 响应重建提案；不能只相信后来保存的 proposal JSON 恰好一致。
+    // Runtime 只补身份与已选能力的重复字段，复用同一个展开器，不补实验答案。
+    let reconstructed: unknown;
+    try {
+      const response = JSON.parse(originals[0]!.raw_response!);
+      const body = JSON.parse(response.message.content);
+      requireThat(response.model === state.identities?.model_name && response.done === true && !response.error &&
+        body && typeof body === "object" && !Array.isArray(body),
+        "PHASE_HANDOFF_RAW_RESPONSE_INVALID");
+      const identities = ["schema_version", "proposal_id", "based_on_decision_revision", "candidate_epoch", "context_view_ref"] as const;
+      requireThat(identities.every(key => !(key in body)), "PHASE_HANDOFF_RAW_IDENTITY_OVERRIDE");
+      reconstructed = parseReviewDecisionProposal({ ...expandReviewModelBody(body, bundle, state),
+        ...Object.fromEntries(identities.map(key => [key, proposal[key]])) });
+    } catch { requireThat(false, "PHASE_HANDOFF_RAW_RESPONSE_MISMATCH"); }
+    requireThat(digest(reconstructed) === digest(proposal), "PHASE_HANDOFF_RAW_RESPONSE_MISMATCH");
+    return { proposal, call: originals[0]! };
+  };
+  const accepted = operations.filter(op => (op.proposal as Json)?.action_kind === "ACCEPT_PLAN" && op.status === "COMPLETED");
+  requireThat(accepted.length === 1, "PHASE_HANDOFF_ACCEPT_AMBIGUOUS");
+  const accept = accepted[0]!, acceptedOrigin = origin(accept);
+  requireThat(acceptedOrigin.proposal.action_kind === "ACCEPT_PLAN" &&
+    cycle.accepted_plan_ref === draft.ref &&
+    digest(acceptedOrigin.proposal.payload) === digest({ draft_ref: draft.ref, draft_digest: draft.digest }) &&
+    accept.result?.status === "PLAN_ACCEPTED_FOR_REVIEW" && accept.result.draft_ref === draft.ref &&
+    accept.result.draft_digest === draft.digest, "PHASE_HANDOFF_ACCEPT_MISMATCH");
+  const drafts = operations.filter(op => "plan:" + op.id === draft.ref);
+  requireThat(drafts.length === 1, "PHASE_HANDOFF_DRAFT_AMBIGUOUS");
+  const original = drafts[0]!, draftOrigin = origin(original);
+  requireThat(draftOrigin.proposal.action_kind === "PLAN_DRAFT" && digest(draftOrigin.proposal) === digest(draft.proposal) &&
+    original.result?.status === "BOUND_PLAN" && original.result.draft_ref === draft.ref &&
+    original.result.draft_digest === draft.digest, "PHASE_HANDOFF_DRAFT_MISMATCH");
+  requireThat(draftOrigin.proposal.based_on_decision_revision < acceptedOrigin.proposal.based_on_decision_revision &&
+    acceptedOrigin.proposal.based_on_decision_revision < state.decision_basis_revision,
+    "PHASE_HANDOFF_OPERATION_ORDER_INVALID");
+  if (capabilityFirst(state)) {
+    const selections = operations.filter(op => "selection:" + op.id === selected?.ref);
+    requireThat(selected && selections.length === 1, "PHASE_HANDOFF_SELECTION_MISSING");
+    const selectionOrigin = origin(selections[0]!);
+    requireThat(selectionOrigin.proposal.action_kind === "SELECT_CAPABILITY" &&
+      digest(selectionOrigin.proposal) === digest(selected.proposal) &&
+      selected.digest === digest({ basis: reviewPlanBasis(bundle, state), selection: selected.proposal.payload.selection,
+        contract_digest: digest(phaseContract) }) && selections[0]!.result?.selection_digest === selected.digest,
+      "PHASE_HANDOFF_SELECTION_MISMATCH");
+  }
+  const compilation = compilePhasePlan(bundle, draftOrigin.proposal, state.planning_confirmation);
+  requireThat(compilation.status === "BOUND_PLAN" && compilation.phase_plan && draft.compiled === null &&
+    draft.proposal.payload.draft.capability_ref === phaseContract.capability_ref,
+    "PHASE_HANDOFF_COMPILATION_REJECTED");
+  const plan = compilation.phase_plan;
+  requireThat([draft.phase_plan, original.result?.compiled_phase_plan, accept.result?.compiled_phase_plan]
+    .every(value => digest(value ?? null) === digest(plan)) &&
+    [draft.planning_semantics, original.result?.planning_semantics, accept.result?.planning_semantics]
+    .every(value => digest(value ?? null) === digest(compilation.planning_semantics ?? null)) &&
+    original.result?.compiled_check === null && accept.result?.compiled_check === null,
+    "PHASE_HANDOFF_COMPILED_PLAN_MISMATCH");
+  const recomputed = digest({ basis: reviewPlanBasis(bundle, state), draft: draft.proposal.payload.draft,
+    compiled: null, phase: plan,
+    ...(capabilityFirst(state) ? { selection: { ref: selected!.ref, digest: selected!.digest } } : {}) });
+  requireThat(draft.digest === recomputed, "PHASE_HANDOFF_PLAN_DIGEST_MISMATCH");
+  const binding = { run_id: run.id, candidate_epoch: state.candidate_epoch, decision_revision: state.decision_basis_revision,
+    event_seq: state.event_seq, bundle_digest: run.bundle_digest, baseline_sha: bundle.baseline_sha, candidate_sha: bundle.candidate_sha,
+    product_binding: bundle.product_binding ?? null, accepted_operation_id: accept.id, draft_ref: draft.ref, draft_digest: draft.digest,
+    contract_digest: digest(phaseContract), plan };
+  return { schema_version: 1, status: "ACCEPTED_PHASE_PLAN_REVALIDATED", binding, binding_digest: digest(binding),
+    read_at: snapshot.observed_at,
+    origin_receipts: [draftOrigin, acceptedOrigin].map(({ call }) => ({ model_call_id: call.id, raw_response_sha256: sha(call.raw_response!) })),
+    scope: "LOCAL_TRUSTED_LEDGER_HANDOFF", fresh_source_access_required: true, fresh_deployments_required: true,
+    execution_authorized: false, semantic_correctness: "NOT_ESTABLISHED", current_candidate_coverage: [], final_eligible: false };
+}
