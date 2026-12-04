@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "typecheck": "PASS",
+  "runtime_tests": {
+    "passed": 422,
+    "failed": 0,
+    "skipped": 0
+  },
+  "independent_evaluator_tests": {
+    "passed": 13,
+    "failed": 0
+  },
+  "before_paired_input_regressions": [
+    {
+      "case_id": "review_e",
+      "run_id": "9aa1705c-bef3-458b-a3a9-1fddf30c2646",
+      "sample_role": "REGRESSION_ONLY",
+      "calls_reserved": 6,
+      "completed_calls": 6,
+      "runtime_status": "STOPPED",
+      "stop_reason": "CHECK_REPAIR_LIMIT",
+      "accepted_plans": 0,
+      "drafts": 3,
+      "prompt_tokens": 54850,
+      "output_tokens": 6291,
+      "dominant_failure": "IDENTICAL_MAIN_CONTROL_OVERRIDES",
+      "oracle_execution": "NOT_RUN"
+    },
+    {
+      "case_id": "review_f",
+      "run_id": "126ffb80-2e96-4c6b-9b59-94eb762de57e",
+      "sample_role": "REGRESSION_ONLY",
+      "calls_reserved": 6,
+      "completed_calls": 6,
+      "runtime_status": "STOPPED",
+      "stop_reason": "CHECK_REPAIR_LIMIT",
+      "accepted_plans": 0,
+      "drafts": 3,
+      "prompt_tokens": 53883,
+      "output_tokens": 5617,
+      "dominant_failure": "IDENTICAL_MAIN_CONTROL_OVERRIDES",
+      "oracle_execution": "NOT_RUN"
+    }
+  ],
+  "after_paired_input_model_evaluation": "PENDING",
+  "semantic_acceptance_criteria_weakened": false,
+  "current_candidate_coverage": []
+}

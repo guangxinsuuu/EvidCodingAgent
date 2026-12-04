@@ -325,6 +325,36 @@ pgTest("主图调查PG：可读规则未调查时不能直接交给人，拒绝�
   assert.deepEqual(final.current_candidate_coverage,[]);
 });
 
+pgTest("成对因素PG：原wire保留；同值仍拒绝，模型改变控制值后才形成可接受计划",async t=>{
+  const paired = (control:string) => {
+    const value=draft(),fields=(value.payload as Json).draft as Json;
+    delete fields.inputs;delete fields.control_inputs;
+    Object.assign(fields,{input_encoding:"PAIRED_OVERRIDES_V1",shared_inputs:[],input_contrasts:[{
+      name:"commercial_source.contracts.0.acceptance.accepted_at",main_value:"2026-11-05T00:00:00Z",control_value:control}]});
+    return value;
+  };
+  const h=await harness(t,[direction(),readRule(),select(),paired("2026-11-05T00:00:00Z"),paired("2026-11-01T00:00:00Z"),accept],
+    {model_calls:7,reads:2,no_progress:3,plan_repairs:2});
+  for(let i=0;i<3;i++) await step(h.runtime,h.runId);
+  const rejected=await step(h.runtime,h.runId);
+  assert.equal(rejected.result.status,"NEEDS_REVISION");
+  assert.ok((rejected.result.issues as Json[]).some(issue=>issue.code==="CONTROL_NOT_DISTINGUISHABLE"));
+  assert.equal((await step(h.runtime,h.runId)).result.status,"BOUND_PLAN");
+  assert.equal((await step(h.runtime,h.runId)).result.status,"PLAN_ACCEPTED_FOR_REVIEW");
+  const calls=(await h.runtime.store.pool.query("SELECT raw_response,proposal,usage FROM verify_runtime.calls WHERE run_id=$1 AND proposal->>'action_kind'='PLAN_DRAFT' ORDER BY created_at",[h.runId])).rows;
+  assert.equal(calls.length,2);
+  for(const call of calls){
+    const wire=JSON.parse(JSON.parse(call.raw_response).message.content).payload.draft;
+    assert.equal(wire.input_encoding,"PAIRED_OVERRIDES_V1");assert.equal(wire.inputs,undefined);
+    const expanded=call.proposal.payload.draft;
+    assert.deepEqual(expanded.inputs,[{name:wire.input_contrasts[0].name,value:wire.input_contrasts[0].main_value}]);
+    assert.deepEqual(expanded.control_inputs,[{name:wire.input_contrasts[0].name,value:wire.input_contrasts[0].control_value}]);
+    assert.equal(expanded.input_encoding,undefined);assert.ok(call.usage.output_tokens>0);
+  }
+  const final=await h.runtime.projection(h.runId);
+  assert.equal(final.model_calls_used,6);assert.deepEqual(final.current_candidate_coverage,[]);
+});
+
 pgTest("主图重开PG：跨重启幂等，不退额度；修改后重新绑定并接受",async t=>{
   const h=await harness(t,[direction(),readRule(),select(),draft(),reopen("PLAN",["/inputs"]),
     draft({inputs:[{name:"commercial_source.contracts.0.acceptance.accepted_at",value:"2026-11-04T00:00:00Z"}]}),accept],

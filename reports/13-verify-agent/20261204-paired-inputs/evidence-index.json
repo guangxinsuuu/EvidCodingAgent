@@ -1,0 +1,24 @@
+{
+  "artifacts": [
+    {
+      "path": "artifacts/verify-agent/20261204-provider-fixed-review_e-run/full-evidence.json",
+      "sha256": "f60a34baa8b9b154a1c09ff576a128ceb9df0547199c98098601974b068908de",
+      "public_raw_contents": false
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-provider-fixed-review_e-run/independent-evaluation.private.json",
+      "sha256": "82eba73ce89da2a784223e3946de5f20e04bb7b6a4ccd2c9c46c592aa4b0f7ef",
+      "public_raw_contents": false
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-provider-fixed-review_f-run/full-evidence.json",
+      "sha256": "09c94d128dff1e7a7e82cd7867c0afb74765256b6f91df2d1cbf994bdafc0fde",
+      "public_raw_contents": false
+    },
+    {
+      "path": "artifacts/verify-agent/20261204-provider-fixed-review_f-run/independent-evaluation.private.json",
+      "sha256": "3d11a400e2874a6fe7092eff34df9e498d2f21ee1d726761dc42459579faa720",
+      "public_raw_contents": false
+    }
+  ]
+}

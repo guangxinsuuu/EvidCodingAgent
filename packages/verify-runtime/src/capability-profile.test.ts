@@ -68,8 +68,8 @@ function selectionBody(pure = false): Json {
 }
 function planBody(pure = false): Json {
   const value = body("PLAN_DRAFT", { draft: { objective: "为选定观察形成主实验及对照", plan_semantics_version: 2, forecast_relation: "DIFFERENT",
-    inputs: pure ? [{ name: "billing.total_amount_cents", value: "100" }] : [{ name: "case", value: "late_usage" }],
-    control_inputs: pure ? [{ name: "billing.total_amount_cents", value: "101" }] : [{ name: "case", value: "post_claim_usage" }],
+    ...(pure ? {input_encoding:"PAIRED_OVERRIDES_V1", input_contrasts:[{name:"billing.total_amount_cents", main_value:"100", control_value:"101"}], shared_inputs:[]}
+      : {inputs:[{ name: "case", value: "late_usage" }],control_inputs:[{ name: "case", value: "post_claim_usage" }]}),
     ...(pure ? {} : { phase_stages: phaseContract.stages }), operator: "EQUALS", expected_value: "true", expected_baseline: "true", expected_candidate: "false",
     control_relation: "SAME", control_reason: "两组前提固定，明确区分实验所控制的因素。", change_reason: "按已选择的关系比较基线与候选并保留相反观察。" } });
   delete value.requirement_refs; delete value.hypothesis_refs; delete value.hypothesis_updates;
@@ -196,7 +196,7 @@ test("单能力草案只生成该工具的业务参数，阶段顺序和预期�
   }
   const pure = fixture(true); select(pure, true); const pureCheck = validate(pure);
   assert.equal(pureCheck(planBody(true)), true, JSON.stringify(pureCheck.errors));
-  const incomplete = planBody(true); delete ((incomplete.payload as Json).draft as Json).control_inputs;
+  const incomplete = planBody(true); delete ((incomplete.payload as Json).draft as Json).input_contrasts;
   assert.equal(pureCheck(incomplete), false, "首次选择纯函数也应要求完整草案");
 });
 
@@ -213,6 +213,20 @@ test("纯函数生成类型跟随已选观察，存在性空串与可空预测�
   assert.equal(check(nullable),true,JSON.stringify(check.errors));
   const view=contextView(f.bundle,f.state),contract=(view.planning_contracts as Json[])[0]!;
   assert.equal((contract.input_semantics as Json).mode,"OVERRIDES_ON_TWO_INDEPENDENT_FROZEN_FIXTURE_COPIES");
+});
+
+test("原生成对因素绑定真实输入类型；不支持的字段和混合两种编码不能生成",()=>{
+  const f=fixture(true);select(f,true);const check=validate(f);
+  for(const update of [{inputs:[]},{input_encoding:"UNVERSIONED"},{input_contrasts:[]},
+    {input_contrasts:[{name:"invented.path",main_value:"0",control_value:"1"}]},
+    {input_contrasts:[{name:"commercial_source.contracts.0.terms.special_terms",main_value:"false",control_value:"invented"}]},
+    {shared_inputs:Array(5).fill({name:"billing.currency",value:"USD"})}]){
+    const invalid=planBody(true);Object.assign((invalid.payload as Json).draft as Json,update);
+    assert.equal(check(invalid),false,JSON.stringify(update));
+  }
+  const value=full(f,planBody(true)) as PlanProposal;
+  assert.deepEqual(value.payload.draft.inputs,[{name:"billing.total_amount_cents",value:"100"}]);
+  assert.deepEqual(value.payload.draft.control_inputs,[{name:"billing.total_amount_cents",value:"101"}]);
 });
 
 test("机械展开引用保留原文和显式错误，不替模型更换规则、工具或观察", () => {

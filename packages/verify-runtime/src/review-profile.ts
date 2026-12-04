@@ -2,6 +2,7 @@ import { reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap
 import { assessReviewBasis } from "./review-planning.js";
 import { capabilitySelectionCatalog, selectableCapabilityDiffs, visibleDiffAnchors } from "./capability-selection.js";
 import { bindPhaseAssertion } from "./phase-assertions.js";
+import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./paired-inputs.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 const actions = ["UPDATE_DIRECTION", "READ", "SELECT_CAPABILITY", "PLAN_DRAFT", "ACCEPT_PLAN", "REOPEN_PLANNING", "CLARIFY", "NOVEL_CHECK", "STOP"];
@@ -324,6 +325,17 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
       const variant={type:"object",additionalProperties:false,required:phase ? [...complete,"phase_stages"] : complete, properties};
       if(!phase && capabilityFirst(state) && selected) {
         const output=(c.outputs as Json[]).find(o=>o.field===selected.observation_field)!;
+        // 一次生成同一因素的两组取值，避免将整份默认夹具复制到两个数组。
+        // 原 wire 有显式编码版本；展开后仍按原 PlanDraft 和绑定器验证，不能借格式升级补答案。
+        const pairedRef = "pairedInput" + index;
+        defs[pairedRef] = pairedInputSchema((defs[inputRef] as Json).oneOf as Json[]);
+        const paired = properties as Json;
+        delete paired.inputs; delete paired.control_inputs;
+        paired.input_encoding = { const: pairedInputEncoding };
+        paired.input_contrasts = { type: "array", minItems: 1, maxItems: 4, items: { $ref: "#/$defs/" + pairedRef } };
+        paired.shared_inputs = { type: "array", maxItems: 4, items: { $ref: "#/$defs/" + inputRef } };
+        variant.required = variant.required.filter(key => !["inputs", "control_inputs"].includes(key))
+          .concat(["input_encoding", "input_contrasts", "shared_inputs"]);
         // 每个算子分支自包含，避免 Provider 忽略父层继承。没有填入候选答案，
         // 只是让 bool 不能变成字段名、PRESENT 不能带一个编造的事实值。
         return (output.operators as string[]).map(operator=>({...variant,properties:{...properties,
@@ -469,7 +481,8 @@ export function expandReviewModelBody(body: Json, bundle?: ReleaseBundle, state?
   if (!draft || typeof draft !== "object" || Array.isArray(draft)) return body;
   const selected=bundle && state && capabilityFirst(state) ? currentSelection(bundle,state) : undefined;
   if (!selected && "requirement_refs" in body) return body;
-  const expanded={...(draft as Json)};
+  const selectedContract = bundle?.planning_contracts?.find(contract => contract.capability_ref === selected?.capability_ref);
+  const expanded={...(selectedContract?.execution_mode === "PURE_FIXTURE" ? expandPairedInputs(draft as Json) : draft as Json)};
   if (selected) for (const [key,value] of Object.entries({selection_ref:selected.ref,selection_digest:selected.digest,
     capability_ref:selected.capability_ref,requirement_ref:selected.requirement_ref,diff_ref:selected.diff_ref,
     changed_fields:selected.proposal.payload.selection.changed_fields,observation_field:selected.observation_field}))
@@ -548,7 +561,7 @@ For changed_fields copy literal anchors from the selected diff's changed_field_a
 After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planning_contracts. Runtime copies the selected capability, requirement, hypothesis, diff, changed_fields, observation and selection identity. Do not repeat or replace those fields. Use plan_semantics_version=2. Choose objective, main/control inputs, rule-backed expected_value, B/C predictions, forecast_relation and control/change reasons. requirement_intents comes from the frozen request and is not a model choice. Values are strings. For a phase capability copy its full ordered phase_stages; use only its registered case profiles. Different main/control inputs must answer a business question, not merely fill columns. Equal outcomes may be meaningful if the design tests a required invariant. expected_value is the unchanged rule assertion; predictions can be wrong. forecast_relation describes only your predictions: SAME means equal B/C values; DIFFERENT means different values. A PRESERVE requirement can legitimately have DIFFERENT predictions when you suspect a regression. Do not emit legacy claim.
 A new READ receipt or hypothesis change invalidates the selection and draft. When planning_stage is REVIEW_BOUND_PLAN, review the existing plan instead of generating it again. Accept only if its inputs reach the changed relationship, observations can distinguish it, and assertions follow rules. If a concrete flaw remains, use REOPEN_PLANNING with a current artifact and precise issue_paths; otherwise READ an identified missing source, report a capability gap, clarify or stop. Reopening consumes discovery budget, is capped, and is not new evidence. There is no automatic acceptance. You cannot silently reselect or overwrite a bound plan. ACCEPT_PLAN refers to the current bound draft only; inspect its feedback and remaining obligations. Acceptance is scoped planning, not coverage, business correctness or release permission.
 When normative_assertions is present, its expected_value is the unchanged, version-bound rule assertion. It is not a prediction: expected_baseline and expected_candidate remain your uncertain forecasts. A suspected bug can predict false while the rule still requires true. Never relax the assertion to match a suspected failure. A different rule version requires a new trusted binding, not a model override.
-For PURE_FIXTURE, inputs/control_inputs are small explicit overrides of two independent default copies. Omitted fields keep the shown defaults. Select the factors needed to distinguish your hypothesis; do not copy every default. Include at least one shared field with different values in main/control. B versus C predicts the effect of a code change; main versus control varies the experimental condition. Neither replaces the other. expected_value is an actual value of the chosen output type, never the output field's name.
+For PURE_FIXTURE, use input_encoding=PAIRED_OVERRIDES_V1. input_contrasts lists 1 to 4 factors: each has one exact input name, main_value and control_value. Choose values that distinguish the changed business relationship, with at least one genuinely different pair. shared_inputs contains only necessary common overrides, usually an empty array; defaults are already retained. Runtime expands these exact values into two independent fixture copies; it does not choose values for you. Do not copy the default input catalog or repeat a name across shared_inputs/input_contrasts. For phase capabilities keep the registered inputs/control_inputs case profiles instead. B versus C predicts the code change; main versus control varies the experimental condition. expected_value is an actual value of the chosen output type, never the output field's name.
 Use decision_frame to name the current evidence gap, select its question and give two distinguishable possible observations with their implications/next actions. Explanations are brief auditable work products, not evidence.
 Discovery, shared finite repair and one review-close call are within the same total budget. The last two discovery turns preserve selection then draft. A repair must be a complete replacement, never a field-only patch. Reads, invalid output and unsuccessful retries still cost budget. Re-selecting does not reset repair allowance. Never fabricate results to finish. CLARIFY and STOP retain uncertainty; neither sends a message or passes the candidate.`;
 
