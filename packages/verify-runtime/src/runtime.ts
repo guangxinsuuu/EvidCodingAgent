@@ -631,6 +631,7 @@ export class Runtime {
           result.correction = "Read the complete applicable rule excerpt before proposing assertions. A rule title or a baseline behavior is not the contract text.";
         }
         if (error === "CAPABILITY_GAP_GROUNDING_REQUIRED") result.correction = "Read a relevant rule or implementation material before claiming a capability gap. Inspect the registered planning contract; an unexecuted prerequisite is not a missing interface.";
+        if (p.schema_version === 3 && p.action_kind === "CLARIFY") result.correction = "Inspect clarification_policy.targets and name only an eligible requirement with a concrete missing human decision. An unknown execution result within empirical_scope is an experiment question. STOP remains available; no plan is automatically accepted.";
         if (p.schema_version === 3 && !result.correction) result.correction = "Inspect review_basis, allowed_actions and the exact plan reference. Resolve missing/conflicting requirements by READ or CLARIFY; a new observation or changed hypothesis requires a freshly compiled plan.";
         const repair=this.reviewReferenceRepair(row,p,error);if(repair)result={...result,...repair};
       }

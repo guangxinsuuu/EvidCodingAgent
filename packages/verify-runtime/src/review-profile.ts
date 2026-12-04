@@ -37,14 +37,42 @@ function discoveryRemaining(state: RunState): number {
   const used=Math.max(0,(state.review_cycle?.decisions_completed ?? 0)-(state.review_cycle?.repair_calls_used ?? 0)-(state.review_cycle?.closure_calls_used ?? 0));
   return Math.max(0,limit-used);
 }
+interface ClarificationPolicy {
+  available:boolean;
+  global_gap:boolean;
+  requirement_refs:string[];
+  targets:{requirement_ref:string;reason:"RECORDED_BASIS_GAP"|"READ_RULE_AMBIGUITY"}[];
+  empirical_scope:{requirement_ref:string;observation_field:string;selection_ref:string;assertion_ref:string}|null;
+  reason:string;
+}
 /**
- * 可查询的规则事实先调查，再请求人员裁定。已有权威/材料缺项直接允许澄清；
- * 完整读取任一适用规则后仍保留澄清出口，不要求读完全部资料，也不猜测人类答案。
+ * contextView / 原生 Schema / submit 共用同一澄清范围。先读可获得的规则；
+ * 已登记的缺项始终保留人员出口。若当前选择已经绑定准确规则断言，缺少实测结果
+ * 应由实验处理，不能把“候选到底怎样”再次交给人充当验收依据。
+ * 这里只排除当前选择的规范已确定范围，不裁决自然语言，也不宣称整项业务已完整。
+ * 其他已读规则的歧义、全局缺项及 STOP 均保留；过期选择不能继续限制人员澄清。
  */
-function clarificationReady(bundle: ReleaseBundle,state: RunState,grounded: readonly string[]): boolean {
-  if(!capabilityFirst(state)) return true;
+export function reviewClarificationPolicy(bundle: ReleaseBundle,state: RunState,grounded: readonly string[]): ClarificationPolicy {
+  if(!capabilityFirst(state)) return {available:true,global_gap:true,requirement_refs:[...bundle.requirement_refs],
+    targets:[],empirical_scope:null,reason:"Legacy DIRECT_DRAFT clarification remains available."};
   const basis=assessReviewBasis(bundle,state.planning_confirmation);
-  return basis.gaps.length>0 || grounded.some(ref=>basis.eligible_requirement_refs.includes(ref));
+  const selected=currentSelection(bundle,state);
+  const assertion=selected && grounded.includes(selected.requirement_ref)
+    ? bindPhaseAssertion(bundle,selected.requirement_ref,selected.observation_field) : undefined;
+  const empiricalScope=selected && assertion?.status === "BOUND" ? {
+    requirement_ref:selected.requirement_ref,observation_field:selected.observation_field,
+    selection_ref:selected.ref,assertion_ref:String(assertion.assertion.id)} : null;
+  const globalGap=basis.gaps.some(gap=>!gap.requirement_refs.length);
+  const targets=bundle.requirement_refs.flatMap<ClarificationPolicy["targets"][number]>(ref=>{
+    if(globalGap || basis.gaps.some(gap=>gap.requirement_refs.includes(ref)))
+      return [{requirement_ref:ref,reason:"RECORDED_BASIS_GAP" as const}];
+    if(grounded.includes(ref) && basis.eligible_requirement_refs.includes(ref) && empiricalScope?.requirement_ref!==ref)
+      return [{requirement_ref:ref,reason:"READ_RULE_AMBIGUITY" as const}];
+    return [];
+  });
+  return {available:globalGap || targets.length>0,global_gap:globalGap,
+    requirement_refs:targets.map(target=>target.requirement_ref),targets,empirical_scope:empiricalScope,
+    reason:"CLARIFY must name an available target and a missing human decision. Recorded authority/material gaps remain eligible. For empirical_scope the exact selected observation already has a rule-bound assertion: candidate behavior is an experiment question, not a missing business rule. Other read-rule ambiguity remains eligible. STOP always retains unresolved work; nothing here accepts or executes a plan."};
 }
 /** 重新审议只能指出当前产物已有的可编辑字段，不能借理由修改验收规则或身份。 */
 export function planningReopenTargets(bundle: ReleaseBundle, state: RunState): Json[] {
@@ -184,8 +212,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
       reference_catalog: { hypothesis_refs: state.hypotheses.map(h=>({ref:h.id,status:h.status,statement:h.statement})),
         requirement_refs: bundle.requirement_refs, evidence_refs: base.allowed_evidence_refs },
       planning_stage: reviewPlanningStage(bundle,state),
-      clarification_policy:{available:clarificationReady(bundle,state,grounded),
-        reason:"If an eligible rule is available and no authority/material gap is recorded, READ the applicable rule before asking a human what it says. After reading, genuine ambiguity may be clarified. STOP remains available."},
+      clarification_policy:reviewClarificationPolicy(bundle,state,grounded),
       planning_semantics_version:2,
       requirement_intents: bundle.review_request?.requirements.map(r=>({requirement_ref:r.id,kind:r.kind,material_ref:r.material_ref})),
       reopen_targets:planningReopenTargets(bundle,state),
@@ -239,7 +266,7 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
   const basis = assessReviewBasis(bundle, state.planning_confirmation);
   const planReady = currentPlanReady(bundle,state);
   const findingReady=assessPhaseFinding(bundle,state).status === "SCOPED_FAILURE_SUPPORTED";
-  const exits=clarificationReady(bundle,state,grounded) ? ["CLARIFY","STOP"] : ["STOP"];
+  const exits=reviewClarificationPolicy(bundle,state,grounded).available ? ["CLARIFY","STOP"] : ["STOP"];
   const terminal = [...(findingReady ? ["REPORT_FINDING"] : []),...(planReady ? ["ACCEPT_PLAN"] : []),...exits];
   const selected = currentSelection(bundle, state);
   const groundedEligible=basis.eligible_requirement_refs.filter(ref=>grounded.includes(ref));
@@ -524,6 +551,11 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
   // 在生成端镜像既有非空门槛，避免合法 JSON 连续浪费探索额度；假设是否引用
   // 实际 diff 仍由 reviewProposalError 独立核验，不在这里替模型填写业务判断。
   if (capabilityFirst(state)) defs.reviewDirectionHypothesisUpdates = { ...(props.hypothesis_updates as Json), minItems: 1 };
+  // 只约束模型声明的澄清对象，不替模型编造缺项或人的答案；提交端还会独立检查。
+  if (capabilityFirst(state)) {
+    const clarification=reviewClarificationPolicy(bundle,state,grounded);
+    defs.reviewClarificationRequirementRefs={...references(clarification.requirement_refs),minItems:clarification.global_gap ? 0 : 1};
+  }
   // 固定空值不交给 Provider 生成。部分 grammar 对 maxItems:0 支持不完整，
   // 曾把既有假设 ID 写进更新数组。接收端只补缺失的 []，显式错误仍原样拒绝。
   const omit = (action: string, key: string): boolean => key === "requirement_refs" && action === "PLAN_DRAFT" || capabilityFirst(state) && (
@@ -538,7 +570,8 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
     properties: { decision_frame: shared.decision_frame, action_kind: { const: capabilityFirst(state)?modelActionName(b.if.properties.action_kind.const):b.if.properties.action_kind.const },
       ...Object.fromEntries(common.filter(key => key !== "decision_frame" && !omit(b.if.properties.action_kind.const,key)).map(key =>
         [key, key === "hypothesis_updates" && capabilityFirst(state) && b.if.properties.action_kind.const === "UPDATE_DIRECTION"
-            ? {$ref:"#/$defs/reviewDirectionHypothesisUpdates"} : shared[key]])),
+            ? {$ref:"#/$defs/reviewDirectionHypothesisUpdates"} : key === "requirement_refs" && capabilityFirst(state) && b.if.properties.action_kind.const === "CLARIFY"
+            ? {$ref:"#/$defs/reviewClarificationRequirementRefs"} : shared[key]])),
       payload: b.then.properties.payload },
   }));
   // 未开放 PLAN_DRAFT 等动作时，不把其输入类型也发送给模型。
@@ -608,6 +641,11 @@ export function reviewProposalError(bundle: ReleaseBundle, state: RunState, p: R
   if (capabilityFirst(state) && p.action_kind === "PLAN_DRAFT" && !currentSelection(bundle,state)) return "PLAN_CAPABILITY_SELECTION_REQUIRED";
   if (capabilityFirst(state) && p.action_kind === "ACCEPT_PLAN" && state.review_cycle?.draft && !currentPlanReady(bundle,state)) return "PLAN_SELECTION_STALE";
   if (!allowedReviewActions(bundle, state, grounded).includes(p.action_kind)) return "REVIEW_ACTION_NOT_AVAILABLE";
+  if(capabilityFirst(state) && p.action_kind === "CLARIFY") {
+    const clarification=reviewClarificationPolicy(bundle,state,grounded);
+    if(!p.requirement_refs.length && !clarification.global_gap) return "CLARIFICATION_REQUIREMENT_SCOPE_REQUIRED";
+    if(p.requirement_refs.some(ref=>!clarification.requirement_refs.includes(ref))) return "CLARIFICATION_REQUIREMENT_SCOPE_UNAVAILABLE";
+  }
   if (p.action_kind === "REPORT_FINDING") {
     const basis=assessPhaseFinding(bundle,state).basis;
     if (!basis || p.payload.basis_ref!==basis.ref) return "FINDING_BASIS_STALE";
@@ -687,6 +725,7 @@ For SELECT_CAPABILITY omit outer requirement_refs/hypothesis_refs: Runtime copie
 For changed_fields copy literal anchors from the selected diff's changed_field_anchors. Do not invent a dotted property path to paraphrase a bracket/get expression. Anchors prove only a text reference; they do not establish business relevance.
 After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planning_contracts. Runtime copies the selected capability, requirement, hypothesis, diff, changed_fields, observation and selection identity. Do not repeat or replace those fields. Use plan_semantics_version=2. Choose objective, main/control inputs, rule-backed expected_value, B/C predictions, forecast_relation and control/change reasons. requirement_intents comes from the frozen request and is not a model choice. Values are strings. For a phase capability copy its full ordered phase_stages; use only its registered case profiles. Different main/control inputs must answer a business question, not merely fill columns. Equal outcomes may be meaningful if the design tests a required invariant. expected_value is the unchanged rule assertion; predictions can be wrong. forecast_relation describes only your predictions: SAME means equal B/C values; DIFFERENT means different values. A PRESERVE requirement can legitimately have DIFFERENT predictions when you suspect a regression. Do not emit legacy claim.
 A new READ receipt or hypothesis change invalidates the selection and draft. When planning_stage is REVIEW_BOUND_PLAN, review the existing plan instead of generating it again. Accept only if its inputs reach the changed relationship, observations can distinguish it, and assertions follow rules. If a concrete flaw remains, use REOPEN_PLANNING with a current artifact and precise issue_paths; otherwise READ an identified missing source, report a capability gap, clarify or stop. Reopening consumes discovery budget, is capped, and is not new evidence. There is no automatic acceptance. You cannot silently reselect or overwrite a bound plan. ACCEPT_PLAN refers to the current bound draft only; inspect its feedback and remaining obligations. Acceptance is scoped planning, not coverage, business correctness or release permission.
+CLARIFY follows clarification_policy: name eligible requirement_refs and the specific missing human decision. A recorded authority/material gap or ambiguity in a read rule can need a person. In empirical_scope the selected observation already has an exact rule-bound assertion: asking whether the changed candidate satisfies it is the purpose of an experiment, not a missing requirement. Investigate, plan or review that experiment, or STOP with the unresolved limitation. Other requirements may still be clarified. Neither narrowing clarification nor a BOUND_PLAN compels acceptance, execution or PASS.
 When normative_assertions is present, its expected_value is the unchanged, version-bound rule assertion. It is not a prediction: expected_baseline and expected_candidate remain your uncertain forecasts. A suspected bug can predict false while the rule still requires true. Never relax the assertion to match a suspected failure. A different rule version requires a new trusted binding, not a model override.
 For PURE_FIXTURE, use input_encoding=PAIRED_OVERRIDES_V1. input_contrasts lists 1 to 4 factors: each has one exact input name, main_value and control_value. Choose values that distinguish the changed business relationship, with at least one genuinely different pair. shared_inputs contains only necessary common overrides, usually an empty array; defaults are already retained. Runtime expands these exact values into two independent fixture copies; it does not choose values for you. Do not copy the default input catalog or repeat a name across shared_inputs/input_contrasts. For phase capabilities keep the registered inputs/control_inputs case profiles instead. B versus C predicts the code change; main versus control varies the experimental condition. expected_value is an actual value of the chosen output type, never the output field's name.
 For boolean and enumerated behavior outputs, v2 requires an exact EQUALS assertion. Merely finding a field present cannot distinguish correct and incorrect truth values or business states. Select the rule-supported value yourself; a nullable output can be checked against explicit null when the applicable requirement calls for missing information.

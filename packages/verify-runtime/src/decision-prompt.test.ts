@@ -67,6 +67,8 @@ test("决策提示：计划审查保留失效、独立断言和人工边界，�
     assert.ok(p.receipt.included_sections.includes(id));
   for(const id of ["plan_draft","pure_fixture_inputs"])assert.ok(p.receipt.omitted_sections.includes(id));
   assert.match(p.text,/Acceptance is scoped planning, not coverage/);
+  assert.ok(p.receipt.included_sections.includes("clarification_scope"));
+  assert.match(p.text,/Neither narrowing clarification nor a BOUND_PLAN compels acceptance/);
 });
 
 test("决策提示：政策增加、删段或重复时保守退回完整原文",()=>{

@@ -7,7 +7,7 @@ import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { contextRef, contextView } from "./context.js";
 import { allowedReviewActions, capabilityFirst, currentPlanReady, currentSelection, expandReviewModelBody,
-  reviewModelSchema, reviewObservationBasis, reviewPlanBasis, reviewProposalError } from "./review-profile.js";
+  reviewModelSchema, reviewObservationBasis, reviewPlanBasis, reviewProposalError, reviewClarificationPolicy } from "./review-profile.js";
 import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 type SelectionProposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
@@ -482,6 +482,50 @@ test("有来源的规则问题先读取，真实缺项或读后歧义才开放�
   assert.ok(actions.includes("CLARIFY"));
   Object.assign(f.bundle.review_request!,{known_gaps:[{id:"missing:authority",requirement_refs:["R6"],description:"规则适用对象需要负责人确认"}]});
   assert.ok(allowedReviewActions(f.bundle,f.state,[]).includes("CLARIFY"),"真正缺项不能强迫模型继续猜测");
+});
+
+test("精确断言下的实测未知不是人员缺项，生成端与提交端均限定澄清对象",()=>{
+  const f=fixture();select(f);boundPlan(f);
+  const policy=reviewClarificationPolicy(f.bundle,f.state,f.grounded);
+  assert.deepEqual(policy.requirement_refs,["R3"],"只限制当前 R6 选择，不能抹去其他规则歧义");
+  assert.equal(policy.empirical_scope?.observation_field,"new_job_created");
+  assert.equal(policy.empirical_scope?.assertion_ref,(phaseAssertionPolicy.assertions as Json[]).find(row=>row.observation_field==="new_job_created")!.id);
+  const question=body("CLARIFY",{question:"候选是否真的满足这个关系？"});
+  const error=(value:Json)=>reviewProposalError(f.bundle,f.state,full(f,value),new Set(["diff:changed","rule:R6","rule:R3"]),f.grounded);
+  assert.equal(validate(f)(question),false);
+  assert.equal(error(question),"CLARIFICATION_REQUIREMENT_SCOPE_UNAVAILABLE");
+  question.requirement_refs=[];
+  assert.equal(validate(f)(question),false);assert.equal(error(question),"CLARIFICATION_REQUIREMENT_SCOPE_REQUIRED");
+  question.requirement_refs=["R3"];
+  assert.equal(validate(f)(question),true);assert.equal(error(question),null,"门禁约束对象，不冒充自然语言裁决器");
+  f.grounded=["R6"];
+  assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("CLARIFY"));
+  assert.equal(actionBranch(schema(f),"CLARIFY"),undefined);
+  assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("STOP"));
+  assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("ACCEPT_PLAN"));
+  assert.equal(f.state.status,"ACTIVE");assert.equal(f.state.review_cycle!.accepted_plan_ref,undefined);
+});
+
+test("过期选择、来源不匹配、复合规则和明确缺项不被精确断言压过",()=>{
+  for(const mode of ["STALE_SELECTION","SOURCE_MISMATCH","RECORDED_GAP","OTHER_OBSERVATION"] as const){
+    const f=fixture();f.grounded=["R6"];select(f);
+    if(mode==="STALE_SELECTION")Object.assign(f.state.hypotheses[0]!,{statement:"新的未决问题"});
+    if(mode==="SOURCE_MISMATCH")f.bundle.materials.find(m=>m.material_ref==="rule:R6")!.sha256="0".repeat(64);
+    if(mode==="RECORDED_GAP"){
+      Object.assign(f.bundle.review_request!,{known_gaps:[{id:"missing:applicability",requirement_refs:["R6"],description:"需要负责人确认适用主体"}]});
+      select(f); // 有效身份也不能抹去已登记缺项。
+    }
+    if(mode==="OTHER_OBSERVATION")f.state.review_cycle!.selection!.observation_field="initial_eligibility";
+    assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("CLARIFY"),mode);
+  }
+  const pure=fixture(true);select(pure,true);
+  assert.ok(reviewClarificationPolicy(pure.bundle,pure.state,pure.grounded).requirement_refs.includes("R3"));
+  const global=fixture();global.grounded=[];Object.assign(global.bundle.review_request!,{requirements:[]});
+  const policy=reviewClarificationPolicy(global.bundle,global.state,[]);
+  assert.equal(policy.global_gap,true);assert.equal(policy.available,true);
+  const question=body("CLARIFY",{question:"请提供本次审查的正式要求。"});question.requirement_refs=[];
+  assert.equal(validate(global)(question),true,"没有要求时不能强迫模型捏造要求引用");
+  assert.equal(reviewProposalError(global.bundle,global.state,full(global,question),new Set(["diff:changed","rule:R6"]),[]),null);
 });
 
 test("重开目标须保留完成所需额度；次数和预留收口不能被模型扩大",()=>{

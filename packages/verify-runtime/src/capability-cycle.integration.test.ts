@@ -9,7 +9,8 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
 import type { ReviewRequest } from "@egap/contracts";
-import { capabilityContract } from "./capability-authority.js";
+import { capabilityContract, phaseContract } from "./capability-authority.js";
+import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { Runtime } from "./runtime.js";
 import {createVerifyServer} from "./server.js";
 import {contextView} from "./context.js";
@@ -687,6 +688,54 @@ pgTest("主图调查PG：可读规则未调查时不能直接交给人，拒绝�
   const final=await h.runtime.projection(h.runId);
   assert.equal(final.status,"PLANNED");assert.equal(final.model_calls_used,6);
   assert.deepEqual(final.current_candidate_coverage,[]);
+});
+
+pgTest("澄清范围PG：准确断言与草案不代替实测，拒绝泛泛澄清后可跨重启停止",async t=>{
+  // 固定回复仅验证协议，不以本夹具的选择或计划评价模型选测质量。
+  const input=JSON.parse(JSON.stringify(bundle()).replaceAll("R4","R6")) as ReviewBundle;
+  input.planning_contracts=[phaseContract];
+  Object.assign(input.materials.find(m=>m.material_ref==="rule:R6")!,{
+    content:phaseAssertionPolicy.source_fragment,sha256:phaseAssertionPolicy.source_fragment_sha256});
+  const phase=(value:Json)=>JSON.parse(JSON.stringify(value).replaceAll("R4","R6")) as Json;
+  const read=phase(readRule());(read.payload as Json).end_line=String(phaseAssertionPolicy.source_fragment).split("\n").length;
+  const selection=phase(select({capability_ref:phaseContract.capability_ref,observation_field:"new_job_created"}));
+  const plan=phase(draft({inputs:[{name:"case",value:"late_usage"}],control_inputs:[{name:"case",value:"post_claim_usage"}],
+    phase_stages:phaseContract.stages,expected_value:"true",expected_baseline:"true",expected_candidate:"false",control_relation:"SAME"}));
+  const h=await harness(t,[phase(direction()),read,selection,plan,
+    phase(decision("CLARIFY",{question:"变更后的逻辑是否影响重试与重新评估行为？"})),
+    phase(decision("STOP",{reason:"仍未获得候选实测证据，本轮停止，不接受实验或候选。"}))],
+    {model_calls:10,reads:3,no_progress:3,plan_repairs:2},input);
+  for(let i=0;i<4;i++)await step(h.runtime,h.runId);
+  const view=await h.runtime.projection(h.runId);
+  assert.equal(cycle(view).draft && (cycle(view).draft as Json).status,"BOUND_PLAN");
+  assert.equal((await step(h.runtime,h.runId)).result.error_code,"REVIEW_ACTION_NOT_AVAILABLE");
+  const context=JSON.parse((h.requests[4]!.messages as Json[])[1]!.content as string).context_view as Json;
+  assert.ok(!(context.allowed_actions as string[]).includes("CLARIFY"));
+  assert.ok((context.allowed_actions as string[]).includes("STOP"));
+  await h.close(h.runtime);const resumed=await h.open();
+  await step(resumed,h.runId);
+  const final=await resumed.projection(h.runId);
+  assert.equal(final.status,"STOPPED");assert.equal(cycle(final).accepted_plan_ref,undefined);
+  assert.equal(final.model_calls_used,6);assert.deepEqual(final.current_candidate_coverage,[]);
+  assert.equal((final.final_eligibility as Json).eligible,false);
+  const call=(await resumed.store.pool.query("SELECT raw_response,proposal FROM verify_runtime.calls WHERE run_id=$1 AND proposal->>'action_kind'='CLARIFY'",[h.runId])).rows[0]!;
+  assert.equal(call.proposal.payload.question,"变更后的逻辑是否影响重试与重新评估行为？");
+  assert.equal(JSON.parse(JSON.parse(call.raw_response).message.content).action_kind,"CLARIFY");
+});
+
+pgTest("澄清范围PG：复合规则真实歧义保留，空范围拒绝后可明确请求人员决定",async t=>{
+  const noScope=decision("CLARIFY",{question:"合同接受状态字段的适用含义需要确认。"});noScope.requirement_refs=[];
+  const h=await harness(t,[direction(),readRule(),noScope,
+    decision("CLARIFY",{question:"请确认合同接受时间相等时是否仍适用本条规则。"})],
+    {model_calls:7,reads:2,no_progress:3,plan_repairs:2});
+  await step(h.runtime,h.runId);await step(h.runtime,h.runId);
+  const rejected=await step(h.runtime,h.runId);
+  assert.equal(rejected.result.error_code,"CLARIFICATION_REQUIREMENT_SCOPE_REQUIRED");
+  assert.match(String(rejected.result.correction),/clarification_policy.targets/);
+  await step(h.runtime,h.runId);
+  const final=await h.runtime.projection(h.runId);
+  assert.equal(final.status,"BLOCKED");assert.equal(final.stop_reason,"CLARIFICATION_REQUIRED");
+  assert.equal(final.model_calls_used,4);assert.deepEqual(final.current_candidate_coverage,[]);
 });
 
 pgTest("成对因素PG：原wire保留；同值仍拒绝，模型改变控制值后才形成可接受计划",async t=>{

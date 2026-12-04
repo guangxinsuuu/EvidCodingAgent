@@ -1,0 +1,30 @@
+{
+  "scope": "CLARIFICATION_SCOPE_PROTOCOL_ONLY",
+  "build": "PASSED",
+  "typecheck": "PASSED",
+  "full_regression": {
+    "files": 43,
+    "passed": 630,
+    "failed": 1,
+    "log_sha256": "e47fb86f7ecdc269b5799e967037816afcae6d230f2d34904d35e3aadf785daa",
+    "failure": "New test used a projection field instead of actual provider context; corrected test only."
+  },
+  "targeted_pg_rerun": {
+    "passed": 2,
+    "failed": 0,
+    "skipped": 0
+  },
+  "distinct_final_passed": 631,
+  "model_quality_gate": "CLOSED",
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false,
+  "source_sha256": {
+    "packages/verify-runtime/src/review-profile.ts": "2599c29e977cf11c4807c6fcefcc0a543a39d58484906dff4172da14a9a38c1b",
+    "packages/verify-runtime/src/runtime.ts": "df2eec907f944acd944e043ff60ceae86d51f07a35a31674d998dd3c18b95b31",
+    "packages/verify-runtime/src/decision-prompt.ts": "54cac8e4595b7eb988718ea6169f81fff74fae374b58bf1dad040d9ad99e7f53",
+    "packages/verify-runtime/src/capability-profile.test.ts": "20d10fbcea8d405bdff3e4d2d6fa1dd7eb87169bbbb96221c970f4ec2b04d53d",
+    "packages/verify-runtime/src/capability-cycle.integration.test.ts": "3d0b8c0cfc3167f58213ec685d0a7928e9894952b05acb07e30e6439a4bd85ad",
+    "packages/verify-runtime/src/decision-prompt.test.ts": "1b16094d5cdb36c49cb246dd3a2152fefdef4d71483a2206e12cf72f60e8ae45"
+  }
+}
