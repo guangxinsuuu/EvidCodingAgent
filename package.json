@@ -40,6 +40,7 @@
     "review:start": "pnpm build && node apps/review-workbench/dist/main.js",
     "review:cli": "node apps/review-workbench/dist/cli.js",
     "review:worker": "pnpm build && node apps/review-workbench/dist/evidence-worker.js",
+    "review:phase-results": "pnpm build && node apps/review-workbench/dist/phase-result-cli.js",
     "test:review": "pnpm build && node --test apps/review-workbench/dist/*.test.js",
     "setup:support:legacy": "python3 tools/support-service.py setup",
     "test:support:legacy": "pnpm check:support-protocol && python3 -m unittest discover -s tools -p 'test_*support*.py' -v && python3 tools/support-service.py test",

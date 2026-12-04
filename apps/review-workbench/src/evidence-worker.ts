@@ -15,11 +15,12 @@ import { createArchiveMcpServer, McpArchiveReader, RegisteredArchive } from "./e
 export const WORKER_CONFIG = "artifacts/review-workbench/worker-config.private.json";
 interface WorkerConfig { runtime_database_url: string; model: RuntimeConfig["model"] }
 interface Credential { run_id: string; token: string }
-export interface GraphLaunch { runtime_origin: string; run_id: string; token_file: string; output_file: string }
+export interface GraphLaunch { runtime_origin: string; run_id: string; token_file: string; output_file: string; signal?: AbortSignal }
 export type GraphRunner = (launch: GraphLaunch) => Promise<void>;
 
 /** Worker → 同一 Python ReAct Graph → scoped Runtime HTTP；子进程从不取得任何数据库凭据。 */
 export async function launchGraph(launch: GraphLaunch): Promise<void> {
+  if(launch.signal?.aborted)throw new Error("GRAPH_PROCESS_INTERRUPTED");
   const executable = resolve("services/verify-agent/.venv/bin/python");
   const args = ["-m", "verify_agent", "--runtime", launch.runtime_origin, "--run-id", launch.run_id,
     "--token-file", launch.token_file, "--output", launch.output_file, "--max-iterations", "32"];
@@ -29,13 +30,18 @@ export async function launchGraph(launch: GraphLaunch): Promise<void> {
   await new Promise<void>((done, reject) => {
     const child = spawn(executable, args, { cwd: resolve("."), env, stdio: ["ignore", "ignore", "ignore"] });
     let forced: ReturnType<typeof setTimeout> | undefined;
-    const timeout = setTimeout(() => { child.kill("SIGTERM"); forced = setTimeout(() => child.kill("SIGKILL"), 5_000); }, 25 * 60_000);
-    child.once("error", () => { clearTimeout(timeout); if (forced) clearTimeout(forced); reject(new Error("GRAPH_PROCESS_START_FAILED")); });
+    let stopping=false;
+    // 启动器失去会话锁或收到停止请求时，仅终止本次拥有的 Graph；不重试 POST。
+    const stop=()=>{if(stopping)return;stopping=true;child.kill("SIGTERM");forced=setTimeout(()=>child.kill("SIGKILL"),5_000);};
+    const timeout = setTimeout(stop, 25 * 60_000);
+    const cleanup=()=>{clearTimeout(timeout);if(forced)clearTimeout(forced);launch.signal?.removeEventListener("abort",stop);};
+    launch.signal?.addEventListener("abort",stop,{once:true});
+    if(launch.signal?.aborted)stop();
+    child.once("error", () => { cleanup(); reject(new Error("GRAPH_PROCESS_START_FAILED")); });
     child.once("exit", (code) => {
-      clearTimeout(timeout);
-      if (forced) clearTimeout(forced);
+      cleanup();
       // exit=2 也可能是正常 BLOCKED；事实由 Runtime projection 决定，不能按进程码伪造结果。
-      if (code === 0 || code === 2) done(); else reject(new Error("GRAPH_PROCESS_INTERRUPTED"));
+      if (!stopping && (code === 0 || code === 2)) done(); else reject(new Error("GRAPH_PROCESS_INTERRUPTED"));
     });
   });
 }

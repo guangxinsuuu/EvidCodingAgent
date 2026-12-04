@@ -1,0 +1,58 @@
+import path from "node:path";
+import {createHash} from "node:crypto";
+import {digest,SourceReaderSet,validateModelConfig,type Json} from "@egap/verify-runtime/review-inputs";
+import type {RuntimeConfig,Limits} from "@egap/verify-runtime";
+import {assertLocalDatabase} from "./config.js";
+import {readPhasePrivateFile} from "./phase-result-mcp.js";
+import {phaseResultRunId} from "./phase-result-task.js";
+import {PHASE_WORKER_ROOT,type PhaseResultWorkerInput} from "./phase-result-worker.js";
+
+const requireThat=(ok:unknown,code:string):void=>{if(!ok)throw new Error(code);};
+const record=(value:unknown):value is Json=>!!value&&typeof value==="object"&&!Array.isArray(value);
+const exact=(v:unknown,keys:string[])=>record(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+
+/**
+ * 私有启动 JSON 只含既有 phase 配置引用、许可、模型和有界预算。
+ * 不支持自报原件、替换父包、任意 prompt、shell、输出路径或新业务执行开关。
+ * DB/来源凭据只在本进程使用；所有依赖文件按实际字节冻结并在每次派发前重验。
+ */
+export async function loadPhaseResultWorker(filename:string):Promise<PhaseResultWorkerInput> {
+  const frozen=new Map<string,{limit:number;sha256:string}>();
+  const read=async(name:unknown,limit:number)=>{
+    requireThat(typeof name==="string"&&name.length>0,"PHASE_WORKER_CONFIG_PATH_INVALID");
+    const absolute=path.resolve(PHASE_WORKER_ROOT,String(name));
+    const bytes=await readPhasePrivateFile(absolute,limit);
+    frozen.set(absolute,{limit,sha256:createHash("sha256").update(bytes).digest("hex")});return {absolute,bytes};
+  };
+  const file=await read(filename,16384),config:unknown=JSON.parse(file.bytes.toString("utf8"));
+  requireThat(exact(config,["schema_version","phase_config_file","permit_id","model","limits"])&&
+    (config as Json).schema_version===1,"PHASE_WORKER_CONFIG_INVALID");
+  const c=config as Json,model=c.model as RuntimeConfig["model"],limits=c.limits as Limits;
+  requireThat(exact(model,["endpoint","name","digest","timeoutMs","maxOutputTokens",...(record(model)&&Object.hasOwn(model,"seed")?["seed"]:[])]),"PHASE_WORKER_MODEL_INVALID");
+  validateModelConfig(model);
+  requireThat(model.seed===undefined||Number.isSafeInteger(model.seed)&&model.seed>=0&&model.seed<=2147483647,"PHASE_WORKER_MODEL_INVALID");
+  requireThat(exact(limits,["model_calls","reads","no_progress","plan_repairs"])&&
+    Number.isInteger(limits.model_calls)&&limits.model_calls>=2&&limits.model_calls<=12&&
+    Number.isInteger(limits.reads)&&limits.reads>=1&&limits.reads<=8&&Number.isInteger(limits.no_progress)&&limits.no_progress>=1&&limits.no_progress<=3&&
+    Number.isInteger(limits.plan_repairs)&&limits.plan_repairs!>=0&&limits.plan_repairs!<=2&&limits.plan_repairs!<limits.model_calls-1,
+    "PHASE_WORKER_BUDGET_INVALID");
+  const phaseFile=await read(c.phase_config_file,65536),phase:unknown=JSON.parse(phaseFile.bytes.toString("utf8"));
+  requireThat(record(phase)&&phase.schema_version===1&&typeof phase.run_id==="string"&&typeof c.permit_id==="string"&&
+    [phase.baseline_sha,phase.candidate_sha].every(v=>typeof v==="string"&&/^[a-f0-9]{40}$/.test(v))&&
+    Array.isArray(phase.source_reader_configs)&&phase.source_reader_configs.length<=4,"PHASE_WORKER_PHASE_CONFIG_INVALID");
+  const p=phase as Json;
+  phaseResultRunId(String(p.run_id),String(c.permit_id));
+  const dsn=await read(p.runtime_dsn_file,16384),databaseUrl=dsn.bytes.toString("utf8").trim();assertLocalDatabase(databaseUrl);
+  const sourcePaths:string[]=[];
+  for(const name of p.source_reader_configs as unknown[])sourcePaths.push((await read(name,65536)).absolute);
+  const installationDigest=digest([...frozen].map(([filename,meta])=>({filename,...meta})).sort((a,b)=>a.filename.localeCompare(b.filename)));
+  return {databaseUrl,phaseConfigFile:phaseFile.absolute,parentRunId:String(p.run_id),permitId:String(c.permit_id),
+    baselineSha:String(p.baseline_sha),candidateSha:String(p.candidate_sha),model,limits,installationDigest,
+    ...(sourcePaths.length?{sourceReader:SourceReaderSet.fromFiles(sourcePaths)}:{}),
+    async assertInstallation(){
+      for(const [name,meta] of frozen){
+        const bytes=await readPhasePrivateFile(name,meta.limit);
+        requireThat(createHash("sha256").update(bytes).digest("hex")===meta.sha256,"PHASE_WORKER_INSTALLATION_CHANGED");
+      }
+    }};
+}

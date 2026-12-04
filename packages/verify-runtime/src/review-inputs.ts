@@ -6,3 +6,6 @@ export type {PlanningConfirmation} from "./planning-confirmation.js";
 export {validatePhaseResultBinding,phaseResultBinding,phaseResultReadStatus} from "./phase-result-source.js";
 export type {RunState} from "./types.js";
 export type {PhaseResultTaskBinding,PhaseResultReviewBundle,PhaseResultSourcePort} from "./phase-result-source.js";
+export {SourceReaderSet} from "./source-authority.js";
+export type {SourceReader} from "./source-authority.js";
+export {validateModelConfig} from "./model.js";

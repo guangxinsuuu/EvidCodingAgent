@@ -7,22 +7,39 @@ import { RuntimeError, requireThat } from "./types.js";
 export function createVerifyServer(runtime: Runtime) {
   const app = Fastify({ logger: false, disableRequestLogging: true, trustProxy: false,
     bodyLimit: 24_576, requestTimeout: 200_000, connectionTimeout: 200_000 });
+  const inFlight=new Set<Promise<unknown>>();
+  let closing=false;
+  /**
+   * Graph 退出会关闭客户端连接，但已接收的 Runtime handler 仍可能等待模型。
+   * Node server.close() 只等待连接，不能保证这些异步工作已结算。单独追踪 handler，
+   * 使启动器 await app.close() 后才安全关闭 Store；迟到原文/费用不得因断连丢失。
+   */
+  const tracked=<T>(work:()=>Promise<T>):Promise<T>=>{
+    requireThat(!closing,"RUNTIME_SHUTTING_DOWN",503);
+    const pending=Promise.resolve().then(work);inFlight.add(pending);
+    void pending.then(()=>inFlight.delete(pending),()=>inFlight.delete(pending));
+    return pending;
+  };
+  app.addHook("onClose",async()=>{
+    closing=true;
+    while(inFlight.size)await Promise.allSettled([...inFlight]);
+  });
   app.addHook("preHandler", async request => {
     const params = request.params as { id?: string };
     requireThat(params.id, "ROUTE_NOT_FOUND", 404);
     const header = request.headers.authorization ?? "";
     requireThat(header.startsWith("Bearer "), "ACCESS_DENIED", 403);
-    await runtime.authorize(params.id, header.slice(7));
+    await tracked(()=>runtime.authorize(params.id!, header.slice(7)));
   });
-  app.get<{ Params: { id: string } }>("/runs/:id", request => runtime.projection(request.params.id));
+  app.get<{ Params: { id: string } }>("/runs/:id", request => tracked(()=>runtime.projection(request.params.id)));
   app.post<{ Params: { id: string }; Body: { command_id: string; based_on_decision_revision: number } }>("/runs/:id/decide", request => {
     requireThat(request.body && Object.keys(request.body).length === 2, "INVALID_DECISION_COMMAND", 400);
-    return runtime.decide(request.params.id, request.body);
+    return tracked(()=>runtime.decide(request.params.id, request.body));
   });
-  app.post<{ Params: { id: string } }>("/runs/:id/proposals", request => runtime.submit(request.params.id, request.body));
-  app.get<{ Params: { id: string; operationId: string } }>("/runs/:id/operations/:operationId", request => runtime.operation(request.params.id, request.params.operationId));
+  app.post<{ Params: { id: string } }>("/runs/:id/proposals", request => tracked(()=>runtime.submit(request.params.id, request.body)));
+  app.get<{ Params: { id: string; operationId: string } }>("/runs/:id/operations/:operationId", request => tracked(()=>runtime.operation(request.params.id, request.params.operationId)));
   // 调用者可停止本次调查，不能通过同一 token 开新 run、改候选、改预算或提交运行回执。
-  app.post<{ Params: { id: string } }>("/runs/:id/cancel", request => runtime.cancel(request.params.id));
+  app.post<{ Params: { id: string } }>("/runs/:id/cancel", request => tracked(()=>runtime.cancel(request.params.id)));
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof RuntimeError) return reply.code(error.statusCode).send({ error_code: error.code });
     if (error instanceof DecisionProposalError) return reply.code(400).send({ error_code: error.error_code });

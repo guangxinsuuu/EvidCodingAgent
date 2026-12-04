@@ -38,6 +38,9 @@ export interface PhaseResultGrant {
   permit_binding_digest:string; evidence_digest:string; parent_bundle_digest:string;
 }
 export interface FreshPhaseResultPort {readFresh(grant:Readonly<PhaseResultGrant>):Promise<unknown>}
+export type PhaseResultParent = Omit<PhaseResultGrant,"plan_binding_digest"|"permit_binding_digest"|"evidence_digest">;
+/** 仅供受信启动器发现已完成原件的摘要；MCP 不暴露此入口。 */
+export interface PhaseResultBootstrapPort extends FreshPhaseResultPort {bindCurrent(parent:PhaseResultParent):Promise<PhaseResultGrant>}
 export interface PhaseResultMaterial {material_ref:string;kind:"CURRENT_PHASE_RESULT";title:string;sha256:string;content:string;
   provenance:{parent_run_id:string;parent_bundle_digest:string;permit_id:string;permit_binding_digest:string;plan_binding_digest:string;
     baseline_sha:string;candidate_sha:string;evidence_digest:string}}
@@ -47,9 +50,23 @@ export interface PhaseResultMaterial {material_ref:string;kind:"CURRENT_PHASE_RE
  * 私有配置只通过 argv 路径传入；无 shell，不把连接串/源码/模型正文送到日志。
  * 超时终止本次拥有的进程组，不自动重跑；调用者保留 UNKNOWN/失败语义。
  */
-export class LocalPhaseResultPort implements FreshPhaseResultPort {
+export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
   private readonly root=fileURLToPath(new URL("../../../",import.meta.url));
+  async bindCurrent(parent:PhaseResultParent):Promise<PhaseResultGrant> {
+    const original=await this.readOriginal(parent),evidence=original.evidence;
+    requireThat(record(evidence) && evidence.run_id===parent.parent_run_id && evidence.permit_id===parent.permit_id &&
+      evidence.parent_bundle_digest===parent.parent_bundle_digest && evidence.baseline_sha===parent.baseline_sha &&
+      evidence.candidate_sha===parent.candidate_sha && hash(evidence.plan_binding_digest) &&
+      hash(evidence.permit_binding_digest),"PHASE_RESULT_BOOTSTRAP_BINDING_MISMATCH");
+    return {...parent,plan_binding_digest:String((evidence as Json).plan_binding_digest),
+      permit_binding_digest:String((evidence as Json).permit_binding_digest),evidence_digest:String(original.evidence_digest)};
+  }
   async readFresh(grant:Readonly<PhaseResultGrant>):Promise<unknown> {
+    const original=await this.readOriginal(grant);
+    requireThat(original.evidence_digest===grant.evidence_digest,"PHASE_RESULT_READER_BINDING_MISMATCH");
+    return original;
+  }
+  private async readOriginal(grant:Readonly<PhaseResultParent>):Promise<Json> {
     const root=await realpath(this.root), config=grant.config_file;
     await readPhasePrivateFile(config,65536);
     const command=path.join(root,"services/genai-support-sut/.venv/bin/python");
@@ -69,7 +86,7 @@ export class LocalPhaseResultPort implements FreshPhaseResultPort {
     let summary:Json;
     try {summary=JSON.parse(raw);}catch{throw new Error("PHASE_RESULT_READER_PROTOCOL_INVALID");}
     requireThat(record(summary) && summary.status==="PHASE_RESULT_HANDOFF_READY" && summary.run_id===grant.parent_run_id &&
-      summary.evidence_digest===grant.evidence_digest && hash(summary.output_sha256) && typeof summary.output==="string" &&
+      hash(summary.evidence_digest) && hash(summary.output_sha256) && typeof summary.output==="string" &&
       /^artifacts\/phase-review-executions\/[a-f0-9]{32}\/paired-result\.private\.json$/.test(summary.output),"PHASE_RESULT_READER_BINDING_MISMATCH");
     const filename=path.join(root,String(summary.output));
     // Python 原规范摘要不能由 JS 的 locale 排序重新定义。CLI 已在原账本重验
@@ -78,7 +95,7 @@ export class LocalPhaseResultPort implements FreshPhaseResultPort {
     requireThat(createHash("sha256").update(bytes).digest("hex")===summary.output_sha256,"PHASE_RESULT_ORIGINAL_BYTES_CHANGED");
     const value:unknown=JSON.parse(bytes.toString("utf8"));
     requireThat(record(value) && value.evidence_digest===summary.evidence_digest,"PHASE_RESULT_READER_BINDING_MISMATCH");
-    return value;
+    return value as Json;
   }
 }
 

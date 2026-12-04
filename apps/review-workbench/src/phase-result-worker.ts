@@ -1,0 +1,120 @@
+import {createHash,randomBytes,randomUUID} from "node:crypto";
+import {readFileSync} from "node:fs";
+import path from "node:path";
+import {fileURLToPath} from "node:url";
+import {Runtime,type RuntimeConfig,type Limits} from "@egap/verify-runtime";
+import {createVerifyServer} from "@egap/verify-runtime/server";
+import {digest,validateBundle,type Json,type PlanningConfirmation,type SourceReader,type PhaseResultSourcePort} from "@egap/verify-runtime/review-inputs";
+import {PhaseResultLease,phaseLaunchCredential,publishPrivateOnce} from "./phase-result-launch-store.js";
+import {assemblePhaseResultTask,continueLocalPlanning,phaseResultRunId} from "./phase-result-task.js";
+import {LocalPhaseResultPort,RegisteredPhaseResults,createPhaseResultMcpServer,McpPhaseResultReader,type PhaseResultBootstrapPort} from "./phase-result-mcp.js";
+import {McpPhaseResultSource} from "./phase-result-source.js";
+import {launchGraph,type GraphRunner} from "./evidence-worker.js";
+
+export const PHASE_WORKER_ROOT=fileURLToPath(new URL("../../../",import.meta.url));
+export interface PhaseResultWorkerInput {
+  databaseUrl:string;phaseConfigFile:string;parentRunId:string;permitId:string;baselineSha:string;candidateSha:string;
+  installationDigest:string;assertInstallation:()=>Promise<void>;
+  sourceReader?:SourceReader;model:RuntimeConfig["model"];limits:Limits;
+}
+const requireThat=(ok:unknown,code:string):void=>{if(!ok)throw new Error(code);};
+
+/** 安装身份包含启动器、锁和实际 Python Graph；端口/PID/token 不影响恢复身份。 */
+function workerBuild():string {
+  const paths=["phase-result-worker.js","phase-result-config.js","phase-result-launch-store.js","phase-result-cli.js","evidence-worker.js",
+    "../../../services/verify-agent/src/verify_agent/__main__.py","../../../services/verify-agent/src/verify_agent/graph.py",
+    "../../../services/verify-agent/src/verify_agent/runtime_port.py","../../../services/verify-agent/src/verify_agent/protocol.py"];
+  return digest(Object.fromEntries(paths.map(name=>[name,createHash("sha256").update(readFileSync(new URL(name,import.meta.url))).digest("hex")])));
+}
+
+/** 可打印的受限摘要；原正文/证据/连接串/凭据只保留在私有账本和报告中。 */
+export function phaseWorkerSummary(runId:string,projection:Json,graphStarted:boolean,graphInterrupted:boolean):Json {
+  const uncertain=[...(projection.model_calls as Json[]??[]),...(projection.operations as Json[]??[])].some(row=>
+    ["UNKNOWN","DISPATCHED","RESERVED"].includes(String(row.status)));
+  return {status:"PHASE_RESULT_REVIEW_SNAPSHOT",run_id:runId,run_status:projection.status,event_seq:projection.event_seq,
+    model_calls_used:projection.model_calls_used,reads_used:projection.reads_used,graph_started:graphStarted,
+    graph_interrupted:graphInterrupted,pending_reconciliation:uncertain,
+    business_executed:false,current_candidate_coverage_updated:false,final_eligible:false,release_authorized:false};
+}
+
+/**
+ * CLI → 原父 Run → 固定 results 端口 → 新任务 → 私有凭据 → 同一 LangGraph。
+ * 先拿 PG session 锁，再冻结启动规格；中断后的 run/status 都沿用原 Run/预算。
+ * 默认依赖只读真实账本；测试注入端口与 Graph 仅验证协议，不能构成业务通过证据。
+ */
+export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"run"|"status",options:{
+  port?:PhaseResultBootstrapPort;graph?:GraphRunner;privateRoot?:string;signal?:AbortSignal;
+}={}):Promise<Json> {
+  const runId=phaseResultRunId(input.parentRunId,input.permitId);
+  const lease=await PhaseResultLease.acquire(input.databaseUrl,runId);
+  const signal=options.signal ? AbortSignal.any([lease.signal,options.signal]) : lease.signal;
+  const fence=async()=>{
+    requireThat(!signal.aborted,"PHASE_WORKER_STOPPED");
+    await lease.assertHeld();await input.assertInstallation();
+    requireThat(!signal.aborted,"PHASE_WORKER_STOPPED");
+  };
+  let runtime:Runtime|undefined;
+  let api:ReturnType<typeof createVerifyServer>|undefined,mcp:ReturnType<typeof createPhaseResultMcpServer>|undefined;
+  // 探活仅检测原连接。失败停止 Graph，不能通过自动重新连接把旧进程重新变成持有者。
+  const monitor=setInterval(()=>{void lease.assertHeld().catch(()=>{});},1000);
+  try {
+    await fence();
+    if(mode==="status")requireThat(await lease.exists(),"PHASE_WORKER_RUN_NOT_STARTED");
+    const saved=await lease.parent(input.parentRunId),parent=validateBundle(saved.bundle);
+    requireThat(digest(parent)===saved.bundle_digest&&parent.baseline_sha===input.baselineSha&&
+      parent.candidate_sha===input.candidateSha,"PHASE_WORKER_PARENT_CHANGED");
+    const port=options.port??new LocalPhaseResultPort();
+    const grant=await port.bindCurrent({review_run_id:runId,parent_run_id:input.parentRunId,permit_id:input.permitId,
+      config_file:input.phaseConfigFile,baseline_sha:input.baselineSha,candidate_sha:input.candidateSha,parent_bundle_digest:saved.bundle_digest});
+    requireThat(grant.review_run_id===runId&&grant.parent_run_id===input.parentRunId&&grant.permit_id===input.permitId&&
+      grant.config_file===input.phaseConfigFile,"PHASE_WORKER_BOOTSTRAP_CHANGED");
+    const registry=new RegisteredPhaseResults(port);registry.register(grant);
+    const task=await assemblePhaseResultTask(parent,grant,registry);
+    const confirmation=saved.state.planning_confirmation ?
+      continueLocalPlanning(parent,task,saved.state.planning_confirmation as PlanningConfirmation) : undefined;
+    const mcpToken=randomBytes(32).toString("hex");
+    mcp=createPhaseResultMcpServer(registry,mcpToken);await mcp.listen({host:"127.0.0.1",port:0});
+    const address=mcp.server.address();requireThat(address&&typeof address!=="string","PHASE_WORKER_MCP_UNAVAILABLE");
+    const source=new McpPhaseResultSource(registry,new McpPhaseResultReader(
+      `http://127.0.0.1:${(address as {port:number}).port}/mcp`,mcpToken),task);
+    const build=workerBuild();
+    // 同一来源在模型/工具前后都过 fence。检查与外部请求非原子；已发出的请求
+    // 无法撤回，迟到模型响应仍由 Runtime 保留原文与消耗并标 UNKNOWN。
+    const fenced:PhaseResultSourcePort={identity:{...source.identity,worker_build:build,fence:"PG_SESSION_V1"},
+      async authorize(bundle){await fence();const receipt=await source.authorize(bundle);await fence();return receipt;},
+      async read(request){await fence();const result=await source.read(request);await fence();return result;}};
+    runtime=new Runtime({databaseUrl:input.databaseUrl,model:input.model,plannerPrompt:"PHASE_RESULT_REVIEW_V1",
+      reviewPlanningMode:"CAPABILITY_FIRST",phaseResultSource:fenced,
+      ...(input.sourceReader?{sourceReader:input.sourceReader}:{}),...(confirmation?{planningConfirmation:confirmation}:{})});
+    // build/config 发生变化须显式迁移，不能拿新实现继续解释旧 Run 的预算和结果。
+    const directory=path.join(options.privateRoot??path.join(PHASE_WORKER_ROOT,"artifacts/phase-result-workers"),runId);
+    const spec={schema_version:1,run_id:runId,task_digest:digest(task),installation_digest:input.installationDigest,
+      runtime_config_digest:runtime.configDigest,limits:input.limits,worker_build:build};
+    const credential=await phaseLaunchCredential(directory,runId,spec,mode==="run");
+    await fence();
+    // status 只允许检查已存在的 Run；acceptRun 在相同身份上是无预算重置的幂等核对。
+    await runtime.acceptRun(task,credential.identity.token,input.limits,runId);
+    let projection=await runtime.reconcileProjection(runId),graphStarted=false,graphInterrupted=false;
+    const uncertain=(projection.model_calls as Json[]).some(call=>["UNKNOWN","DISPATCHED","RESERVED"].includes(String(call.status)))||
+      (projection.operations as Json[]).some(op=>["UNKNOWN","DISPATCHED"].includes(String(op.status)));
+    if(mode==="run"&&projection.status==="ACTIVE"&&!uncertain) {
+      await fence();api=createVerifyServer(runtime);await api.listen({host:"127.0.0.1",port:0});
+      const runtimeAddress=api.server.address();requireThat(runtimeAddress&&typeof runtimeAddress!=="string","PHASE_WORKER_RUNTIME_UNAVAILABLE");
+      graphStarted=true;
+      try {await (options.graph??launchGraph)({runtime_origin:`http://127.0.0.1:${(runtimeAddress as {port:number}).port}`,
+        run_id:runId,token_file:credential.tokenFile,output_file:path.join(directory,`graph.${randomUUID()}.private.json`),signal});}
+      catch {graphInterrupted=true;}
+      // 先停止入口并等待在途 Runtime handler 结算，然后读权威投影；Graph 退出码无裁决权。
+      await api.close();api=undefined;
+      await fence();projection=await runtime.reconcileProjection(runId);
+    }
+    await publishPrivateOnce(path.join(directory,`projection.${digest(projection)}.private.json`),Buffer.from(JSON.stringify(projection)));
+    return phaseWorkerSummary(runId,projection,graphStarted,graphInterrupted);
+  } finally {
+    clearInterval(monitor);
+    // 先关 HTTP/等待 Runtime 结算，再释放 session 锁，避免新启动器与旧 handler 并行消费。
+    try {await api?.close();}finally{
+      try{await mcp?.close();}finally{try{await runtime?.close();}finally{await lease.close();}}
+    }
+  }
+}
