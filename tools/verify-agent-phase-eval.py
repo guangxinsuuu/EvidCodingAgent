@@ -127,6 +127,17 @@ def definitions(source, suite):
             ("phase_q", facts, 'False', "BROKEN", 'False'),
             ("phase_r", message, 'True', "CAPABILITY_GAP", 'True'),
         ],
+        # 动作命名调整后的预先登记组：3 个可区分变化 + 1 个接口负例。
+        # 均未用于 Q 调试；仍是同一准入家族的人工合成任务，不是企业随机发布样本。
+        "action_name_gate": [
+            ("phase_s", parent, '(parent_job is not None and (not facts_changed or ' + message + '))', "BROKEN",
+             '(parent_job is not None and (not facts_changed or ' + message + '))'),
+            ("phase_t", relation, parent + ' or ' + message, "PRESERVED", parent + ' and ' + message),
+            ("phase_u", facts, 'not (facts_sha != assessment_facts_digest(snapshot["context"]))', "BROKEN",
+             'not (facts_sha != assessment_facts_digest(snapshot["context"]))'),
+            ("phase_v", relation, parent + ' or (' + message + ' and facts_changed)', "CAPABILITY_GAP",
+             parent + ' or (' + message + ' and facts_changed)'),
+        ],
     }
     # H/G 已用于公开调试，只用于同候选配对比较；绝不重新标成未见样本。
     edits = suites["qualified" if suite == "comparison" else suite]
@@ -585,7 +596,7 @@ def compare(prepared: Path, direct_run: Path, capability_run: Path, output: Path
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(); sub = p.add_subparsers(dest="command", required=True)
-    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified", "comparison", "capability_first", "quality_gate", "context_gate"), required=True)
+    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified", "comparison", "capability_first", "quality_gate", "context_gate", "action_name_gate"), required=True)
     evaluate_parser = sub.add_parser("evaluate")
     for arg in ("prepared", "run", "output"): evaluate_parser.add_argument("--" + arg, type=Path, required=True)
     evaluate_parser.add_argument("--case-id", required=True)

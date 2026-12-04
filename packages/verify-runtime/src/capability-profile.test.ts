@@ -233,9 +233,14 @@ test("缺口原生 Schema 要求具体接口限制；引用只展开一次，历
   const wire=body("NOVEL_CHECK",{objective:"需要额外的受控实验输入",capability_gap:"当前固定 profile 无法表达所需的对照条件。",
     gap_spec:{version:1,kind:"INPUT_VALUE_UNSUPPORTED",capability_ref:phaseContract.capability_ref,requirement_ref:"R6",
       hypothesis_ref:"H:changed",diff_ref:"diff:changed",input_name:"case",required_value:"new_control_profile"}});
+  wire.action_kind="DECLARE_CAPABILITY_GAP";
   delete wire.requirement_refs;delete wire.hypothesis_refs;delete wire.hypothesis_updates;
   assert.equal(validate(f)(wire),true);
   const expanded=full(f,wire);assert.deepEqual(expanded.requirement_refs,["R6"]);assert.deepEqual(expanded.hypothesis_refs,["H:changed"]);
+  assert.equal(expanded.action_kind,"NOVEL_CHECK");assert.equal(wire.action_kind,"DECLARE_CAPABILITY_GAP");
+  assert.equal(validate(f)({...wire,action_kind:"NOVEL_CHECK"}),false,"新生成菜单只展示明确的能力缺口名称");
+  const view=contextView(f.bundle,f.state);assert.ok((view.allowed_actions as string[]).includes("DECLARE_CAPABILITY_GAP"));
+  assert.equal((view.allowed_actions as string[]).includes("NOVEL_CHECK"),false);
   assert.deepEqual(expanded.hypothesis_updates,[]);assert.equal(wire.requirement_refs,undefined);
   const generic=body("NOVEL_CHECK",{objective:"执行实验",capability_gap:"当前结果未知"});
   assert.equal(validate(f)(generic),false,"新生成器不再生成两句笼统文字直接退出");

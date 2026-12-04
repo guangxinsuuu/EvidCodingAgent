@@ -1,0 +1,17 @@
+{
+  "scope": "MODEL_ACTION_NAME_INTERFACE_AND_PROTOCOL_REGRESSION",
+  "build": "PASSED",
+  "typecheck": "PASSED",
+  "typescript": {"passed": 626, "failed": 0, "skipped": 0, "duration_ms": 96304.418583},
+  "python_graph": {"passed": 41},
+  "python_driver_and_evaluator": {"passed": 18},
+  "model_action_encoding": "CAPABILITY_GAP_NAME_V1",
+  "model_action_name": "DECLARE_CAPABILITY_GAP",
+  "ledger_action_name": "NOVEL_CHECK",
+  "fresh_suite": "action_name_gate",
+  "fresh_model_evaluation": "NOT_RUN_AT_REPORT_CREATION",
+  "planning_quality_gate": "CLOSED",
+  "business_executed": false,
+  "final_eligible": false,
+  "docs_modified": false
+}

@@ -16,6 +16,7 @@ import { Store, type RunRow } from "./store.js";
 import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequirements, modelBodySchema, modelShapeHint } from "./context.js";
 import {verifiedReadReceipt} from "./working-evidence.js";
 import {projectDecisionPrompt} from "./decision-prompt.js";
+import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
 import { invokeLocalModel, validateModelConfig, ModelInvocationError, type ModelTransportObservation } from "./model.js";
 import { assessCheckQuality } from "./check-quality.js";
 import { assessCheckBinding } from "./check-binding.js";
@@ -65,10 +66,12 @@ export class Runtime {
     modules["working-evidence.js"]=sha(readFileSync(new URL("working-evidence.js",import.meta.url),"utf8"));
     modules["decision-prompt.js"]=sha(readFileSync(new URL("decision-prompt.js",import.meta.url),"utf8"));
     modules["phase-finding.js"]=sha(readFileSync(new URL("phase-finding.js",import.meta.url),"utf8"));
+    modules["model-action-names.js"]=sha(readFileSync(new URL("model-action-names.js",import.meta.url),"utf8"));
     this.identities = { runtime_build_sha256: digest(modules), module_sha256: modules,
       planner_prompt_sha256: sha(config.plannerPrompt), action_schema_sha256: digest(decisionProposalSchema), evidence_action_schema_sha256: digest(evidenceDecisionProposalSchema),
       review_planning_mode: config.reviewPlanningMode ?? "CAPABILITY_FIRST",
       review_prompt_projection:config.reviewPlanningMode==="DIRECT_DRAFT" ? "FULL_POLICY" : "ACTION_SCOPED_V1_WITH_FULL_FALLBACK",
+      model_action_encoding:config.reviewPlanningMode==="DIRECT_DRAFT"?null:modelActionEncoding,
       review_prompt_sha256: sha(config.reviewPlanningMode === "DIRECT_DRAFT" ? reviewPrompt : capabilityFirstPrompt), review_action_schema_sha256: digest(reviewDecisionProposalSchema), review_request_schema_sha256: digest(reviewRequestSchema),
       evidence_prompt_sha256: sha(evidenceProfilePrompt), evidence_read_transport: config.evidenceReadPort ? "MCP_ARCHIVE" : "PINNED_MEMORY",
       evidence_dispatch_fence: Boolean(config.assertEvidenceDispatchAllowed),
@@ -374,9 +377,10 @@ export class Runtime {
         const reviewMode = !evidenceMode && row.bundle.schema_version === 2;
         // 仅为本轮已开放的规划动作修正结构错误。身份覆盖、错误模型回执、
         // 不可解析 JSON 和 UNKNOWN 都不能借此获得新的探索/修复授权。
-        if (reviewMode && capabilityFirst(s) && ["SELECT_CAPABILITY","PLAN_DRAFT","NOVEL_CHECK","REPORT_FINDING"].includes(String(body.action_kind)) &&
-            allowedReviewActions(row.bundle as ReleaseBundle,s,groundedRequirements(row.bundle as ReleaseBundle,s)).includes(String(body.action_kind)))
-          repairAction = String(body.action_kind) as ReviewRepairAction;
+        const proposedAction=reviewMode&&capabilityFirst(s)?runtimeActionName(body.action_kind):body.action_kind;
+        if (reviewMode && capabilityFirst(s) && ["SELECT_CAPABILITY","PLAN_DRAFT","NOVEL_CHECK","REPORT_FINDING"].includes(String(proposedAction)) &&
+            allowedReviewActions(row.bundle as ReleaseBundle,s,groundedRequirements(row.bundle as ReleaseBundle,s)).includes(String(proposedAction)))
+          repairAction = String(proposedAction) as ReviewRepairAction;
         const expanded = reviewMode ? expandReviewModelBody(body,row.bundle as ReleaseBundle,s,
           groundedRequirements(row.bundle as ReleaseBundle,s)) : body;
         proposal = (evidenceMode ? parseEvidenceDecisionProposal : reviewMode ? parseReviewDecisionProposal : parseDecisionProposal)({ ...expanded, schema_version: evidenceMode ? 2 : reviewMode ? 3 : 1, proposal_id: randomUUID(),

@@ -7,6 +7,7 @@ import { sourceInvestigation } from "./source-investigation.js";
 import { investigationReadingFocus, investigationReadCatalog } from "./investigation-reading.js";
 import {phaseResultReadStatus} from "./phase-result-source.js";
 import {assessPhaseFinding} from "./phase-finding.js";
+import {modelActionEncoding,modelActionName,expandModelActionNames,capabilityGapModelName,capabilityGapLedgerName} from "./model-action-names.js";
 import {canDeclareCapabilityGap,capabilityGapModelSchema} from "./capability-gap.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
@@ -200,7 +201,10 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
       pending_action:state.review_repair.pending_action??null,
       ...(state.review_repair.hypothesis_grounding ? { hypothesis_grounding: { ...state.review_repair.hypothesis_grounding,
         purpose: "UPDATE_DIRECTION may update only this existing OPEN hypothesis to cite this observed diff, using the same repair allowance." } } : {}) } : null,
-    allowed_actions: allowedReviewActions(bundle, state, grounded),
+    allowed_actions: allowedReviewActions(bundle, state, grounded).map(name=>capabilityFirst(state)?modelActionName(name):name),
+    ...(capabilityFirst(state)?{model_action_encoding:modelActionEncoding,
+      action_name_aliases:[{model_name:capabilityGapModelName,ledger_name:capabilityGapLedgerName,
+        meaning:"Declare a concrete missing tool input, observation or stage. Designing a test with an existing interface is PLAN_DRAFT."}]}:{}),
     epistemic_rules: [
       "Zero/empty is an observation within a query scope, not proof of absence or complete event delivery.",
       "A change request expresses intent; referenced company rules and source facts have separate authority.",
@@ -332,6 +336,12 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
   const questions = ((props.decision_frame as Json).properties as Json).unresolved_questions as Json;
   ((questions.items as Json).properties as Json).evidence_refs = references(observed);
   const defs = schema.$defs as Json;
+  if(capabilityFirst(state)) {
+    // 条件分支可引用历史账本名称；本轮实际动作仅展示明确的模型接口名称。
+    const branches=(((props.decision_frame as Json).properties as Json).outcome_branches as Json).items as Json;
+    const next=(branches.properties as Json).next_action as Json;
+    next.enum=[...(next.enum as string[]),capabilityGapModelName];
+  }
   const draft = (defs.planDraft as Json).properties as Json;
   if (capabilityFirst(state)) {
     // 新生成路径显式采用 v2；共享协议仍保留历史提案读取能力。
@@ -525,7 +535,7 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
     // 这不替模型选择规则，也不扩大范围。其他动作仍需要独立声明涉及的要求。
     type: "object", additionalProperties: false,
     required: required.filter(key => !omit(b.if.properties.action_kind.const,key)),
-    properties: { decision_frame: shared.decision_frame, action_kind: { const: b.if.properties.action_kind.const },
+    properties: { decision_frame: shared.decision_frame, action_kind: { const: capabilityFirst(state)?modelActionName(b.if.properties.action_kind.const):b.if.properties.action_kind.const },
       ...Object.fromEntries(common.filter(key => key !== "decision_frame" && !omit(b.if.properties.action_kind.const,key)).map(key =>
         [key, key === "hypothesis_updates" && capabilityFirst(state) && b.if.properties.action_kind.const === "UPDATE_DIRECTION"
             ? {$ref:"#/$defs/reviewDirectionHypothesisUpdates"} : shared[key]])),
@@ -552,6 +562,7 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
  * 留给共享解析器拒绝，不代填业务答案。HTTP 提案仍独立经过共享协议与准入检查。
  */
 export function expandReviewModelBody(body: Json, bundle?: ReleaseBundle, state?: RunState, grounded:readonly string[]=[]): Json {
+  if(state&&capabilityFirst(state))body=expandModelActionNames(body);
   if (state && capabilityFirst(state)) body = {...body,
     ...(!("hypothesis_updates" in body) && ["SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN","REOPEN_PLANNING","NOVEL_CHECK","REPORT_FINDING"].includes(String(body.action_kind)) ? {hypothesis_updates:[]} : {}),
     ...(!("hypothesis_refs" in body) && state.hypotheses.length === 0 ? {hypothesis_refs:[]} : {})};

@@ -1,0 +1,152 @@
+{
+  "run_id": "2d8aee95-00e2-4e43-beb3-ac6b5ba6f9da",
+  "scope": "EXPOSED_Q_RUNTIME_FIX_REGRESSION",
+  "implementation_commit": "07bed0912e7f2a66163a8319ddce0a138e48d8a4",
+  "frozen_files_unchanged_before_evaluation": 52,
+  "model": {
+    "name": "qwen2.5:7b",
+    "digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
+    "owned_server": true
+  },
+  "runtime_status": "STOPPED",
+  "stop_reason": "CHECK_REPAIR_LIMIT",
+  "repair_attempts_used": 2,
+  "model_calls": [
+    {
+      "status": "COMPLETED",
+      "applied": true,
+      "action": "UPDATE_DIRECTION",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 522,
+        "prompt_tokens": 4707
+      },
+      "error_code": null
+    },
+    {
+      "status": "COMPLETED",
+      "applied": true,
+      "action": "READ",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 471,
+        "prompt_tokens": 5247
+      },
+      "error_code": null
+    },
+    {
+      "status": "COMPLETED",
+      "applied": true,
+      "action": "UPDATE_DIRECTION",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 536,
+        "prompt_tokens": 6046
+      },
+      "error_code": null
+    },
+    {
+      "status": "COMPLETED",
+      "applied": true,
+      "action": "READ",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 476,
+        "prompt_tokens": 6132
+      },
+      "error_code": null
+    },
+    {
+      "status": "COMPLETED",
+      "applied": true,
+      "action": "SELECT_CAPABILITY",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 692,
+        "prompt_tokens": 12658
+      },
+      "error_code": null
+    },
+    {
+      "status": "COMPLETED",
+      "applied": true,
+      "action": "NOVEL_CHECK",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 531,
+        "prompt_tokens": 14189
+      },
+      "error_code": null
+    },
+    {
+      "status": "COMPLETED",
+      "applied": true,
+      "action": "READ",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 533,
+        "prompt_tokens": 14660
+      },
+      "error_code": null
+    },
+    {
+      "status": "COMPLETED",
+      "applied": true,
+      "action": "SELECT_CAPABILITY",
+      "usage": {
+        "cost": null,
+        "cost_basis": "LOCAL_NO_PROVIDER_BILL",
+        "output_tokens": 663,
+        "prompt_tokens": 12286
+      },
+      "error_code": null
+    }
+  ],
+  "known_input_tokens": 75925,
+  "known_output_tokens": 4424,
+  "reads_used": 3,
+  "elapsed_seconds": 518.856813,
+  "supported_plan": false,
+  "planning_quality_gate": "CLOSED",
+  "business_executed": false,
+  "final_eligible": false,
+  "cleanup": [
+    {
+      "name": "graph",
+      "pid": 11610,
+      "owned": true,
+      "returncode_before_cleanup": 0,
+      "status": "ALREADY_EXITED",
+      "returncode": 0
+    },
+    {
+      "name": "runtime",
+      "pid": 11608,
+      "owned": true,
+      "returncode_before_cleanup": null,
+      "status": "STOPPED_OWNED_PROCESS",
+      "returncode": 0
+    },
+    {
+      "name": "ollama",
+      "pid": 11607,
+      "owned": true,
+      "returncode_before_cleanup": null,
+      "status": "STOPPED_OWNED_PROCESS",
+      "returncode": 0
+    }
+  ],
+  "evidence_sha256": {
+    "summary.json": "2c5122630791a2fd3edce39e6d897e19bd2c119c23f830d67ac0d42d6afd16de",
+    "full-evidence.json": "86d26543df7721a92d4dd2568af581205a260e2d60fa5232abfa935418d22f0a",
+    "independent-evaluation.private.json": "73aedfed0a0a4e0e0762cf6dbf8e1a89914e9a0e8d90b397df70c0cf1c586c8e",
+    "build-provenance.private.json": "ee7c7fe752117d3227e5f9f4656422cf3f1ec27c3a162cd8f043fbea8ad5b3e7"
+  }
+}

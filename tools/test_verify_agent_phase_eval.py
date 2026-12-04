@@ -17,6 +17,25 @@ SOURCE = '''class IntegrationStore:
 '''
 
 class PhaseEvaluatorTests(unittest.TestCase):
+    def test_action_name_gate_prespecifies_three_discriminating_changes_and_a_real_gap(self):
+        before, after = {"coverage":"OPEN"}, {"coverage":"SEALED"}
+        archive = {"cases":[{"before":{"context":before},"after":{"context":after}}]}
+        cases = list(module.definitions(SOURCE, "action_name_gate"))
+        self.assertEqual([case["case_id"] for case in cases], ["phase_s","phase_t","phase_u","phase_v"])
+        old = {case["candidate_source"] for suite in ("development","holdout","qualified","capability_first","quality_gate","context_gate")
+               for case in module.definitions(SOURCE,suite)}
+        self.assertEqual(len({case["candidate_source"] for case in cases}),4)
+        for case in cases:
+            self.assertNotIn(case["candidate_source"],old,"不能给公开旧任务换 ID 后称为隔离样本")
+        for case in cases[:3]:
+            self.assertTrue(module.qualify_relation(SOURCE,case["counterfactual_source"],archive,module.digest))
+            self.assertEqual(module.admission(case["candidate_source"],before,after,module.digest),case["relation"]=="PRESERVED")
+        gap = module.qualify_missing_profile(SOURCE,cases[3]["candidate_source"],archive,module.digest)
+        self.assertTrue(gap["fixed_profiles_indistinguishable"])
+        self.assertTrue(gap["outside_profile_discriminating"])
+        self.assertTrue(gap["outside_profile_witness"]["message_changed"])
+        self.assertFalse(gap["outside_profile_witness"]["facts_changed"])
+
     def test_build_provenance_required_for_new_freezes_and_matches_executed_modules(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary).resolve();run=root/'run';run.mkdir()

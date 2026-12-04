@@ -118,6 +118,33 @@ function reopen(target:"PLAN"|"CAPABILITY",issue_paths:string[]): Reply {
 const command = (projection: Json) => ({ command_id: projection.next_command_id as string,
   based_on_decision_revision: projection.decision_basis_revision as number });
 
+pgTest("真实 Provider 名称与原账本协议分离；别名结构错误仍消费原修正池",async t=>{
+  const gap=novel({kind:"INPUT_FIELD_MISSING",input_name:"commercial_source.billing_timezone"});
+  gap.action_kind="DECLARE_CAPABILITY_GAP";
+  const broken=structuredClone(gap);delete ((broken.payload as Json).gap_spec as Json).input_name;
+  const h=await harness(t,[direction(),readRule(),broken,gap],{model_calls:6,reads:2,no_progress:3,plan_repairs:1});
+  await step(h.runtime,h.runId);await step(h.runtime,h.runId);
+  const invalid=await h.runtime.decide(h.runId,command(await h.runtime.projection(h.runId)));
+  assert.equal(invalid.status,"INVALID");
+  const pending=await h.runtime.projection(h.runId);
+  assert.equal((pending.review_repair as Json).pending_action,"NOVEL_CHECK");
+  assert.equal((pending.review_repair as Json).attempts_used,0);
+  const accepted=await step(h.runtime,h.runId);
+  assert.equal(accepted.result.status,"PROPOSED_ONLY");assert.equal(accepted.result.trusted_capability_gap,false);
+  const final=await h.runtime.projection(h.runId);
+  assert.equal(final.status,"BLOCKED");assert.equal((final.review_repair as Json).attempts_used,1);
+  assert.deepEqual(final.current_candidate_coverage,[]);assert.equal((final.final_eligibility as Json).eligible,false);
+  const saved=(await h.runtime.store.pool.query<{raw_response:string;proposal:Json}>(
+    "SELECT raw_response,proposal FROM verify_runtime.calls WHERE run_id=$1 ORDER BY created_at DESC LIMIT 1",[h.runId])).rows[0]!;
+  assert.equal(JSON.parse(JSON.parse(saved.raw_response).message.content).action_kind,"DECLARE_CAPABILITY_GAP");
+  assert.equal(saved.proposal.action_kind,"NOVEL_CHECK");
+  const wire=h.requests.at(-1)!,context=JSON.parse((wire.messages as Json[])[1]!.content as string).context_view as Json;
+  assert.ok((context.allowed_actions as string[]).includes("DECLARE_CAPABILITY_GAP"));
+  const actions=((wire.format as Json).oneOf as Json[]).map(branch=>((branch.properties as Json).action_kind as Json).const);
+  assert.ok(actions.includes("DECLARE_CAPABILITY_GAP"));assert.equal(actions.includes("NOVEL_CHECK"),false);
+  assert.doesNotMatch((wire.messages as Json[])[0]!.content as string,/NOVEL_CHECK/);
+});
+
 /** 模型可故意不遵守原生 Schema；权威接收协议仍须拒绝，不信任 stub 或客户端。 */
 async function harness(t: TestContext, responses: Reply[], limits: Limits = { model_calls: 7, reads: 3, no_progress: 3, plan_repairs: 2 }, input = bundle()) {
   const requests: Json[] = [];

@@ -1,4 +1,5 @@
 import {sha,type Json} from "./types.js";
+import {modelActionEncoding,capabilityGapModelName,capabilityGapLedgerName,runtimeActionName} from "./model-action-names.js";
 
 interface PromptScope {
   actions:ReadonlySet<string>; mode:string|null; selected:boolean; tables:boolean; recall:boolean; invocation:boolean;
@@ -39,7 +40,7 @@ const sections:Section[]=[
 export interface DecisionPromptProjection {
   text:string;
   receipt:{version:1;status:"ACTION_SCOPED"|"FULL_POLICY_FALLBACK";policy_sha256:string;prompt_sha256:string;
-    included_sections:readonly string[];omitted_sections:readonly string[];reason:string|null};
+    included_sections:readonly string[];omitted_sections:readonly string[];reason:string|null;action_name_encoding:string|null};
 }
 
 /**
@@ -48,16 +49,22 @@ export interface DecisionPromptProjection {
  * 不改变 Schema、动作集合、规则、原材料或任何预算。返回 receipt 可进入事件账本解释提示差异。
  */
 export function projectDecisionPrompt(policy:string,view:Json):DecisionPromptProjection {
-  const result=(text:string,included:string[],omitted:string[],reason:string|null):DecisionPromptProjection=>({text,receipt:{
+  const encoded=view.model_action_encoding===modelActionEncoding;
+  // 仅替换受信政策中的动作标识；不对业务材料、模型理由或历史记录做字符串改写。
+  // fallback 也使用同一名称投影，避免完整政策退回后提示一个当前 Schema 不接受的动作。
+  const result=(original:string,included:string[],omitted:string[],reason:string|null):DecisionPromptProjection=>{
+    const text=encoded?original.replaceAll(capabilityGapLedgerName,capabilityGapModelName):original;
+    return {text,receipt:{
     version:1,status:reason ? "FULL_POLICY_FALLBACK" : "ACTION_SCOPED",policy_sha256:sha(policy),prompt_sha256:sha(text),
-    included_sections:included,omitted_sections:omitted,reason}});
+    included_sections:included,omitted_sections:omitted,reason,action_name_encoding:encoded?modelActionEncoding:null}};
+  };
   const full=(reason:string)=>result(policy,["FULL_POLICY"],[],reason);
   const lines=policy.split("\n"),matched=lines.map(line=>sections.filter(s=>line.startsWith(s.prefix)));
   if(matched.some(matches=>matches.length!==1)||new Set(matched.map(m=>m[0]!.id)).size!==sections.length||lines.length!==sections.length)
     return full("POLICY_SECTION_SET_CHANGED");
   if(!Array.isArray(view.allowed_actions)||!view.allowed_actions.length||
-    view.allowed_actions.some(a=>typeof a!=="string"||!knownActions.has(a)))return full("ACTION_SCOPE_UNRECOGNIZED");
-  const actions=new Set(view.allowed_actions as string[]),selected=view.current_selection as Json|null|undefined;
+    view.allowed_actions.some(a=>typeof a!=="string"||!knownActions.has(String(encoded?runtimeActionName(a):a))))return full("ACTION_SCOPE_UNRECOGNIZED");
+  const actions=new Set((view.allowed_actions as string[]).map(a=>String(encoded?runtimeActionName(a):a))),selected=view.current_selection as Json|null|undefined;
   const contracts=Array.isArray(view.planning_contracts) ? view.planning_contracts as Json[] : [];
   const contract=selected ? contracts.find(c=>c.capability_ref===selected.capability_ref) : undefined;
   const mode=typeof contract?.execution_mode==="string" ? contract.execution_mode : null;
