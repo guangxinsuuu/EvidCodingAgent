@@ -1,0 +1,9 @@
+{
+  "runtime_tests": 431,
+  "skipped": 0,
+  "source_window_tests": 4,
+  "typecheck_and_build": "PASS",
+  "live_new_model_result": "NOT_RUN",
+  "current_candidate_coverage": [],
+  "final_eligible": false
+}

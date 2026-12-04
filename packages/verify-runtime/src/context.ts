@@ -4,6 +4,7 @@ import { decisionProposalSchema } from "@egap/contracts";
 import { digest, type Json, type ReleaseBundle, type RuntimeBundle, type RunState } from "./types.js";
 import { planningContractView } from "./capability-authority.js";
 import { upstreamContext } from "./upstream-inputs.js";
+import { materialReadWindows, readWindowGaps } from "./read-windows.js";
 
 /**
  * contextView → 模型请求专用的 READ 投影。正文、片段摘要和行范围完整保留；
@@ -89,7 +90,9 @@ export function contextView(bundle: RuntimeBundle, state: RunState): Json {
       ...(m.repository_id ? { repository_id: m.repository_id, source_path: m.source_path, git_commit: m.git_commit, sha256: m.sha256 } : {}),
       ...(m.external_source_ref ? { external_source_ref: m.external_source_ref, sha256: m.sha256 } : {}),
       total_lines: content.split("\n").length,
-      read_window: { start_line: 1, end_line: Math.min(200, content.split("\n").length) } })),
+      ...(bundle.schema_version===2 ? {read_windows:materialReadWindows(bundle,state,{content,...m}),read_window_gaps:readWindowGaps({content,...m}),
+        read_window:materialReadWindows(bundle,state,{content,...m})[0] ?? null}
+        : {read_window: { start_line: 1, end_line: Math.min(200, content.split("\n").length) }}) })),
     hypotheses: state.hypotheses, read_receipts: state.read_receipts.map(readContext),
     known_gaps: bundle.gaps,
     // 任意过去场景通过数都不属于本候选。此切片不执行实验，也不签发 PASS。

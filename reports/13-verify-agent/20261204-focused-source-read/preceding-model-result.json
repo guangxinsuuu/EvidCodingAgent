@@ -1,0 +1,18 @@
+{
+  "run_id": "05a9e948-a9c5-48e1-a17a-36b4d15063e7",
+  "scope": "EXPOSED_DEVELOPMENT_REGRESSION",
+  "calls": 4,
+  "outcome": "BLOCKED",
+  "stop_reason": "MODEL_EXECUTION_UNCERTAIN",
+  "accepted_phase_plan": false,
+  "supported_plan": false,
+  "source_structure_read": true,
+  "additional_candidate_source_read": true,
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "evidence_sha256": {
+    "summary.json": "93be38fcfb054ce65034a606f3a6ef1f813011c7e1d781b85b29bc66d27b2bb3",
+    "full-evidence.json": "5682abb8ccd960efc4eb6ef2e1ec7d0c949b451ac611cd985b9388a901d3e535",
+    "independent-evaluation.private.json": "f8dcf10177d1c648a95ed5b28bf7d6d53e03e2b48138b61314bef060aec3a1d5"
+  }
+}
