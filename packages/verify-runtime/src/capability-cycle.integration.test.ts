@@ -8,7 +8,8 @@ import type { ReviewRequest } from "@egap/contracts";
 import { capabilityContract } from "./capability-authority.js";
 import { Runtime } from "./runtime.js";
 import {contextView} from "./context.js";
-import { allowedReviewActions, currentPlanReady, currentSelection,reviewPlanBasis } from "./review-profile.js";
+import { allowedReviewActions, currentPlanReady, currentSelection,reviewPlanBasis,capabilityFirstPrompt } from "./review-profile.js";
+import {projectDecisionPrompt} from "./decision-prompt.js";
 import { sha, type Json, type Limits, type ReleaseBundle, type RuntimeConfig, type RunState } from "./types.js";
 
 const databaseUrl = process.env["EGAP_VERIFY_TEST_DATABASE_URL"];
@@ -145,6 +146,33 @@ async function step(runtime: Runtime, runId: string) {
   return { call, operation, result: operation.result as Json };
 }
 const cycle = (projection: Json) => projection.review_cycle as Json;
+
+pgTest("决策提示PG：逐轮范围来自真实上下文，原样派发与政策回执在同一账本留存",async t=>{
+  const h=await harness(t,[direction(),readRule(),select(),draft(),accept],
+    {model_calls:8,reads:2,no_progress:3,plan_repairs:2});
+  for(let i=0;i<5;i++)await step(h.runtime,h.runId);
+  const calls=(await h.runtime.store.pool.query("SELECT id,request_text FROM verify_runtime.calls WHERE run_id=$1 ORDER BY created_at,id",[h.runId])).rows;
+  const events=(await h.runtime.store.pool.query("SELECT payload FROM verify_runtime.events WHERE run_id=$1 AND kind='MODEL_RESERVED' ORDER BY seq",[h.runId])).rows;
+  assert.equal(calls.length,5);assert.equal(events.length,5);
+  for(let i=0;i<5;i++){
+    const request=h.requests[i]!,messages=request.messages as Json[];
+    const input=JSON.parse(messages[1]!.content as string).context_view as Json;
+    const p=projectDecisionPrompt(capabilityFirstPrompt,input);
+    assert.equal(messages[0]!.content,p.text);
+    assert.equal(calls[i]!.request_text,JSON.stringify(request),"账本保存实际派发字节");
+    assert.deepEqual(events[i]!.payload.prompt_projection,p.receipt);
+    assert.equal(events[i]!.payload.model_call_id,calls[i]!.id);
+    assert.equal(events[i]!.payload.request_bytes_sha256,sha(calls[i]!.request_text));
+    assert.equal(p.receipt.status,"ACTION_SCOPED");
+  }
+  const first=events[0]!.payload.prompt_projection as Json,drafting=events[3]!.payload.prompt_projection as Json;
+  assert.ok((first.omitted_sections as string[]).includes("plan_draft"));
+  assert.ok((drafting.included_sections as string[]).includes("pure_fixture_inputs"));
+  assert.ok(((events[4]!.payload.prompt_projection as Json).omitted_sections as string[]).includes("pure_fixture_inputs"));
+  const final=await h.runtime.projection(h.runId);
+  assert.equal(final.status,"PLANNED");assert.equal(final.model_calls_used,5);assert.equal(final.reads_used,1);
+  assert.deepEqual(final.current_candidate_coverage,[]);assert.equal((final.final_eligibility as Json).eligible,false);
+});
 
 pgTest("修正目标PG：草案冲突跨READ与重启保留，重选不能冒充草案修正或续杯",async t=>{
   const replies=[direction(),readRule(),select(),draft({forecast_relation:"SAME"}),

@@ -14,6 +14,7 @@ import { parseReviewDecisionProposal, reviewDecisionProposalSchema, reviewReques
 import { Store, type RunRow } from "./store.js";
 import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequirements, modelBodySchema, modelShapeHint } from "./context.js";
 import {verifiedReadReceipt} from "./working-evidence.js";
+import {projectDecisionPrompt} from "./decision-prompt.js";
 import { invokeLocalModel, validateModelConfig, ModelInvocationError, type ModelTransportObservation } from "./model.js";
 import { assessCheckQuality } from "./check-quality.js";
 import { assessCheckBinding } from "./check-binding.js";
@@ -60,9 +61,11 @@ export class Runtime {
     modules["structure-context.js"]=sha(readFileSync(new URL("structure-context.js",import.meta.url),"utf8"));
     modules["capability-gap.js"]=sha(readFileSync(new URL("capability-gap.js",import.meta.url),"utf8"));
     modules["working-evidence.js"]=sha(readFileSync(new URL("working-evidence.js",import.meta.url),"utf8"));
+    modules["decision-prompt.js"]=sha(readFileSync(new URL("decision-prompt.js",import.meta.url),"utf8"));
     this.identities = { runtime_build_sha256: digest(modules), module_sha256: modules,
       planner_prompt_sha256: sha(config.plannerPrompt), action_schema_sha256: digest(decisionProposalSchema), evidence_action_schema_sha256: digest(evidenceDecisionProposalSchema),
       review_planning_mode: config.reviewPlanningMode ?? "CAPABILITY_FIRST",
+      review_prompt_projection:config.reviewPlanningMode==="DIRECT_DRAFT" ? "FULL_POLICY" : "ACTION_SCOPED_V1_WITH_FULL_FALLBACK",
       review_prompt_sha256: sha(config.reviewPlanningMode === "DIRECT_DRAFT" ? reviewPrompt : capabilityFirstPrompt), review_action_schema_sha256: digest(reviewDecisionProposalSchema), review_request_schema_sha256: digest(reviewRequestSchema),
       evidence_prompt_sha256: sha(evidenceProfilePrompt), evidence_read_transport: config.evidenceReadPort ? "MCP_ARCHIVE" : "PINNED_MEMORY",
       evidence_dispatch_fence: Boolean(config.assertEvidenceDispatchAllowed),
@@ -258,11 +261,14 @@ export class Runtime {
       if (closing) s.review_close_calls_reserved = (s.review_close_calls_reserved ?? 0) + 1;
       s.model_calls_used += 1;
       const callId = randomUUID(); const ref = contextRef(row.bundle, s);
+      const view=contextView(row.bundle,s);
+      const promptProjection=row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.schema_version===2&&capabilityFirst(s)
+        ? projectDecisionPrompt(capabilityFirstPrompt,view) : null;
       const request = { model: this.config.model.name, stream: false, format: modelBodySchema(row.bundle, s),
         options: { temperature: 0, seed: this.config.model.seed ?? 19, num_ctx: 16384, num_predict: this.config.model.maxOutputTokens },
         keep_alive: "5m", messages: [
-          { role: "system", content: (row.bundle.task_mode === "EVIDENCE_REVIEW" ? evidenceProfilePrompt + "\n" + evidenceShapeHint() : row.bundle.schema_version === 2 ? (capabilityFirst(s) ? capabilityFirstPrompt : reviewPrompt) : this.config.plannerPrompt + "\n" + modelShapeHint()) },
-          { role: "user", content: JSON.stringify({ context_view: contextView(row.bundle, s),
+          { role: "system", content: (row.bundle.task_mode === "EVIDENCE_REVIEW" ? evidenceProfilePrompt + "\n" + evidenceShapeHint() : row.bundle.schema_version === 2 ? (promptProjection?.text??reviewPrompt) : this.config.plannerPrompt + "\n" + modelShapeHint()) },
+          { role: "user", content: JSON.stringify({ context_view: view,
             execution_limits: { model_calls_remaining_after_this: s.limits.model_calls - s.model_calls_used,
               discovery_calls_remaining_after_this: pendingRepair || closing ? 0 : Math.max(0, discoveryLimit - discoveryUsed - 1),
               review_close_calls_remaining_after_this: reviewMode ? 1 - (s.review_close_calls_reserved ?? 0) : 0,
@@ -289,7 +295,8 @@ export class Runtime {
       await c.query("INSERT INTO verify_runtime.outbox(id,run_id,kind,status) VALUES($1,$2,'MODEL','PENDING')", [callId, id]);
       await this.store.event(c, s, "MODEL_RESERVED", { model_call_id: callId, budget_pool: pendingRepair ? "CHECK_REPAIR" : closing ? "REVIEW_CLOSE" : "DISCOVERY", config_digest: this.configDigest,
         repair_root_proposal_id: pendingRepair?.root_proposal_id ?? null, repair_attempt: pendingRepair?.attempts_used ?? null,
-        request_bytes_sha256: sha(requestText) });
+        // 同一事务保存政策选择回执和真实 wire 摘要；恢复只能重放这份请求，不能按新状态重选提示。
+        prompt_projection:promptProjection?.receipt??null,request_bytes_sha256: sha(requestText) });
       await this.store.save(c, s); return result.rows[0]!;
     });
     if (!registered) {

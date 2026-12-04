@@ -1,0 +1,76 @@
+import {sha,type Json} from "./types.js";
+
+interface PromptScope {
+  actions:ReadonlySet<string>; mode:string|null; selected:boolean; tables:boolean; recall:boolean; invocation:boolean;
+}
+interface Section {id:string;prefix:string;include:(scope:PromptScope)=>boolean}
+const always=()=>true;
+const action=(...names:string[])=>(scope:PromptScope)=>names.some(name=>scope.actions.has(name));
+const knownActions=new Set(["UPDATE_DIRECTION","READ","SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN","REOPEN_PLANNING","NOVEL_CHECK","CLARIFY","STOP"]);
+
+/**
+ * 完整政策仍在 review-profile.capabilityFirstPrompt；本表只定义何时需要它的某段接口说明。
+ * 按明确前缀匹配，而不依赖行号。新增/重复/无法识别的段落会退回完整政策，不能静默丢规则。
+ * authority、调查前提、身份绑定、决策产品及预算规则每轮保留；可执行权限仍由 Runtime 判定。
+ */
+const sections:Section[]=[
+  {id:"authority",prefix:"You are EGAP's evidence-driven Test Agent.",include:always},
+  {id:"evidence_boundaries",prefix:"Use the actual B/C diff,",include:always},
+  {id:"impact",prefix:"Start UPDATE_DIRECTION:",include:action("UPDATE_DIRECTION")},
+  {id:"investigation_prerequisites",prefix:"READ the applicable rule fully.",include:always},
+  {id:"select_capability",prefix:"After grounding a rule, SELECT_CAPABILITY:",include:action("SELECT_CAPABILITY")},
+  {id:"capability_gap",prefix:"NOVEL_CHECK requires gap_spec",include:action("NOVEL_CHECK")},
+  {id:"invocation_relevance",prefix:"When source_investigation includes invocation_relevance,",include:s=>s.invocation},
+  {id:"structure_encoding",prefix:"Some read_receipts use content_view",include:s=>s.tables},
+  {id:"read_window",prefix:"For READ, select exactly one window_ref",include:action("READ")},
+  {id:"working_evidence",prefix:"working_evidence separates the full ledger",include:s=>s.recall},
+  {id:"wire_binding",prefix:"For SELECT_CAPABILITY omit outer",include:always},
+  {id:"literal_anchors",prefix:"For changed_fields copy literal anchors",include:action("SELECT_CAPABILITY")},
+  {id:"plan_draft",prefix:"After CAPABILITY_SELECTED, PLAN_DRAFT",include:action("PLAN_DRAFT")},
+  {id:"plan_review_and_invalidation",prefix:"A new READ receipt or hypothesis change",include:s=>s.selected||action("ACCEPT_PLAN","REOPEN_PLANNING")(s)},
+  {id:"normative_assertions",prefix:"When normative_assertions is present,",include:action("PLAN_DRAFT","ACCEPT_PLAN")},
+  {id:"pure_fixture_inputs",prefix:"For PURE_FIXTURE, use input_encoding=",include:s=>s.mode==="PURE_FIXTURE"&&action("PLAN_DRAFT")(s)},
+  {id:"typed_assertions",prefix:"For boolean and enumerated behavior outputs,",include:action("PLAN_DRAFT","ACCEPT_PLAN")},
+  {id:"decision_frame",prefix:"Use decision_frame to name",include:always},
+  {id:"budget_and_closure",prefix:"Discovery, shared finite repair",include:always},
+];
+
+export interface DecisionPromptProjection {
+  text:string;
+  receipt:{version:1;status:"ACTION_SCOPED"|"FULL_POLICY_FALLBACK";policy_sha256:string;prompt_sha256:string;
+    included_sections:readonly string[];omitted_sections:readonly string[];reason:string|null};
+}
+
+/**
+ * Runtime.decide 先冻结本轮 contextView，再调用本函数选取适用说明，并把实际文本存入 request_text。
+ * 只读实际上下文的合法动作、已选合同和已展示的回执形状；不读评分表、不挑业务答案，
+ * 不改变 Schema、动作集合、规则、原材料或任何预算。返回 receipt 可进入事件账本解释提示差异。
+ */
+export function projectDecisionPrompt(policy:string,view:Json):DecisionPromptProjection {
+  const result=(text:string,included:string[],omitted:string[],reason:string|null):DecisionPromptProjection=>({text,receipt:{
+    version:1,status:reason ? "FULL_POLICY_FALLBACK" : "ACTION_SCOPED",policy_sha256:sha(policy),prompt_sha256:sha(text),
+    included_sections:included,omitted_sections:omitted,reason}});
+  const full=(reason:string)=>result(policy,["FULL_POLICY"],[],reason);
+  const lines=policy.split("\n"),matched=lines.map(line=>sections.filter(s=>line.startsWith(s.prefix)));
+  if(matched.some(matches=>matches.length!==1)||new Set(matched.map(m=>m[0]!.id)).size!==sections.length||lines.length!==sections.length)
+    return full("POLICY_SECTION_SET_CHANGED");
+  if(!Array.isArray(view.allowed_actions)||!view.allowed_actions.length||
+    view.allowed_actions.some(a=>typeof a!=="string"||!knownActions.has(a)))return full("ACTION_SCOPE_UNRECOGNIZED");
+  const actions=new Set(view.allowed_actions as string[]),selected=view.current_selection as Json|null|undefined;
+  const contracts=Array.isArray(view.planning_contracts) ? view.planning_contracts as Json[] : [];
+  const contract=selected ? contracts.find(c=>c.capability_ref===selected.capability_ref) : undefined;
+  const mode=typeof contract?.execution_mode==="string" ? contract.execution_mode : null;
+  if(selected&&(!contract||!["PURE_FIXTURE","DECLARED_PHASE_SEQUENCE"].includes(mode??"")))return full("SELECTED_CONTRACT_SCOPE_UNRECOGNIZED");
+  if(actions.has("PLAN_DRAFT")&&!selected)return full("DRAFT_WITHOUT_SELECTED_CONTRACT");
+  const receipts=Array.isArray(view.read_receipts) ? view.read_receipts as Json[] : [];
+  const investigations=Array.isArray(view.source_investigation) ? view.source_investigation as Json[] : [];
+  const scope:PromptScope={actions,mode,selected:Boolean(selected),
+    tables:receipts.some(r=>(r.content_view as Json|undefined)?.encoding==="ORDERED_JSONL_TABLES_V1"),
+    recall:receipts.some(r=>r.body_status==="OMITTED_RECALL_AVAILABLE")||(view.latest_feedback as Json|undefined)?.status==="CACHE_REUSED",
+    invocation:investigations.some(s=>s.invocation_relevance!==undefined)};
+  const included:string[]=[],omitted:string[]=[],parts:string[]=[];
+  matched.forEach(([section],i)=>{
+    if(section!.include(scope)){included.push(section!.id);parts.push(lines[i]!);}else omitted.push(section!.id);
+  });
+  return result(parts.join("\n"),included,omitted,null);
+}

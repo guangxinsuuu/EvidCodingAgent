@@ -1,0 +1,91 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {projectDecisionPrompt} from "./decision-prompt.js";
+import {capabilityFirstPrompt} from "./review-profile.js";
+import {sha,type Json} from "./types.js";
+
+const essential=["authority","evidence_boundaries","investigation_prerequisites","wire_binding","decision_frame","budget_and_closure"];
+const view=(actions:string[],extra:Json={}):Json=>({allowed_actions:actions,read_receipts:[],source_investigation:[],...extra});
+const selected=(mode:string):Json=>({current_selection:{capability_ref:"probe:test"},
+  planning_contracts:[{capability_ref:"probe:test",execution_mode:mode}]});
+
+/** 验证原政策的选择性投影，不用模型回答或业务预期充当提示正确性的判据。 */
+function project(input:Json) {
+  const before=JSON.stringify(input),p=projectDecisionPrompt(capabilityFirstPrompt,input);
+  assert.equal(JSON.stringify(input),before,"不得修改权威上下文");
+  assert.equal(p.receipt.status,"ACTION_SCOPED");
+  assert.equal(p.receipt.policy_sha256,sha(capabilityFirstPrompt));assert.equal(p.receipt.prompt_sha256,sha(p.text));
+  for(const id of essential)assert.ok(p.receipt.included_sections.includes(id),"每轮必须保留 "+id);
+  const original=capabilityFirstPrompt.split("\n"),parts=p.text.split("\n");
+  assert.deepEqual(parts,original.filter(line=>parts.includes(line)),"只选择完整原段落并保持原顺序");
+  assert.equal(p.receipt.included_sections.length+p.receipt.omitted_sections.length,original.length);
+  return p;
+}
+
+test("决策提示：初始方向只携带当前接口说明且保留全部核心约束",()=>{
+  const p=project(view(["UPDATE_DIRECTION","STOP"]));
+  assert.ok(p.receipt.included_sections.includes("impact"));
+  for(const id of ["select_capability","capability_gap","read_window","plan_draft","pure_fixture_inputs"])
+    assert.ok(p.receipt.omitted_sections.includes(id));
+  assert.ok(Buffer.byteLength(p.text)<Buffer.byteLength(capabilityFirstPrompt)*0.4);
+});
+
+test("决策提示：读取模式按实际编码、回看及调用分析提供解释",()=>{
+  const plain=project(view(["READ","STOP"]));
+  assert.ok(plain.receipt.included_sections.includes("read_window"));
+  assert.ok(plain.receipt.omitted_sections.includes("structure_encoding"));
+  assert.ok(plain.receipt.omitted_sections.includes("working_evidence"));
+  assert.ok(plain.receipt.omitted_sections.includes("invocation_relevance"));
+  const p=project(view(["READ","STOP"],{read_receipts:[
+    {content_view:{encoding:"ORDERED_JSONL_TABLES_V1"}},{body_status:"OMITTED_RECALL_AVAILABLE"}],
+    source_investigation:[{invocation_relevance:{status:"NOT_ESTABLISHED"}}]}));
+  for(const id of ["structure_encoding","working_evidence","invocation_relevance"])assert.ok(p.receipt.included_sections.includes(id));
+  const cache=project(view(["READ","STOP"],{latest_feedback:{status:"CACHE_REUSED"}}));
+  assert.ok(cache.receipt.included_sections.includes("working_evidence"));
+});
+
+test("决策提示：混合合法动作保留选择、缺口与字面锚点，不替模型挑动作",()=>{
+  const p=project(view(["SELECT_CAPABILITY","READ","NOVEL_CHECK","CLARIFY","STOP"]));
+  for(const id of ["select_capability","literal_anchors","capability_gap","read_window"])
+    assert.ok(p.receipt.included_sections.includes(id));
+  assert.ok(p.receipt.omitted_sections.includes("plan_draft"));
+});
+
+test("决策提示：阶段实验与纯函数实验采用各自输入规范，均保留规则断言",()=>{
+  const phase=project(view(["PLAN_DRAFT","READ","STOP"],selected("DECLARED_PHASE_SEQUENCE")));
+  const pure=project(view(["PLAN_DRAFT","READ","STOP"],selected("PURE_FIXTURE")));
+  for(const p of [phase,pure])for(const id of ["plan_draft","plan_review_and_invalidation","normative_assertions","typed_assertions"])
+    assert.ok(p.receipt.included_sections.includes(id));
+  assert.ok(phase.receipt.omitted_sections.includes("pure_fixture_inputs"));
+  assert.ok(pure.receipt.included_sections.includes("pure_fixture_inputs"));
+  assert.match(phase.text,/full ordered phase_stages/);
+});
+
+test("决策提示：计划审查保留失效、独立断言和人工边界，不重复起草规范",()=>{
+  const p=project(view(["ACCEPT_PLAN","REOPEN_PLANNING","STOP"],selected("PURE_FIXTURE")));
+  for(const id of ["plan_review_and_invalidation","normative_assertions","typed_assertions"])
+    assert.ok(p.receipt.included_sections.includes(id));
+  for(const id of ["plan_draft","pure_fixture_inputs"])assert.ok(p.receipt.omitted_sections.includes(id));
+  assert.match(p.text,/Acceptance is scoped planning, not coverage/);
+});
+
+test("决策提示：政策增加、删段或重复时保守退回完整原文",()=>{
+  const lines=capabilityFirstPrompt.split("\n");
+  for(const policy of [capabilityFirstPrompt+"\nA new mandatory rule.",lines.slice(1).join("\n"),
+    [...lines.slice(0,-1),lines[0]!].join("\n")]){
+    const p=projectDecisionPrompt(policy,view(["READ"]));
+    assert.equal(p.text,policy);assert.equal(p.receipt.status,"FULL_POLICY_FALLBACK");
+    assert.equal(p.receipt.reason,"POLICY_SECTION_SET_CHANGED");assert.deepEqual(p.receipt.omitted_sections,[]);
+  }
+});
+
+test("决策提示：未知动作、缺失合同和未知执行方式均不能静默省略规则",()=>{
+  const inputs=[view([]),view(["FUTURE_ACTION"]),{},view(["PLAN_DRAFT"]),
+    view(["PLAN_DRAFT"],{current_selection:{capability_ref:"missing"}}),
+    view(["PLAN_DRAFT"],selected("FUTURE_EXECUTION_MODE"))];
+  for(const input of inputs){
+    const p=projectDecisionPrompt(capabilityFirstPrompt,input);
+    assert.equal(p.text,capabilityFirstPrompt);assert.equal(p.receipt.status,"FULL_POLICY_FALLBACK");
+    assert.deepEqual(p.receipt.included_sections,["FULL_POLICY"]);assert.deepEqual(p.receipt.omitted_sections,[]);
+  }
+});

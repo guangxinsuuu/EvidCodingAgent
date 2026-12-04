@@ -1,0 +1,21 @@
+{
+  "scope": "ACTION_SCOPED_SYSTEM_PROMPT_ENGINEERING_VALIDATION",
+  "build": "PASSED",
+  "typecheck": "PASSED",
+  "typescript_full_run": {"total": 572, "passed": 571, "failed": 1, "skipped": 0},
+  "failure": "New test read final_eligible instead of actual final_eligibility.eligible; production interface unchanged",
+  "corrected_test_rerun": {"passed": 1, "failed": 0, "skipped": 0},
+  "distinct_typescript_cases_verified": 572,
+  "graph_tests": 41,
+  "driver_evaluator_tests": 17,
+  "new_cases": 8,
+  "offline_prompt_projection_only": true,
+  "prior_system_bytes": 10445,
+  "projected_system_bytes": [2867, 3081, 3402, 6300, 6513, 5657],
+  "token_or_latency_improvement_established": false,
+  "real_model_quality_established": false,
+  "global_planning_gate": "CLOSED",
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false
+}
