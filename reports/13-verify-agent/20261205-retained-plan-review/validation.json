@@ -1,0 +1,27 @@
+{
+  "build": "PASSED",
+  "typecheck": "PASSED",
+  "typescript": {
+    "files": 43,
+    "passed": 634,
+    "failed": 0,
+    "skipped": 0,
+    "duration_ms": 98742.450292
+  },
+  "graph_passed": 41,
+  "driver_evaluator_controller_passed": 34,
+  "total_passed": 709,
+  "model_reevaluated": false,
+  "planning_quality_gate": "CLOSED",
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false,
+  "source_sha256": {
+    "packages/verify-runtime/src/review-profile.ts": "4a96cfd521d09982f65b4eee6196d136e03d8eccd07e69ccabfa2959bd346ac8",
+    "packages/verify-runtime/src/runtime.ts": "6cb143da3606c9f1500c06980b62976687aa8aae86e0715d4716bb408b14b061",
+    "packages/verify-runtime/src/capability-profile.test.ts": "65be000113f6b1a8dd6872707d7b4d4a912e43746c0c0747b4d9cb78dd609093",
+    "packages/verify-runtime/src/capability-cycle.integration.test.ts": "7e01cec3b6259b04924c31adc8df5c7b7f82fd0cd2a620d42c9eb9c2c1cae46f",
+    "tools/verify-agent-cohort.py": "675df16fd30312319a2eb7997a8006400d976a84daa322cf5fda05df954dc558",
+    "tools/test_verify_agent_cohort.py": "cad8a315380132e9d621dfd9cd2218301d00e62b645d5ef8bf5b1135f93a8d03"
+  }
+}

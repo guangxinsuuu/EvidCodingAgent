@@ -13,6 +13,17 @@ module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
 
 
 class CohortTests(unittest.TestCase):
+    def test_normal_stopped_run_is_evaluated_but_missing_export_or_cleanup_is_not(self):
+        summary={'status':'INCOMPLETE','exit_code':2,'agent_exit_code':0,'agent_outcome':'STOPPED','runtime_status':'STOPPED',
+                 'ledger_export':'EXPORTED_FULL_LOCAL_RUN','cleanup':[{'name':name,'owned':True,'status':'STOPPED_OWNED_PROCESS'} for name in ('graph','runtime','ollama')]}
+        self.assertTrue(module.evaluable_run(summary))
+        for change in (lambda s:s.update(ledger_export='FAILED_EVIDENCE_GAP'),lambda s:s.update(agent_exit_code=1),
+                       lambda s:s['cleanup'][0].update(status='CLEANUP_UNCONFIRMED'),lambda s:s.update(error_code='PROCESS_TIMEOUT')):
+            bad=deepcopy(summary);change(bad);self.assertFalse(module.evaluable_run(bad))
+        usage=module.known_usage({'calls':[{'usage':{'prompt_tokens':30,'output_tokens':5}}, {'usage':None},
+                                           {'usage':{'prompt_tokens':True,'output_tokens':-1}}]})
+        self.assertEqual(usage,{'model_calls':3,'known_prompt_tokens':30,'known_output_tokens':5,'calls_with_incomplete_usage':2})
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name).resolve(); self.prepared = self.root / "artifacts/prepared"
@@ -156,7 +167,9 @@ class CohortTests(unittest.TestCase):
                      'observed':{'flash_attention':[],'kv_cache_k':[],'kv_cache_v':[],'parallelism':[]}}
         config={'model':{'name':policy['model'],'digest':policy['model_digest'],'timeoutMs':180000,'maxOutputTokens':3000,
                          'seed':19,'serverProfileDigest':policy['server_profile_digest']}}
-        files={'summary.json':{'exit_code':0,'finished_at':module.now(),'run_id':'original-run',
+        files={'summary.json':{'status':'INCOMPLETE','exit_code':2,'agent_exit_code':0,'agent_outcome':'STOPPED','runtime_status':'STOPPED',
+                              'ledger_export':'EXPORTED_FULL_LOCAL_RUN','cleanup':[{'name':name,'owned':True,'status':'STOPPED_OWNED_PROCESS'} for name in ('graph','runtime','ollama')],
+                              'finished_at':module.now(),'run_id':'original-run',
                               'model':{'server_profile_digest':policy['server_profile_digest']},'server_profile_observation':observation},
                'release-bundle.json':{},'final-projection.json':state,'full-evidence.json':ledger,'runtime-config.json':config,
                'server-profile.private.json':self.profile,'server-profile-observation.private.json':observation,

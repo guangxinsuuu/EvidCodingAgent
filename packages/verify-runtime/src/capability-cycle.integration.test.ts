@@ -690,6 +690,49 @@ pgTest("主图调查PG：可读规则未调查时不能直接交给人，拒绝�
   assert.deepEqual(final.current_candidate_coverage,[]);
 });
 
+pgTest("原草案审查PG：撤回错误缺口保留原计划与拒绝，在同一修正池内跨重启接受",async t=>{
+  const h=await harness(t,[direction(),readRule(),select(),draft(),
+    novel({kind:"OBSERVATION_MISSING",observation_field:"decision.eligibility"}),accept],
+    {model_calls:8,reads:3,no_progress:2,plan_repairs:1});
+  for(let i=0;i<4;i++)await step(h.runtime,h.runId);
+  const original=(cycle(await h.runtime.projection(h.runId)).draft as Json);
+  const rejected=await step(h.runtime,h.runId);
+  assert.equal(rejected.result.status,"NEEDS_REVISION");
+  const pending=await h.runtime.projection(h.runId);
+  assert.equal((pending.review_repair as Json).attempts_used,0);
+  await h.close(h.runtime);const resumed=await h.open();
+  const accepted=await step(resumed,h.runId);
+  assert.equal(accepted.result.status,"PLAN_ACCEPTED_FOR_REVIEW");
+  assert.equal((accepted.result.repair_resolution as Json).original_plan_ref,original.ref);
+  const final=await resumed.projection(h.runId);
+  assert.equal(final.status,"PLANNED");assert.equal(cycle(final).accepted_plan_ref,original.ref);
+  assert.equal((cycle(final).draft as Json).digest,original.digest);
+  assert.equal((final.review_repair as Json).status,"SATISFIED");assert.equal((final.review_repair as Json).attempts_used,1);
+  assert.equal(cycle(final).repair_calls_used,1);assert.equal(final.model_calls_used,6);
+  const operations=final.operations as Json[];
+  assert.equal(operations.filter(op=>op.action_kind==="PLAN_DRAFT").length,1,"无需通过重写已有工作伪造进展");
+  assert.equal(operations.find(op=>op.action_kind==="NOVEL_CHECK")!.status,"REJECTED");
+  assert.deepEqual(final.current_candidate_coverage,[]);assert.equal((final.final_eligibility as Json).eligible,false);
+  const again=await resumed.projection(h.runId);assert.equal(again.model_calls_used,6);assert.equal(h.requests.length,6);
+});
+
+pgTest("原草案审查PG：纠错中取得新材料后，不能接受已过期计划",async t=>{
+  let original:Json;
+  const h=await harness(t,[direction(),readRule(),select(),draft(),
+    novel({kind:"OBSERVATION_MISSING",observation_field:"decision.eligibility"}),
+    decision("READ",{material_ref:"baseline:commercial.py",start_line:1,end_line:1}),
+    ()=>decision("ACCEPT_PLAN",{draft_ref:original.ref,draft_digest:original.digest})],
+    {model_calls:10,reads:3,no_progress:3,plan_repairs:2});
+  for(let i=0;i<4;i++)await step(h.runtime,h.runId);
+  original=cycle(await h.runtime.projection(h.runId)).draft as Json;
+  await step(h.runtime,h.runId);await step(h.runtime,h.runId);
+  const rejected=await step(h.runtime,h.runId);
+  assert.equal(rejected.result.error_code,"PLAN_BASIS_STALE");
+  const final=await h.runtime.projection(h.runId);
+  assert.equal(cycle(final).accepted_plan_ref,undefined);assert.notEqual(final.status,"PLANNED");
+  assert.deepEqual(final.current_candidate_coverage,[]);
+});
+
 pgTest("澄清范围PG：准确断言与草案不代替实测，拒绝泛泛澄清后可跨重启停止",async t=>{
   // 固定回复仅验证协议，不以本夹具的选择或计划评价模型选测质量。
   const input=JSON.parse(JSON.stringify(bundle()).replaceAll("R4","R6")) as ReviewBundle;

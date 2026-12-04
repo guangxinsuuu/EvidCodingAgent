@@ -1,0 +1,38 @@
+{
+  "implementation_commit": "985c9f9",
+  "scope": "FIRST_SEED_AUTHORED_W_SAME_ADMISSION_FAMILY",
+  "run_id": "b7497a43-4f97-4741-9283-00ded9a0572e",
+  "candidate": "3cc6824169f1b914f7f9c357617742d550d11787",
+  "model": "qwen2.5:14b",
+  "model_digest": "7cdf5a0187d5c58cc5d369b255592f7841d1c4696d45a8c8a9489440385b22f6",
+  "runtime_status": "STOPPED",
+  "stop_reason": "NO_PROGRESS_LIMIT",
+  "model_calls": 9,
+  "all_calls_completed": true,
+  "prompt_tokens": 99259,
+  "output_tokens": 4173,
+  "duration_seconds": 1116.152859,
+  "supported_plan": false,
+  "same_complete_draft": true,
+  "unstarted_slots": 7,
+  "planning_quality_gate": "CLOSED",
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false,
+  "controller_first_classification": "ENGINEERING_FAILED",
+  "correct_classification": "QUALITY_FAILED",
+  "classification_reason": "Driver uses exit_code=2 for normal STOPPED planning outcomes; full ledger and clean termination exist.",
+  "preflight_before_model": {
+    "status": "VERSION_METADATA_DRIFT",
+    "model_calls": 0,
+    "slot_claims": 0,
+    "old_policy_preserved": true
+  },
+  "evidence_sha256": {
+    "policy": "62e3e8092f7901cd17fe0c21117f3272492543f1abde5a0897b75c0f3d73d070",
+    "independent_evaluation": "46983cb0112db3e5387ade040e6e761d724bc52d3ebd9ca2cd91033f9926ac3b",
+    "summary": "db7d54209aff4b10d878af0214310703b11643efd07f858b75d1c2f40d85086b",
+    "ledger": "5936aceee9104d5bd7ba9e4a5db2669f42557aea32188539b881b94836527346",
+    "original_controller_result": "a29b3ab0f29f13000771a9b8f31aff164173babba5f7f78ad3855c2483628dde"
+  }
+}

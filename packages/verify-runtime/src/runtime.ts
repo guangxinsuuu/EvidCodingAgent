@@ -1,5 +1,5 @@
 import { validateConfirmation } from "./planning-confirmation.js";
-import { allowedReviewActions, capabilityFirst, capabilityFirstPrompt, currentSelection, currentPlanReady, expandReviewModelBody, reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
+import { allowedReviewActions, capabilityFirst, capabilityFirstPrompt, currentSelection, currentPlanReady, canReviewRetainedPlan, expandReviewModelBody, reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
 import { assessCapabilitySelection } from "./capability-selection.js";
 import {assessCapabilityGap} from "./capability-gap.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
@@ -551,7 +551,8 @@ export class Runtime {
     state.review_repair={status:"PENDING",root_proposal_id:previous?.root_proposal_id ?? proposalId,
       latest_proposal_id:proposalId,attempts_used:previous?.attempts_used ?? 0,
       attempts_limit:previous?.attempts_limit ?? state.limits.plan_repairs ?? 0,
-      // 计划/缺口修正中的改选只是前置步骤。只有绑定计划或有根据的缺口能结束它；
+      // 计划/缺口修正中的改选只是前置步骤。绑定计划、有根据的缺口，或对仍有效
+      // 原草案的明确审查可结束对应修正；后者只撤回草案之后的错误缺口声明。
       // 起初仅需修正选择的任务仍可在有效选择后结束。任何路径都不增加次数。
       pending_action:previous?.status==="PENDING"&&previous.pending_action&&previous.pending_action!=="SELECT_CAPABILITY"
         ? previous.pending_action : action};
@@ -753,8 +754,18 @@ export class Runtime {
       }
       else if (p.schema_version === 3 && row.bundle.task_mode === "RELEASE_VERIFICATION" && p.action_kind === "ACCEPT_PLAN") {
         const draft = s.review_cycle!.draft!;
+        const retained=canReviewRetainedPlan(row.bundle,s) ? {
+          method:"WITHDRAW_REJECTED_GAP_BY_REVIEWING_ORIGINAL_PLAN",root_proposal_id:s.review_repair!.root_proposal_id,
+          rejected_gap_ref:s.review_repair!.latest_proposal_id,original_plan_ref:draft.ref,original_plan_digest:draft.digest} : null;
+        if(retained) {
+          // submit 已重验 ACL、版本、当前选择与草案依据。只完成这次显式审查；
+          // 原拒绝、原计划和实际修正消耗不覆盖、不返还，也不生成新的计划身份。
+          s.review_repair!.status="SATISFIED";s.review_repair!.latest_proposal_id=p.proposal_id;
+          await this.store.event(c,s,"REJECTED_GAP_WITHDRAWN_BY_PLAN_REVIEW",{...retained,operation_id:opId});
+        }
         s.review_cycle!.accepted_plan_ref = draft.ref;
         result = { status: "PLAN_ACCEPTED_FOR_REVIEW", draft_ref: draft.ref, draft_digest: draft.digest,
+          ...(retained ? {repair_resolution:retained} : {}),
           compiled_check: draft.compiled?.payload ?? null, compiled_phase_plan: draft.phase_plan ?? null, semantic_correctness: "NOT_ESTABLISHED", experiment_executed: false,
           planning_semantics:draft.planning_semantics ?? null,
           remaining_requirement_refs: row.bundle.requirement_refs.filter(ref => !(draft.compiled?.requirement_refs ?? [draft.phase_plan?.requirement_ref]).includes(ref)),

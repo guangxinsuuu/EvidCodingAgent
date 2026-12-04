@@ -182,6 +182,36 @@ def check_run(policy, slot, ledger, config, evaluation):
     return "GAP_REVIEW_REQUIRED" if (evaluation.get("gap_report") or {}).get("structural_gap_report") is True else "QUALITY_FAILED"
 
 
+def evaluable_run(summary):
+    """driver 的 exit=2 也表示正常的 STOPPED/BLOCKED；不能把模型失败移出质量分母。
+
+    终态、Graph 正常退出、完整账本与确认清理共同证明可以进入评价。连接失败、
+    缺原件或未确认清理仍是工程失败；模型 UNKNOWN 由原账本的 check_run 判定。
+    """
+    cleanup = summary.get("cleanup", [])
+    return summary.get("status") in ("PLANNED", "INCOMPLETE") and summary.get("exit_code") in (0, 2) \
+        and summary.get("error_code") is None and summary.get("agent_exit_code") == 0 \
+        and summary.get("runtime_status") in ("PLANNED", "STOPPED", "BLOCKED", "CANCELLED") \
+        and summary.get("agent_outcome") == summary.get("runtime_status") \
+        and summary.get("ledger_export") == "EXPORTED_FULL_LOCAL_RUN" \
+        and len(cleanup) == 3 and {row.get("name") for row in cleanup} == {"graph", "runtime", "ollama"} \
+        and all(row.get("owned") is True and row.get("status") in ("ALREADY_EXITED", "STOPPED_OWNED_PROCESS") for row in cleanup)
+
+
+def known_usage(ledger):
+    """只汇总账本实际返回的 token；没有用量的调用计入缺口，不用 0 冒充免费调用。"""
+    calls = ledger["calls"]
+    integer = lambda value: type(value) is int and value >= 0
+    totals = {"model_calls": len(calls), "known_prompt_tokens": 0, "known_output_tokens": 0, "calls_with_incomplete_usage": 0}
+    for call in calls:
+        usage = call.get("usage") or {}
+        for source, target in (("prompt_tokens", "known_prompt_tokens"), ("output_tokens", "known_output_tokens")):
+            if integer(usage.get(source)): totals[target] += usage[source]
+        if not all(integer(usage.get(key)) for key in ("prompt_tokens", "output_tokens")):
+            totals["calls_with_incomplete_usage"] += 1
+    return totals
+
+
 def reconcile_slot(folder, policy, prepared, policy_hash, slot):
     """只结算原槽位，不启动模型。原执行没有完整终态/退出回执时继续 UNKNOWN。"""
     target = folder / slot["slot_id"]
@@ -205,7 +235,8 @@ def reconcile_slot(folder, policy, prepared, policy_hash, slot):
     summary = read(run / "summary.json") if (run / "summary.json").is_file() else {}
     if not summary.get("finished_at"):
         return {"slot_id": slot["slot_id"], "status": "UNKNOWN", "reason": "ORIGINAL_ATTEMPT_NOT_SETTLED"}
-    if summary.get("exit_code") != 0:
+    usage = None
+    if not evaluable_run(summary):
         outcome, run_id, error = "ENGINEERING_FAILED", summary.get("run_id"), "DRIVER_DID_NOT_COMPLETE"
     else:
         evaluation_path = run / "independent-evaluation.private.json"
@@ -216,10 +247,11 @@ def reconcile_slot(folder, policy, prepared, policy_hash, slot):
         if not parse_time(policy["frozen_at"]) <= parse_time(claim["claimed_at"]) <= parse_time(ledger["run"]["created_at"]):
             raise ValueError("COHORT_ORIGINAL_RUN_PREDATES_CLAIM")
         outcome = check_run(policy, slot, ledger, config, evaluation)
+        usage = known_usage(ledger)
         run_id, error = evaluation["run_id"], None
     names = ["claim.private.json", *[str(p.relative_to(target)) for p in run.iterdir() if p.is_file()]]
     result = {"slot_id": slot["slot_id"], "policy_sha256": policy_hash, "status": outcome, "run_id": run_id,
-              "finished_at": now(), "error_code": error, "inputs_sha256": {name: hashed(target / name) for name in names},
+              "finished_at": now(), "error_code": error, "known_usage": usage, "inputs_sha256": {name: hashed(target / name) for name in names},
               "business_executed": False, "current_candidate_coverage": [], "final_eligible": False}
     if existing is not None:
         keys = set(result) - {"finished_at"}
@@ -253,6 +285,9 @@ def summarize(policy, results):
             "slots": rows, "required_slots": 8, "supported_positive_runs": sum(r["status"] == "SUPPORTED_PLAN" for r in rows),
             "structural_negative_runs": sum(r["status"] == "GAP_REVIEW_REQUIRED" for r in rows),
             "planning_quality_gate": "CLOSED", "negative_semantic_review": "NOT_ESTABLISHED",
+            "known_usage": {key: sum((result.get("known_usage") or {}).get(key, 0) for result in results)
+                            for key in ("model_calls", "known_prompt_tokens", "known_output_tokens", "calls_with_incomplete_usage")},
+            "attempts_without_usage_export": sum(result.get("known_usage") is None for result in results),
             "business_execution_authorized": False, "current_candidate_coverage": [], "final_eligible": False}
 
 

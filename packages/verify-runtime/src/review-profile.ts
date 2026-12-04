@@ -95,6 +95,16 @@ export function currentPlanReady(bundle: ReleaseBundle, state: RunState): boolea
 }
 
 /**
+ * 有效草案之后提出的错误能力缺口不会使草案失效。主图可明确撤回该声明、
+ * 审查原草案；这仍是原修正池的一次决策，不是自动接受或重新起草。
+ * 只适用于 NOVEL_CHECK：原草案过期、规则/选择变化或其他待修工作均不能借道。
+ */
+export function canReviewRetainedPlan(bundle: ReleaseBundle,state: RunState): boolean {
+  return capabilityFirst(state) && state.review_repair?.status === "PENDING" &&
+    state.review_repair.pending_action === "NOVEL_CHECK" && currentPlanReady(bundle,state);
+}
+
+/**
  * contextView 的决策投影：原操作仍完整保存在 Store；这里只去掉重复协议外壳。
  * 草案的全部业务字段、来源引用、原因和编译结果保留，不能用摘要替换待修正的值。
  * 不将旧 decision_frame 在 selection、draft、latest_feedback 中重复灌入每次调用。
@@ -151,13 +161,17 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
   // 修正反馈置于上下文前部；READ/缓存命中会改 latest_feedback，但不会清除拒绝说明。
   // 历史记录没有快照时回退旧反馈/草案，不给历史失败虚构新的纠错证据。
   const rejection=state.review_repair?.latest_rejection;
+  const retainedPlan=canReviewRetainedPlan(bundle,state) ? state.review_cycle!.draft! : undefined;
   const repairFocus=state.review_repair?.status === "PENDING" ? {
     rejected_ref:rejection?.rejected_ref??state.review_repair.latest_proposal_id,
     issues:rejection?.issues??state.latest_feedback?.issues??state.latest_feedback?.validation_issues??state.review_cycle?.draft?.issues??[],
     correction:rejection?.correction??state.latest_feedback?.correction??null,
     pending_action:state.review_repair.pending_action??null,
     draft_ref:state.review_cycle?.draft?.ref ?? null,
-    instruction:"Resolve these conflicts with a complete corrected proposal. READ or re-selection alone does not complete a pending draft/gap repair. New observations invalidate selection and require re-selection plus a new draft within the same allowance; exact recall adds no new observation. Do not change assertions to match predictions."} : null;
+    retained_plan_review:retainedPlan ? {draft_ref:retainedPlan.ref,draft_digest:retainedPlan.digest,
+      rejected_gap_ref:state.review_repair.latest_proposal_id,automatic_acceptance:false} : null,
+    instruction:retainedPlan ? "The rejected gap did not invalidate this bound plan. Review the exact retained draft: ACCEPT_PLAN may withdraw the rejected gap if the original experiment remains justified. Do not copy the same plan as a new draft. Use an available REOPEN_PLANNING or targeted READ for a real remaining flaw, or STOP. The same finite repair pool applies; acceptance is planning only."
+      : "Resolve these conflicts with a complete corrected proposal. READ or re-selection alone does not complete a pending draft/gap repair. New observations invalidate selection and require re-selection plus a new draft within the same allowance; exact recall adds no new observation. Do not change assertions to match predictions."} : null;
   const feedback=compilationFeedback({...((base.latest_feedback as Json) ?? {})});
   if (state.latest_feedback?.status === "CAPABILITY_SELECTED" && state.latest_feedback.selection && selected &&
       digest(state.latest_feedback.selection) === digest(selected)) {
@@ -278,8 +292,13 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
   if (state.review_repair?.status === "PENDING") {
     const repairActions = ["READ", ...(findingReady ? ["REPORT_FINDING"] : []), ...exits];
     if (capabilityFirst(state)) {
+      const retainedPlan=canReviewRetainedPlan(bundle,state);
       if (maySelect && !selected) repairActions.push("SELECT_CAPABILITY");
-      if (selected) repairActions.push("PLAN_DRAFT");
+      if (selected && !retainedPlan) repairActions.push("PLAN_DRAFT");
+      if (retainedPlan) {
+        repairActions.push("ACCEPT_PLAN");
+        if(planningReopenTargets(bundle,state).length)repairActions.push("REOPEN_PLANNING");
+      }
       // 只针对选择门禁已指出的缺失关联，开放原修正池内的一次方向更新。
       // 不把所有规划错误当成新调查依据；已补齐关联后也不能靠改写措辞反复更新。
       const grounding = state.review_repair.hypothesis_grounding;

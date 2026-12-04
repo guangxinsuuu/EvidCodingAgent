@@ -7,7 +7,7 @@ import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { contextRef, contextView } from "./context.js";
 import { allowedReviewActions, capabilityFirst, currentPlanReady, currentSelection, expandReviewModelBody,
-  reviewModelSchema, reviewObservationBasis, reviewPlanBasis, reviewProposalError, reviewClarificationPolicy } from "./review-profile.js";
+  reviewModelSchema, reviewObservationBasis, reviewPlanBasis, reviewProposalError, reviewClarificationPolicy, canReviewRetainedPlan } from "./review-profile.js";
 import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 type SelectionProposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
@@ -471,6 +471,31 @@ test("有效草案必须进入审查；不重复开放起草或选择，也不�
   ((reopen.payload as Json).issue_paths as string[])[0]="/expected_value";
   assert.equal(validate(f)(reopen),false,"不能借重新规划申请降低受保护断言");
   assert.equal(reviewProposalError(f.bundle,f.state,full(f,reopen),new Set(["diff:changed","rule:R6"]),f.grounded),"REOPEN_ISSUE_PATH_INVALID");
+});
+
+test("错误缺口之后可审查原有效草案，不强迫重写或自动接受；过期原件不能借道",()=>{
+  const f=fixture();select(f);boundPlan(f);
+  f.state.review_repair={status:"PENDING",root_proposal_id:"gap:rejected",latest_proposal_id:"gap:rejected",
+    attempts_used:0,attempts_limit:2,pending_action:"NOVEL_CHECK"};
+  assert.equal(canReviewRetainedPlan(f.bundle,f.state),true);
+  assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("ACCEPT_PLAN"));
+  assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("PLAN_DRAFT"));
+  const view=contextView(f.bundle,f.state),focus=view.repair_focus as Json;
+  assert.equal(view.planning_stage,"REVIEW_BOUND_PLAN");
+  assert.equal((focus.retained_plan_review as Json).draft_ref,f.state.review_cycle!.draft!.ref);
+  assert.equal((focus.retained_plan_review as Json).automatic_acceptance,false);
+  const accept=body("ACCEPT_PLAN",{draft_ref:f.state.review_cycle!.draft!.ref,draft_digest:f.state.review_cycle!.draft!.digest});delete accept.hypothesis_updates;
+  assert.equal(validate(f)(accept),true);
+  const identity=contextRef(f.bundle,f.state);f.state.review_repair.attempts_used=1;f.state.model_calls_used++;
+  assert.equal(contextRef(f.bundle,f.state),identity,"修正调用的预算预留不能使原审查身份失效");
+  assert.equal(f.state.status,"ACTIVE");assert.equal(f.state.review_cycle!.accepted_plan_ref,undefined);
+  f.state.review_repair.pending_action="PLAN_DRAFT";
+  assert.equal(canReviewRetainedPlan(f.bundle,f.state),false,"其他修正不借撤回缺口跳过");
+  f.state.review_repair.pending_action="NOVEL_CHECK";
+  f.state.read_receipts.push({material_ref:"source:changed",start_line:1,end_line:2,receipt_ref:"read:new"});
+  assert.equal(canReviewRetainedPlan(f.bundle,f.state),false);
+  assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("ACCEPT_PLAN"));
+  assert.equal(reviewProposalError(f.bundle,f.state,full(f,accept),new Set(["diff:changed","rule:R6"]),f.grounded),"PLAN_BASIS_STALE");
 });
 
 test("有来源的规则问题先读取，真实缺项或读后歧义才开放澄清",()=>{
