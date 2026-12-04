@@ -1,5 +1,28 @@
 import { RuntimeError, requireThat, type RuntimeConfig } from "./types.js";
 
+/** 客户端传输观察不包含提示词、原响应、地址或凭据，也不能证明远端是否已经执行/计费。 */
+export interface ModelTransportObservation {
+  schema_version: 1;
+  clock_basis: "CLIENT_MONOTONIC_ELAPSED_MS";
+  phase: "VERIFYING_MODEL" | "AWAITING_RESPONSE_HEADERS" | "READING_RESPONSE_BODY" | "RESPONSE_COMPLETE";
+  outcome: "COMPLETED" | "FAILED";
+  failure_code: string | null;
+  identity_check_elapsed_ms: number | null;
+  dispatch_started_elapsed_ms: number | null;
+  response_headers_elapsed_ms: number | null;
+  first_body_byte_elapsed_ms: number | null;
+  elapsed_ms: number;
+  response_bytes_received: number;
+  http_status: number | null;
+}
+
+/** 只携带白名单错误代码和阶段数据；Runtime 落账后仍按 UNKNOWN 对账，不自动重试。 */
+export class ModelInvocationError extends RuntimeError {
+  constructor(readonly observation:ModelTransportObservation) {
+    super(observation.failure_code ?? "MODEL_TRANSPORT_ERROR");
+  }
+}
+
 /** 只有可信启动配置可指定模型地址；本版本只允许本机 Ollama，不自动下载或转云。 */
 export function validateModelConfig(model: RuntimeConfig["model"]): void {
   const url = new URL(model.endpoint);
@@ -13,28 +36,62 @@ export function validateModelConfig(model: RuntimeConfig["model"]): void {
 }
 /**
  * Runtime 的 DISPATCHED 提交 → 此单次 POST → 原始响应回执。网络不在 DB 事务内。
- * 返回 HTTP 状态和原响应文本，由 Runtime 区分服务失败、提案不合格和成功。
+ * 返回 HTTP 状态、原响应及单调时钟观察；异常也携带已观察阶段，供 Runtime 独立落账。
+ * null 表示未观察到该阶段；开始 POST 仅表示客户端尝试，不能据此断言 Provider 已执行。
  * 不重试、不跟重定向；超时/截断/连接中断不能证明未执行，调用者记 UNKNOWN。
  */
-export async function invokeLocalModel(config: RuntimeConfig["model"], requestText: string): Promise<{ raw: string; httpStatus: number }> {
-  const tagsResponse = await fetch(new URL("/api/tags", config.endpoint), { redirect: "error", signal: AbortSignal.timeout(3000) });
-  const tags = await tagsResponse.json() as { models?: { name: string; digest: string }[] };
-  requireThat(tagsResponse.ok && tags.models?.some(m => m.name === config.name && m.digest === config.digest), "MODEL_DIGEST_DRIFT");
-  const response = await fetch(new URL("/api/chat", config.endpoint), {
-    method: "POST", headers: { "content-type": "application/json" }, body: requestText,
-    redirect: "error", signal: AbortSignal.timeout(config.timeoutMs),
-  });
-  // 错误响应也归档；不把 Provider 4xx/5xx 当作没有发生过的免费请求。
-  const reader = response.body?.getReader();
-  if (!reader) throw new RuntimeError("MODEL_EMPTY_RESPONSE");
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  while (true) {
-    const next = await reader.read();
-    if (next.done) break;
-    size += next.value.byteLength;
-    if (size > 131_072) { await reader.cancel(); throw new RuntimeError("MODEL_RESPONSE_TOO_LARGE"); }
-    chunks.push(next.value);
+export async function invokeLocalModel(config: RuntimeConfig["model"], requestText: string): Promise<{
+  raw: string; httpStatus: number; observation: ModelTransportObservation;
+}> {
+  const started=performance.now();
+  const elapsed=()=>Math.round((performance.now()-started)*1000)/1000;
+  const observation:ModelTransportObservation={schema_version:1,clock_basis:"CLIENT_MONOTONIC_ELAPSED_MS",
+    phase:"VERIFYING_MODEL",outcome:"FAILED",failure_code:null,identity_check_elapsed_ms:null,
+    dispatch_started_elapsed_ms:null,response_headers_elapsed_ms:null,first_body_byte_elapsed_ms:null,
+    elapsed_ms:0,response_bytes_received:0,http_status:null};
+  try {
+    const tagsResponse = await fetch(new URL("/api/tags", config.endpoint), { redirect: "error", signal: AbortSignal.timeout(3000) });
+    const tags = await tagsResponse.json() as { models?: { name: string; digest: string }[] } | null;
+    requireThat(tagsResponse.ok && Array.isArray(tags?.models) && tags.models.some(m =>
+      m && m.name === config.name && m.digest === config.digest), "MODEL_DIGEST_DRIFT");
+    observation.identity_check_elapsed_ms=elapsed();
+    observation.phase="AWAITING_RESPONSE_HEADERS";
+    observation.dispatch_started_elapsed_ms=elapsed();
+    const signal=AbortSignal.timeout(config.timeoutMs);
+    const response = await fetch(new URL("/api/chat", config.endpoint), {
+      method: "POST", headers: { "content-type": "application/json" }, body: requestText,
+      redirect: "error", signal,
+    });
+    observation.response_headers_elapsed_ms=elapsed();observation.http_status=response.status;
+    observation.phase="READING_RESPONSE_BODY";
+    // HTTP 失败也保留完整原件；HTTP 接收完成与模型提案成功是两回事。
+    const reader = response.body?.getReader();
+    if (!reader) throw new RuntimeError("MODEL_EMPTY_RESPONSE");
+    const chunks: Uint8Array[] = [];
+    try {
+      while (true) {
+        const next = await reader.read();
+        if (next.done) break;
+        if(next.value.byteLength && observation.first_body_byte_elapsed_ms===null)observation.first_body_byte_elapsed_ms=elapsed();
+        observation.response_bytes_received += next.value.byteLength;
+        if (observation.response_bytes_received > 131_072) {
+          await reader.cancel();throw new RuntimeError("MODEL_RESPONSE_TOO_LARGE");
+        }
+        chunks.push(next.value);
+      }
+    } catch(error) {
+      // fetch 在读 body 时有时仅抛 AbortError；使用本次 signal 原因区分本地期限到达。
+      if(signal.aborted)throw signal.reason;
+      throw error;
+    } finally {reader.releaseLock();}
+    observation.phase="RESPONSE_COMPLETE";observation.outcome="COMPLETED";observation.elapsed_ms=elapsed();
+    return { raw: Buffer.concat(chunks).toString("utf8"), httpStatus: response.status, observation };
+  } catch(error) {
+    observation.elapsed_ms=elapsed();
+    // 不序列化 Error.message/cause，避免远端文本、URL 或底层环境进入公共诊断。
+    observation.failure_code=error instanceof RuntimeError ? error.code
+      : error instanceof Error && error.name==="TimeoutError" ? "MODEL_TRANSPORT_TIMEOUT"
+      : error instanceof Error && error.name==="AbortError" ? "MODEL_TRANSPORT_ABORTED" : "MODEL_TRANSPORT_ERROR";
+    throw new ModelInvocationError(observation);
   }
-  return { raw: Buffer.concat(chunks).toString("utf8"), httpStatus: response.status };
 }

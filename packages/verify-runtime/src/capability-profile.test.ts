@@ -104,7 +104,9 @@ test("原生动作目录先要求函数结构 READ，完整回执后才出现能
   assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("READ"));
   const before=JSON.stringify(reviewModelSchema(f.bundle,f.state,f.grounded));
   assert.ok(!before.includes('"const":"SELECT_CAPABILITY"'));
-  assert.ok(before.includes(m.material_ref));
+  const window=investigationReadCatalog(f.bundle,f.state,f.grounded).find(w=>w.material_ref===m.material_ref)!;
+  assert.ok(before.includes(window.window_ref));
+  assert.deepEqual(full(f,body("READ",{window_ref:window.window_ref})).payload,{material_ref:m.material_ref,start_line:1,end_line:2});
   f.state.read_receipts.push({status:"COMPLETED",material_ref:m.material_ref,source_sha256:m.sha256,git_commit:m.git_commit,
     start_line:1,end_line:2,receipt_ref:"read:structure"});
   assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("SELECT_CAPABILITY"));
@@ -187,6 +189,26 @@ test("窗口引用不能跨候选、Run、材料变化或已读状态复用，�
   }
   f.state.review_planning_mode="DIRECT_DRAFT";
   assert.throws(()=>full(f,wire),"不把新别名带入历史 DIRECT_DRAFT 协议");
+});
+
+test("短窗口标识保留 B/C 与坐标，同名同内容跨文件仍有不同身份，拒绝旧 V1 引用",()=>{
+  const f=fixture(),source=f.bundle.materials.find(m=>m.material_ref==="source:changed")!;
+  const path="services/company/long/integration/nested/package/same.py";
+  const other={...source,path,material_ref:"candidate:"+path};
+  f.bundle.materials.push(other,{...other,kind:"BASELINE_SOURCE",material_ref:"baseline:"+path,git_commit:f.bundle.baseline_sha});
+  const windows=investigationReadCatalog(f.bundle,f.state,f.grounded).filter(w=>[source.material_ref,other.material_ref,"baseline:"+path].includes(w.material_ref));
+  assert.equal(windows.length,3);assert.equal(new Set(windows.map(w=>w.window_ref)).size,3);
+  for(const w of windows) {
+    assert.match(w.window_ref,/^[BC]:lines@1-2#[a-f0-9]{32}$/);
+    assert.deepEqual(full(f,body("READ",{window_ref:w.window_ref})).payload,{material_ref:w.material_ref,start_line:1,end_line:2});
+    const material=f.bundle.materials.find(m=>m.material_ref===w.material_ref)!;
+    const {material_ref:_,window_ref:__,...window}=w;
+    const old=`${material.material_ref}::${window.scope ?? window.purpose}@${window.start_line}-${window.end_line}#${digest({
+      encoding:"REVIEW_READ_WINDOW_V1",run_id:f.state.run_id,candidate_epoch:f.state.candidate_epoch,
+      baseline:f.bundle.baseline_sha,candidate:f.bundle.candidate_sha,material_ref:material.material_ref,
+      git_commit:material.git_commit,source_sha256:material.sha256,window}).slice(0,32)}`;
+    assert.throws(()=>full(f,body("READ",{window_ref:old})),"旧上下文的身份不能被新构建静默解释");
+  }
 });
 
 test("已绑定计划的重复编译反馈仅替换完全相同部分，差异原件仍给模型",()=>{

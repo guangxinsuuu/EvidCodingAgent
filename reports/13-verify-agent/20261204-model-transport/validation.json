@@ -1,0 +1,24 @@
+{
+  "scope": "ENGINEERING_PROTOCOL_AND_OFFLINE_REPRESENTATION",
+  "build": "PASSED",
+  "typecheck": "PASSED",
+  "typescript_contract_runtime_workbench": {"passed": 533, "failed": 0, "skipped": 0},
+  "python_graph": {"passed": 41, "failed": 0},
+  "total_distinct_checks": 574,
+  "representation": {
+    "source_run_id": "93450cf7-bd5c-4068-b51a-4ea2832525d3",
+    "window_count": 34,
+    "reference_occurrences": 68,
+    "request_bytes": {"before": 73495, "after": 67681},
+    "user_message_bytes": {"before": 46164, "after": 43257},
+    "material_index_bytes": {"before": 9871, "after": 6964},
+    "all_other_request_fields_identical": true,
+    "raw_evidence_unchanged": true,
+    "token_savings_measured": false
+  },
+  "real_model_quality": "NOT_EVALUATED_IN_THIS_VALIDATION",
+  "planning_quality_gate": "CLOSED",
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false
+}

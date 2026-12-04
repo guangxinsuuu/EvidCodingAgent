@@ -12,11 +12,12 @@ export class Store {
     // 迁移使用专用事务 advisory lock；已完整安装时直接返回，不反复 ALTER 持有排他表锁。
     await this.transaction(async c => {
       await c.query("SELECT pg_advisory_xact_lock(671894231)");
-      // 当前共有五张表；列检查区分上一版 schema 与本轮有 READ deadline 的 schema。
+      // 当前共有五张表；旧库必须安装传输观察列，历史调用保持 null，不编造旧耗时。
       const ready = await c.query<{complete:boolean}>(`SELECT
         (SELECT count(*)=5 FROM information_schema.tables WHERE table_schema='verify_runtime'
           AND table_name IN ('runs','calls','operations','outbox','events'))
         AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='verify_runtime' AND table_name='calls' AND column_name='request_text')
+        AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='verify_runtime' AND table_name='calls' AND column_name='transport_observation')
         AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='verify_runtime' AND table_name='operations' AND column_name='deadline') AS complete`);
       if (ready.rows[0]?.complete) return;
       await c.query(`CREATE SCHEMA IF NOT EXISTS verify_runtime;
@@ -30,6 +31,7 @@ export class Store {
         deadline timestamptz, applied boolean NOT NULL DEFAULT false,
         created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(run_id,command_id));
       ALTER TABLE verify_runtime.calls ADD COLUMN IF NOT EXISTS request_text text;
+      ALTER TABLE verify_runtime.calls ADD COLUMN IF NOT EXISTS transport_observation jsonb;
       CREATE TABLE IF NOT EXISTS verify_runtime.operations (
         id uuid PRIMARY KEY, run_id uuid NOT NULL REFERENCES verify_runtime.runs(id), proposal_id uuid NOT NULL,
         operation_key text NOT NULL, proposal jsonb NOT NULL, status text NOT NULL, result jsonb,

@@ -1,5 +1,5 @@
 import {assessReviewBasis} from "./review-planning.js";
-import {materialReadWindows} from "./read-windows.js";
+import {materialReadWindows,type ReadWindow} from "./read-windows.js";
 import {phaseResultReadStatus} from "./phase-result-source.js";
 import {selectableCapabilityDiffs} from "./capability-selection.js";
 import {sourceInvestigation} from "./source-investigation.js";
@@ -48,6 +48,19 @@ export function investigationReadWindows(bundle:ReleaseBundle,state:RunState,mat
 }
 
 /**
+ * material_index 已提供完整路径；窗口只重复版本侧、函数和行范围，降低工具枚举的上下文开销。
+ * 标签仅帮助导航，截短或同名不会改变身份：V2 指纹仍包含完整材料、候选、Run 和窗口。
+ * expandReviewModelBody 精确查当前目录，绝不从标签反解路径或授予读取权限。
+ */
+function windowLabel(material:Material,window:ReadWindow):string {
+  const side=material.kind==="BASELINE_SOURCE" ? "B" : material.kind==="CANDIDATE_SOURCE" ? "C"
+    : material.kind==="STATIC_SOURCE_STRUCTURE" ? "STRUCTURE" : material.kind==="REGISTERED_RULE_EXCERPT" ? "RULE"
+    : material.kind==="UNTRUSTED_DIFF" ? "DIFF" : "MATERIAL";
+  const scope=Array.from(window.scope ?? "lines").slice(0,80).join("");
+  return `${side}:${scope}@${window.start_line}-${window.end_line}`;
+}
+
+/**
  * reviewContext/reviewModelSchema/expandReviewModelBody 共用的模型读取目录。
  * window_ref 把模型选中的函数和范围机械展开为共享 READ 协议；它不是工具执行授权。
  * 标识绑定 Run、候选及材料内容；已读、越过调查前提或其他候选的窗口不能重新解析。
@@ -64,8 +77,8 @@ export function investigationReadCatalog(bundle:ReleaseBundle,state:RunState,gro
   return bundle.materials.flatMap(material=>visibleDiffs.has(material.material_ref) ? [] :
     investigationReadWindows(bundle,state,material,grounded).map(window=>({
       ...window,material_ref:material.material_ref,
-      window_ref:`${material.material_ref}::${window.scope ?? window.purpose}@${window.start_line}-${window.end_line}#${digest({
-        encoding:"REVIEW_READ_WINDOW_V1",run_id:state.run_id,candidate_epoch:state.candidate_epoch,
+      window_ref:`${windowLabel(material,window)}#${digest({
+        encoding:"REVIEW_READ_WINDOW_V2",run_id:state.run_id,candidate_epoch:state.candidate_epoch,
         baseline:bundle.baseline_sha,candidate:bundle.candidate_sha,material_ref:material.material_ref,
         git_commit:material.git_commit,source_sha256:material.sha256,window}).slice(0,32)}`,
     })));

@@ -12,7 +12,7 @@ import type { PoolClient } from "pg";
 import { parseReviewDecisionProposal, reviewDecisionProposalSchema, reviewRequestSchema, DecisionProposalError, decisionProposalSchema, parseDecisionProposal, type DecisionProposal, parseEvidenceReviewInput, parseEvidenceDecisionProposal, evidenceDecisionProposalSchema } from "@egap/contracts";
 import { Store, type RunRow } from "./store.js";
 import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequirements, modelBodySchema, modelShapeHint } from "./context.js";
-import { invokeLocalModel, validateModelConfig } from "./model.js";
+import { invokeLocalModel, validateModelConfig, ModelInvocationError, type ModelTransportObservation } from "./model.js";
 import { assessCheckQuality } from "./check-quality.js";
 import { assessCheckBinding } from "./check-binding.js";
 import { capabilityContract, capabilityContractDigest, phaseContract, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
@@ -22,6 +22,7 @@ import { canonical, digest, requireThat, RuntimeError, sha, validateBundle,
 interface CallRow {
   id: string; run_id: string; command_id: string; basis: number; status: string; context_ref: string;
   request: Json; request_text: string | null; proposal: RuntimeProposal | null; applied: boolean; deadline: Date | null;
+  transport_observation: ModelTransportObservation | null;
 }
 interface OperationRow { id: string; proposal: RuntimeProposal; status: string; result: Json | null }
 
@@ -193,7 +194,8 @@ export class Runtime {
           profile: bundle.task_mode === "EVIDENCE_REVIEW" ? "EVIDENCE_REVIEW" : "READ_ONLY_DISCOVERY", pools: { CODING: 0, DISCOVERY: state.limits.model_calls - (state.limits.plan_repairs ?? 0) - (state.review_cycle ? 1 : 0),
             REVIEW_CLOSE: { limit: state.review_cycle ? 1 : 0, reserved: state.review_close_calls_reserved ?? 0 },
             CHECK_REPAIR: state.limits.plan_repairs ?? 0, FINAL: 0, RECONCILIATION: "LOCAL_STATE_ONLY", CLEANUP: "NO_SUT_RESOURCES" } },
-        model_calls: calls.rows.map(call => ({ model_call_id: call.id, status: call.status, basis: call.basis, applied: call.applied })),
+        model_calls: calls.rows.map(call => ({ model_call_id: call.id, status: call.status, basis: call.basis, applied: call.applied,
+          transport_observation:call.transport_observation })),
         operations: ops.rows.map(op => ({ operation_id: op.id, status: op.status, action_kind: op.proposal.action_kind, result: op.result })),
         current_candidate_coverage: [], final_eligibility: finalEligibility(),
       };
@@ -202,7 +204,8 @@ export class Runtime {
   /** Worker 对 UNKNOWN/待入库结果只对账，不触发任何新模型或 MCP 调用。 */
   async reconcileProjection(id: string): Promise<Json> { return this.projection(id, { dispatchReads: false }); }
   private callProjection(call: CallRow): Json {
-    return { status: call.status, model_call_id: call.id, ...(call.proposal ? { proposal: call.proposal } : {}) };
+    return { status: call.status, model_call_id: call.id, transport_observation:call.transport_observation,
+      ...(call.proposal ? { proposal: call.proposal } : {}) };
   }
   /**
    * 先原子预留预算/调用/outbox，再提交 DISPATCHED，最后发送请求。
@@ -308,13 +311,19 @@ export class Runtime {
     if (!(await this.evidenceAuthorizationValid(id))) {
       await this.cancelEvidenceDispatch(id, registered.id); return this.getCall(registered.id);
     }
-    let raw: string, httpStatus: number;
+    let raw: string, httpStatus: number, observation:ModelTransportObservation;
     try {
       await this.sourceAccess(id);
       requireThat(registered.request_text !== null, "MODEL_REQUEST_BYTES_UNAVAILABLE");
-      ({ raw, httpStatus } = await invokeLocalModel(this.config.model, registered.request_text));
+      ({ raw, httpStatus, observation } = await invokeLocalModel(this.config.model, registered.request_text));
     }
-    catch { await this.markUnknown(id, registered.id, "MODEL_EXECUTION_UNCERTAIN"); return this.getCall(registered.id); }
+    catch(error) {
+      if(error instanceof ModelInvocationError)await this.recordModelTransport(registered.id,error.observation);
+      await this.markUnknown(id, registered.id, "MODEL_EXECUTION_UNCERTAIN"); return this.getCall(registered.id);
+    }
+    // 在来源权限/取消检查之前独立留存传输事实；撤权或对账竞态不能擦掉已经发生的调用。
+    // 此写入不修改 Run 状态、提案、预算或覆盖；进程崩溃前未落账仍为 null，不反推“未发送”。
+    await this.recordModelTransport(registered.id,observation);
     try { await this.sourceAccess(id); }
     catch {
       // 已返回的原提案仍保留审计，不暴露给已撤权调用者、不应用到状态、不返还预算。
@@ -402,6 +411,10 @@ export class Runtime {
       if(row.bundle.task_mode==="EVIDENCE_REVIEW"&&this.config.assertEvidenceDispatchAllowed)await this.config.assertEvidenceDispatchAllowed(id);
       return true;
     } catch {return false;}
+  }
+  /** invokeLocalModel → 受限调用账本 → projection/export；不进入 Agent 业务证据上下文。 */
+  private async recordModelTransport(callId:string,observation:ModelTransportObservation):Promise<void> {
+    await this.store.pool.query("UPDATE verify_runtime.calls SET transport_observation=$2 WHERE id=$1",[callId,observation]);
   }
   private async cancelEvidenceDispatch(id: string, callId: string, raw?: string): Promise<void> {
     await this.store.transaction(async c => {

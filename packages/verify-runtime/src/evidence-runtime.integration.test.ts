@@ -12,7 +12,7 @@ const db=process.env["EGAP_VERIFY_TEST_DATABASE_URL"];
 const pgTest=(name:string,fn:(t:TestContext)=>Promise<void>)=>test(name,{skip:!db,timeout:25_000},fn);
 function deferred<T>() {let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return {promise,resolve};}
 /** HTTP provider 是协议夹具；Runtime、预算、事务和回执均真实落在专用 PostgreSQL。 */
-async function setup(t:TestContext, options:{read?:EvidenceReadPort["read"];authorize?:(id:string)=>Promise<void>}={}) {
+async function setup(t:TestContext, options:{read?:EvidenceReadPort["read"];authorize?:(id:string)=>Promise<void>;beforeReply?:()=>void}={}) {
   const bundle=evidenceFixture();let requests=0;
   const server=createServer(async(req,res)=>{
     if(req.url==="/api/tags") {res.end(JSON.stringify({models:[{name:"evidence-test",digest:"a".repeat(64)}]}));return;}
@@ -26,6 +26,7 @@ async function setup(t:TestContext, options:{read?:EvidenceReadPort["read"];auth
       const state=evidenceState();state.read_receipts=context.read_receipts;
       const {schema_version,proposal_id,based_on_decision_revision,candidate_epoch,context_view_ref,...proposal}=evidenceProposal(bundle,state);body=proposal;
     }
+    options.beforeReply?.();
     res.setHeader("content-type","application/json");res.end(JSON.stringify({model:"evidence-test",done:true,message:{content:JSON.stringify(body)},prompt_eval_count:100,eval_count:80}));
   });
   await new Promise<void>(resolve=>server.listen(0,"127.0.0.1",resolve));
@@ -79,6 +80,18 @@ pgTest("工作台撤回fence在模型及READ派发前阻断，已预留额度不
   const projection=await runtime.projection(id);const call=await runtime.decide(id,{command_id:String(projection.next_command_id),based_on_decision_revision:Number(projection.decision_basis_revision)});
   assert.equal(call.status,"CANCELLED");assert.equal(requests(),0);assert.equal((await runtime.projection(id)).model_calls_used,1);
   allowed=true;
+});
+pgTest("模型在途撤权：保存传输观察、原响应与消耗，不产生可应用提案",async t=>{
+  let allowed=true;
+  const {runtime,id,requests}=await setup(t,{authorize:async()=>{if(!allowed)throw new Error("withdrawn");},beforeReply:()=>{allowed=false;}});
+  const p=await runtime.projection(id);
+  const call=await runtime.decide(id,{command_id:String(p.next_command_id),based_on_decision_revision:Number(p.decision_basis_revision)});
+  assert.equal(call.status,"CANCELLED");assert.equal(call.proposal,undefined);assert.equal(requests(),1);
+  assert.equal((call.transport_observation as Json).phase,"RESPONSE_COMPLETE");
+  const row=(await runtime.store.pool.query("SELECT raw_response,usage,transport_observation FROM verify_runtime.calls WHERE id=$1",[call.model_call_id])).rows[0];
+  assert.ok(row.raw_response.length>0);assert.equal(row.usage.prompt_tokens,100);assert.equal(row.usage.output_tokens,80);
+  assert.deepEqual(row.transport_observation,call.transport_observation);
+  const after=await runtime.projection(id);assert.equal(after.model_calls_used,1);assert.deepEqual(after.current_candidate_coverage,[]);
 });
 pgTest("DB-only对账不派发QUEUED READ，未知deadline不重发且迟到结果不激活",async t=>{
   let reads=0;const {runtime,id}=await setup(t,{read:async req=>{reads+=1;return {...req,content:"unused",segment_sha256:sha("unused")};}});

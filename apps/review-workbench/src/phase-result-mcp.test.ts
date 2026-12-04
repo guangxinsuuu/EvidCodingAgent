@@ -208,11 +208,12 @@ for(const revokeDuringModel of [false,true])test(revokeDuringModel
     token_file:join(folder,"token.private"),output_file:join(folder,"graph.private.json")});
   if(revokeDuringModel) {
     const saved=(await runtime.store.pool.query<{state:Json}>("SELECT state FROM verify_runtime.runs WHERE id=$1",[grant.review_run_id])).rows[0]!.state;
-    const calls=(await runtime.store.pool.query<{status:string;usage:Json;raw_response:string}>("SELECT status,usage,raw_response FROM verify_runtime.calls WHERE run_id=$1",[grant.review_run_id])).rows;
+    const calls=(await runtime.store.pool.query<{status:string;usage:Json;raw_response:string;transport_observation:Json}>("SELECT status,usage,raw_response,transport_observation FROM verify_runtime.calls WHERE run_id=$1",[grant.review_run_id])).rows;
     assert.equal(saved.status,"BLOCKED");assert.equal(saved.stop_reason,"SOURCE_ACCESS_LOST_AFTER_MODEL");
     assert.equal(saved.model_calls_used,1);assert.equal(saved.reads_used,0);
     assert.equal(calls.length,1);assert.equal(calls[0]!.status,"UNKNOWN");assert.equal(calls[0]!.usage.prompt_tokens,100);
     assert.ok(calls[0]!.raw_response.length>0,"迟到原文保留私有审计，不变成有效提案");
+    assert.equal(calls[0]!.transport_observation.phase,"RESPONSE_COMPLETE","来源撤权不擦掉已经接收的传输观察");
     assert.equal(contexts.length,1);await assert.rejects(runtime.projection(grant.review_run_id),/SOURCE_ACCESS_DENIED/);
     return;
   }
