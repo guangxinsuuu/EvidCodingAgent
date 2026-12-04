@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "implementation_commit": "bb4996f61beee28a2f2c023faf222c1e2ac1b24f",
+  "scope": "EXPOSED_SINGLE_CASE_PROTOCOL_REGRESSION_NOT_UNSEEN",
+  "run_id": "93450cf7-bd5c-4068-b51a-4ea2832525d3",
+  "model": "qwen2.5:14b",
+  "seed": 19,
+  "limits": {
+    "reads": 6,
+    "model_calls": 10,
+    "no_progress": 2,
+    "plan_repairs": 2
+  },
+  "runtime_status": "BLOCKED",
+  "stop_reason": "MODEL_EXECUTION_UNCERTAIN",
+  "model_calls_reserved": 5,
+  "reads": 3,
+  "calls": [
+    {
+      "call": 1,
+      "status": "COMPLETED",
+      "action": "UPDATE_DIRECTION",
+      "read_range": null,
+      "read_material_kind": null,
+      "wire_uses_window_ref": null,
+      "prompt_tokens": 5645,
+      "output_tokens": 464,
+      "user_content_bytes": 15615
+    },
+    {
+      "call": 2,
+      "status": "COMPLETED",
+      "action": "READ",
+      "read_range": {
+        "start_line": 1,
+        "end_line": 6
+      },
+      "read_material_kind": "REGISTERED_RULE_EXCERPT",
+      "wire_uses_window_ref": true,
+      "prompt_tokens": 6163,
+      "output_tokens": 413,
+      "user_content_bytes": 17316
+    },
+    {
+      "call": 3,
+      "status": "COMPLETED",
+      "action": "READ",
+      "read_range": {
+        "start_line": 1,
+        "end_line": 43
+      },
+      "read_material_kind": "STATIC_SOURCE_STRUCTURE",
+      "wire_uses_window_ref": true,
+      "prompt_tokens": 6851,
+      "output_tokens": 436,
+      "user_content_bytes": 19633
+    },
+    {
+      "call": 4,
+      "status": "COMPLETED",
+      "action": "READ",
+      "read_range": {
+        "start_line": 138,
+        "end_line": 206
+      },
+      "read_material_kind": "CANDIDATE_SOURCE",
+      "wire_uses_window_ref": true,
+      "prompt_tokens": 13543,
+      "output_tokens": 472,
+      "user_content_bytes": 39158
+    },
+    {
+      "call": 5,
+      "status": "UNKNOWN",
+      "action": null,
+      "read_range": null,
+      "read_material_kind": null,
+      "wire_uses_window_ref": null,
+      "prompt_tokens": null,
+      "output_tokens": null,
+      "user_content_bytes": 46164
+    }
+  ],
+  "prompt_tokens_known": 32202,
+  "output_tokens_known": 1785,
+  "unknown_usage_calls": 1,
+  "elapsed_seconds": 576.625,
+  "evaluation_version": 5,
+  "supported_plan": false,
+  "build_provenance_verified": true,
+  "owned_process_cleanup_complete": true,
+  "evidence_sha256": {
+    "build-provenance.private.json": "5e91fded7712f9cad6bb2c026d25e4cd5b0514abc83a2cf9c6341f885cd89cce",
+    "full-evidence.json": "50d67222d16a3542675f3d5b8588c4a3d75620d6dd2e90392cfd84543ed46b76",
+    "independent-evaluation.private.json": "5f92fcdadc2b027a2d7555368a9cf22ad2e939a41165648dbed5206127f2882a"
+  },
+  "business_executed": false,
+  "current_candidate_coverage": [],
+  "final_eligible": false,
+  "global_quality_gate": "CLOSED",
+  "timeout_policy": "No redispatch, timeout extension or budget refund; unknown usage remains unknown."
+}
