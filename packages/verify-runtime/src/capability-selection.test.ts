@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ReviewDecisionProposal } from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
-import { assessCapabilitySelection, capabilitySelectionCatalog, selectableCapabilityDiffs } from "./capability-selection.js";
+import { assessCapabilitySelection, capabilitySelectionCatalog, selectableCapabilityDiffs, visibleDiffAnchors } from "./capability-selection.js";
 import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 type Proposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
@@ -52,6 +52,17 @@ function fixture(pure = false): { bundle: ReleaseBundle; state: RunState; propos
 }
 const assess = (f: ReturnType<typeof fixture>) => assessCapabilitySelection(f.bundle, f.state, f.proposal, f.grounded, f.observed);
 const codes = (f: ReturnType<typeof fixture>) => assess(f).issues.map(issue => issue.code);
+
+test("差异锚点只来自已展示增删行或已读片段，不能从隐藏尾部和旁边源码补出",()=>{
+  const {bundle,state}=fixture();
+  const content='--- hidden_header\n+++ hidden_header\n- old_name\n+ visible_name\n'+(' context\n'.repeat(600))+'+ tail_only\n';
+  Object.assign(bundle.materials[0]!,{content,sha256:sha(content)});
+  const anchors=visibleDiffAnchors(bundle,state,"diff:changed");
+  assert.ok(anchors.includes("visible_name"));assert.ok(anchors.includes("old_name"));
+  for(const hidden of ["hidden_header","context","tail_only","invented.path"]) assert.ok(!anchors.includes(hidden));
+  state.read_receipts.push({status:"COMPLETED",material_ref:"diff:changed",content:"+ tail_only",receipt_ref:"read:tail"});
+  assert.ok(visibleDiffAnchors(bundle,state,"diff:changed").includes("tail_only"));
+});
 
 test("能力选择绑定准确合同、假设与变化，结果不授予执行或语义正确性", () => {
   const f = fixture(), before = digest(f);

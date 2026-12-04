@@ -184,7 +184,7 @@ def _request(case_id: str, baseline: str, candidate: str) -> dict:
             "known_gaps": [], "predecessor_run_id": None}
 
 
-def prepare(directory: Path, *, suite: str = "initial") -> dict:
+def prepare(directory: Path, *, suite: str = "initial", regression: bool = False) -> dict:
     """实现与 Prompt 冻结后调用；公开结果只有身份、数量和文件路径。"""
     output = _output_scope(directory)
     if output.exists():
@@ -202,7 +202,7 @@ def prepare(directory: Path, *, suite: str = "initial") -> dict:
     (output / "model-input").mkdir(mode=0o700)
     (output / "evaluation-only").mkdir(mode=0o700)
     _H.private_json(output / "evaluation-only/authority-contract.json", contract)
-    sample_role = "REGRESSION_ONLY" if suite == "initial" else "ISOLATED_UNTIL_INSPECTED_OR_USED_FOR_TUNING"
+    sample_role = "REGRESSION_ONLY" if suite == "initial" or regression else "ISOLATED_UNTIL_INSPECTED_OR_USED_FOR_TUNING"
     manifest = {"schema_version": 1, "suite": suite, "sample_role": sample_role, "source_commit": _H.SOURCE_COMMIT, "source_path": _H.SOURCE_PATH,
                 "scope": "REVIEWED_SYNTHETIC_PURE_FUNCTION_ONLY", "cases": []}
     for case in cases:
@@ -222,7 +222,7 @@ def prepare(directory: Path, *, suite: str = "initial") -> dict:
     _H.private_json(output / "evaluation-only/manifest.json", manifest)
     _H.private_json(output / "evaluation-only/qualification.json", {"cases": qualifications})
     _H.private_json(output / "evaluation-only/criteria.json", {
-        "scope": "KNOWN_REGRESSION_CASES" if suite == "initial" else "TWO_NEW_LOCAL_CHANGES_NOT_POPULATION_ACCURACY",
+        "scope": "KNOWN_REGRESSION_CASES" if sample_role == "REGRESSION_ONLY" else "TWO_NEW_LOCAL_CHANGES_NOT_POPULATION_ACCURACY",
         "suite": suite, "sample_role": sample_role, "all_runs_retained": True,
         "initial_cases_status": "REGRESSION_ONLY_AFTER_FIRST_EVALUATION",
         "no_golden_input_completion": True, "missing_accepted_plan": "NOT_RUN",
@@ -386,7 +386,7 @@ def evaluate(prepared: Path, case_id: str, evidence_file: Path) -> dict:
     bundle = json.loads((prepared / case["bundle_path"]).read_text())
     ledger = json.loads(evidence_file.read_text())
     proposal, counts = _accepted_check(ledger, bundle)
-    base_result = {"scope": manifest["scope"], "suite": manifest.get("suite", "initial"), "case_id": case_id, "run_id": ledger["run_id"], **counts,
+    base_result = {"scope": manifest["scope"], "suite": manifest.get("suite", "initial"), "sample_role":manifest.get("sample_role","REGRESSION_ONLY"), "case_id": case_id, "run_id": ledger["run_id"], **counts,
                    "source_ledger_sha256": sha256(evidence_file.read_bytes()).hexdigest(),
                    "business_execution_via_runtime": False, "current_candidate_coverage_added": False,
                    "release_authorized": False, "population_accuracy_claim": False}
@@ -465,6 +465,7 @@ def main() -> int:
     prepare_parser = commands.add_parser("prepare")
     prepare_parser.add_argument("--output-directory", type=Path, required=True)
     prepare_parser.add_argument("--suite", choices=["initial", "followup","convergence"], default="initial")
+    prepare_parser.add_argument("--regression", action="store_true", help="已审阅或用于调试的样本必须显式登记为开发回归")
     evaluate_parser = commands.add_parser("evaluate")
     evaluate_parser.add_argument("--prepared", type=Path, required=True)
     evaluate_parser.add_argument("--case-id", choices=["review_a", "review_b", "review_c", "review_d","review_e","review_f"], required=True)
@@ -473,7 +474,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.command == "prepare":
-            result = prepare(args.output_directory, suite=args.suite)
+            result = prepare(args.output_directory, suite=args.suite, regression=args.regression)
         else:
             result = evaluate(args.prepared, args.case_id, args.full_evidence)
             output = _output_scope(args.output)

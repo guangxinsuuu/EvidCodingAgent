@@ -37,6 +37,10 @@ export function planningContractView(contract: Json): Json {
   return { ...contract,
     observation_scope: "Calls commercial_decision on one frozen context. Observes eligibility and reasons within that pure evaluator.",
     does_not_observe: ["IntegrationStore.admit or Job identity", "retry, reevaluation, queue or delivery transitions", "how a changed upstream caller constructs or refreshes the context"],
+    input_semantics:{mode:"OVERRIDES_ON_TWO_INDEPENDENT_FROZEN_FIXTURE_COPIES",
+      omitted_fields:"Retain fixture defaults; do not resubmit all defaults as if they were required inputs.",
+      experimental_control:"Provide at least one same input field in both groups with different values to test a concrete business relation. A baseline/candidate forecast is not the main/control input distinction.",
+      default_values_are:"Inputs only, never observed results or a suggested passing test."},
     fixture: { id: fixture.id, sha256: fixture.sha256,
     defaults, meaning: "SYNTHETIC_INPUT_ONLY_NOT_AN_EXPECTED_RESULT" } };
 }

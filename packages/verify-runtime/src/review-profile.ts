@@ -1,6 +1,6 @@
 import { reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
 import { assessReviewBasis } from "./review-planning.js";
-import { capabilitySelectionCatalog, selectableCapabilityDiffs } from "./capability-selection.js";
+import { capabilitySelectionCatalog, selectableCapabilityDiffs, visibleDiffAnchors } from "./capability-selection.js";
 import { bindPhaseAssertion } from "./phase-assertions.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
@@ -111,6 +111,8 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
       does_not_observe:c.does_not_observe ?? ["arbitrary unregistered scenarios"], dispatch_enabled:false,
       interface_details:"AVAILABLE_AFTER_APPLICABLE_RULE_READ" })),
     ...(capabilityFirst(state) ? { capability_catalog: capabilitySelectionCatalog(bundle), current_selection: selected ? cycle.selection : null,
+      changed_field_anchors:bundle.changes.map(c=>({diff_ref:c.diff_material_ref,anchors:visibleDiffAnchors(bundle,state,String(c.diff_material_ref)),
+        meaning:"LITERAL_OBSERVED_DIFF_REFERENCES_NOT_BUSINESS_RECOMMENDATIONS"})),
       normative_assertions: assertion?.status === "BOUND" ? [assertion.assertion] : [],
       selection_status: selected ? "CURRENT" : state.review_cycle?.selection ? "STALE_RESELECT_REQUIRED" : "NOT_SELECTED",
       reference_catalog: { hypothesis_refs: state.hypotheses.map(h=>({ref:h.id,status:h.status,statement:h.statement})),
@@ -226,6 +228,16 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
  * Provider grammar 从共享 v3 Schema 派生；服务端仍做独立解析和语义检查。
  * 仅约束合法引用/输入字段，绝不提供与某个 diff 对应的标准实验答案。
  */
+/** 输出协议的生成侧形状；绑定器仍会独立解析日期、数值、数组与可空语义。 */
+function outputValueSchema(output: Json): Json {
+  const nullable=output.nullable === true;
+  if(output.type==="boolean") return {type:"string",enum:["true","false",...(nullable ? ["null"] : [])]};
+  if(Array.isArray(output.enum)) return {type:"string",enum:[...output.enum.map(String),...(nullable ? ["null"] : [])]};
+  if(output.type==="number") return {type:"string",pattern:nullable ? "^(?:null|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)$" : "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$",maxLength:100};
+  if(output.type==="string[]") return {type:"string",pattern:"^\\[[\\s\\S]*\\]$",maxLength:2000};
+  return {type:"string",maxLength:2000};
+}
+
 export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, grounded: readonly string[] = []): Json {
   const schema = structuredClone(reviewDecisionProposalSchema) as Json;
   const props = schema.properties as Json;
@@ -284,7 +296,7 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
     // 生成端要求完整草案；共享传输仍允许缺项，由 Runtime 给非原生响应返回修正回执。
     const complete = ["objective", "capability_ref", "requirement_ref", "diff_ref", "changed_fields", ...(capabilityFirst(state) ? ["plan_semantics_version","forecast_relation"] : ["claim"]), "inputs", "control_inputs",
       "observation_field", "operator", "expected_value", "expected_baseline", "expected_candidate", "control_relation", "control_reason", "change_reason"];
-    defs.planDraft = { oneOf: contracts.map((c, index) => {
+    defs.planDraft = { oneOf: contracts.flatMap((c, index) => {
       const inputRef = "capabilityInput" + index;
       const names = new Set((c.inputs as Json[]).map(i => i.name));
       defs[inputRef] = {oneOf: ((defs.checkInput as Json).oneOf as Json[]).filter(i => names.has(((i.properties as Json).name as Json).const))};
@@ -309,7 +321,18 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
           (properties as Json).phase_stages={const:c.stages};
         }
       } else delete (properties as Json).phase_stages;
-      return {type:"object",additionalProperties:false,required:phase ? [...complete,"phase_stages"] : complete, properties};
+      const variant={type:"object",additionalProperties:false,required:phase ? [...complete,"phase_stages"] : complete, properties};
+      if(!phase && capabilityFirst(state) && selected) {
+        const output=(c.outputs as Json[]).find(o=>o.field===selected.observation_field)!;
+        // 每个算子分支自包含，避免 Provider 忽略父层继承。没有填入候选答案，
+        // 只是让 bool 不能变成字段名、PRESENT 不能带一个编造的事实值。
+        return (output.operators as string[]).map(operator=>({...variant,properties:{...properties,
+          operator:{const:operator},expected_baseline:outputValueSchema(output),expected_candidate:outputValueSchema(output),
+          expected_value:["PRESENT","ABSENT"].includes(operator) ? {const:""}
+            : operator==="CONTAINS" && output.type==="string[]" ? {type:"string",minLength:1,maxLength:2000}
+            : outputValueSchema(["GREATER_THAN","LESS_THAN","CONTAINS"].includes(operator) ? {...output,nullable:false} : output)}}));
+      }
+      return [variant];
     }) };
   }
   if (capabilityFirst(state) && selected) {
@@ -350,11 +373,12 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
           const key = JSON.stringify(refs), group = groups.get(key) ?? {requirements:refs,fields:[]};
           group.fields.push(output.field); groups.set(key,group);
         }
-        return [...groups.values()].map(group=>({type:"object",additionalProperties:false,required:(defs.capabilitySelection as Json).required,
+        return [...groups.values()].flatMap(group=>diffs.map(diff=>({type:"object",additionalProperties:false,required:(defs.capabilitySelection as Json).required,
           properties:{capability_ref:{const:c.capability_ref}, requirement_ref:{enum:group.requirements},
-            hypothesis_ref:{enum:hypotheses.map(h=>h.id)},diff_ref:{enum:diffs},
+            hypothesis_ref:{enum:hypotheses.map(h=>h.id)},diff_ref:{const:diff},
             observation_field:{enum:group.fields},
-            changed_fields:fields.changed_fields,reachability_reason:fields.reachability_reason,discrimination_reason:fields.discrimination_reason}}));
+            changed_fields:{...(fields.changed_fields as Json),...(visibleDiffAnchors(bundle,state,diff).length ? {items:{type:"string",enum:visibleDiffAnchors(bundle,state,diff)}} : {})},
+            reachability_reason:fields.reachability_reason,discrimination_reason:fields.discrimination_reason}})));
       });
       branch.then.properties.payload = {type:"object",additionalProperties:false,required:["selection"],properties:{selection:{oneOf:selectionVariants}}};
       if (!capabilityFirst(state) || !selectionVariants.length) {
@@ -520,9 +544,11 @@ Start UPDATE_DIRECTION: register a falsifiable OPEN hypothesis about the changed
 READ the applicable rule fully. Read further source only for a concrete unresolved gap; do not read every rule or restate direction after every read. Material-local line numbers differ from diff source coordinates. Existing requirements are not approved by baseline behavior or an upstream incident summary. planning_confirmation is local calibration only.
 After grounding a rule, SELECT_CAPABILITY: choose an existing OPEN hypothesis, an applicable requirement, actual diff symbols and a registered capability/observation. Explain briefly how its real operation reaches the changed relationship and which observations could distinguish the hypothesis. Capability navigation is not evidence that an experiment can expose this change. Consider fixed profile conditions, short circuits, retry keys, actual call order, and what the tool cannot observe. If profiles cannot distinguish the change, READ needed source and report NOVEL_CHECK with the missing operation/observation. Do not substitute a convenient but unrelated test.
 For SELECT_CAPABILITY omit outer requirement_refs/hypothesis_refs: Runtime copies your selected references. Omit hypothesis_updates on SELECT_CAPABILITY, PLAN_DRAFT and ACCEPT_PLAN: Runtime supplies the fixed empty array. Use UPDATE_DIRECTION separately when new evidence warrants a hypothesis change. If no hypotheses exist yet, omit outer hypothesis_refs. Selection errors return concrete issue paths and allowed references.
+For changed_fields copy literal anchors from the selected diff's changed_field_anchors. Do not invent a dotted property path to paraphrase a bracket/get expression. Anchors prove only a text reference; they do not establish business relevance.
 After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planning_contracts. Runtime copies the selected capability, requirement, hypothesis, diff, changed_fields, observation and selection identity. Do not repeat or replace those fields. Use plan_semantics_version=2. Choose objective, main/control inputs, rule-backed expected_value, B/C predictions, forecast_relation and control/change reasons. requirement_intents comes from the frozen request and is not a model choice. Values are strings. For a phase capability copy its full ordered phase_stages; use only its registered case profiles. Different main/control inputs must answer a business question, not merely fill columns. Equal outcomes may be meaningful if the design tests a required invariant. expected_value is the unchanged rule assertion; predictions can be wrong. forecast_relation describes only your predictions: SAME means equal B/C values; DIFFERENT means different values. A PRESERVE requirement can legitimately have DIFFERENT predictions when you suspect a regression. Do not emit legacy claim.
 A new READ receipt or hypothesis change invalidates the selection and draft. When planning_stage is REVIEW_BOUND_PLAN, review the existing plan instead of generating it again. Accept only if its inputs reach the changed relationship, observations can distinguish it, and assertions follow rules. If a concrete flaw remains, use REOPEN_PLANNING with a current artifact and precise issue_paths; otherwise READ an identified missing source, report a capability gap, clarify or stop. Reopening consumes discovery budget, is capped, and is not new evidence. There is no automatic acceptance. You cannot silently reselect or overwrite a bound plan. ACCEPT_PLAN refers to the current bound draft only; inspect its feedback and remaining obligations. Acceptance is scoped planning, not coverage, business correctness or release permission.
 When normative_assertions is present, its expected_value is the unchanged, version-bound rule assertion. It is not a prediction: expected_baseline and expected_candidate remain your uncertain forecasts. A suspected bug can predict false while the rule still requires true. Never relax the assertion to match a suspected failure. A different rule version requires a new trusted binding, not a model override.
+For PURE_FIXTURE, inputs/control_inputs are small explicit overrides of two independent default copies. Omitted fields keep the shown defaults. Select the factors needed to distinguish your hypothesis; do not copy every default. Include at least one shared field with different values in main/control. B versus C predicts the effect of a code change; main versus control varies the experimental condition. Neither replaces the other. expected_value is an actual value of the chosen output type, never the output field's name.
 Use decision_frame to name the current evidence gap, select its question and give two distinguishable possible observations with their implications/next actions. Explanations are brief auditable work products, not evidence.
 Discovery, shared finite repair and one review-close call are within the same total budget. The last two discovery turns preserve selection then draft. A repair must be a complete replacement, never a field-only patch. Reads, invalid output and unsuccessful retries still cost budget. Re-selecting does not reset repair allowance. Never fabricate results to finish. CLARIFY and STOP retain uncertainty; neither sends a message or passes the candidate.`;
 

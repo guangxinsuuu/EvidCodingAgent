@@ -148,7 +148,8 @@ test("能力优先生成只暴露真实可选组合：入口边界、适用规�
   assert.deepEqual((properties.requirement_ref as Json).enum, ["R6"]);
   const check = validate(f); assert.equal(check(selectionBody()), true, JSON.stringify(check.errors));
   for (const fields of [{ capability_ref: capabilityContract.capability_ref }, { requirement_ref: "R999" },
-    { requirement_ref: "R3", observation_field: "new_job_created" }, { hypothesis_ref: "rule:R3" }, { observation_field: "refund_authorized" }, { diff_ref: "source:changed" }]) {
+    { requirement_ref: "R3", observation_field: "new_job_created" }, { hypothesis_ref: "rule:R3" }, { observation_field: "refund_authorized" }, { diff_ref: "source:changed" },
+    {changed_fields:["snapshot.facts_changed"]}]) {
     const invalid = selectionBody(); Object.assign((invalid.payload as Json).selection as Json, fields);
     assert.equal(check(invalid), false);
   }
@@ -197,6 +198,21 @@ test("单能力草案只生成该工具的业务参数，阶段顺序和预期�
   assert.equal(pureCheck(planBody(true)), true, JSON.stringify(pureCheck.errors));
   const incomplete = planBody(true); delete ((incomplete.payload as Json).draft as Json).control_inputs;
   assert.equal(pureCheck(incomplete), false, "首次选择纯函数也应要求完整草案");
+});
+
+test("纯函数生成类型跟随已选观察，存在性空串与可空预测保持不同语义",()=>{
+  const f=fixture(true);select(f,true);const check=validate(f);
+  for(const mutation of [{expected_value:"decision.usage_within_limit"},{expected_baseline:"True"},
+    {expected_candidate:"ELIGIBLE"},{operator:"CONTAINS",expected_value:"true"},
+    {operator:"PRESENT",expected_value:"true"}]){
+    const invalid=planBody(true);Object.assign((invalid.payload as Json).draft as Json,mutation);
+    assert.equal(check(invalid),false,JSON.stringify(mutation));
+  }
+  const nullable=planBody(true);Object.assign((nullable.payload as Json).draft as Json,
+    {operator:"ABSENT",expected_value:"",expected_baseline:"null",expected_candidate:"false"});
+  assert.equal(check(nullable),true,JSON.stringify(check.errors));
+  const view=contextView(f.bundle,f.state),contract=(view.planning_contracts as Json[])[0]!;
+  assert.equal((contract.input_semantics as Json).mode,"OVERRIDES_ON_TWO_INDEPENDENT_FROZEN_FIXTURE_COPIES");
 });
 
 test("机械展开引用保留原文和显式错误，不替模型更换规则、工具或观察", () => {
