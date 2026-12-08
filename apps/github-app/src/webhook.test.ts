@@ -44,6 +44,72 @@ test("Webhook 先验证原字节，再仅登记受信安装范围的路由身份
 });
 
 const databaseUrl = process.env["EGAP_GITHUB_TEST_DATABASE_URL"];
+test("PG+HTTP：安装撤销阻断旧模型与在途 PR 快照，恢复需同仓库的新 GitHub 核验",{skip:!databaseUrl},async()=>{
+  const store=new GitHubInbox(databaseUrl!),reviews=new GitHubReviewStore(store);
+  const installation=String(randomInt(10_000,2**29)),repo=String(randomInt(10_000,2**29)),other=String(randomInt(2**29,2**30));
+  const route=installation+":"+repo,pr=7,prKey=route+":"+pr,deliveryIds:string[]=[];
+  const scope={scope_sha256:"a".repeat(64),profile_sha256:"b".repeat(64),target_refs:["refs/heads/main"]};
+  const api=createGitHubApp({webhookSecret:secret,inbox:store,isInstalledProject:(id,repository)=>id===installation&&repository===repo,
+    lifecycle:{registeredRepositories:id=>id===installation?[repo,other]:[],
+      recordRemoval:(delivery,repositories)=>reviews.recordInstallationRemoval(delivery,repositories)}});
+  const send=(kind:string,body:string,id:string,received=body)=>api.inject({method:"POST",url:"/webhooks/github",
+    headers:{...headers(id,body),"x-github-event":kind},payload:received});
+  const enqueue=async()=>{
+    const id=randomUUID();deliveryIds.push(id);
+    const body=JSON.stringify({action:"synchronize",number:pr,installation:{id:installation},repository:{id:repo},pull_request:{number:pr}});
+    assert.deepEqual((await send("pull_request",body,id)).json(),{receipt:"RECORDED"});
+    return id;
+  };
+  const snapshot:GitHubPullRequestSnapshot={installation_id:installation,repository_id:repo,pull_request:pr,source_repository_id:repo,
+    state:"open",draft:false,candidate_sha:"1".repeat(40),target_sha:"2".repeat(40),target_ref:"refs/heads/main"};
+  const removalId=randomUUID(),suspension=randomUUID();
+  const remove=JSON.stringify({action:"removed",installation:{id:installation},repository_selection:"selected",repositories_removed:[{id:repo}]});
+  const block=JSON.stringify({action:"suspend",installation:{id:installation}});
+  try{
+    await store.migrate();await reviews.migrate();
+    await enqueue();
+    const first=await reviews.applyPullRequest((await store.claim(30_000,[route]))!,snapshot,scope);
+    assert.equal(first.code,"REVIEW_REGISTERED");
+    await store.pool.query("UPDATE egap_github_app.review_runs SET runtime_admitted=true WHERE run_id=$1",[first.run_id]);
+    assert.equal(await store.transaction(c=>reviews.runtimeMayDispatch(c,first.run_id!,scope.scope_sha256)),true);
+    const staleId=await enqueue(),stale=(await store.claim(30_000,[route]))!;
+    assert.equal(stale.delivery_id,staleId);
+    assert.equal((await send("installation_repositories",remove,removalId,remove+" ")).statusCode,401);
+    assert.deepEqual((await send("installation_repositories",remove,removalId)).json(),{receipt:"RECORDED"});
+    assert.deepEqual(await reviews.installationAccess(installation,repo),{generation:"1",blocked:true});
+    assert.deepEqual(await reviews.installationAccess(installation,other),{generation:"0",blocked:false});
+    assert.equal(await reviews.currentReview(prKey,scope.scope_sha256),null);
+    assert.equal(await store.transaction(c=>reviews.runtimeMayDispatch(c,first.run_id!,scope.scope_sha256)),false);
+    assert.equal((await reviews.nextCancellation([scope.scope_sha256]))?.run_id,first.run_id);
+    assert.equal((await reviews.applyPullRequest(stale,snapshot,scope)).code,"INSTALLATION_ACCESS_CHANGED");
+    const recovered=JSON.stringify({action:"unsuspend",installation:{id:installation}});
+    assert.deepEqual((await send("installation",recovered,randomUUID())).json(),{receipt:"IGNORED"});
+    assert.equal((await reviews.installationAccess(installation,repo)).blocked,true);
+    let authReads=0;
+    const sources={scope,github:{async verifyInstallation(){
+      authReads++;
+      return {installation_id:installation,repository_id:repo};
+    },async readPullRequest(){assert.equal(authReads,1);return snapshot;}}};
+    await enqueue();await refreshNextPullRequest(store,reviews,new Map([[route,sources]]));
+    const second=await reviews.currentReview(prKey,scope.scope_sha256);
+    assert.equal(second?.revision,2);
+    assert.notEqual(second?.run_id,first.run_id);
+    assert.deepEqual((await send("installation_repositories",remove,removalId)).json(),{receipt:"DUPLICATE"});
+    assert.deepEqual(await reviews.installationAccess(installation,repo),{generation:"1",blocked:false});
+    assert.deepEqual((await send("installation",block,suspension)).json(),{receipt:"RECORDED"});
+    assert.deepEqual(await reviews.installationAccess(installation,repo),{generation:"2",blocked:true});
+    assert.deepEqual(await reviews.installationAccess(installation,other),{generation:"1",blocked:true});
+  }finally{
+    await api.close();
+    await store.pool.query("DELETE FROM egap_github_app.review_runs WHERE pr_key=$1",[prKey]);
+    await store.pool.query("DELETE FROM egap_github_app.review_heads WHERE pr_key=$1",[prKey]);
+    await store.pool.query("DELETE FROM egap_github_app.deliveries WHERE delivery_id=ANY($1::uuid[])",[deliveryIds]);
+    await store.pool.query("DELETE FROM egap_github_app.repository_access WHERE installation_id=$1",[installation]);
+    await store.pool.query("DELETE FROM egap_github_app.installation_removals WHERE installation_id=$1",[installation]);
+    await store.close();
+  }
+});
+
 test("PG+HTTP：并发收件幂等、原正文不可替换、过期租约不能结算", { skip: !databaseUrl }, async () => {
   const store = new GitHubInbox(databaseUrl!);
   const api = createGitHubApp({ webhookSecret: secret, inbox: store, isInstalledProject: () => true });

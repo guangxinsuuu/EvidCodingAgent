@@ -168,7 +168,11 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   const lifetime = new AbortController();
   const stop = () => lifetime.abort();
   const receiver = createGitHubApp({ webhookSecret, inbox,
-    isInstalledProject: (installation, repository) => routes.has(`${installation}:${repository}`) });
+    isInstalledProject: (installation, repository) => routes.has(`${installation}:${repository}`),
+    lifecycle:{registeredRepositories:installation=>[...routes.keys()].flatMap(route=>{
+      const [owner,repository]=route.split(":");
+      return owner===installation&&repository?[repository]:[];
+    }),recordRemoval:(delivery,repositories)=>reviews.recordInstallationRemoval(delivery,repositories)} });
   process.once("SIGTERM", stop);
   process.once("SIGINT", stop);
   try {

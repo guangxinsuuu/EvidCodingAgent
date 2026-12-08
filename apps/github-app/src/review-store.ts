@@ -5,6 +5,7 @@ import { GitHubAppError } from "./errors.js";
 import type { AdvisoryCheck, GitHubPullRequestSnapshot } from "./github.js";
 import type { ClaimedDelivery, GitHubInbox } from "./inbox.js";
 import type { FrozenReviewInputs } from "./review-assembly.js";
+import type { InstallationAccessRemoval } from "./webhook.js";
 
 /** profile 还绑定比较策略、安装资产、任务要求。相同 head 可因这些配置变化产生新审查。 */
 export interface ReviewScope {
@@ -31,7 +32,7 @@ type ReviewExclusion = "PR_CLOSED" | "PR_DRAFT" | "PR_FORK_UNSUPPORTED" | "PR_TA
 
 export type RefreshResult = {
   readonly code: "REVIEW_REGISTERED" | "REVIEW_ALREADY_CURRENT" | "OLDER_REFRESH" | "LEASE_LOST" |
-    ReviewExclusion;
+    "INSTALLATION_ACCESS_CHANGED" | ReviewExclusion;
   readonly run_id: string | null;
 };
 
@@ -39,6 +40,7 @@ const sha256 = /^[0-9a-f]{64}$/;
 const workLeaseMs = 60_000;
 const maxReviewAttempts = 5;
 const reviewColumns = "run_id::text,pr_key,revision,scope_sha256,profile_sha256,snapshot";
+interface InstallationAccessObservation {generation:string;blocked:boolean}
 
 function reviewExclusion(snapshot: GitHubPullRequestSnapshot, targetRefs: readonly string[]): ReviewExclusion | null {
   if (snapshot.state === "closed") return "PR_CLOSED";
@@ -59,6 +61,15 @@ export class GitHubReviewStore {
     await this.inbox.transaction(async client => {
       await client.query("SELECT pg_advisory_xact_lock(671894237)");
       await client.query(`
+        CREATE TABLE IF NOT EXISTS egap_github_app.repository_access (
+          installation_id text NOT NULL,repository_id text NOT NULL,
+          generation bigint NOT NULL DEFAULT 0,blocked boolean NOT NULL DEFAULT false,
+          removal_delivery_id uuid,PRIMARY KEY(installation_id,repository_id)
+        );
+        CREATE TABLE IF NOT EXISTS egap_github_app.installation_removals (
+          delivery_id uuid PRIMARY KEY,installation_id text NOT NULL,body_sha256 text NOT NULL,
+          action text NOT NULL,affected_repositories text[] NOT NULL,created_at timestamptz NOT NULL DEFAULT clock_timestamp()
+        );
         CREATE TABLE IF NOT EXISTS egap_github_app.review_heads (
           pr_key text PRIMARY KEY,
           scope_sha256 text NOT NULL,
@@ -114,12 +125,52 @@ export class GitHubReviewStore {
     });
   }
 
+  async installationAccess(installationId:string,repositoryId:string):Promise<InstallationAccessObservation> {
+    const result=await this.inbox.pool.query<InstallationAccessObservation>(
+      "SELECT generation::text,blocked FROM egap_github_app.repository_access WHERE installation_id=$1 AND repository_id=$2",
+      [installationId,repositoryId]);
+    return result.rows[0]??{generation:"0",blocked:false};
+  }
+
+  /**
+   * 同一事务记入 GitHub 验签撤销事实、递增仓库权限代次，并保护已存在的 Run。
+   * PR 入库先锁相同仓库再锁 PR。已在途的模型/Check 保留原账本并按原操作对账。
+   */
+  async recordInstallationRemoval(delivery:InstallationAccessRemoval,registeredRepositories:readonly string[]):Promise<"RECORDED"|"DUPLICATE"> {
+    const repositories=[...new Set(registeredRepositories)].sort();
+    return this.inbox.transaction(async client=>{
+      const inserted=await client.query(`INSERT INTO egap_github_app.installation_removals
+        (delivery_id,installation_id,body_sha256,action,affected_repositories) VALUES ($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
+      [delivery.delivery_id,delivery.installation_id,delivery.body_sha256,delivery.action,repositories]);
+      if(!inserted.rowCount) {
+        const prior=(await client.query<{body_sha256:string;installation_id:string;action:string}>(`
+          SELECT body_sha256,installation_id,action FROM egap_github_app.installation_removals WHERE delivery_id=$1`,[delivery.delivery_id])).rows[0];
+        if(!prior||prior.body_sha256!==delivery.body_sha256||prior.installation_id!==delivery.installation_id||prior.action!==delivery.action)
+          throw new GitHubAppError("GITHUB_DELIVERY_ID_CONFLICT",409);
+        return "DUPLICATE";
+      }
+      // 多仓库事件按稳定顺序取权限行锁，减少同一安装并发撤销的死锁。
+      for(const repository of repositories) {
+        const args=[delivery.installation_id,repository,delivery.delivery_id];
+        await client.query(`INSERT INTO egap_github_app.repository_access AS access
+          (installation_id,repository_id,generation,blocked,removal_delivery_id) VALUES($1,$2,1,true,$3)
+          ON CONFLICT(installation_id,repository_id) DO UPDATE
+          SET generation=access.generation+1,blocked=true,removal_delivery_id=EXCLUDED.removal_delivery_id`,args);
+        await client.query(`UPDATE egap_github_app.review_heads SET current_run_id=NULL
+          WHERE snapshot->>'installation_id'=$1 AND snapshot->>'repository_id'=$2 AND current_run_id IS NOT NULL`,args.slice(0,2));
+        await client.query(`UPDATE egap_github_app.review_runs SET superseded_at=clock_timestamp()
+          WHERE snapshot->>'installation_id'=$1 AND snapshot->>'repository_id'=$2 AND superseded_at IS NULL`,args.slice(0,2));
+      }
+      return "RECORDED";
+    });
+  }
+
   /**
    * 单 PR 指针的锁跨所有投递生效。领取顺序来自数据库，旧 Worker 即使最后收到 GET
    * 响应也不能用它覆盖已结算的更新观察。配置或候选变更只追加一轮审查。
    */
   async applyPullRequest(delivery: ClaimedDelivery, snapshot: GitHubPullRequestSnapshot,
-    scope: ReviewScope): Promise<RefreshResult> {
+    scope: ReviewScope,access:{generation:string;restorationVerified:boolean}={generation:"0",restorationVerified:false}): Promise<RefreshResult> {
     if (delivery.installation_id !== snapshot.installation_id || delivery.repository_id !== snapshot.repository_id ||
         delivery.pull_request !== snapshot.pull_request || !sha256.test(scope.scope_sha256) || !sha256.test(scope.profile_sha256)) {
       throw new GitHubAppError("GITHUB_REVIEW_SCOPE_MISMATCH", 409);
@@ -129,6 +180,12 @@ export class GitHubReviewStore {
     // 只哈希受信 GET 投影。PR 正文、Webhook 时间和请求头均不会改变版本身份。
     const snapshotSha = snapshotDigest(snapshot);
     return this.inbox.transaction(async client => {
+      const repository=[snapshot.installation_id,snapshot.repository_id];
+      await client.query(`INSERT INTO egap_github_app.repository_access(installation_id,repository_id)
+        VALUES($1,$2) ON CONFLICT DO NOTHING`,repository);
+      const authorization=(await client.query<InstallationAccessObservation>(`
+        SELECT generation::text,blocked FROM egap_github_app.repository_access
+        WHERE installation_id=$1 AND repository_id=$2 FOR UPDATE`,repository)).rows[0]!;
       const leased = await client.query(`
         SELECT 1 FROM egap_github_app.deliveries WHERE delivery_id=$1 AND lease_id=$2 AND lease_order=$3
           AND installation_id=$4 AND repository_id=$5 AND pull_request=$6 AND state='LEASED'
@@ -136,6 +193,10 @@ export class GitHubReviewStore {
       `, [delivery.delivery_id, delivery.lease_id, delivery.lease_order, snapshot.installation_id, snapshot.repository_id,
         snapshot.pull_request]);
       if (leased.rowCount !== 1) return { code: "LEASE_LOST", run_id: null };
+      if(authorization.generation!==access.generation||authorization.blocked&&!access.restorationVerified)
+        return this.completeDelivery(client,delivery,"INSTALLATION_ACCESS_CHANGED",null);
+      if(authorization.blocked)await client.query(`UPDATE egap_github_app.repository_access SET blocked=false
+        WHERE installation_id=$1 AND repository_id=$2`,repository);
       await client.query(`
         INSERT INTO egap_github_app.review_heads(pr_key,scope_sha256) VALUES($1,$2) ON CONFLICT DO NOTHING
       `, [key, scope.scope_sha256]);

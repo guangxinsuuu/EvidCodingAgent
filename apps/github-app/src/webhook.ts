@@ -19,6 +19,18 @@ export interface PullRequestDelivery {
 export interface WebhookInbox {
   recordDelivery(delivery: PullRequestDelivery): Promise<"RECORDED" | "DUPLICATE">;
 }
+export interface InstallationAccessRemoval {
+  readonly delivery_id:string;
+  readonly body_sha256:string;
+  readonly installation_id:string;
+  readonly action:"deleted"|"suspend"|"removed";
+  /** null 表示整个安装，或 GitHub 未枚举从 all 切换到 selected 时被移除的仓库。 */
+  readonly repository_ids:readonly string[]|null;
+}
+export interface AccessLifecycle {
+  registeredRepositories(installationId:string):readonly string[];
+  recordRemoval(delivery:InstallationAccessRemoval,repositories:readonly string[]):Promise<"RECORDED"|"DUPLICATE">;
+}
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const deliveryId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -40,21 +52,27 @@ export function githubNumericId(value: unknown): string {
   throw new GitHubAppError("INVALID_GITHUB_OBJECT_ID", 400);
 }
 
-/** GitHub 原字节验签 → 只保留事件路由字段。事件体中的 head、URL、源码与用户正文均不可信任。 */
-export function parsePullRequestDelivery(
-  secret: string, headers: Record<string, unknown>, body: Buffer,
-): PullRequestDelivery | null {
+function assertWebhookSignature(secret:string,headers:Record<string,unknown>,body:Buffer):string {
   const signature = headers["x-hub-signature-256"];
   if (typeof signature !== "string" || !/^sha256=[0-9a-f]{64}$/.test(signature))
     throw new GitHubAppError("INVALID_WEBHOOK_SIGNATURE", 401);
   const expected = createHmac("sha256", secret).update(body).digest();
   if (!timingSafeEqual(expected, Buffer.from(signature.slice(7), "hex")))
     throw new GitHubAppError("INVALID_WEBHOOK_SIGNATURE", 401);
-  if (headers["x-github-event"] !== "pull_request") return null;
-  const id=canonicalDeliveryId(headers["x-github-delivery"]);
-  let event: unknown;
-  try { event = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)); }
+  return signature;
+}
+function decode(body:Buffer):unknown {
+  try {return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(body));}
   catch { throw new GitHubAppError("INVALID_WEBHOOK_JSON", 400); }
+}
+
+/** GitHub 原字节验签 → 只保留事件路由字段。事件体中的 head、URL、源码与用户正文均不可信任。 */
+export function parsePullRequestDelivery(
+  secret: string, headers: Record<string, unknown>, body: Buffer,
+): PullRequestDelivery | null {
+  const signature=assertWebhookSignature(secret,headers,body);
+  if (headers["x-github-event"] !== "pull_request") return null;
+  const id=canonicalDeliveryId(headers["x-github-delivery"]),event=decode(body);
   if (!record(event) || typeof event.action !== "string") throw new GitHubAppError("INVALID_PULL_REQUEST_EVENT", 400);
   if (!actions.has(event.action)) return null;
   if (!record(event.installation) || !record(event.repository) || !record(event.pull_request) ||
@@ -67,9 +85,33 @@ export function parsePullRequestDelivery(
   };
 }
 
+/**
+ * 安装撤销事件只缩小权限。恢复类 webhook 不授权；Worker 日后现场验证 GitHub
+ * 仍允许准确仓库，并持久化新观察后，才签发新的审查修订。
+ */
+export function parseInstallationAccessRemoval(secret:string,headers:Record<string,unknown>,body:Buffer):InstallationAccessRemoval|null {
+  assertWebhookSignature(secret,headers,body);
+  const kind=headers["x-github-event"];
+  if(kind!=="installation"&&kind!=="installation_repositories")return null;
+  const value=decode(body);
+  if(!record(value)||typeof value.action!=="string")throw new GitHubAppError("GITHUB_INSTALLATION_EVENT_INVALID",400);
+  const action=value.action;
+  if(!(kind==="installation"&&(action==="deleted"||action==="suspend")||kind==="installation_repositories"&&action==="removed"))return null;
+  if(!record(value.installation))throw new GitHubAppError("GITHUB_INSTALLATION_EVENT_INVALID",400);
+  let ids:string[]|null=null;
+  if(action==="removed") {
+    const removed=value.repositories_removed;
+    if(!Array.isArray(removed)||removed.length>2000||!removed.every(record)||
+      (!removed.length&&value.repository_selection!=="selected"))throw new GitHubAppError("GITHUB_INSTALLATION_EVENT_INVALID",400);
+    if(removed.length)ids=[...new Set(removed.map(item=>githubNumericId(item.id)))].sort();
+  }
+  return {delivery_id:canonicalDeliveryId(headers["x-github-delivery"]),body_sha256:createHash("sha256").update(body).digest("hex"),
+    installation_id:githubNumericId(value.installation.id),action,repository_ids:ids};
+}
+
 /** HTTP 只完成验签和持久化。2xx 表示收件成功，GitHub/API、模型和实验任务在 Worker 处理。 */
 export function registerWebhook(app: FastifyInstance, secret: string, inbox: WebhookInbox,
-  isInstalledProject: (installationId: string, repositoryId: string) => boolean): void {
+  isInstalledProject: (installationId: string, repositoryId: string) => boolean,lifecycle?:AccessLifecycle): void {
   if (typeof secret !== "string" || Buffer.byteLength(secret) < 32 || Buffer.byteLength(secret) > 1024)
     throw new GitHubAppError("INVALID_WEBHOOK_SECRET");
   app.removeContentTypeParser("application/json");
@@ -77,6 +119,13 @@ export function registerWebhook(app: FastifyInstance, secret: string, inbox: Web
     (_request, bytes, done) => done(null, bytes));
   app.post<{ Body: Buffer }>("/webhooks/github", { bodyLimit: MAX_WEBHOOK_BYTES }, async (request, reply) => {
     if (!Buffer.isBuffer(request.body)) throw new GitHubAppError("WEBHOOK_JSON_REQUIRED", 415);
+    if(lifecycle&&["installation","installation_repositories"].includes(String(request.headers["x-github-event"]))) {
+      const removal=parseInstallationAccessRemoval(secret,request.headers,request.body);
+      const affected=removal?lifecycle.registeredRepositories(removal.installation_id)
+        .filter(id=>!removal.repository_ids||removal.repository_ids.includes(id)):[];
+      const receipt=removal&&affected.length?await lifecycle.recordRemoval(removal,affected):"IGNORED";
+      return reply.code(202).send({receipt});
+    }
     const delivery = parsePullRequestDelivery(secret, request.headers, request.body);
     if (!delivery || !isInstalledProject(delivery.installation_id, delivery.repository_id))
       return reply.code(202).send({ receipt: "IGNORED" });
