@@ -8,6 +8,8 @@ const actions = new Set(["opened", "reopened", "synchronize", "ready_for_review"
 export interface PullRequestDelivery {
   readonly delivery_id: string;
   readonly body_sha256: string;
+  /** 已验签原件的 HMAC 头摘要。只存指纹，用于与 GitHub 原投递回读关联。 */
+  readonly signature_sha256?: string;
   readonly installation_id: string;
   readonly repository_id: string;
   readonly pull_request: number;
@@ -20,6 +22,16 @@ export interface WebhookInbox {
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const deliveryId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function canonicalDeliveryId(value:unknown):string {
+  if(typeof value!=="string"||!deliveryId.test(value))throw new GitHubAppError("INVALID_GITHUB_DELIVERY_ID",400);
+  return value.toLowerCase();
+}
+/** 这里仅生成指纹。入库前的 HMAC 验签与 GitHub App JWT 回读各自验证来源。 */
+export function deliverySignatureDigest(signature:unknown):string {
+  if(typeof signature!=="string"||!/^sha256=[0-9a-f]{64}$/.test(signature))
+    throw new GitHubAppError("INVALID_WEBHOOK_SIGNATURE",401);
+  return createHash("sha256").update(signature,"ascii").digest("hex");
+}
 
 export function githubNumericId(value: unknown): string {
   // JS JSON 数字超过安全整数时可能已丢失精度。入库只使用准确十进制身份。
@@ -39,8 +51,7 @@ export function parsePullRequestDelivery(
   if (!timingSafeEqual(expected, Buffer.from(signature.slice(7), "hex")))
     throw new GitHubAppError("INVALID_WEBHOOK_SIGNATURE", 401);
   if (headers["x-github-event"] !== "pull_request") return null;
-  const id = headers["x-github-delivery"];
-  if (typeof id !== "string" || !deliveryId.test(id)) throw new GitHubAppError("INVALID_GITHUB_DELIVERY_ID", 400);
+  const id=canonicalDeliveryId(headers["x-github-delivery"]);
   let event: unknown;
   try { event = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(body)); }
   catch { throw new GitHubAppError("INVALID_WEBHOOK_JSON", 400); }
@@ -50,7 +61,7 @@ export function parsePullRequestDelivery(
       !Number.isSafeInteger(event.number) || Number(event.number) <= 0 || event.pull_request.number !== event.number)
     throw new GitHubAppError("INVALID_PULL_REQUEST_EVENT", 400);
   return {
-    delivery_id: id.toLowerCase(), body_sha256: createHash("sha256").update(body).digest("hex"),
+    delivery_id:id,body_sha256:createHash("sha256").update(body).digest("hex"),signature_sha256:deliverySignatureDigest(signature),
     installation_id: githubNumericId(event.installation.id), repository_id: githubNumericId(event.repository.id),
     pull_request: Number(event.number), action: event.action,
   };

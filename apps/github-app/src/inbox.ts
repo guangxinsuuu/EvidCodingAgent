@@ -62,6 +62,10 @@ export class GitHubInbox implements WebhookInbox {
         ALTER TABLE egap_github_app.deliveries ADD COLUMN IF NOT EXISTS lease_order bigint;
         ALTER TABLE egap_github_app.deliveries ADD COLUMN IF NOT EXISTS result_code text;
         ALTER TABLE egap_github_app.deliveries ADD COLUMN IF NOT EXISTS review_id uuid;
+        CREATE TABLE IF NOT EXISTS egap_github_app.delivery_signatures (
+          delivery_id uuid NOT NULL REFERENCES egap_github_app.deliveries(delivery_id) ON DELETE CASCADE,
+          signature_sha256 text NOT NULL, PRIMARY KEY(delivery_id,signature_sha256)
+        );
         CREATE INDEX IF NOT EXISTS github_queued_deliveries
           ON egap_github_app.deliveries (received_at, delivery_id)
           WHERE state IN ('QUEUED','LEASED');
@@ -71,20 +75,25 @@ export class GitHubInbox implements WebhookInbox {
 
   /** 用投递身份去重。相同 ID 的原字节、对象和动作必须匹配，冲突不覆盖原件。 */
   async recordDelivery(delivery: PullRequestDelivery): Promise<"RECORDED" | "DUPLICATE"> {
-    const { delivery_id, body_sha256, installation_id, repository_id, pull_request, action } = delivery;
+    const { delivery_id, body_sha256, signature_sha256, installation_id, repository_id, pull_request, action } = delivery;
     return this.transaction(async client => {
       const insert = await client.query(`
         INSERT INTO egap_github_app.deliveries(delivery_id,body_sha256,installation_id,repository_id,pull_request,action)
         VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT (delivery_id) DO NOTHING
       `, [delivery_id, body_sha256, installation_id, repository_id, pull_request, action]);
-      if (insert.rowCount === 1) return "RECORDED";
-      const existing = (await client.query(`
-        SELECT ${selectIdentity} FROM egap_github_app.deliveries WHERE delivery_id=$1
-      `, [delivery_id])).rows[0];
-      if (!existing || existing.body_sha256 !== body_sha256 || existing.installation_id !== installation_id ||
-          existing.repository_id !== repository_id || existing.pull_request !== String(pull_request) || existing.action !== action)
-        throw new GitHubAppError("GITHUB_DELIVERY_ID_CONFLICT", 409);
-      return "DUPLICATE";
+      if(insert.rowCount!==1) {
+        const existing = (await client.query(`
+          SELECT ${selectIdentity} FROM egap_github_app.deliveries WHERE delivery_id=$1
+        `, [delivery_id])).rows[0];
+        if (!existing || existing.body_sha256 !== body_sha256 || existing.installation_id !== installation_id ||
+            existing.repository_id !== repository_id || existing.pull_request !== String(pull_request) || existing.action !== action)
+          throw new GitHubAppError("GITHUB_DELIVERY_ID_CONFLICT", 409);
+      }
+      // 原件身份一致时，密钥轮换后重新投递可增加一个验签指纹。仍共享原收件和唯一审查。
+      if(signature_sha256)await client.query(`
+        INSERT INTO egap_github_app.delivery_signatures(delivery_id,signature_sha256) VALUES($1,$2) ON CONFLICT DO NOTHING
+      `,[delivery_id,signature_sha256]);
+      return insert.rowCount===1?"RECORDED":"DUPLICATE";
     });
   }
 

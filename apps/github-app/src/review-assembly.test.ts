@@ -14,12 +14,14 @@ import type { AdvisoryCheck, GitHubPullRequestSnapshot } from "./github.js";
 import { localGraphDriver } from "./graph-driver.js";
 import { GitHubInbox } from "./inbox.js";
 import { refreshNextPullRequest } from "./intake-worker.js";
+import {auditLiveAdvisory} from "./live-audit.js";
 import { GitHubPublicationStore } from "./publication-store.js";
 import { publishNextAdvisory } from "./publication-worker.js";
 import { GitHubReleaseAssembler } from "./review-assembly.js";
 import { GitHubReviewStore } from "./review-store.js";
 import { cancelSupersededReview, planNextReview } from "./review-worker.js";
 import { createGitHubApp } from "./server.js";
+import {deliverySignatureDigest} from "./webhook.js";
 
 const python = process.env["EGAP_GITHUB_TEST_ASSEMBLER_PYTHON"];
 const databaseUrl = process.env["EGAP_GITHUB_TEST_DATABASE_URL"];
@@ -136,14 +138,17 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
   const { scope_sha256: scope, profile_sha256: profile } = assembler.scope;
   const key = `11:33:${original.pull_request}`;
   const sent: string[] = [];
+  const signatures=new Map<string,string>();
   const enqueue = async () => {
     const id = randomUUID();
     sent.push(id);
     const payload = JSON.stringify({ action: "synchronize", number: original.pull_request,
       installation: { id: 11 }, repository: { id: 33 }, pull_request: { number: original.pull_request, body: "PRIVATE_PR_TEXT" } });
+    const signature="sha256="+createHmac("sha256",secret).update(payload).digest("hex");
+    signatures.set(id,deliverySignatureDigest(signature));
     const received = await receiver.inject({ method: "POST", url: "/webhooks/github", payload, headers: {
       "content-type": "application/json", "x-github-event": "pull_request", "x-github-delivery": id,
-      "x-hub-signature-256": "sha256=" + createHmac("sha256", secret).update(payload).digest("hex"),
+      "x-hub-signature-256":signature,
     } });
     assert.equal(received.statusCode, 202);
     assert(await refreshNextPullRequest(inbox, reviews, new Map([["11:33", { scope: assembler.scope, github }]])));
@@ -184,9 +189,19 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
       { state: "CONFIRMED", check_id: "9001", result_code: "CHECK_RECONCILED" });
     assert.equal(postCount, 1);
     assert.equal(await publish(), false);
+    const proof={delivery_id:sent[0]!,signature_sha256:signatures.get(sent[0]!)!,remote_id:"9000",
+      installation_id:"11",repository_id:"33",pull_request:original.pull_request,action:"synchronize"};
+    const audited=await auditLiveAdvisory(inbox,github,scope,proof);
+    assert.equal(audited.status,"GITHUB_LIVE_ADVISORY_VERIFIED");
+    assert.equal(audited.run_id,first.run_id);
+    assert.equal(audited.release_authorized,false);
+    await assert.rejects(auditLiveAdvisory(inbox,github,scope,{...proof,signature_sha256:"0".repeat(64)}),
+      /GITHUB_LIVE_AUDIT_SIGNED_INBOX_RECEIPT_MISSING/);
+    assert.equal(postCount,1,"运维审计只回读 GitHub");
 
     // 同一候选位于新的目标提交时也要新身份。第二轮先留在 Graph 启动前，再用第三轮取代。
     snapshot = { ...original, target_sha: newTarget };
+    assert.equal((await auditLiveAdvisory(inbox,github,scope,proof)).status,"GITHUB_REVIEW_SUPERSEDED");
     const second = await enqueue();
     assert(await plan(interrupted));
     const running = await runtime.reconcileProjection(second.run_id);

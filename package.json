@@ -47,6 +47,7 @@
     "test:review": "pnpm build && node --test apps/review-workbench/dist/*.test.js",
     "test:github-app": "pnpm build && node --test --test-concurrency=1 apps/github-app/dist/*.test.js",
     "github:serve": "pnpm build && node apps/github-app/dist/main.js",
+    "github:preflight": "pnpm build && node apps/github-app/dist/main.js preflight",
     "setup:support:legacy": "python3 tools/support-service.py setup",
     "test:support:legacy": "pnpm check:support-protocol && python3 -m unittest discover -s tools -p 'test_*support*.py' -v && python3 tools/support-service.py test",
     "dev:support:legacy": "python3 tools/support-service.py start",

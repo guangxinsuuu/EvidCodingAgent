@@ -1,7 +1,7 @@
 import { createPrivateKey, sign, type KeyObject } from "node:crypto";
 import { GitHubAppError } from "./errors.js";
 import { fetchGitHubObjects, type ProductGitSource } from "./git-source.js";
-import { githubNumericId } from "./webhook.js";
+import { canonicalDeliveryId,deliverySignatureDigest,githubNumericId,type PullRequestDelivery } from "./webhook.js";
 
 const api = "https://api.github.com";
 const apiVersion = "2026-03-10";
@@ -58,6 +58,9 @@ export interface AdvisoryCheck {
   readonly title: string;
   readonly summary: string;
 }
+export type GitHubDeliveryProof=Omit<PullRequestDelivery,"body_sha256"|"signature_sha256"> & {
+  readonly remote_id:string;readonly signature_sha256:string;
+};
 
 export const advisoryCheckName = "EvidCodingAgent / Review advisory";
 type TokenPurpose = "source" | "checks";
@@ -66,6 +69,17 @@ const permissions = {
   source: { contents: "read", pull_requests: "read" },
   checks: { checks: "write" },
 } as const;
+const requiredAppPermissions={...permissions.source,...permissions.checks};
+
+export function publicWebhookUrl(value:string):URL {
+  let url:URL;
+  try {url=new URL(value);}
+  catch {throw new GitHubAppError("GITHUB_WEBHOOK_URL_INVALID",400);}
+  if(url.protocol!=="https:"||url.username||url.password||url.search||url.hash||!url.hostname||
+    ["localhost","127.0.0.1","[::1]"].includes(url.hostname))
+    throw new GitHubAppError("GITHUB_WEBHOOK_URL_INVALID",400);
+  return url;
+}
 
 /**
  * 受信 GitHub 适配器。按项目缩小安装令牌及读/写用途，App 私钥从不离开这一层。
@@ -166,6 +180,73 @@ export class GitHubClient implements ProductGitSource {
     if (!Number.isSafeInteger(number) || number < 1) throw new GitHubAppError("INVALID_PULL_REQUEST_NUMBER", 400);
     const value = await this.requestJson(`${this.#repositoryPath}/pulls/${number}`, await this.token("source"), "GET");
     return parsePullRequestSnapshot(value, this.#registration, number);
+  }
+
+  /**
+   * 运维预检 → App JWT 核对真实安装和事件 → 窄令牌核对当前仓库。
+   * 启用检查写入资格由 GitHub 返回的令牌权限验证；这里没有创建 Check Run 或读取源码的副作用。
+   */
+  async verifyInstallation() {
+    const value=await this.requestJson(this.#repositoryPath+"/installation",this.jwt(),"GET");
+    if(!object(value)||githubNumericId(value.id)!==this.#registration.installation_id||
+      githubNumericId(value.app_id)!==this.#appId||value.suspended_at!==null||
+      !["all","selected"].includes(String(value.repository_selection)))
+      throw new GitHubAppError("GITHUB_PREFLIGHT_INSTALLATION_MISMATCH",502);
+    if(!Array.isArray(value.events)||!value.events.includes("pull_request")||!object(value.permissions))
+      throw new GitHubAppError("GITHUB_PREFLIGHT_APP_CAPABILITY_MISSING",502);
+    const effective=value.permissions;
+    if(Object.entries(requiredAppPermissions).some(([name,level])=>effective[name]!==level&&
+      !(level==="read"&&effective[name]==="write")))
+      throw new GitHubAppError("GITHUB_PREFLIGHT_APP_CAPABILITY_MISSING",502);
+    const repo=await this.requestJson(this.#repositoryPath,await this.token("source"),"GET");
+    const fullName=`${this.#registration.owner}/${this.#registration.name}`;
+    if(!object(repo)||githubNumericId(repo.id)!==this.#registration.repository_id||typeof repo.full_name!=="string"||
+      repo.full_name.toLowerCase()!==fullName.toLowerCase())
+      throw new GitHubAppError("GITHUB_PREFLIGHT_REPOSITORY_MISMATCH",502);
+    await this.token("checks");
+    const excess=Object.keys(effective).filter(name=>name==="metadata"?effective[name]!=="read":
+      !Object.hasOwn(requiredAppPermissions,name)||effective[name]!==requiredAppPermissions[name as keyof typeof requiredAppPermissions]).sort();
+    return {installation_id:this.#registration.installation_id,repository_id:this.#registration.repository_id,
+      repository_selection:value.repository_selection,permissions:"SCOPED_SOURCE_AND_CHECKS_ISSUED",additional_app_permissions:excess} as const;
+  }
+
+  /** 配置正确只证明 GitHub 指向预期入口。真实投递与原件验签在独立的交接审计里确认。 */
+  async verifyWebhookConfiguration(expectedUrl:string) {
+    const expected=publicWebhookUrl(expectedUrl).href;
+    const current=await this.requestJson("/app/hook/config",this.jwt(),"GET");
+    if(!object(current)||current.url!==expected||current.content_type!=="json"||
+      (current.insecure_ssl!=="0"&&current.insecure_ssl!==0))
+      throw new GitHubAppError("GITHUB_PREFLIGHT_WEBHOOK_CONFIG_MISMATCH",502);
+    return {configuration:"EXPECTED_HTTPS_JSON",delivery_verified:false} as const;
+  }
+
+  /**
+   * App JWT 回读 GitHub 自己的投递历史。只输出路由身份和签名指纹；原头、事件正文和
+   * 响应正文都留在适配器。历史 JSON 不是原字节，不能用重序列化来冒充本地验签。
+   */
+  async readDeliveryProof(deliveryNumber:string,webhookUrl:string):Promise<GitHubDeliveryProof> {
+    const id=githubNumericId(deliveryNumber),expected=publicWebhookUrl(webhookUrl).href;
+    const value=await this.requestJson("/app/hook/deliveries/"+id,this.jwt(),"GET");
+    if(!object(value)||githubNumericId(value.id)!==id||value.event!=="pull_request"||value.url!==expected||
+      typeof value.status_code!=="number"||value.status_code<200||value.status_code>=300||typeof value.action!=="string"||
+      githubNumericId(value.installation_id)!==this.#registration.installation_id||
+      githubNumericId(value.repository_id)!==this.#registration.repository_id||!object(value.request)||
+      !object(value.request.payload)||!object(value.request.headers))
+      throw new GitHubAppError("GITHUB_DELIVERY_PROOF_MISMATCH",502);
+    const raw=value.request.payload,headers=value.request.headers,deliveryId=canonicalDeliveryId(value.guid);
+    const header=(name:string)=>{
+      const values=Object.entries(headers).filter(([key])=>key.toLowerCase()===name);
+      return values.length===1?values[0]![1]:undefined;
+    };
+    if(!Number.isSafeInteger(raw.number)||Number(raw.number)<1||raw.action!==value.action||
+      !object(raw.pull_request)||raw.pull_request.number!==raw.number||
+      !object(raw.repository)||githubNumericId(raw.repository.id)!==this.#registration.repository_id||
+      !object(raw.installation)||githubNumericId(raw.installation.id)!==this.#registration.installation_id||
+      canonicalDeliveryId(header("x-github-delivery"))!==deliveryId||header("x-github-event")!=="pull_request")
+      throw new GitHubAppError("GITHUB_DELIVERY_PROOF_MISMATCH",502);
+    return {remote_id:id,delivery_id:deliveryId,signature_sha256:deliverySignatureDigest(header("x-hub-signature-256")),
+      installation_id:this.#registration.installation_id,repository_id:this.#registration.repository_id,
+      pull_request:Number(raw.number),action:value.action};
   }
 
   /** 只读取本项目的精确提交对象；装配器、模型和实验均拿不到安装令牌。 */

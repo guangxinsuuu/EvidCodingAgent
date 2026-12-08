@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
 import { test } from "node:test";
 import { GitHubClient, advisoryCheckName, type AdvisoryCheck } from "./github.js";
+import {deliverySignatureDigest} from "./webhook.js";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -11,6 +12,55 @@ const report: AdvisoryCheck = { external_id: "egap-advisory:" + "a".repeat(64), 
   title: "审查计划已登记", summary: "业务验证尚未执行。" };
 const tokenSource = "test_source_installation_token";
 const tokenChecks = "test_checks_installation_token";
+
+test("安装预检核对 App、仓库、权限和 webhook；真实投递证明只保留原签名指纹",async()=>{
+  let allowed=true,minted=0;
+  const webhook="https://egap.example.invalid/webhooks/github",guid="bb07a6f0-54a2-4c97-a083-dadbdaa892ae";
+  const signature="sha256="+"9".repeat(64);
+  const stub:typeof fetch=async(url,init)=>{
+    const path=new URL(String(url)).pathname;
+    if(path==="/repos/example/support/installation"){
+      assert.equal(init?.method,"GET");
+      return Response.json({id:123,app_id:100,suspended_at:allowed?null:"2026-12-08T00:00:00Z",repository_selection:"selected",
+        events:["pull_request"],permissions:{metadata:"read",contents:"read",pull_requests:"read",checks:"write"}});
+    }
+    if(path==="/app/hook/config"){
+      assert.equal(init?.method,"GET");
+      return Response.json({url:webhook,content_type:"json",insecure_ssl:"0",secret:"masked-config-secret"});
+    }
+    if(path==="/app/hook/deliveries/900"){
+      assert.equal(init?.method,"GET");
+      return Response.json({id:900,guid,url:webhook,event:"pull_request",action:"opened",status_code:202,
+        installation_id:123,repository_id:456,request:{headers:{"X-GitHub-Delivery":guid,"X-GitHub-Event":"pull_request",
+          "X-Hub-Signature-256":signature},payload:{action:"opened",number:7,repository:{id:456},installation:{id:123},
+          pull_request:{number:7,body:"private payload"}}}});
+    }
+    if(path==="/app/installations/123/access_tokens"){
+      minted++;assert.equal(init?.method,"POST");
+      const body=JSON.parse(String(init?.body)),checks=!!body.permissions.checks;
+      assert.deepEqual(body.repository_ids,[456]);
+      return Response.json({token:checks?tokenChecks:tokenSource,
+        expires_at:new Date(Date.now()+300_000).toISOString(),permissions:{...body.permissions,metadata:"read"},repositories:[{id:456}]});
+    }
+    assert.equal(path,"/repos/example/support");
+    assert.equal(new Headers(init?.headers).get("authorization"),"Bearer "+tokenSource);
+    return Response.json({id:456,full_name:"Example/Support"});
+  };
+  const client=new GitHubClient("100",pem,registration,stub);
+  assert.equal((await client.verifyInstallation()).permissions,"SCOPED_SOURCE_AND_CHECKS_ISSUED");
+  assert.equal(minted,2);
+  assert.deepEqual(await client.verifyWebhookConfiguration(webhook),{configuration:"EXPECTED_HTTPS_JSON",delivery_verified:false});
+  const proof=await client.readDeliveryProof("900",webhook);
+  assert.deepEqual(proof,{remote_id:"900",delivery_id:guid,signature_sha256:deliverySignatureDigest(signature),
+    installation_id:"123",repository_id:"456",pull_request:7,action:"opened"});
+  assert.doesNotMatch(JSON.stringify(proof),/private payload|sha256=/);
+  await assert.rejects(client.readDeliveryProof("900",webhook+"/wrong"),/GITHUB_DELIVERY_PROOF_MISMATCH/);
+  await assert.rejects(client.verifyWebhookConfiguration(webhook+"/wrong"),/GITHUB_PREFLIGHT_WEBHOOK_CONFIG_MISMATCH/);
+  await assert.rejects(client.verifyWebhookConfiguration("http://example.invalid/hooks"),/GITHUB_WEBHOOK_URL_INVALID/);
+  allowed=false;
+  await assert.rejects(client.verifyInstallation(),/GITHUB_PREFLIGHT_INSTALLATION_MISMATCH/);
+  assert.equal(minted,2);
+});
 
 test("GitHub App 按准确仓库缩小读令牌与 Checks 令牌，回执绑定 App、候选和操作", async () => {
   let minted = 0;

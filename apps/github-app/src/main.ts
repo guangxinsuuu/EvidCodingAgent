@@ -7,10 +7,11 @@ import { installedBusinessPack, ProjectReviewAdmission, Runtime, type Limits, ty
   type RuntimeConfig } from "@egap/verify-runtime";
 import { createVerifyServer } from "@egap/verify-runtime/server";
 import { GitHubAppError } from "./errors.js";
-import { GitHubClient, type GitHubRepositoryRegistration } from "./github.js";
+import { GitHubClient, publicWebhookUrl, type GitHubRepositoryRegistration } from "./github.js";
 import { localGraphDriver } from "./graph-driver.js";
 import { GitHubInbox } from "./inbox.js";
 import { refreshNextPullRequest, type IntakeProject } from "./intake-worker.js";
+import {auditLiveAdvisory} from "./live-audit.js";
 import { GitHubPublicationStore } from "./publication-store.js";
 import { publishNextAdvisory } from "./publication-worker.js";
 import { GitHubReleaseAssembler, type ReviewRequestTemplate } from "./review-assembly.js";
@@ -74,18 +75,72 @@ async function workerLoop(name: string, signal: AbortSignal, step: () => Promise
   }
 }
 
+async function loadAppConfig(filename:string):Promise<AppConfig> {
+  const config=JSON.parse(await privateText(filename)) as AppConfig;
+  if(!config||!Array.isArray(config.projects)||config.projects.length<1||
+    (config.port!==undefined&&(!Number.isInteger(config.port)||config.port<0||config.port>65_535)))
+    throw new GitHubAppError("GITHUB_APP_CONFIG_INVALID");
+  return config;
+}
+
+function projectAdmission(project:ProjectConfig) {
+  return new ProjectReviewAdmission({tenant_id:project.tenant_id,project_id:project.project_id,product_id:project.product_id,
+    comparison:project.comparison,business_pack:installedBusinessPack(project.business_pack_id),
+    repository:{kind:"GITHUB_PULL_REQUEST",installation_id:project.repository.installation_id,
+      repository_id:project.repository.repository_id,allowed_target_refs:project.target_refs}});
+}
+
+/** 只用于实际部署前的安装核对，既不启动 Worker，也不写 GitHub Check 或 PostgreSQL。 */
+async function preflight(args:string[]) {
+  const delivery=args.length===6&&args[4]==="--delivery"?/^([1-9][0-9]{0,19})\/([1-9][0-9]{0,19})$/.exec(args[5]!):null;
+  if(args[0]!=="--config"||args[2]!=="--webhook-url"||(args.length!==4&&!delivery))
+    throw new GitHubAppError("GITHUB_PREFLIGHT_USAGE");
+  const filename=resolve(args[1]!),webhookUrl=publicWebhookUrl(args[3]!).href;
+  const config=await loadAppConfig(filename);
+  const [pem,webhookSecret]=await Promise.all([
+    privateText(resolve(dirname(filename),config.app_private_key_file)),
+    privateText(resolve(dirname(filename),config.webhook_secret_file)),
+  ]);
+  if(Buffer.byteLength(webhookSecret)<32||Buffer.byteLength(webhookSecret)>1024)
+    throw new GitHubAppError("INVALID_WEBHOOK_SECRET");
+  const seen=new Set<string>();
+  const clients=config.projects.map(project=>{
+    const scoped=projectAdmission(project);
+    const key=`${project.repository.installation_id}:${project.repository.repository_id}`;
+    if(seen.has(key))throw new GitHubAppError("GITHUB_DUPLICATE_REPOSITORY_REGISTRATION");
+    seen.add(key);
+    return {project_id:scoped.profile.project_id,scope:scoped.scopeDigest,repository:project.repository,
+      client:new GitHubClient(config.app_id,pem,project.repository)};
+  });
+  const webhook=await clients[0]!.client.verifyWebhookConfiguration(webhookUrl);
+  const projects=[];
+  for(const entry of clients)projects.push({project_id:entry.project_id,...await entry.client.verifyInstallation()});
+  if(delivery) {
+    const matching=clients.filter(entry=>entry.repository.repository_id===delivery[1]);
+    if(matching.length!==1)throw new GitHubAppError("GITHUB_AUDIT_REPOSITORY_NOT_REGISTERED");
+    const project=matching[0]!;
+    const proof=await project.client.readDeliveryProof(delivery[2]!,webhookUrl);
+    const inbox=new GitHubInbox(await privateText(resolve(dirname(filename),config.database_url_file)));
+    try {
+      const audit=await auditLiveAdvisory(inbox,project.client,project.scope,proof);
+      process.stdout.write(JSON.stringify(audit)+"\n");
+      if(audit.status!=="GITHUB_LIVE_ADVISORY_VERIFIED")process.exitCode=2;
+    } finally {await inbox.close();}
+    return;
+  }
+  process.stdout.write(JSON.stringify({status:"GITHUB_INSTALLATION_PREFLIGHT_OK",scope:"ADVISORY_PLANNING",webhook,projects,
+    check_published:false,release_authorized:false})+"\n");
+}
+
 /**
  * 操作员私有配置 → 项目注册 → PostgreSQL/Runtime → 对外验签入口与四条后台队列。
  * 外层 TLS 入口仅转发 Webhook；每个 Runtime 使用独立回环端口，Python 只拿单 Run token。
  */
 export async function main(argv = process.argv.slice(2)): Promise<void> {
+  if(argv[0]==="preflight")return preflight(argv.slice(1));
   if (argv.length !== 2 || argv[0] !== "--config") throw new GitHubAppError("GITHUB_CONFIG_FILE_REQUIRED");
   const path = resolve(argv[1]!);
-  const config = JSON.parse(await privateText(path)) as AppConfig;
-  if (!Array.isArray(config.projects) || config.projects.length < 1 ||
-      (config.port !== undefined && (!Number.isInteger(config.port) || config.port < 0 || config.port > 65_535))) {
-    throw new GitHubAppError("GITHUB_APP_CONFIG_INVALID");
-  }
+  const config=await loadAppConfig(path);
   const configFile = (name: string) => resolve(dirname(path), name);
   const [pem, webhookSecret, runtimeKey, databaseUrl, plannerPrompt] = await Promise.all([
     privateText(configFile(config.app_private_key_file)), privateText(configFile(config.webhook_secret_file)),
@@ -123,11 +178,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       const routeKey = `${project.repository.installation_id}:${project.repository.repository_id}`;
       if (routes.has(routeKey)) throw new GitHubAppError("GITHUB_DUPLICATE_REPOSITORY_REGISTRATION");
       const github = new GitHubClient(config.app_id, pem, project.repository);
-      const registration: RegisteredReviewProject = { tenant_id: project.tenant_id, project_id: project.project_id,
-        product_id: project.product_id, comparison: project.comparison, business_pack: installedBusinessPack(project.business_pack_id),
-        repository: { kind: "GITHUB_PULL_REQUEST", installation_id: project.repository.installation_id,
-          repository_id: project.repository.repository_id, allowed_target_refs: project.target_refs } };
-      const admission = new ProjectReviewAdmission(registration);
+      const admission=projectAdmission(project);
       const assembler = new GitHubReleaseAssembler({ admission, source: github, request: project.request,
         phasePlanning: project.phase_planning, python: registryPython, scratchDirectory });
       const runtime = new Runtime({ databaseUrl, model: config.model, plannerPrompt, registeredProject: admission.profile,
@@ -165,5 +216,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  main().catch(() => { process.stderr.write("GitHub App startup failed. Check its private configuration and database.\n"); process.exitCode = 1; });
+  main().catch(error=>{
+    const code=error instanceof GitHubAppError ? error.message:"GITHUB_APP_LOCAL_DEPENDENCY_UNAVAILABLE";
+    process.stderr.write(JSON.stringify({status:"GITHUB_APP_FAILED",code})+"\n");process.exitCode=1;
+  });
 }
