@@ -70,3 +70,12 @@ export function uniqueAdmissionContrast(view: Json | undefined): { main: string;
     return { main: main.case, control: control.case };
   return undefined;
 }
+
+/** 统一把已读源码里的两侧分支映射到计划字段。未知分支没有预测值，不能落成 false。 */
+export function admissionForecastFields(view:Json,caseId:unknown) {
+  const row=(view.profiles as Profile[]).find(profile=>profile.case===caseId);
+  if(!row||!comparable(row))return undefined;
+  const expected_baseline=String(row.baseline==="NEW_JOB"),expected_candidate=String(row.candidate==="NEW_JOB");
+  return {case:row.case,expected_baseline,expected_candidate,
+    forecast_relation:row.baseline===row.candidate?"SAME" as const:"DIFFERENT" as const};
+}

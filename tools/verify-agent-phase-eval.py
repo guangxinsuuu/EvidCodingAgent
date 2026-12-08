@@ -31,7 +31,7 @@ USAGE_FIXTURES = ROOT / "protocols/verify-agent/capabilities/phase-usage-fixture
 FRESH_SUBMIT_POLICY = ROOT / "protocols/verify-agent/capabilities/phase-fresh-submit.v1.json"
 ADMISSION_EFFECT_POLICY = ROOT / "protocols/verify-agent/capabilities/phase-admission-effect.v1.json"
 ADMISSION_EFFECT_SUITES = frozenset({"admission_effect_gate", "admission_roles_gate", "admission_evidence_focus_gate",
-                                    "admission_rule_route_gate"})
+                                    "admission_rule_route_gate", "admission_forecast_gate"})
 MAIN_ARM_SUITES = frozenset({"release_gate", "fixture_gate", "fresh_submit_gate"}) | ADMISSION_EFFECT_SUITES
 FIXTURE_BOUND_SUITES = frozenset({"fixture_gate", "fresh_submit_gate"}) | ADMISSION_EFFECT_SUITES
 
@@ -260,6 +260,14 @@ def definitions(source, suite):
         ("phase_route_a", facts, refreshed_when_scopes_match, "BROKEN", refreshed_when_scopes_match),
         *suites["admission_effect_gate"][1:],
     ]
+    # 新版改动最终 Job 分配。单位为零时，只有 OPEN 或对账未完成才保留分配；
+    # 独立见证仍根据冻结原件求值，不使用模型所见的字段映射作为评测答案。
+    allocated_outside_settled_empty = (f'({parent} and ({units} != "0"\n'
+                                       f'                       or {settlement} == "OPEN" or not ({reconciled})))')
+    suites["admission_forecast_gate"] = [
+        ("phase_forecast_a", parent, allocated_outside_settled_empty, "BROKEN", allocated_outside_settled_empty),
+        *suites["admission_effect_gate"][1:],
+    ]
     # H/G 已用于公开调试，只用于同候选配对比较；绝不重新标成未见样本。
     edits = suites["qualified" if suite == "comparison" else suite]
     for case_id, old, new, relation, counterfactual in edits:
@@ -335,6 +343,7 @@ def prepare(output: Path, suite: str):
                                     "admission_roles_gate": "NEW_FIRST_CHANGE_AND_THREE_PREDECLARED_UNRUN_SAME_DOMAIN_CHANGES",
                                     "admission_evidence_focus_gate": "NEW_COMPLETENESS_GUARD_AND_THREE_PREDECLARED_UNRUN_SAME_DOMAIN_CHANGES",
                                     "admission_rule_route_gate": "NEW_FACT_REFRESH_GUARD_AND_THREE_PREDECLARED_UNRUN_SAME_DOMAIN_CHANGES",
+                                    "admission_forecast_gate": "NEW_JOB_ALLOCATION_GUARD_AND_THREE_PREDECLARED_UNRUN_SAME_DOMAIN_CHANGES",
                                     "holdout": "HISTORIC_AUTHORED_SUITE", "qualified": "EXPOSED_PREVIOUS_QUALIFIED_SUITE"}
                                     .get(suite, "AUTHORED_ISOLATED_SMALL_FAMILY"),
                 "business_executed": False, "current_candidate_coverage": [], "cases": [],

@@ -4,7 +4,7 @@ import { capabilitySelectionCatalog, selectionOptions, visibleDiffAnchors } from
 import { bindInstalledAssertion } from "./capability-authority.js";
 import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./paired-inputs.js";
 import { sourceInvestigation } from "./source-investigation.js";
-import { primaryAdmissionEffect, uniqueAdmissionContrast } from "./business-packs/saas-support-admission-effect.js";
+import { admissionForecastFields, primaryAdmissionEffect, uniqueAdmissionContrast } from "./business-packs/saas-support-admission-effect.js";
 import { investigationReadingFocus, investigationReadCatalog } from "./investigation-reading.js";
 import {phaseResultReadStatus} from "./phase-result-source.js";
 import {assessPhaseFinding} from "./phase-finding.js";
@@ -125,6 +125,25 @@ function gapRepairPlanningAction(bundle:ReleaseBundle,state:RunState,grounded:re
 }
 
 /**
+ * 只在当前选择命中已读、可区分的 Job 分配时投影字段级源码预测。版侧来自同一
+ * 原件和工况，expected_value 来自独立规则。Schema 保留模型提案和拒绝路径。
+ */
+function admissionForecastContext(bundle:ReleaseBundle,state:RunState,selected:ReturnType<typeof currentSelection>,
+  assertion:ReturnType<typeof bindInstalledAssertion>|undefined):Json|undefined {
+  if(!selected||assertion?.status!=="BOUND")return;
+  const invocation=sourceInvestigation(bundle,state,selected.diff_ref).invocation_relevance as Json|undefined;
+  if(invocation?.capability_ref!==selected.capability_ref)return;
+  const view=primaryAdmissionEffect(bundle,invocation?.admission_effect as Json|undefined,state.planning_confirmation);
+  const contrast=uniqueAdmissionContrast(view);
+  if(!view||!contrast||view.observation_field!==selected.observation_field||view.requirement_ref!==selected.requirement_ref)return;
+  return {authority:"SCOPED_STATIC_FORECAST",source_material_ref:invocation?.material_ref,effect_digest:view.effect_digest,
+    selection_ref:selected.ref,baseline_sha:bundle.baseline_sha,candidate_sha:bundle.candidate_sha,
+    main:admissionForecastFields(view,contrast.main),control:admissionForecastFields(view,contrast.control),
+    normative:{expected_value:assertion.assertion.expected_value,source_material_ref:assertion.assertion.source_material_ref},
+    business_executed:false};
+}
+
+/**
  * contextView 的决策投影：原操作仍完整保存在 Store；这里只去掉重复协议外壳。
  * 草案的全部业务字段、来源引用、原因和编译结果保留，不能用摘要替换待修正的值。
  * 不将旧 decision_frame 在 selection、draft、latest_feedback 中重复灌入每次调用。
@@ -178,6 +197,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
   const assertion = selected ? bindInstalledAssertion(bundle,selected.capability_ref,selected.requirement_ref,selected.observation_field) : undefined;
   const cycle=cycleContext(state);
   const allowedActions=allowedReviewActions(bundle,state,grounded);
+  const forecast=allowedActions.includes("PLAN_DRAFT")?admissionForecastContext(bundle,state,selected,assertion):undefined;
   const readAvailable=allowedActions.includes("READ");
   // 计划起草/收尾可能已没有 READ 额度。此时窗口只是不可调用的导航，发送几十个
   // 坐标会挤占真实规则与观察的上下文；仅收起窗口菜单，材料身份、缺项及所有
@@ -216,7 +236,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
         ({compiled_phase_plan:"phase_plan",compiled_check:"compiled",planning_semantics:"planning_semantics"}[key]);
     }
   }
-  return { repair_focus:repairFocus,...base,latest_feedback:feedback,
+  return { repair_focus:repairFocus,...(forecast?{admission_forecast_basis:forecast}:{}),...base,latest_feedback:feedback,
     // 未读材料先给准确引用和窗口；Git 版本在 task、原件摘要在完整 READ 回执。
     // 不重复每个源码路径的标题、仓库和整串提交摘要；原件和 READ 证明留在账本，
     // 当轮正文及精确回看目录由 working-evidence / investigationReadCatalog 投影。
@@ -775,7 +795,7 @@ A new READ receipt or hypothesis change invalidates the selection and draft. Whe
 CLARIFY follows clarification_policy: name eligible requirement_refs and the specific missing human decision. A recorded authority/material gap or ambiguity in a read rule can need a person. In empirical_scope the selected observation already has an exact rule-bound assertion: asking whether the changed candidate satisfies it is the purpose of an experiment, not a missing requirement. Investigate, plan or review that experiment, or STOP with the unresolved limitation. Other requirements may still be clarified. Neither narrowing clarification nor a BOUND_PLAN compels acceptance, execution or PASS.
 When normative_assertions is present, its expected_value is the unchanged, version-bound rule assertion. It is not a prediction: expected_baseline and expected_candidate remain your uncertain forecasts. A suspected bug can predict false while the rule still requires true. Never relax the assertion to match a suspected failure. A different rule version requires a new trusted binding, not a model override.
 For PURE_FIXTURE, use input_encoding=PAIRED_OVERRIDES_V1. input_contrasts lists 1 to 4 factors: each has one exact input name, main_value and control_value. Choose values that distinguish the changed business relationship, with at least one genuinely different pair. shared_inputs contains only necessary common overrides, usually an empty array; defaults are already retained. Runtime expands these exact values into two independent fixture copies; it does not choose values for you. Do not copy the default input catalog or repeat a name across shared_inputs/input_contrasts. For phase capabilities keep the registered inputs/control_inputs case profiles instead. B versus C predicts the code change; main versus control varies the experimental condition. expected_value is an actual value of the chosen output type, never the output field's name.
-For boolean and enumerated behavior outputs, v2 requires an exact EQUALS assertion. Merely finding a field present cannot distinguish correct and incorrect truth values or business states. Select the rule-supported value yourself; a nullable output can be checked against explicit null when the applicable requirement calls for missing information.
+For boolean and enumerated behavior outputs, v2 requires an exact EQUALS assertion. Merely finding a field present cannot distinguish correct and incorrect truth values or business states. Select the rule-supported value yourself; a nullable output can be checked against explicit null when the applicable requirement calls for missing information. If admission_forecast_basis is present, use the named expected_baseline and expected_candidate fields for the main case, retain the separate normative.expected_value, and explain the source guard and contrast. A forecast still needs a real experiment.
 Use decision_frame to name the current evidence gap, select its question and give two distinguishable possible observations with their implications/next actions. Explanations are brief auditable work products, not evidence.
 REPORT_FINDING is available only when finding_assessment has a current SCOPED_FAILURE_SUPPORTED basis. Read the original rule and all paired originals first. Refer to that exact basis_ref, require only its requirement_ref, and cite every evidence_material_ref. Omit hypothesis_updates; Runtime supplies the fixed empty array. Summarize the scoped behavior conflict and name unresolved causes; these annotations remain unverified. Model forecast errors are not business failures. Incomplete observations, unrelated QA failures and unknown operations require investigation. A finding does not establish root cause, complete coverage, repair permission or release eligibility.
 Discovery, shared finite repair and one review-close call are within the same total budget. The last two discovery turns preserve selection then draft. A repair must be a complete replacement, never a field-only patch. Reads, invalid output and unsuccessful retries still cost budget. Re-selecting does not reset repair allowance. Never fabricate results to finish. CLARIFY and STOP retain uncertainty; neither sends a message or passes the candidate.`;

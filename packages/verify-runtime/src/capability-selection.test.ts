@@ -13,6 +13,9 @@ import {investigationReadCatalog,investigationReadingFocus} from "./investigatio
 import {admissionEffectPolicyDigest} from "./business-packs/saas-support-admission-effect.js";
 import {phaseUsageFixtureDigest} from "./business-packs/saas-support-phase-fixtures.js";
 import {reviewWorkingEvidence} from "./working-evidence.js";
+import {contextView} from "./context.js";
+import {compilePhasePlan} from "./phase-planning.js";
+import {phaseAssertionPolicy} from "./phase-assertions.js";
 
 type Proposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
 function fixture(pure = false): { bundle: ReleaseBundle; state: RunState; proposal: Proposal; grounded: string[]; observed: Set<string> } {
@@ -278,6 +281,11 @@ test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；�
   Object.assign(f.proposal.payload.selection,{observation_field:"new_job_created"});
   assert.equal(assess(f).status,"BOUND_CAPABILITY");
   const selected=assess(f).binding!;
+  const normative=f.bundle.materials.find(material=>material.material_ref==="rule:R6")!;
+  Object.assign(normative,{content:phaseAssertionPolicy.source_fragment,sha256:phaseAssertionPolicy.source_fragment_sha256});
+  f.state.read_receipts[0]={status:"COMPLETED",candidate_epoch:f.state.candidate_epoch,material_ref:normative.material_ref,
+    receipt_ref:"read:R6",source_sha256:normative.sha256,git_commit:normative.git_commit,content:normative.content,
+    fragment_sha256:normative.sha256,start_line:1,end_line:normative.content.split("\n").length};
   f.state.review_cycle!.selection = { ...selected, ref:"selection:structural-branch", digest:"digest",
     basis_digest:reviewPlanBasis(f.bundle,f.state), status:"BOUND_CAPABILITY",proposal:f.proposal };
   // 主组角色由当前读取的静态预测推导，产物仍需模型提出实际的预测和实验理由。
@@ -287,6 +295,27 @@ test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；�
   assert.equal(allowedCase("inputs"),"post_claim_usage");
   assert.equal(allowedCase("control_inputs"),"late_usage");
   assert.deepEqual(variant.expected_candidate,{type:"string",enum:["true","false"]});
+  const forecast=contextView(f.bundle,f.state).admission_forecast_basis as Json;
+  assert.deepEqual(forecast.main,{case:"post_claim_usage",expected_baseline:"true",expected_candidate:"false",forecast_relation:"DIFFERENT"});
+  assert.deepEqual(forecast.normative,{expected_value:"true",source_material_ref:"rule:R6"});
+  assert.equal(forecast.business_executed,false);
+  const reversed={...f.proposal,action_kind:"PLAN_DRAFT",payload:{draft:{
+    capability_ref:phaseContract.capability_ref,requirement_ref:"R6",diff_ref:"diff:changed",changed_fields:["facts_changed"],
+    objective:"核对显式重新评估在新事实后是否创建另一 Job。",plan_semantics_version:2,forecast_relation:"DIFFERENT",
+    inputs:[{name:"case",value:"post_claim_usage"}],control_inputs:[{name:"case",value:"late_usage"}],
+    phase_stages:phaseContract.stages,observation_field:"new_job_created",operator:"EQUALS",
+    expected_value:"true",expected_baseline:"false",expected_candidate:"true",control_relation:"SAME",
+    control_reason:"保留共同的账单并比较两种事件在申请窗口内的不同贡献。",
+    change_reason:"推断改变的 guard 会使候选复用旧 Job。",
+  }}} as unknown as Extract<ReviewDecisionProposal,{action_kind:"PLAN_DRAFT"}>;
+  const rejected=compilePhasePlan(f.bundle,reversed);
+  assert.deepEqual(rejected.issues.map(issue=>[issue.code,issue.path]),[
+    ["PHASE_ADMISSION_FORECAST_CONFLICT","/payload/draft/expected_baseline"],
+    ["PHASE_ADMISSION_FORECAST_CONFLICT","/payload/draft/expected_candidate"],
+  ]);
+  assert.equal(rejected.phase_plan,undefined);
+  const corrected={...reversed,payload:{draft:{...reversed.payload.draft,expected_baseline:"true",expected_candidate:"false"}}};
+  assert.equal(compilePhasePlan(f.bundle,corrected).status,"BOUND_PLAN");
   const badEffect={...effect,fixture_digest:"f".repeat(64)};
   assert.throws(()=>validateInvocationAnalysis(f.bundle,change,{...structure,
     content:[header,unknown,pristine,badEffect].map(value=>JSON.stringify(value)).join("\n")}),/ADMISSION_EFFECT_BINDING_MISMATCH/);

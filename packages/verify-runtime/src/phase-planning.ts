@@ -1,7 +1,7 @@
 import type { ReviewDecisionProposal } from "@egap/contracts";
 import { phaseContract } from "./business-packs/saas-support-contracts.js";
 import { phaseUsageFixtureDigest } from "./business-packs/saas-support-phase-fixtures.js";
-import { primaryAdmissionEffect, uniqueAdmissionContrast } from "./business-packs/saas-support-admission-effect.js";
+import { admissionForecastFields, primaryAdmissionEffect, uniqueAdmissionContrast } from "./business-packs/saas-support-admission-effect.js";
 import { freshSubmitPolicyDigest, invocationRelevance } from "./invocation-relevance.js";
 import { bindPhaseAssertion } from "./phase-assertions.js";
 import { compileProfiledPhasePlan } from "./profiled-phase-planning.js";
@@ -17,10 +17,12 @@ export function compilePhasePlan(bundle: ReleaseBundle,
   // 直接起草与交接重编译也执行同一屏障。这两个入口未必先经过 SELECT_CAPABILITY。
   if (result.phase_plan && draft.diff_ref && draft.observation_field) {
     const relevance = invocationRelevance(bundle, draft.diff_ref);
-    const reject = (code: string, field: string, message: string): PlanDraftCompilation => {
+    const issue=(code:string,field:string,message:string)=>({code,path:"/payload/draft/"+field,message});
+    const rejectIssues=(issues:PlanDraftCompilation["issues"]):PlanDraftCompilation=>{
       const { phase_plan: _unbound, ...rest } = result;
-      return { ...rest, status: "NEEDS_REVISION", issues: [{ code, path: "/payload/draft/" + field, message }] };
+      return { ...rest, status:"NEEDS_REVISION",issues };
     };
+    const reject=(code:string,field:string,message:string)=>rejectIssues([issue(code,field,message)]);
     if ((relevance.excluded_observations as string[]).includes(draft.observation_field)) {
       return reject("PHASE_OBSERVATION_MASKED_BY_INVOCATION", "observation_field",
         "调用阶段的已登记前提会绕过这处源码变化。按 invocation_relevance 选择能够观察该变化的阶段。");
@@ -29,19 +31,19 @@ export function compilePhasePlan(bundle: ReleaseBundle,
     if (direct) {
       if (draft.observation_field !== direct.observation_field)
         return reject("PHASE_DIRECT_OBSERVATION_REQUIRED", "observation_field", "先验证源码预测直接影响的 Job 分配。");
-      const profiles = direct.profiles as Json[];
-      const main = profiles.find(row => row.case === result.phase_plan?.main_case);
-      const control = profiles.find(row => row.case === result.phase_plan?.control_case);
+      const main=admissionForecastFields(direct,result.phase_plan.main_case);
+      const control=admissionForecastFields(direct,result.phase_plan.control_case);
       if (main?.forecast_relation !== "DIFFERENT") {
         const contrast = uniqueAdmissionContrast(direct);
         return reject("PHASE_ADMISSION_MAIN_NOT_DISCRIMINATING", "inputs", contrast
           ? `已读源码预测 ${contrast.main} 的 B/C 分支不同，${contrast.control} 相同。请分别放入 inputs 和 control_inputs。`
           : "按已读分支预测，以已知 B/C 不同的工况为主组。");
       }
-      if (draft.expected_baseline !== String(main.baseline === "NEW_JOB") ||
-          draft.expected_candidate !== String(main.candidate === "NEW_JOB"))
-        return reject("PHASE_ADMISSION_FORECAST_CONFLICT", "expected_candidate", "B/C 预测须对应主组的两个源码分支，独立业务断言仍使用规则值。");
-      if (control && control.forecast_relation !== "NOT_ESTABLISHED" && draft.control_relation !== control.forecast_relation)
+      const conflicts=(["expected_baseline","expected_candidate"] as const).filter(field=>draft[field]!==main[field])
+        .map(field=>issue("PHASE_ADMISSION_FORECAST_CONFLICT",field,
+          `工况 ${main.case} 的已读源码预测 ${field} = "${main[field]}"。expected_value 仍绑定独立业务规则。`));
+      if(conflicts.length)return rejectIssues(conflicts);
+      if(control&&draft.control_relation!==control.forecast_relation)
         return reject("PHASE_ADMISSION_CONTROL_CONFLICT", "control_relation", "对照组关系须与已读的 B/C 源码预测一致。");
       result.phase_plan.admission_effect_digest = direct.effect_digest;
     }
