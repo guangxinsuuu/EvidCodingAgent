@@ -1,5 +1,5 @@
 import type { ReviewDecisionProposal } from "@egap/contracts";
-import { installedPlanning } from "./capability-authority.js";
+import { planningForBundle } from "./capability-authority.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { sourceInvestigation } from "./source-investigation.js";
 import { primaryAdmissionEffect } from "./business-packs/saas-support-admission-effect.js";
@@ -28,7 +28,7 @@ const objects = (value: unknown): Json[] => Array.isArray(value)
 
 /** 只返回本机构建认识、且与任务冻结合同逐字义相同的能力。Bundle 文字不能安装新工具。 */
 export function registeredContracts(bundle: ReleaseBundle): Json[] {
-  return installedPlanning.forTask(bundle).map(entry => entry.contract);
+  return planningForBundle(bundle).forTask(bundle).map(entry => entry.contract);
 }
 
 /** 原生生成 Schema 与接收门禁共用的确定性范围过滤，不替模型选择有价值的实验。
@@ -36,14 +36,17 @@ export function registeredContracts(bundle: ReleaseBundle): Json[] {
  * 身份，不以“可选”冒充因果可达。未安装或漂移合同得到空集，不能靠调用此 helper 安装工具。
  */
 export function selectableCapabilityDiffs(bundle: ReleaseBundle, contract: Json): string[] {
-  const entry = installedPlanning.match(contract);
-  if (!entry || !installedPlanning.forTask(bundle).includes(entry)) return [];
+  const registry = planningForBundle(bundle);
+  const entry = registry.match(contract);
+  if (!entry || !registry.forTask(bundle).includes(entry)) return [];
   const entrypoint = contract.entrypoint as { path: string };
+  const paths = strings(entry.contract.change_paths);
   return [...new Set(bundle.changes.flatMap(change => {
     const materials = bundle.materials.filter(m => m.material_ref === change.diff_material_ref);
     const material = materials.length === 1 ? materials[0] : undefined;
     if (!material || material.kind !== "UNTRUSTED_DIFF" || material.path !== change.path ||
-        entry.sourceScope === "FROZEN_ENTRYPOINT_MODULE" && change.path !== entrypoint.path) return [];
+        entry.sourceScope === "FROZEN_ENTRYPOINT_MODULE" && change.path !== entrypoint.path ||
+        paths.length && !paths.includes(String(change.path))) return [];
     return [material.material_ref];
   }))];
 }
@@ -74,7 +77,7 @@ export function visibleDiffAnchors(bundle: ReleaseBundle,state: RunState,ref: st
  * 导航来自安装侧合同，不带 fixture 正解、候选评价或执行授权；目录中存在工具不等于适合当前变化。
  */
 export function capabilitySelectionCatalog(bundle: ReleaseBundle): Json[] {
-  return installedPlanning.forTask(bundle).map(entry => {
+  return planningForBundle(bundle).forTask(bundle).map(entry => {
     const { contract } = entry;
     // 安装侧定义实际测量范围。导航可以带调用前提或指标定义，均无执行与裁决权限。
     const { observation_scope, ...measurement } = entry.describeObservation();
@@ -86,6 +89,7 @@ export function capabilitySelectionCatalog(bundle: ReleaseBundle): Json[] {
       entrypoint: contract.entrypoint,
       observation_scope,
       source_scope: entry.sourceScope,
+      ...(contract.change_paths ? { change_paths: contract.change_paths } : {}),
       preconditions: contract.preconditions ?? contract.stage_prerequisites,
       ...(contract.operation_semantics ? { operation_semantics: contract.operation_semantics } : {}),
       ...measurement,
@@ -114,7 +118,7 @@ export function assessCapabilitySelection(bundle: ReleaseBundle, state: RunState
     execution_ready: false, execution_authorized: false, dispatch_qualified: false,
   });
 
-  const entry = installedPlanning.forTask(bundle).find(item => item.contract.capability_ref === selection.capability_ref);
+  const entry = planningForBundle(bundle).forTask(bundle).find(item => item.contract.capability_ref === selection.capability_ref);
   const contract = entry?.contract;
   if (!contract) add("SELECTION_CAPABILITY_NOT_REGISTERED", "capability_ref", "选择必须绑定本任务中的同一安装侧能力合同；未知或漂移合同不能成为可执行能力。");
 
@@ -168,11 +172,10 @@ export function assessCapabilitySelection(bundle: ReleaseBundle, state: RunState
     if (selection[field].trim().length < 12)
       add("SELECTION_RELATION_EXPLANATION_REQUIRED", field, "简述修改如何到达该工具，以及什么不同观察能区分假设；文字本身不是验证证据。");
 
-  if (entry?.sourceScope === "FROZEN_ENTRYPOINT_MODULE") {
-    // 这个入口只加载被固定的商业模块并接收现成 context。调用者/准入路径的变化
-    // 不会因改写 fixture 标量而被它执行。这里核对准确合同路径，不推断通用调用图。
+  if (entry && (entry.sourceScope === "FROZEN_ENTRYPOINT_MODULE" || Array.isArray(entry.contract.change_paths))) {
+    // 纯函数只加载固定入口。阶段能力允许合同登记的源码范围，范围本身只说明接口可以受理。
     if (!selectableCapabilityDiffs(bundle, entry.contract).includes(selection.diff_ref))
-      add("SELECTION_CHANGE_OUTSIDE_CAPABILITY_SOURCE", "capability_ref", "工具只执行合同绑定的入口模块。需要可到达这项变化的能力。");
+      add("SELECTION_CHANGE_OUTSIDE_CAPABILITY_SOURCE", "capability_ref", "所选变化超出能力登记的源码范围。需要能覆盖这项变化的能力。");
   }
   if (!contract || !entry) return finish();
   return finish({ capability_ref: selection.capability_ref, contract_ref: String(contract.id), contract_digest: digest(contract),

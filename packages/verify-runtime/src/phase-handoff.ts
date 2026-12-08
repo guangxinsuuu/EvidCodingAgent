@@ -1,8 +1,9 @@
 import { parseReviewDecisionProposal } from "@egap/contracts";
-import { installedPlanning, phaseContract, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
+import { phaseContract, planningForBundle, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
 import { validateConfirmation } from "./planning-confirmation.js";
 import { capabilityFirst, currentPlanReady, currentSelection, expandReviewModelBody, reviewPlanBasis } from "./review-profile.js";
 import { digest, requireThat, sha, validateBundle, type Json, type RunState } from "./types.js";
+import type { ProjectReviewAdmission } from "./registered-review.js";
 
 /** 同一只读 PG 快照中的行；调用者不能以导出的报告或手工 JSON 替代权威读取。 */
 export interface PhaseReviewSnapshot {
@@ -13,21 +14,44 @@ export interface PhaseReviewSnapshot {
   observed_at: string;
 }
 
+type ExpectedPhaseReview = { run_id: string; baseline_sha: string; candidate_sha: string };
+
+/** 旧客服本地校准入口维持原权限，P2 的咨询 Run 在这里仍被拒绝。 */
+export function buildAcceptedPhaseHandoff(snapshot: PhaseReviewSnapshot, expected: ExpectedPhaseReview): Json {
+  requireThat(snapshot.run.state.review_task === undefined, "REGISTERED_ADVISORY_RUN_NOT_EXECUTABLE");
+  return revalidatePhaseHandoff(snapshot, expected);
+}
+
+/**
+ * 受信操作员显式登记的本地项目 → 同一交接验证。这里只冻结计划，后续许可仍须独立授予。
+ * GitHub 的审核修订另需实时 head、installation 与取消 fence，留在其自身的发布/执行边界。
+ */
+export function buildRegisteredLocalPhaseHandoff(snapshot: PhaseReviewSnapshot, expected: ExpectedPhaseReview,
+  project: ProjectReviewAdmission): Json {
+  requireThat(project.profile.repository.kind === "LOCAL_REGISTERED_GIT", "REGISTERED_HANDOFF_LOCAL_PROJECT_REQUIRED");
+  return revalidatePhaseHandoff(snapshot, expected, project);
+}
+
 /**
  * 只读交接 CLI → buildAcceptedPhaseHandoff → 现有编译器/身份校验器。
  * 复核 ACCEPT_PLAN、原 PLAN_DRAFT、模型回执和当前状态四者一致；不会派发业务，
  * 不创建执行 permit。后续准入仍须重新检查来源权限、B/C 实物、资源和预算。
  * 数据库/本机操作员仍是信任边界；摘要不能抵御拥有数据库写权限的攻击者。
  */
-export function buildAcceptedPhaseHandoff(snapshot: PhaseReviewSnapshot,
-  expected: { run_id: string; baseline_sha: string; candidate_sha: string }): Json {
+function revalidatePhaseHandoff(snapshot: PhaseReviewSnapshot, expected: ExpectedPhaseReview,
+  project?: ProjectReviewAdmission): Json {
   const { run, operations, calls } = snapshot, state = run.state;
-  // App 首版是方案评审。真正业务准入必须另用显式验证协议，不能消费旧本地执行入口。
-  requireThat(state.review_task === undefined, "REGISTERED_ADVISORY_RUN_NOT_EXECUTABLE");
   const bundle = validateBundle(run.bundle);
   requireThat(run.id === expected.run_id && state.run_id === run.id && bundle.schema_version === 2 &&
     bundle.baseline_sha === expected.baseline_sha && bundle.candidate_sha === expected.candidate_sha &&
     run.bundle_digest === digest(bundle), "PHASE_HANDOFF_TASK_MISMATCH");
+  if (project) {
+    requireThat(state.review_task?.source.kind === "LOCAL_REGISTERED_GIT" &&
+      state.project_scope_sha256 === project.scopeDigest &&
+      state.identities?.registered_review_profile_sha256 === project.profileDigest,
+    "REGISTERED_HANDOFF_PROJECT_MISMATCH");
+    project.admit(bundle, state.review_task);
+  }
   requireThat(state.status === "PLANNED" && state.stop_reason === "SCOPED_PLAN_ACCEPTED",
     "PHASE_HANDOFF_NOT_ACCEPTED");
   requireThat(operations.length > 0 && operations.length <= 256 && calls.length > 0 && calls.length <= 128 &&
@@ -36,10 +60,17 @@ export function buildAcceptedPhaseHandoff(snapshot: PhaseReviewSnapshot,
   requireThat(operations.every(op => ["COMPLETED", "REJECTED", "CANCELLED"].includes(op.status)) &&
     calls.every(call => ["COMPLETED", "INVALID", "FAILED", "CANCELLED"].includes(call.status)),
     "PHASE_HANDOFF_UNRESOLVED_OPERATION");
-  validatePlanningAuthority(bundle.planning_contracts ?? []); verifyCapabilitySource();
+  const product = bundle.product_binding?.product_id;
+  validatePlanningAuthority(bundle.planning_contracts ?? [], product); verifyCapabilitySource(product);
   if (state.planning_confirmation) validateConfirmation(bundle, state.planning_confirmation);
   requireThat(currentPlanReady(bundle, state), "PHASE_HANDOFF_STALE_PLAN");
   const cycle = state.review_cycle!, draft = cycle.draft!, selected = currentSelection(bundle, state);
+  const registry = planningForBundle(bundle);
+  const capability = registry.forTask(bundle).find(entry =>
+    entry.contract.capability_ref === draft.proposal.payload.draft.capability_ref)?.contract;
+  requireThat(capability?.execution_mode === "DECLARED_PHASE_SEQUENCE" &&
+    (project || digest(capability) === digest(phaseContract)), "PHASE_HANDOFF_COMPILATION_REJECTED");
+  const contractDigest = digest(capability);
 
   // 原模型提案仅证明“这是哪次规划产物”，不证明业务期望正确。已经拒绝/未消费的
   // 原响应不能借一份相同形状的报告被提升为已接受计划。
@@ -94,12 +125,11 @@ export function buildAcceptedPhaseHandoff(snapshot: PhaseReviewSnapshot,
     requireThat(selectionOrigin.proposal.action_kind === "SELECT_CAPABILITY" &&
       digest(selectionOrigin.proposal) === digest(selected.proposal) &&
       selected.digest === digest({ basis: reviewPlanBasis(bundle, state), selection: selected.proposal.payload.selection,
-        contract_digest: digest(phaseContract) }) && selections[0]!.result?.selection_digest === selected.digest,
+        contract_digest: contractDigest }) && selections[0]!.result?.selection_digest === selected.digest,
       "PHASE_HANDOFF_SELECTION_MISMATCH");
   }
-  const compilation = installedPlanning.compile(bundle, draftOrigin.proposal, state.planning_confirmation);
-  requireThat(compilation.status === "BOUND_PLAN" && compilation.phase_plan && draft.compiled === null &&
-    draft.proposal.payload.draft.capability_ref === phaseContract.capability_ref,
+  const compilation = registry.compile(bundle, draftOrigin.proposal, state.planning_confirmation);
+  requireThat(compilation.status === "BOUND_PLAN" && compilation.phase_plan && draft.compiled === null,
     "PHASE_HANDOFF_COMPILATION_REJECTED");
   const plan = compilation.phase_plan;
   requireThat([draft.phase_plan, original.result?.compiled_phase_plan, accept.result?.compiled_phase_plan]
@@ -115,10 +145,13 @@ export function buildAcceptedPhaseHandoff(snapshot: PhaseReviewSnapshot,
   const binding = { run_id: run.id, candidate_epoch: state.candidate_epoch, decision_revision: state.decision_basis_revision,
     event_seq: state.event_seq, bundle_digest: run.bundle_digest, baseline_sha: bundle.baseline_sha, candidate_sha: bundle.candidate_sha,
     product_binding: bundle.product_binding ?? null, accepted_operation_id: accept.id, draft_ref: draft.ref, draft_digest: draft.digest,
-    contract_digest: digest(phaseContract), plan };
+    contract_digest: contractDigest, plan,
+    ...(project ? { registered_task: state.review_task, project_scope_sha256: project.scopeDigest,
+      project_profile_sha256: project.profileDigest } : {}) };
   return { schema_version: 1, status: "ACCEPTED_PHASE_PLAN_REVALIDATED", binding, binding_digest: digest(binding),
     read_at: snapshot.observed_at,
     origin_receipts: [draftOrigin, acceptedOrigin].map(({ call }) => ({ model_call_id: call.id, raw_response_sha256: sha(call.raw_response!) })),
-    scope: "LOCAL_TRUSTED_LEDGER_HANDOFF", fresh_source_access_required: true, fresh_deployments_required: true,
+    scope: project ? "REGISTERED_LOCAL_LEDGER_HANDOFF" : "LOCAL_TRUSTED_LEDGER_HANDOFF",
+    fresh_source_access_required: true, fresh_deployments_required: true,
     execution_authorized: false, semantic_correctness: "NOT_ESTABLISHED", current_candidate_coverage: [], final_eligible: false };
 }

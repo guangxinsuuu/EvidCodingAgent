@@ -64,6 +64,8 @@ export function compileProfiledPhasePlan(bundle: ReleaseBundle, proposal: PhaseD
   } else if (d.claim === "SHOULD_PRESERVE" && d.expected_baseline !== d.expected_candidate)
     add("PHASE_PRESERVATION_CONFLICT", "claim", "历史 claim 的保持预测须在 B/C 上一致；新计划可显式使用语义 v2");
   const change = bundle.changes.find(c => c.diff_material_ref === d.diff_ref);
+  if (Array.isArray(contract.change_paths) && !contract.change_paths.includes(change?.path))
+    add("PHASE_CHANGE_OUTSIDE_CAPABILITY_SOURCE", "diff_ref", "变化必须位于所选实验的登记源码范围。");
   const diff = bundle.materials.find(m => m.material_ref === d.diff_ref)?.content ?? "";
   const changed = diff.split("\n").filter(l => /^[+-]/.test(l) && !/^(---|\+\+\+)/.test(l)).join("\n");
   if (!change || !proposal.evidence_refs.includes(d.diff_ref!) || !d.changed_fields?.length || d.changed_fields.some(f => !changed.includes(f)))

@@ -21,11 +21,14 @@ from phase_evidence import EvidenceError, read_private, require
 ROOT = Path(__file__).resolve().parents[2]
 NODE_VALIDATOR = """
 import {readFileSync} from 'node:fs';
-import {buildAcceptedPhaseHandoff} from './packages/verify-runtime/dist/phase-handoff.js';
+import {buildAcceptedPhaseHandoff,buildRegisteredLocalPhaseHandoff} from './packages/verify-runtime/dist/phase-handoff.js';
+import {ProjectReviewAdmission} from './packages/verify-runtime/dist/registered-review.js';
 import {SourceReaderSet} from './packages/verify-runtime/dist/source-authority.js';
 try {
   const input=JSON.parse(readFileSync(0,'utf8'));
-  const result=buildAcceptedPhaseHandoff(input.snapshot,input.expected);
+  const result=input.registered_local_project === null
+    ? buildAcceptedPhaseHandoff(input.snapshot,input.expected)
+    : buildRegisteredLocalPhaseHandoff(input.snapshot,input.expected,new ProjectReviewAdmission(input.registered_local_project));
   const bundle=input.snapshot.run.bundle;
   let receipts=[];
   if(bundle.external_sources?.length) {
@@ -77,12 +80,13 @@ def read_review_snapshot(dsn, run_id):
     return json.loads(value)
 
 
-def validate_snapshot(snapshot, expected, source_config_files=()):
+def validate_snapshot(snapshot, expected, source_config_files=(), *, registered_local_project=None):
     """复用 TS 编译器与来源 reader；缺 reader、ACL 拒绝、源不可用都不回退旧包。"""
     require(len(source_config_files) <= 4, "PHASE_HANDOFF_SOURCE_READER_LIMIT")
     response = subprocess.run(["node", "--input-type=module", "-e", NODE_VALIDATOR], cwd=ROOT,
                               input=json.dumps({"snapshot": snapshot, "expected": expected,
-                                                "source_config_files": [str(path) for path in source_config_files]},
+                                                "source_config_files": [str(path) for path in source_config_files],
+                                                "registered_local_project": registered_local_project},
                                                ensure_ascii=False, allow_nan=False),
                               text=True, capture_output=True, timeout=20, check=False)
     require(len(response.stdout.encode()) <= 512 * 1024, "PHASE_HANDOFF_RESPONSE_LIMIT")
@@ -98,13 +102,14 @@ def validate_snapshot(snapshot, expected, source_config_files=()):
     return result
 
 
-def load_handoff(dsn_file, run_id, baseline, candidate, source_config_files=()):
+def load_handoff(dsn_file, run_id, baseline, candidate, source_config_files=(), *, registered_local_project=None):
     """受信调用者提供准确期望身份；不得把现有 run 中的版本自动当作用户目标。"""
     require(all(re.fullmatch(r"[a-f0-9]{40}", value or "") for value in (baseline, candidate)),
             "PHASE_HANDOFF_REVISION_REQUIRED")
     dsn = read_private(dsn_file, limit=16384).decode().strip()
     return validate_snapshot(read_review_snapshot(dsn, run_id),
-                             {"run_id": run_id, "baseline_sha": baseline, "candidate_sha": candidate}, source_config_files)
+                             {"run_id": run_id, "baseline_sha": baseline, "candidate_sha": candidate}, source_config_files,
+                             registered_local_project=registered_local_project)
 
 
 def main():
@@ -114,6 +119,7 @@ def main():
     parser.add_argument("--expected-baseline", required=True)
     parser.add_argument("--expected-candidate", required=True)
     parser.add_argument("--source-reader-config", type=Path, action="append", default=[])
+    parser.add_argument("--registered-local-project", type=Path, help="受信本地项目登记文件，仅重验已有规划")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     output = args.output.absolute()
@@ -121,7 +127,11 @@ def main():
     require(output.parent == folder and output.resolve() == output and
             not any(p.is_symlink() for p in (output, *output.parents)) and
             re.fullmatch(r"[a-zA-Z0-9_-]{3,100}\.private\.json", output.name), "PHASE_HANDOFF_OUTPUT_INVALID")
-    result = load_handoff(args.ledger_dsn_file, args.run_id, args.expected_baseline, args.expected_candidate, args.source_reader_config)
+    project = json.loads(read_private(args.registered_local_project, limit=32768)) if args.registered_local_project else None
+    if args.registered_local_project:
+        require(isinstance(project, dict), "REGISTERED_HANDOFF_PROJECT_INVALID")
+    result = load_handoff(args.ledger_dsn_file, args.run_id, args.expected_baseline, args.expected_candidate,
+                          args.source_reader_config, registered_local_project=project)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     # 交接件一次创建、拒绝覆盖；变更后的权威快照应获得新文件，不能篡改原交接历史。
     fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)

@@ -7,7 +7,7 @@ import { assessCapabilitySelection, capabilitySelectionCatalog, selectableCapabi
 import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
 import { sourceInvestigation, validateSourceStructures } from "./source-investigation.js";
 import {invocationPolicy,invocationRelevance,validateInvocationAnalysis} from "./invocation-relevance.js";
-import {reviewModelSchema} from "./review-profile.js";
+import {reviewModelSchema,reviewPlanBasis} from "./review-profile.js";
 import {assessCapabilityGap} from "./capability-gap.js";
 import {admissionEffectPolicyDigest} from "./business-packs/saas-support-admission-effect.js";
 import {phaseUsageFixtureDigest} from "./business-packs/saas-support-phase-fixtures.js";
@@ -240,6 +240,16 @@ test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；�
   assert.deepEqual([...new Set(allowedFields)],["new_job_created"]);
   Object.assign(f.proposal.payload.selection,{observation_field:"new_job_created"});
   assert.equal(assess(f).status,"BOUND_CAPABILITY");
+  const selected=assess(f).binding!;
+  f.state.review_cycle!.selection = { ...selected, ref:"selection:structural-branch", digest:"digest",
+    basis_digest:reviewPlanBasis(f.bundle,f.state), status:"BOUND_CAPABILITY",proposal:f.proposal };
+  // 主组角色由当前读取的静态预测推导，产物仍需模型提出实际的预测和实验理由。
+  const definitions = reviewModelSchema(f.bundle,f.state,f.grounded).$defs as Json;
+  const variant = ((definitions.planDraft as Json).oneOf as Json[])[0]!.properties as Json;
+  const allowedCase = (field: string) => ((((variant[field] as Json).items as Json).properties as Json).value as Json).const;
+  assert.equal(allowedCase("inputs"),"post_claim_usage");
+  assert.equal(allowedCase("control_inputs"),"late_usage");
+  assert.deepEqual(variant.expected_candidate,{type:"string",enum:["true","false"]});
   const badEffect={...effect,fixture_digest:"f".repeat(64)};
   assert.throws(()=>validateInvocationAnalysis(f.bundle,change,{...structure,
     content:[header,unknown,pristine,badEffect].map(value=>JSON.stringify(value)).join("\n")}),/ADMISSION_EFFECT_BINDING_MISMATCH/);

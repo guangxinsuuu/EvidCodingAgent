@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { invocationPolicy } from "../invocation-relevance.js";
 import { observationDefinitionView } from "../observation-definitions.js";
 import { compilePhasePlan } from "../phase-planning.js";
+import { bindPhaseAssertion } from "../phase-assertions.js";
 import { PlanningCapabilityRegistry } from "../planning-capability-registry.js";
 import { compilePlanDraft } from "../review-planning.js";
 import { requireThat, sha, type Json } from "../types.js";
@@ -73,5 +74,6 @@ export const saasSupportPlanning = new PlanningCapabilityRegistry([
         fixture_inputs: phaseUsageInputsView() };
     },
     compileDraft: compilePhasePlan,
+    bindAssertion: bindPhaseAssertion,
   },
 ]);

@@ -1,7 +1,7 @@
 import type { ReviewDecisionProposal } from "@egap/contracts";
 import { phaseContract } from "./business-packs/saas-support-contracts.js";
 import { phaseUsageFixtureDigest } from "./business-packs/saas-support-phase-fixtures.js";
-import { primaryAdmissionEffect } from "./business-packs/saas-support-admission-effect.js";
+import { primaryAdmissionEffect, uniqueAdmissionContrast } from "./business-packs/saas-support-admission-effect.js";
 import { freshSubmitPolicyDigest, invocationRelevance } from "./invocation-relevance.js";
 import { bindPhaseAssertion } from "./phase-assertions.js";
 import { compileProfiledPhasePlan } from "./profiled-phase-planning.js";
@@ -32,8 +32,12 @@ export function compilePhasePlan(bundle: ReleaseBundle,
       const profiles = direct.profiles as Json[];
       const main = profiles.find(row => row.case === result.phase_plan?.main_case);
       const control = profiles.find(row => row.case === result.phase_plan?.control_case);
-      if (main?.forecast_relation !== "DIFFERENT")
-        return reject("PHASE_ADMISSION_MAIN_NOT_DISCRIMINATING", "inputs", "按已读分支预测，以已知 B/C 不同的工况为主组。");
+      if (main?.forecast_relation !== "DIFFERENT") {
+        const contrast = uniqueAdmissionContrast(direct);
+        return reject("PHASE_ADMISSION_MAIN_NOT_DISCRIMINATING", "inputs", contrast
+          ? `已读源码预测 ${contrast.main} 的 B/C 分支不同，${contrast.control} 相同。请分别放入 inputs 和 control_inputs。`
+          : "按已读分支预测，以已知 B/C 不同的工况为主组。");
+      }
       if (draft.expected_baseline !== String(main.baseline === "NEW_JOB") ||
           draft.expected_candidate !== String(main.candidate === "NEW_JOB"))
         return reject("PHASE_ADMISSION_FORECAST_CONFLICT", "expected_candidate", "B/C 预测须对应主组的两个源码分支，独立业务断言仍使用规则值。");

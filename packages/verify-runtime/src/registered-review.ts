@@ -22,6 +22,7 @@ export interface RegisteredReviewProject {
 const root = new URL("../../../", import.meta.url);
 const installations = new Map([
   ["saas-support", { manifest: "config/saas-support-business-pack.v1.json", product: "evid-support" }],
+  ["ml-inference", { manifest: "config/ml-inference-business-pack.v1.json", product: "ml-inference" }],
 ]);
 const ref = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 const gitSha = /^[0-9a-f]{40}$/;

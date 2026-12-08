@@ -15,6 +15,15 @@
         "prefix": "services/genai-support-sut/",
         "use": "HISTORICAL_REPLAY_ONLY"
       }
+    },
+    {
+      "id": "ml-inference",
+      "repository_url": "https://github.com/kevin-sparkflow/ml-inference-service.git",
+      "logical_prefix": "sut/ml-inference/",
+      "scope": "LOCAL_SYNTHETIC",
+      "authority": "OPERATOR_REGISTERED_LOCAL_CHECKOUT",
+      "source_prefixes": ["src/inference_service/"],
+      "source_files": ["pyproject.toml", "uv.lock", "Dockerfile", ".dockerignore"]
     }
   ]
 }

@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "authority_scope": "LOCAL_CALIBRATION",
+  "binding": {
+    "pack_id": "ml-inference",
+    "revision": "local-advisory.v1",
+    "knowledge": {
+      "asset_id": "ml-inference.knowledge",
+      "revision": "4cc8a7c1feba692c9e26b53f5f5701ff18a19908",
+      "publisher_ref": "lab:ml-service-owner",
+      "sha256": "66bccb3fb158ac28d5eae71e15750cafcf58ce51a691ec07fc7ce5ccfecf0899"
+    },
+    "execution": {
+      "asset_id": "ml-inference.execution",
+      "revision": "local-phase-plan.v1",
+      "publisher_ref": "lab:ml-environment-publisher",
+      "sha256": "8a96aeddd40eb84cdddb6cb6824d6452ce5b5818586ccede66efb6f5e9bc9366"
+    },
+    "acceptance": {
+      "asset_id": "ml-inference.acceptance",
+      "revision": "local-recovery.v1",
+      "publisher_ref": "lab:ml-independent-qa",
+      "sha256": "c6585a31ad275ffc55d88f2681e8a3d66ba80845d72c239cb0cd4cb721c658c9"
+    }
+  },
+  "files": {
+    "knowledge": {
+      "registry/packs/ml-inference/lease-recovery.txt": "f76b431b46943e26a3cc6ab0ce167e15e3c97b793129ec8ffae15295a2b1462a",
+      "sut/ml-inference/upstream.lock.json": "8ac054f6a0ed27d842c04a5f55a551dc65d99f8a5cc8ccd7a457ed15b388c91f"
+    },
+    "execution": {
+      "protocols/verify-agent/capabilities/ml-lease-recovery-plan.v1.json": "7ee7422dd1bba222fc69ec89e2d7ce7395528a56d5956287be97533b5f368004",
+      "packages/ml-inference-adapter/src/api.ts": "f0f32d728f1c8e9a2b9218fcda27b72ddd928a3ae0406b8887ff04f9e84f94e3",
+      "tools/environment-host/src/ml-source-core.ts": "260439b08d1303504b94160551448fe78a99ea9f101ae612abd9fe77a8b6da63"
+    },
+    "acceptance": {
+      "protocols/verify-agent/assertions/ml-lease-recovery.v1.json": "e068f5aaf44c97c51327a5f641d1609e273e69dd9211708497921c2f32ae6cbd",
+      "tools/ml-inference/lease_oracle.py": "e76ca9d7fe8c14be744999e99ca24cf46bb96e789e0cd3ff1238e02802ea206d"
+    }
+  }
+}

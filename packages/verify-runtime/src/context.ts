@@ -89,7 +89,7 @@ export function contextView(bundle: RuntimeBundle, state: RunState): Json {
     current_candidate_coverage: [], final_eligibility: finalEligibility(),
     allowed_evidence_refs: evidenceRefs(bundle, state),
     profile: "LOCAL_MODEL_READ_AND_PLAN_ONLY",
-    planning_contracts: (bundle.planning_contracts ?? []).map(planningContractView),
+    planning_contracts: (bundle.planning_contracts ?? []).map(contract => planningContractView(contract, bundle)),
     external_input_boundaries: upstreamContext(bundle, state),
   };
   return bundle.schema_version === 2 ? reviewContext(bundle, state, view, groundedRequirements(bundle, state)) : view;

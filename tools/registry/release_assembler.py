@@ -236,20 +236,32 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
     _require(isinstance(refs, list) and (bool(refs) or retain_missing_requirements) and len(refs) <= 16
              and all(isinstance(ref, str) for ref in refs)
              and len(set(refs)) == len(refs), "RELEASE_REQUIREMENTS_INVALID")
-    # 只允许旧 Resolver 读 rules 原件；完整历史验证不是此规划上下文装配的副作用。
-    scope = ReadScope(principal_id="local-release-assembler", purpose="LOCAL_PLAN",
-                      allowed_materials=frozenset({RULES_PATH}), model_egress_allowed=False)
-    reader = load_catalog(root, catalog_commit, scope)
+    # 产品登记决定目录。客服历史目录继续通过原 ACL；ML 读取独立固定的知识版本。
+    materials: list[dict] = []
+    if product_id == "ml-inference":
+        from .ml_inference_pack import RULE, REQUIREMENT, installed_catalog
+        _require(published_rules is None, "ML_PACK_EXTERNAL_RULES_NOT_INSTALLED")
+        catalog, contract, rule = installed_catalog(root, catalog_commit, refs)
+        if REQUIREMENT in refs:
+            materials.append(_material("rule:" + REQUIREMENT, "REGISTERED_RULE_EXCERPT",
+                                       "已受理推理任务的 Worker 恢复", catalog_commit, RULE, rule))
+        planning_contracts, resolved_catalog_commit, catalog_basis = [contract], catalog_commit, catalog_commit
+        related_paths = ()
+    else:
+        scope = ReadScope(principal_id="local-release-assembler", purpose="LOCAL_PLAN",
+                          allowed_materials=frozenset({RULES_PATH}), model_egress_allowed=False)
+        reader = load_catalog(root, catalog_commit, scope)
+        catalog = _catalog_projection(reader, refs, materials, retain_missing_requirements=retain_missing_requirements,
+                                      published_rules=published_rules)
+        planning_contracts = _planning_contract_overlay(catalog)
+        resolved_catalog_commit, catalog_basis = reader.catalog_commit, reader.catalog_basis_commit
+        related_paths = RELATED_SOURCE_FILES
     from .product_repository import ProductGitReader
     git = ProductGitReader(candidate_root, product_id=product_id, authority_root=root) if external else LocalGitReader(candidate_root)
     _commit(git, baseline_sha)
     _commit(git, candidate_sha)
     _require(git._git("merge-base", baseline_sha, candidate_sha).strip().decode("ascii") == baseline_sha,
              "RELEASE_BASELINE_NOT_ANCESTOR")
-    materials: list[dict] = []
-    catalog = _catalog_projection(reader, refs, materials, retain_missing_requirements=retain_missing_requirements,
-                                  published_rules=published_rules)
-    planning_contracts = _planning_contract_overlay(catalog)
     changes, gaps = [], []
     raw_changes = _changes(git, baseline_sha, candidate_sha)
     for status, path in raw_changes:
@@ -294,7 +306,7 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
         change["diff_material_ref"] = ref
         changes.append(change)
     existing = {material["material_ref"] for material in materials}
-    for path in RELATED_SOURCE_FILES:
+    for path in related_paths:
         ref = "candidate:" + path
         if ref in existing:
             continue
@@ -309,7 +321,7 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
     # 摘录校准程序缺少完整入口时保留缺失事实，由绑定器明确 NOT_BOUND，不合成源码。
     existing = {material["material_ref"] for material in materials}
     for path in dict.fromkeys([contract["entrypoint"]["path"] for contract in planning_contracts] + list(related_pair_paths)):
-        _require(_allowed_source(path), "RELATED_SOURCE_PATH_OUTSIDE_PROFILE")
+        _require(git.allowed(path) if external else _allowed_source(path), "RELATED_SOURCE_PATH_OUTSIDE_PROFILE")
         for label, commit in (("baseline", baseline_sha), ("candidate", candidate_sha)):
             ref = label + ":" + path
             if ref in existing:
@@ -326,14 +338,15 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
         gaps.append({"code": "NO_VERSION_CHANGES", "detail": "版本对没有变化；尚未独立验证，不能据此签发 NO_CHANGE 或 PASS。"})
     gaps.extend([
         {"code": "EXECUTION_NOT_IMPLEMENTED", "detail": "V0.1 仅允许受控阅读及检查提案，目录未授权业务实验派发。"},
-        {"code": "LOCAL_RULES_PENDING_REVIEW", "detail": "R1–R6 是本地合成校准规则，不能代替企业确认的合同或发布批准。"},
+        {"code": "LOCAL_RULES_PENDING_REVIEW", "detail": "已登记规则为本地合成校准范围。企业合同与发布批准另有权威来源。"
+         if product_id == "ml-inference" else "R1–R6 是本地合成校准规则，不能代替企业确认的合同或发布批准。"},
         {"code": "NO_CURRENT_CANDIDATE_COVERAGE", "detail": "本次尚未执行业务实验；历史结果不继承为当前候选覆盖。"},
     ])
     bundle = {
         "schema_version": 1, "task_mode": "RELEASE_VERIFICATION", "scope": "LOCAL_SYNTHETIC_PLANNING",
         "input_provenance": input_provenance, "goal": goal.strip(), "baseline_sha": baseline_sha,
-        "candidate_sha": candidate_sha, "catalog_commit": reader.catalog_commit,
-        "catalog_basis_commit": reader.catalog_basis_commit, "requirement_refs": list(refs),
+        "candidate_sha": candidate_sha, "catalog_commit": resolved_catalog_commit,
+        "catalog_basis_commit": catalog_basis, "requirement_refs": list(refs),
         "changes": changes, "materials": materials, "catalog": catalog, "planning_contracts": planning_contracts, "gaps": gaps,
         "current_candidate_coverage": [], "evaluation_status": "NOT_RUN",
     }
@@ -377,6 +390,7 @@ def assemble_review_request(root: Path, request: object, *, candidate_root: Path
     phase = policy = None
     policy_sha = None
     if phase_planning:
+        _require(product_id != "ml-inference", "SAAS_PHASE_OVERLAY_WRONG_PRODUCT")
         installed = Path(__file__).resolve().parents[2] / "protocols/verify-agent/capabilities"
         path = installed / "phase-review-plan.v2.json"
         _require(not path.is_symlink(), "PHASE_CONTRACT_SYMLINK")

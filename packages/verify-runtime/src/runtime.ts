@@ -24,7 +24,8 @@ import { ProjectReviewAdmission } from "./registered-review.js";
 import { invokeLocalModel, validateModelConfig, ModelInvocationError, type ModelTransportObservation } from "./model.js";
 import { assessCheckQuality } from "./check-quality.js";
 import { assessCheckBinding } from "./check-binding.js";
-import { capabilityContract, capabilityContractDigest, installedPlanning, phaseContract, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
+import { capabilityContract, capabilityContractDigest, phaseContract, planningForProduct, planningForBundle,
+  validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
 import { canonical, digest, requireThat, RuntimeError, sha, validateBundle,
   type Json, type Limits, type ReleaseBundle, type RuntimeConfig, type RunState, type RuntimeProposal,type ReviewRepairAction } from "./types.js";
 
@@ -58,13 +59,14 @@ export class Runtime {
   private readonly project: ProjectReviewAdmission | undefined;
   constructor(readonly config: RuntimeConfig) {
     validateModelConfig(config.model);
-    verifyCapabilitySource();
+    this.project = config.registeredProject ? new ProjectReviewAdmission(config.registeredProject) : undefined;
+    const productId = this.project?.profile.product_id;
+    verifyCapabilitySource(productId);
     validatePhaseAssertionPolicy(phaseContract);
     validatePhaseFindingPolicy();
     validateAdmissionEffectPolicy();
     requireThat(config.reviewPlanningMode === undefined || ["CAPABILITY_FIRST","DIRECT_DRAFT"].includes(config.reviewPlanningMode),"INVALID_REVIEW_PLANNING_MODE",400);
     requireThat(config.model.seed === undefined || Number.isSafeInteger(config.model.seed) && config.model.seed >= 0 && config.model.seed <= 2147483647, "INVALID_MODEL_SEED", 400);
-    this.project = config.registeredProject ? new ProjectReviewAdmission(config.registeredProject) : undefined;
     requireThat(!config.registeredRunFence || this.project, "REGISTERED_RUN_FENCE_REQUIRES_PROJECT", 400);
     this.store = new Store(config.databaseUrl);
     const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
@@ -80,6 +82,7 @@ export class Runtime {
     for (const path of ["planning-capability-registry.js", "profiled-phase-planning.js",
       "business-packs/saas-support-contracts.js", "business-packs/saas-support-planning.js",
       "business-packs/saas-support-phase-fixtures.js",
+      "business-packs/saas-support-admission-effect.js", "business-packs/ml-lease-recovery-planning.js",
       "registered-review.js", "business-pack-installation.js", "../../contracts/dist/review-task.js"]) {
       modules[path] = sha(readFileSync(new URL(path, import.meta.url), "utf8"));
     }
@@ -97,7 +100,7 @@ export class Runtime {
       phase_result_read_transport:config.phaseResultSource ? "MCP_PHASE_RESULT" : null,
       capability_contract_sha256: capabilityContractDigest,
       phase_contract_sha256: digest(phaseContract),
-      planning_registry_sha256: installedPlanning.identity,
+      planning_registry_sha256: planningForProduct(productId).identity,
       ...(this.project ? { registered_review_profile_sha256: this.project.profileDigest,
         review_task_schema_sha256: digest(reviewTaskSchema),
         ...(config.registeredRunFence ? { registered_run_fence: "ATOMIC_ADMISSION_AND_DISPATCH" } : {}) } : {}),
@@ -132,7 +135,13 @@ export class Runtime {
       requireThat(bundle.phase_result_source.review_run_id===id,"PHASE_RESULT_RUN_IDENTITY_MISMATCH",400);
       requireThat(this.config.reviewPlanningMode!=="DIRECT_DRAFT","PHASE_RESULT_REVIEW_MODE_REQUIRED",400);
     }
-    if (bundle.task_mode === "RELEASE_VERIFICATION") validatePlanningAuthority(bundle.planning_contracts);
+    if (bundle.task_mode === "RELEASE_VERIFICATION") {
+      const declaredProduct = bundle.product_binding?.product_id;
+      // 旧客服实验维护自己明确的本地校准入口。新增业务包统一绑定登记项目。
+      requireThat(this.project || planningForProduct(declaredProduct) === planningForProduct(),
+        "PRODUCT_REQUIRES_REGISTERED_PROJECT", 403);
+      validatePlanningAuthority(bundle.planning_contracts, declaredProduct);
+    }
     await this.authorizeSources(bundle);
     requireThat(/^[0-9a-f-]{36}$/.test(id) && token.length >= 32, "INVALID_RUN_IDENTITY", 400);
     const bounds = { model_calls: 12, reads: 8, no_progress: 3 };
@@ -799,7 +808,7 @@ export class Runtime {
       }
       else if (p.schema_version === 3 && row.bundle.task_mode === "RELEASE_VERIFICATION" && p.action_kind === "PLAN_DRAFT") {
         // Registry 只调用该任务已绑定能力的编译器。草案编译与获准派发仍是两个动作。
-        const compilation = installedPlanning.compile(row.bundle, p, s.planning_confirmation);
+        const compilation = planningForBundle(row.bundle).compile(row.bundle, p, s.planning_confirmation);
         const previous = s.review_cycle!.draft;
         const nextHypotheses = [...s.hypotheses.filter(h => !p.hypothesis_updates.some(next => next.id === h.id)), ...p.hypothesis_updates];
         const basis = reviewPlanBasis(row.bundle, { ...s, hypotheses: nextHypotheses });

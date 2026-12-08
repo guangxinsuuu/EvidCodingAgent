@@ -1,6 +1,7 @@
 import type { ReviewDecisionProposal } from "@egap/contracts";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
 import type { PlanDraftCompilation } from "./review-planning.js";
+import type { ProfileAssertionBinding } from "./profiled-phase-planning.js";
 import { digest, requireThat, type Json, type ReleaseBundle } from "./types.js";
 
 export type DraftProposal = Extract<ReviewDecisionProposal, { action_kind: "PLAN_DRAFT" }>;
@@ -14,6 +15,7 @@ export interface InstalledPlanningCapability {
   verifyInstalledSource(): void;
   describeObservation(): Json;
   planningView(): Json;
+  bindAssertion?(bundle: ReleaseBundle, requirement: string | undefined, observation: string | undefined): ProfileAssertionBinding;
   compileDraft(bundle: ReleaseBundle, proposal: DraftProposal, confirmation?: PlanningConfirmation): PlanDraftCompilation;
 }
 

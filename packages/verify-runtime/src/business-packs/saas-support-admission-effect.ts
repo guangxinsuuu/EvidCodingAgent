@@ -59,3 +59,14 @@ export function primaryAdmissionEffect(bundle: ReleaseBundle, view: Json | undef
   const profiles = view.profiles as Json[];
   return profiles.some(row => row.forecast_relation === "DIFFERENT") ? view : undefined;
 }
+
+/** 两组均有充分静态依据、且只有一组有区分力时，才给生成器固定组别。 */
+export function uniqueAdmissionContrast(view: Json | undefined): { main: string; control: string } | undefined {
+  if (!view) return undefined;
+  const profiles = view.profiles as Json[];
+  const main = profiles.find(row => row.forecast_relation === "DIFFERENT");
+  const control = profiles.find(row => row.forecast_relation === "SAME");
+  if (profiles.length === 2 && typeof main?.case === "string" && typeof control?.case === "string")
+    return { main: main.case, control: control.case };
+  return undefined;
+}

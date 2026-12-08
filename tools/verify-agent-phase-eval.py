@@ -30,8 +30,9 @@ ORIGIN = "https://github.com/guangxinsuuu/EvidSupportSUT.git"
 USAGE_FIXTURES = ROOT / "protocols/verify-agent/capabilities/phase-usage-fixtures.v1.json"
 FRESH_SUBMIT_POLICY = ROOT / "protocols/verify-agent/capabilities/phase-fresh-submit.v1.json"
 ADMISSION_EFFECT_POLICY = ROOT / "protocols/verify-agent/capabilities/phase-admission-effect.v1.json"
-MAIN_ARM_SUITES = frozenset({"release_gate", "fixture_gate", "fresh_submit_gate", "admission_effect_gate"})
-FIXTURE_BOUND_SUITES = frozenset({"fixture_gate", "fresh_submit_gate", "admission_effect_gate"})
+ADMISSION_EFFECT_SUITES = frozenset({"admission_effect_gate", "admission_roles_gate"})
+MAIN_ARM_SUITES = frozenset({"release_gate", "fixture_gate", "fresh_submit_gate"}) | ADMISSION_EFFECT_SUITES
+FIXTURE_BOUND_SUITES = frozenset({"fixture_gate", "fresh_submit_gate"}) | ADMISSION_EFFECT_SUITES
 
 def digest(value):
     return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
@@ -237,6 +238,13 @@ def definitions(source, suite):
         ("phase_effect_c", relation, same_admission, "PRESERVED", message + " and " + parent),
         ("phase_effect_d", parent, settled_recheck, "CAPABILITY_GAP", settled_recheck),
     ]
+    # effect_a 已经送进模型。换一个改动位置和分支表达式，保留其余从未派发的预登记变化。
+    allocate_from_coverage = (f'({parent} if {units} == {native} else '
+                              f'(parent_job is not None and facts_changed and {settlement} != "SEALED"))')
+    suites["admission_roles_gate"] = [
+        ("phase_roles_a", parent, allocate_from_coverage, "BROKEN", allocate_from_coverage),
+        *suites["admission_effect_gate"][1:],
+    ]
     # H/G 已用于公开调试，只用于同候选配对比较；绝不重新标成未见样本。
     edits = suites["qualified" if suite == "comparison" else suite]
     for case_id, old, new, relation, counterfactual in edits:
@@ -309,6 +317,7 @@ def prepare(output: Path, suite: str):
                                     "fixture_gate": "FRESH_CHANGES_TO_FACT_REFRESH_SCOPE_RECONCILIATION_AND_NULL_GUARD",
                                     "fresh_submit_gate": "FRESH_RELEASE_CHANGES_WITH_PRISTINE_SUBMIT_PRECONDITION",
                                     "admission_effect_gate": "FRESH_SAME_DOMAIN_CHANGES_WITH_BIDIRECTIONAL_CASE_CONTRASTS",
+                                    "admission_roles_gate": "NEW_FIRST_CHANGE_AND_THREE_PREDECLARED_UNRUN_SAME_DOMAIN_CHANGES",
                                     "holdout": "HISTORIC_AUTHORED_SUITE", "qualified": "EXPOSED_PREVIOUS_QUALIFIED_SUITE"}
                                     .get(suite, "AUTHORED_ISOLATED_SMALL_FAMILY"),
                 "business_executed": False, "current_candidate_coverage": [], "cases": [],
@@ -330,11 +339,11 @@ def prepare(output: Path, suite: str):
     if suite in FIXTURE_BOUND_SUITES:
         manifest["phase_usage_fixture_digest"] = digest(json.loads(USAGE_FIXTURES.read_text()))
         manifest["implementation_sha256"][str(USAGE_FIXTURES.relative_to(ROOT))] = sha256(USAGE_FIXTURES.read_bytes()).hexdigest()
-    if suite in {"fresh_submit_gate", "admission_effect_gate"}:
+    if suite == "fresh_submit_gate" or suite in ADMISSION_EFFECT_SUITES:
         manifest["first_submit_policy_digest"] = digest(json.loads(FRESH_SUBMIT_POLICY.read_text()))
         for path in (FRESH_SUBMIT_POLICY, ROOT / "tools/registry/fresh_submit_relevance.py"):
             manifest["implementation_sha256"][str(path.relative_to(ROOT))] = sha256(path.read_bytes()).hexdigest()
-    if suite == "admission_effect_gate":
+    if suite in ADMISSION_EFFECT_SUITES:
         manifest["admission_effect_policy_digest"] = digest(json.loads(ADMISSION_EFFECT_POLICY.read_text()))
     for case in definitions(source, suite):
         qualified = qualify_relation(source, case["counterfactual_source"], archive, facts_function(source))

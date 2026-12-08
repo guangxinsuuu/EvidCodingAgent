@@ -1,10 +1,10 @@
 import { reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
 import { assessReviewBasis } from "./review-planning.js";
 import { capabilitySelectionCatalog, selectableCapabilityDiffs, visibleDiffAnchors } from "./capability-selection.js";
-import { bindPhaseAssertion } from "./phase-assertions.js";
+import { bindInstalledAssertion } from "./capability-authority.js";
 import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./paired-inputs.js";
 import { sourceInvestigation } from "./source-investigation.js";
-import { primaryAdmissionEffect } from "./business-packs/saas-support-admission-effect.js";
+import { primaryAdmissionEffect, uniqueAdmissionContrast } from "./business-packs/saas-support-admission-effect.js";
 import { investigationReadingFocus, investigationReadCatalog } from "./investigation-reading.js";
 import {phaseResultReadStatus} from "./phase-result-source.js";
 import {assessPhaseFinding} from "./phase-finding.js";
@@ -59,7 +59,7 @@ export function reviewClarificationPolicy(bundle: ReleaseBundle,state: RunState,
   const basis=assessReviewBasis(bundle,state.planning_confirmation);
   const selected=currentSelection(bundle,state);
   const assertion=selected && grounded.includes(selected.requirement_ref)
-    ? bindPhaseAssertion(bundle,selected.requirement_ref,selected.observation_field) : undefined;
+    ? bindInstalledAssertion(bundle,selected.capability_ref,selected.requirement_ref,selected.observation_field) : undefined;
   const empiricalScope=selected && assertion?.status === "BOUND" ? {
     requirement_ref:selected.requirement_ref,observation_field:selected.observation_field,
     selection_ref:selected.ref,assertion_ref:String(assertion.assertion.id)} : null;
@@ -83,7 +83,7 @@ export function planningReopenTargets(bundle: ReleaseBundle, state: RunState): J
     issue_paths:["/capability_ref","/requirement_ref","/hypothesis_ref","/diff_ref","/changed_fields","/observation_field","/reachability_reason","/discrimination_reason"]}] : [];
   if (discoveryRemaining(state)>=2 && currentPlanReady(bundle,state) && draft) result.push({target:"PLAN",artifact_ref:draft.ref,artifact_digest:draft.digest,
     issue_paths:["/objective","/inputs","/control_inputs","/expected_baseline","/expected_candidate","/forecast_relation","/control_relation","/control_reason","/change_reason",
-      ...(bindPhaseAssertion(bundle,selected.requirement_ref,selected.observation_field).status === "BOUND" ? [] : ["/expected_value","/operator"])]});
+      ...(bindInstalledAssertion(bundle,selected.capability_ref,selected.requirement_ref,selected.observation_field).status === "BOUND" ? [] : ["/expected_value","/operator"])]});
   return result;
 }
 /** 相同证据下重选工具也必须使旧草案失效；只比 basis 不足以发现这种替换。 */
@@ -156,7 +156,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
   const catalog = base.catalog as Json;
   const contracts = base.planning_contracts as Json[];
   const selected = currentSelection(bundle, state);
-  const assertion = selected ? bindPhaseAssertion(bundle,selected.requirement_ref,selected.observation_field) : undefined;
+  const assertion = selected ? bindInstalledAssertion(bundle,selected.capability_ref,selected.requirement_ref,selected.observation_field) : undefined;
   const cycle=cycleContext(state);
   const allowedActions=allowedReviewActions(bundle,state,grounded);
   const readAvailable=allowedActions.includes("READ");
@@ -447,11 +447,28 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
         for (const key of ["expected_value","expected_baseline","expected_candidate"]) (properties as Json)[key]={type:"string",enum:values};
         // 只有匹配已登记规则原文的固定不变量才约束验收预期；B/C 预测仍由模型提出，
         // 不能把“应当满足”自动写成“实际上已经满足”。R3 复合结果没有此类常量断言。
-        const assertion=selected ? bindPhaseAssertion(bundle,selected.requirement_ref,selected.observation_field) : undefined;
+        const assertion=selected ? bindInstalledAssertion(bundle,selected.capability_ref,selected.requirement_ref,selected.observation_field) : undefined;
         if (assertion?.status === "BOUND") (properties as Json).expected_value={const:assertion.assertion.expected_value};
         if (capabilityFirst(state)) {
           for (const key of ["inputs","control_inputs"]) (properties as Json)[key]={...((properties as Json)[key] as Json),minItems:1,maxItems:1};
           (properties as Json).phase_stages={const:c.stages};
+        }
+        // 写入原生 Schema，避免重复付费生成一个经源码和真实输入已证明无区分力的主组。
+        // 仍由模型解释变化、给出预测并接受草案。独立业务断言与实际结果另有来源。
+        if (selected) {
+          const relevance = sourceInvestigation(bundle, state, selected.diff_ref).invocation_relevance as Json | undefined;
+          const direct = relevance && relevance.capability_ref === c.capability_ref &&
+            primaryAdmissionEffect(bundle, relevance.admission_effect as Json | undefined, state.planning_confirmation);
+          const contrast = uniqueAdmissionContrast(direct && direct.observation_field === selected.observation_field ? direct : undefined);
+          if (contrast) {
+            for (const [key, value] of [["inputs", contrast.main], ["control_inputs", contrast.control]]) {
+              (properties as Json)[key!] = { type: "array", minItems: 1, maxItems: 1, items: {
+                type: "object", additionalProperties: false, required: ["name", "value"],
+                properties: { name: { const: "case" }, value: { const: value } },
+              } };
+            }
+            (properties as Json).control_relation = { const: "SAME" };
+          }
         }
       } else delete (properties as Json).phase_stages;
       const variant={type:"object",additionalProperties:false,required:phase ? [...complete,"phase_stages"] : complete, properties};
@@ -753,7 +770,7 @@ For READ, select exactly one window_ref from material_index.read_windows. Its na
 working_evidence separates the full ledger from this turn's receipt bodies. OMITTED_RECALL_AVAILABLE is only a provenance/coordinate record, not a content summary. To inspect omitted detail, READ its exact RECALL_RECEIPT window. It reauthorizes access and returns the original observation, preserving selection/plan basis when hypotheses are unchanged; it consumes a decision and no-progress allowance, not a new READ reservation. New source reads still invalidate selection. Rules and business observations stay pinned; a soft byte limit is not a token-window guarantee. Do not infer absent facts from an omitted body.
 For SELECT_CAPABILITY omit outer requirement_refs/hypothesis_refs: Runtime copies your selected references. Omit hypothesis_updates on SELECT_CAPABILITY, PLAN_DRAFT and ACCEPT_PLAN: Runtime supplies the fixed empty array. Use UPDATE_DIRECTION separately when new evidence warrants a hypothesis change. If no hypotheses exist yet, omit outer hypothesis_refs. Selection errors return concrete issue paths and allowed references.
 For changed_fields copy literal anchors from the selected diff's changed_field_anchors. Do not invent a dotted property path to paraphrase a bracket/get expression. Anchors prove only a text reference; they do not establish business relevance.
-After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planning_contracts. Runtime copies the selected capability, requirement, hypothesis, diff, changed_fields, observation and selection identity. Do not repeat or replace those fields. Use plan_semantics_version=2. Choose objective, main/control inputs, rule-backed expected_value, B/C predictions, forecast_relation and control/change reasons. requirement_intents comes from the frozen request and is not a model choice. Values are strings. For a phase capability copy its full ordered phase_stages. Use fixture_inputs to substitute each profile's actual inputs into both changed and surrounding B/C conditions before ordering the profiles. If only one profile exposes the changed relationship, put it in inputs as main and keep the invariant profile as control. Explain the relevant operands and the two effects in change_reason and control_reason. A scoped aggregate and a native billing-period total have different meanings. Equal outcomes may be meaningful if the design tests a required invariant. expected_value is the unchanged rule assertion; predictions can be wrong. forecast_relation describes only your predictions: SAME means equal B/C values; DIFFERENT means different values. A PRESERVE requirement can legitimately have DIFFERENT predictions when you suspect a regression. Do not emit legacy claim.
+After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planning_contracts. Runtime copies the selected capability, requirement, hypothesis, diff, changed_fields, observation and selection identity. Do not repeat or replace those fields. Use plan_semantics_version=2. Choose objective, main/control inputs, rule-backed expected_value, B/C predictions, forecast_relation and control/change reasons. requirement_intents comes from the frozen request and is not a model choice. Values are strings. For a phase capability copy its full ordered phase_stages. Use fixture_inputs to substitute each profile's actual inputs into both changed and surrounding B/C conditions before ordering the profiles. If only one profile exposes the changed relationship, put it in inputs as main and keep the invariant profile as control. Explain the relevant operands and the two effects in change_reason and control_reason. Keep each measurement's registered time, source and identity scope. Equal outcomes may be meaningful if the design tests a required invariant. expected_value is the unchanged rule assertion; predictions can be wrong. forecast_relation describes only your predictions: SAME means equal B/C values; DIFFERENT means different values. A PRESERVE requirement can legitimately have DIFFERENT predictions when you suspect a regression. Do not emit legacy claim.
 A new READ receipt or hypothesis change invalidates the selection and draft. When planning_stage is REVIEW_BOUND_PLAN, review the existing plan instead of generating it again. Compare the actual main/control choices with the fixture inputs and changed conditions before accepting. Accept only if its inputs reach the changed relationship, observations can distinguish it, and assertions follow rules. If a concrete flaw remains, use REOPEN_PLANNING with a current artifact and precise issue_paths; otherwise READ an identified missing source, report a capability gap, clarify or stop. Reopening consumes discovery budget, is capped, and is not new evidence. There is no automatic acceptance. You cannot silently reselect or overwrite a bound plan. ACCEPT_PLAN refers to the current bound draft only; inspect its feedback and remaining obligations. Acceptance is scoped planning, not coverage, business correctness or release permission.
 CLARIFY follows clarification_policy: name eligible requirement_refs and the specific missing human decision. A recorded authority/material gap or ambiguity in a read rule can need a person. In empirical_scope the selected observation already has an exact rule-bound assertion: asking whether the changed candidate satisfies it is the purpose of an experiment, not a missing requirement. Investigate, plan or review that experiment, or STOP with the unresolved limitation. Other requirements may still be clarified. Neither narrowing clarification nor a BOUND_PLAN compels acceptance, execution or PASS.
 When normative_assertions is present, its expected_value is the unchanged, version-bound rule assertion. It is not a prediction: expected_baseline and expected_candidate remain your uncertain forecasts. A suspected bug can predict false while the rule still requires true. Never relax the assertion to match a suspected failure. A different rule version requires a new trusted binding, not a model override.
@@ -776,7 +793,7 @@ Zero/empty/OPEN cannot prove absence: consider producer, delivery, aggregation a
 External QA/provider contracts describe interfaces, roles and prerequisites; they do not add executable actions to allowed_actions. Read them when relevant to a capability gap. Project 1 diagnoses and engineering handoffs are upstream hypotheses/suggestions. Reading their evidence manifest does not read the referenced private originals. Never convert those pointers into verified facts, company requirements, repair authorization or candidate coverage; missing originals remain an explicit gap.
 PLAN_DRAFT proposes one discriminating experiment with one observation. Supply objective, requirement_ref, diff_ref, changed_fields, claim, inputs, control_inputs, observation_field, operator, expected_value, expected_baseline, expected_candidate, control_relation, control_reason, change_reason.
 Use exact field names from planning_contracts. Values are strings; unspecified inputs retain fixture defaults. You choose all business values and assertions. The Runtime adds mechanical IDs and copies draft.requirement_ref into the PLAN_DRAFT outer requirement_refs; omit that redundant outer field for PLAN_DRAFT. Explain why inputs exercise the edited relation and preserve other necessary preconditions. The factor control must deliberately differ from primary inputs; this is distinct from comparing the SAME primary inputs across B/C.
-Select capability_ref from the task's registered planning_contracts. For experiment.usage_reassessment, use one case input and a different registered control case, and copy the full ordered phase_stages from that capability. These profiles have fixed setup semantics, not arbitrary field overrides. Choose an actual projection output that can detect the relation changed by the diff; a valid but irrelevant field does not test that relation. Required stages establish when an observation is meaningful. The existing runner executes both profiles; its estimated B/C cost is not a budget reservation. A phase plan still requires fresh B/C deployments and a separate execution permit. If no registered capability can expose the changed behavior, report NOVEL_CHECK rather than inventing an input or observation.
+Select capability_ref from the task's registered planning_contracts. For a registered phase capability, use one case input and a different registered control case, and copy the full ordered phase_stages from that capability. These profiles have fixed setup semantics, not arbitrary field overrides. Choose an actual projection output that can detect the relation changed by the diff; a valid but irrelevant field does not test that relation. Required stages establish when an observation is meaningful. The phase plan covers both profiles; its estimated B/C cost is not a budget reservation. A phase plan still requires fresh B/C deployments and a separate execution permit. If no registered capability can expose the changed behavior, report NOVEL_CHECK rather than inventing an input or observation.
 Before selecting a capability, match the changed callable/call chain to that tool's observation_scope. A pure evaluator with a frozen context does not execute a changed upstream admission/caller path. Only select its input fields when changing those fields actually exercises the edited relation. Use the workflow capability for observable Job/phase transitions, or report a capability gap if the registered profiles cannot reach the change. Do not choose convenient fixture fields merely because they appear in the catalog. For PLAN_DRAFT, requirement_refs must contain exactly the draft's single requirement_ref; other obligations remain pending rather than being claimed by this one plan. changed_fields must be exact changed source symbols/text, not file:line labels. An unresolved gap may require source READ, but do not repeat already complete diff content.
 planning_confirmation is a Runtime-bound LOCAL_OPERATOR_CALIBRATION record for specified requirements only. The source request remains PENDING. This record enables local planning, never company approval, execution or publication, and does not remove unrelated source gaps.
 expected_value is the rule-backed assertion; expected_baseline/expected_candidate are falsifiable predictions, not permission to change the rule. For SHOULD_PRESERVE predict equal B/C outcomes. The present compiler checks structure and binding, not semantic correctness.
