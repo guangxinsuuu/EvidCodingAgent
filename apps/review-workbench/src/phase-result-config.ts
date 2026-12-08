@@ -1,6 +1,6 @@
 import path from "node:path";
 import {createHash} from "node:crypto";
-import {digest,SourceReaderSet,validateModelConfig,type Json} from "@egap/verify-runtime/review-inputs";
+import {digest,ProjectReviewAdmission,SourceReaderSet,validateModelConfig,type Json,type RegisteredReviewProject} from "@egap/verify-runtime/review-inputs";
 import type {RuntimeConfig,Limits} from "@egap/verify-runtime";
 import {assertLocalDatabase} from "./config.js";
 import {readPhasePrivateFile} from "./phase-result-mcp.js";
@@ -25,8 +25,10 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     frozen.set(absolute,{limit,sha256:createHash("sha256").update(bytes).digest("hex")});return {absolute,bytes};
   };
   const file=await read(filename,16384),config:unknown=JSON.parse(file.bytes.toString("utf8"));
-  requireThat(exact(config,["schema_version","phase_config_file","permit_id","model","limits"])&&
-    (config as Json).schema_version===1,"PHASE_WORKER_CONFIG_INVALID");
+  const common=["schema_version","phase_config_file","permit_id","model","limits"];
+  const ml=record(config)&&config.schema_version===2&&config.native_result_protocol==="ml-lease-v1"&&
+    exact(config,[...common,"native_result_protocol"]);
+  requireThat(ml||exact(config,common)&&(config as Json).schema_version===1,"PHASE_WORKER_CONFIG_INVALID");
   const c=config as Json,model=c.model as RuntimeConfig["model"],limits=c.limits as Limits;
   requireThat(exact(model,["endpoint","name","digest","timeoutMs","maxOutputTokens",...(record(model)&&Object.hasOwn(model,"seed")?["seed"]:[])]),"PHASE_WORKER_MODEL_INVALID");
   validateModelConfig(model);
@@ -39,16 +41,28 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
   const phaseFile=await read(c.phase_config_file,65536),phase:unknown=JSON.parse(phaseFile.bytes.toString("utf8"));
   requireThat(record(phase)&&phase.schema_version===1&&typeof phase.run_id==="string"&&typeof c.permit_id==="string"&&
     [phase.baseline_sha,phase.candidate_sha].every(v=>typeof v==="string"&&/^[a-f0-9]{40}$/.test(v))&&
-    Array.isArray(phase.source_reader_configs)&&phase.source_reader_configs.length<=4,"PHASE_WORKER_PHASE_CONFIG_INVALID");
+    (ml?typeof phase.registered_project_file==="string"&&typeof phase.permit_dsn_file==="string":
+      Array.isArray(phase.source_reader_configs)&&phase.source_reader_configs.length<=4),"PHASE_WORKER_PHASE_CONFIG_INVALID");
   const p=phase as Json;
   phaseResultRunId(String(p.run_id),String(c.permit_id));
   const dsn=await read(p.runtime_dsn_file,16384),databaseUrl=dsn.bytes.toString("utf8").trim();assertLocalDatabase(databaseUrl);
   const sourcePaths:string[]=[];
-  for(const name of p.source_reader_configs as unknown[])sourcePaths.push((await read(name,65536)).absolute);
+  let registeredProject:RegisteredReviewProject|undefined;
+  if(ml) {
+    const permitDsn=await read(p.permit_dsn_file,16384);assertLocalDatabase(permitDsn.bytes.toString("utf8").trim());
+    const project=JSON.parse((await read(p.registered_project_file,32768)).bytes.toString("utf8")) as RegisteredReviewProject;
+    // 本机 ML 许可只消费已登记本地项目；GitHub PR 必须另经安装身份和当前修订的准入。
+    requireThat(project?.repository?.kind==="LOCAL_REGISTERED_GIT"&&project.business_pack?.pack_id==="ml-inference",
+      "PHASE_WORKER_REGISTERED_ML_PROJECT_REQUIRED");
+    registeredProject=new ProjectReviewAdmission(project).profile;
+  } else {
+    for(const name of p.source_reader_configs as unknown[])sourcePaths.push((await read(name,65536)).absolute);
+  }
   const installationDigest=digest([...frozen].map(([filename,meta])=>({filename,...meta})).sort((a,b)=>a.filename.localeCompare(b.filename)));
   return {databaseUrl,phaseConfigFile:phaseFile.absolute,parentRunId:String(p.run_id),permitId:String(c.permit_id),
     baselineSha:String(p.baseline_sha),candidateSha:String(p.candidate_sha),model,limits,installationDigest,
     ...(sourcePaths.length?{sourceReader:SourceReaderSet.fromFiles(sourcePaths)}:{}),
+    ...(registeredProject?{registeredProject,nativeResultProtocol:"ml-lease-v1" as const}:{}),
     async assertInstallation(){
       for(const [name,meta] of frozen){
         const bytes=await readPhasePrivateFile(name,meta.limit);

@@ -5,7 +5,8 @@ import { capabilityContract, planningContractView, planningForBundle, validatePl
 import { selectableCapabilityDiffs } from "./capability-selection.js";
 import type { DraftProposal } from "./planning-capability-registry.js";
 import { installedBusinessPack, ProjectReviewAdmission } from "./registered-review.js";
-import { sha, type Json, type ReleaseBundle } from "./types.js";
+import { bindMlLeaseFinding,mlLeasePairMatches,mlLeaseQaOriginal } from "./business-packs/ml-lease-recovery-finding.js";
+import { digest, sha, type Json, type ReleaseBundle } from "./types.js";
 
 const rulePath = "registry/packs/ml-inference/lease-recovery.txt";
 const contract = JSON.parse(readFileSync(new URL("../../../protocols/verify-agent/capabilities/ml-lease-recovery-plan.v1.json",
@@ -78,4 +79,28 @@ test("ML 复用同一阶段编译。规则值、候选预测和真实执行权�
   bundle.changes[0]!.path = path;
   assert.deepEqual(selectableCapabilityDiffs(bundle, contract), []);
   assert.ok(compile().issues.some(issue => issue.code === "PHASE_CHANGE_OUTSIDE_CAPABILITY_SOURCE"));
+});
+
+test("ML Finding 绑定原验收身份和主对照角色，拒绝收据重放及对照失败",()=>{
+  const {bundle,proposal,pack}=fixture();
+  const plan=planningForBundle(bundle).compile(bundle,proposal).phase_plan!;
+  const comparison={result_profile:"ml-lease-v1",independent_verdict:"SCOPED_RECOVERY_REGRESSION"};
+  const bound=bindMlLeaseFinding(bundle,plan,comparison)!;
+  assert.equal(bound.reviewer,pack.acceptance.publisher_ref);
+  assert.deepEqual(bound.failedChecks,["same_job_recovery_deadline"]);
+  assert.equal(bindMlLeaseFinding(bundle,{...plan,main_case:plan.control_case},comparison),undefined);
+  assert.equal(bindMlLeaseFinding(bundle,plan,{...comparison,result_profile:"saas-phase-v1"}),undefined);
+
+  const ids=Array.from({length:8},(_,i)=>"22222222-a2aa-4222-a222-"+String(i).padStart(12,"0"));
+  const authority={reviewer_ref:bound.reviewer,input_digest:"1".repeat(64),facts_digest:"2".repeat(64)};
+  const operations=["ml.prepare","ml.submit.original","ml.abandon","ml.witness","ml.worker.start","ml.submit.control","ml.observe.pair"];
+  const source_operations=Object.fromEntries(operations.map((key,index)=>[key,{action_id:ids[index],source_digest:"3".repeat(64)}]));
+  const follow={...authority,action_id:ids[7],output_sha256:digest(authority),source_operations};
+  assert.ok(mlLeaseQaOriginal(follow,bound.reviewer));
+  assert.equal(mlLeaseQaOriginal({...follow,action_id:ids[0]},bound.reviewer),undefined);
+  assert.equal(mlLeaseQaOriginal({...follow,facts_digest:"4".repeat(64)},bound.reviewer),undefined);
+  const observed=[{main:true,control:true},{main:false,control:true}];
+  assert.ok(mlLeasePairMatches(comparison,observed));
+  assert.equal(mlLeasePairMatches(comparison,[observed[0]!,{main:false,control:false}]),false);
+  assert.equal(mlLeasePairMatches(comparison,[{main:false,control:true},observed[1]!]),false);
 });

@@ -3,7 +3,7 @@ export {validateBundle,digest} from "./types.js";
 export type {ReleaseBundle,Material,Json} from "./types.js";
 export {validateConfirmation} from "./planning-confirmation.js";
 export type {PlanningConfirmation} from "./planning-confirmation.js";
-export {validatePhaseResultBinding,phaseResultBinding,phaseResultReadStatus} from "./phase-result-source.js";
+export {validatePhaseResultBinding,validatePhaseResultParent,phaseResultBinding,phaseResultReadStatus} from "./phase-result-source.js";
 export type {RunState} from "./types.js";
 export type {PhaseResultTaskBinding,PhaseResultReviewBundle,PhaseResultSourcePort} from "./phase-result-source.js";
 export {SourceReaderSet} from "./source-authority.js";

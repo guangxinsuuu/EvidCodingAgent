@@ -4,7 +4,7 @@ import { assessCapabilitySelection } from "./capability-selection.js";
 import {assessCapabilityGap} from "./capability-gap.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
 import {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} from "./phase-finding.js";
-import type {PhaseResultReviewBundle} from "./phase-result-source.js";
+import {validatePhaseResultParent,type PhaseResultReviewBundle} from "./phase-result-source.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { buildEvidenceResponse, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint } from "./evidence-profile.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
@@ -83,6 +83,7 @@ export class Runtime {
       "business-packs/saas-support-contracts.js", "business-packs/saas-support-planning.js",
       "business-packs/saas-support-phase-fixtures.js",
       "business-packs/saas-support-admission-effect.js", "business-packs/ml-lease-recovery-planning.js",
+      "business-packs/ml-lease-recovery-finding.js",
       "registered-review.js", "business-pack-installation.js", "../../contracts/dist/review-task.js"]) {
       modules[path] = sha(readFileSync(new URL(path, import.meta.url), "utf8"));
     }
@@ -187,14 +188,29 @@ export class Runtime {
         requireThat(previous.rows.every(r => digest(r.request) === digest(request) && r.bundle_digest === digest(bundle) &&
           digest(r.review_task) === digest(task ?? null)), "REVIEW_REQUEST_REVISION_CONFLICT");
         if (request.predecessor_run_id) {
-          const parent = await c.query<{ bundle_digest:string;request: { request_id: string; requester_ref: string; revision: number } }>(
-            "SELECT bundle_digest,bundle->'review_request' AS request FROM verify_runtime.runs WHERE id=$1 AND (state->>'project_scope_sha256') IS NOT DISTINCT FROM $2::text",
+          const parent = await c.query<{ bundle:unknown;bundle_digest:string;review_task:unknown;status:string;stop_reason:string;
+            profile:string;request: { request_id: string; requester_ref: string; revision: number } }>(
+            `SELECT bundle,bundle_digest,bundle->'review_request' AS request,state->'review_task' AS review_task,
+                    state->>'status' AS status,state->>'stop_reason' AS stop_reason,
+                    state->'identities'->>'registered_review_profile_sha256' AS profile
+             FROM verify_runtime.runs WHERE id=$1 AND (state->>'project_scope_sha256') IS NOT DISTINCT FROM $2::text`,
             [request.predecessor_run_id, scope]);
-          const old = parent.rows[0]?.request;
+          const original = parent.rows[0],old = original?.request;
           requireThat(old?.request_id === request.request_id && old.requester_ref === request.requester_ref && old.revision < request.revision,
             "REVIEW_PREDECESSOR_MISMATCH");
-          if(bundle.phase_result_source) requireThat(parent.rows[0]?.bundle_digest===bundle.phase_result_source.parent_bundle_digest &&
-            request.revision===old.revision+1,"PHASE_RESULT_PARENT_CHANGED");
+          if(bundle.phase_result_source) {
+            requireThat(original?.bundle_digest===bundle.phase_result_source.parent_bundle_digest&&request.revision===old.revision+1,
+              "PHASE_RESULT_PARENT_CHANGED");
+            if(this.project) {
+              // 本地登记的原计划必须已经被接受。检查与新 Run 插入共享原项目的修订锁。
+              requireThat(original.profile===this.project.profileDigest&&original.status==="PLANNED"&&
+                original.stop_reason==="SCOPED_PLAN_ACCEPTED","REGISTERED_PHASE_RESULT_PARENT_NOT_ACCEPTED",409);
+              const parentBundle=validateBundle(original.bundle);
+              const parentTask=this.project.admit(parentBundle,original.review_task);
+              requireThat(digest(parentTask.source)===digest(task?.source),"REGISTERED_PHASE_RESULT_SOURCE_CHANGED",409);
+              validatePhaseResultParent(parentBundle,bundle as PhaseResultReviewBundle);
+            }
+          }
         }
       }
       await c.query("INSERT INTO verify_runtime.runs(id,bundle,bundle_digest,state,token_hash) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING",

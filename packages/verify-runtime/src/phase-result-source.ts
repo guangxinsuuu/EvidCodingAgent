@@ -1,4 +1,4 @@
-import {requireThat,type Json,type ReleaseBundle,type EvidenceReadPort,type RunState} from "./types.js";
+import {digest,requireThat,type Json,type ReleaseBundle,type EvidenceReadPort,type RunState} from "./types.js";
 
 export interface PhaseResultTaskBinding {
   schema_version:1;kind:"PAIRED_PHASE_RESULT_REVIEW";
@@ -46,6 +46,22 @@ export function validatePhaseResultBinding(bundle:ReleaseBundle):void {
 
 export function phaseResultBinding(bundle:ReleaseBundle):PhaseResultTaskBinding|undefined {
   return (bundle as ReleaseBundle & {phase_result_source?:PhaseResultTaskBinding}).phase_result_source;
+}
+
+/**
+ * 从续查任务移除四份新原件并恢复原修订后，必须重建准确的父 Bundle。
+ * 仅核对父摘要声明不足以保证续查未更换合同、来源 ACL、请求范围或候选。
+ */
+export function validatePhaseResultParent(parent:ReleaseBundle,next:PhaseResultReviewBundle):void {
+  const {phase_result_source:source,...rest}=next;
+  requireThat(parent.review_request&&next.review_request&&!parent.phase_result_source&&
+    next.review_request.revision===parent.review_request.revision+1&&
+    next.review_request.predecessor_run_id===source.parent_run_id,"PHASE_TASK_RULE_SCOPE_CHANGED",409);
+  const restored={...rest,materials:next.materials.filter(m=>m.kind!=="CURRENT_PHASE_RESULT"),
+    review_request:{...next.review_request,revision:parent.review_request.revision,
+      predecessor_run_id:parent.review_request.predecessor_run_id}};
+  const parentDigest=digest(parent);
+  requireThat(parentDigest===source.parent_bundle_digest&&digest(restored)===parentDigest,"PHASE_TASK_RULE_SCOPE_CHANGED",409);
 }
 
 /** 新 Run 必须实际读取原配对材料；父 Run 的 READ、未知回执或内存拷贝不能充数。 */

@@ -2,12 +2,13 @@ import {createHash,randomBytes,randomUUID} from "node:crypto";
 import {readFileSync} from "node:fs";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
-import {Runtime,type RuntimeConfig,type Limits} from "@egap/verify-runtime";
+import {ProjectReviewAdmission,Runtime,type RegisteredReviewProject,type RuntimeConfig,type Limits} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
 import {digest,validateBundle,type Json,type PlanningConfirmation,type SourceReader,type PhaseResultSourcePort} from "@egap/verify-runtime/review-inputs";
 import {PhaseResultLease,phaseLaunchCredential,publishPrivateOnce} from "./phase-result-launch-store.js";
 import {assemblePhaseResultTask,continueLocalPlanning,phaseResultRunId} from "./phase-result-task.js";
-import {LocalPhaseResultPort,RegisteredPhaseResults,createPhaseResultMcpServer,McpPhaseResultReader,type PhaseResultBootstrapPort} from "./phase-result-mcp.js";
+import {LocalPhaseResultPort,RegisteredPhaseResults,createPhaseResultMcpServer,McpPhaseResultReader,type PhaseResultBootstrapPort,
+  type NativePhaseResultProtocol} from "./phase-result-mcp.js";
 import {McpPhaseResultSource} from "./phase-result-source.js";
 import {launchGraph,type GraphRunner} from "./evidence-worker.js";
 
@@ -15,15 +16,18 @@ export const PHASE_WORKER_ROOT=fileURLToPath(new URL("../../../",import.meta.url
 export interface PhaseResultWorkerInput {
   databaseUrl:string;phaseConfigFile:string;parentRunId:string;permitId:string;baselineSha:string;candidateSha:string;
   installationDigest:string;assertInstallation:()=>Promise<void>;
+  nativeResultProtocol?:NativePhaseResultProtocol;registeredProject?:RegisteredReviewProject;
   sourceReader?:SourceReader;model:RuntimeConfig["model"];limits:Limits;
 }
 const requireThat=(ok:unknown,code:string):void=>{if(!ok)throw new Error(code);};
 
 /** 安装身份包含启动器、锁和实际 Python Graph；端口/PID/token 不影响恢复身份。 */
-function workerBuild():string {
+function workerBuild(protocol:NativePhaseResultProtocol):string {
   const paths=["phase-result-worker.js","phase-result-config.js","phase-result-launch-store.js","phase-result-cli.js","evidence-worker.js",
     "../../../services/verify-agent/src/verify_agent/__main__.py","../../../services/verify-agent/src/verify_agent/graph.py",
-    "../../../services/verify-agent/src/verify_agent/runtime_port.py","../../../services/verify-agent/src/verify_agent/protocol.py"];
+    "../../../services/verify-agent/src/verify_agent/runtime_port.py","../../../services/verify-agent/src/verify_agent/protocol.py",
+    "phase-result-mcp.js","phase-result-task.js","phase-result-source.js"];
+  if(protocol==="ml-lease-v1")paths.push("../../../tools/ml-inference/lease_result_handoff.py");
   return digest(Object.fromEntries(paths.map(name=>[name,createHash("sha256").update(readFileSync(new URL(name,import.meta.url))).digest("hex")])));
 }
 
@@ -66,13 +70,21 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     const saved=await lease.parent(input.parentRunId),parent=validateBundle(saved.bundle);
     requireThat(digest(parent)===saved.bundle_digest&&parent.baseline_sha===input.baselineSha&&
       parent.candidate_sha===input.candidateSha,"PHASE_WORKER_PARENT_CHANGED");
-    const port=options.port??new LocalPhaseResultPort();
+    const protocol=input.nativeResultProtocol??"saas-phase-v1";
+    requireThat((protocol==="ml-lease-v1")===Boolean(input.registeredProject),"PHASE_WORKER_RESULT_PROFILE_MISMATCH");
+    const project=input.registeredProject?new ProjectReviewAdmission(input.registeredProject):undefined;
+    const originalTask=project?.admit(parent,saved.state.review_task);
+    requireThat(Boolean(originalTask)===Boolean(saved.state.review_task)&&
+      (!project||originalTask?.source.kind==="LOCAL_REGISTERED_GIT"&&saved.state.project_scope_sha256===project.scopeDigest),
+      "PHASE_WORKER_PARENT_PROJECT_MISMATCH");
+    const port=options.port??new LocalPhaseResultPort(protocol);
     const grant=await port.bindCurrent({review_run_id:runId,parent_run_id:input.parentRunId,permit_id:input.permitId,
       config_file:input.phaseConfigFile,baseline_sha:input.baselineSha,candidate_sha:input.candidateSha,parent_bundle_digest:saved.bundle_digest});
     requireThat(grant.review_run_id===runId&&grant.parent_run_id===input.parentRunId&&grant.permit_id===input.permitId&&
       grant.config_file===input.phaseConfigFile,"PHASE_WORKER_BOOTSTRAP_CHANGED");
     const registry=new RegisteredPhaseResults(port);registry.register(grant);
     const task=await assemblePhaseResultTask(parent,grant,registry);
+    const registeredTask=originalTask?project!.freezeTask(task,originalTask.source):undefined;
     const confirmation=saved.state.planning_confirmation ?
       continueLocalPlanning(parent,task,saved.state.planning_confirmation as PlanningConfirmation) : undefined;
     const mcpToken=randomBytes(32).toString("hex");
@@ -80,7 +92,7 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     const address=mcp.server.address();requireThat(address&&typeof address!=="string","PHASE_WORKER_MCP_UNAVAILABLE");
     const source=new McpPhaseResultSource(registry,new McpPhaseResultReader(
       `http://127.0.0.1:${(address as {port:number}).port}/mcp`,mcpToken),task);
-    const build=workerBuild();
+    const build=workerBuild(protocol);
     // 同一来源在模型/工具前后都过 fence。检查与外部请求非原子；已发出的请求
     // 无法撤回，迟到模型响应仍由 Runtime 保留原文与消耗并标 UNKNOWN。
     const fenced:PhaseResultSourcePort={identity:{...source.identity,worker_build:build,fence:"PG_SESSION_V1"},
@@ -88,6 +100,7 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
       async read(request){await fence();const result=await source.read(request);await fence();return result;}};
     runtime=new Runtime({databaseUrl:input.databaseUrl,model:input.model,plannerPrompt:"PHASE_RESULT_REVIEW_V1",
       reviewPlanningMode:"CAPABILITY_FIRST",phaseResultSource:fenced,
+      ...(project?{registeredProject:project.profile}:{}),
       ...(input.sourceReader?{sourceReader:input.sourceReader}:{}),...(confirmation?{planningConfirmation:confirmation}:{})});
     // build/config 发生变化须显式迁移，不能拿新实现继续解释旧 Run 的预算和结果。
     const directory=path.join(options.privateRoot??path.join(PHASE_WORKER_ROOT,"artifacts/phase-result-workers"),runId);
@@ -96,7 +109,7 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     const credential=await phaseLaunchCredential(directory,runId,spec,mode==="run");
     await fence();
     // status 只允许检查已存在的 Run；acceptRun 在相同身份上是无预算重置的幂等核对。
-    await runtime.acceptRun(task,credential.identity.token,input.limits,runId);
+    await runtime.acceptRun(task,credential.identity.token,input.limits,runId,registeredTask);
     let projection=await runtime.reconcileProjection(runId),graphStarted=false,graphInterrupted=false;
     const uncertain=(projection.model_calls as Json[]).some(call=>["UNKNOWN","DISPATCHED","RESERVED"].includes(String(call.status)))||
       (projection.operations as Json[]).some(op=>["UNKNOWN","DISPATCHED"].includes(String(op.status)));

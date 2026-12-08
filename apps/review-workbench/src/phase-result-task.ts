@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import {digest,validateBundle,validateConfirmation,validatePhaseResultBinding,type Json,type ReleaseBundle,type PlanningConfirmation,
+import {digest,validateBundle,validateConfirmation,validatePhaseResultBinding,validatePhaseResultParent,type Json,type ReleaseBundle,type PlanningConfirmation,
   type PhaseResultTaskBinding,type PhaseResultReviewBundle} from "@egap/verify-runtime/review-inputs";
 import {RegisteredPhaseResults,type PhaseResultGrant} from "./phase-result-mcp.js";
 
@@ -59,15 +59,7 @@ export async function assemblePhaseResultTask(parent:unknown,grant:PhaseResultGr
  */
 export function continueLocalPlanning(parent:ReleaseBundle,next:PhaseResultReviewBundle,confirmation:PlanningConfirmation):PlanningConfirmation {
   const prior=validateConfirmation(parent,confirmation);
-  const {phase_result_source,...rest}=next;
-  // 恢复原 request 身份与材料集合后必须逐字义等于父包；只比要求 ID 会漏掉
-  // 同 ID 下改写规则正文、来源 ACL、工具合同或 requester 的权限升级。
-  const restored={...rest,materials:next.materials.filter(m=>m.kind!=="CURRENT_PHASE_RESULT"),
-    review_request:{...next.review_request!,revision:parent.review_request!.revision,
-      predecessor_run_id:parent.review_request!.predecessor_run_id}};
-  requireThat(digest(parent)===next.phase_result_source.parent_bundle_digest &&
-    digest(parent)===digest(restored) && next.review_request!.revision===parent.review_request!.revision+1 &&
-    next.review_request!.predecessor_run_id===phase_result_source.parent_run_id,"PHASE_TASK_RULE_SCOPE_CHANGED");
+  validatePhaseResultParent(parent,next);
   return validateConfirmation(next,{...prior,bundle_digest:digest(next),
     purpose:"本地配对结果续查；保留同一版本规则，仅授权有界读取和规划，不授权业务执行、修复或发布。"});
 }

@@ -41,6 +41,7 @@ export interface FreshPhaseResultPort {readFresh(grant:Readonly<PhaseResultGrant
 export type PhaseResultParent = Omit<PhaseResultGrant,"plan_binding_digest"|"permit_binding_digest"|"evidence_digest">;
 /** 仅供受信启动器发现已完成原件的摘要；MCP 不暴露此入口。 */
 export interface PhaseResultBootstrapPort extends FreshPhaseResultPort {bindCurrent(parent:PhaseResultParent):Promise<PhaseResultGrant>}
+export type NativePhaseResultProtocol="saas-phase-v1"|"ml-lease-v1";
 export interface PhaseResultMaterial {material_ref:string;kind:"CURRENT_PHASE_RESULT";title:string;sha256:string;content:string;
   provenance:{parent_run_id:string;parent_bundle_digest:string;permit_id:string;permit_binding_digest:string;plan_binding_digest:string;
     baseline_sha:string;candidate_sha:string;evidence_digest:string}}
@@ -52,6 +53,7 @@ export interface PhaseResultMaterial {material_ref:string;kind:"CURRENT_PHASE_RE
  */
 export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
   private readonly root=fileURLToPath(new URL("../../../",import.meta.url));
+  constructor(private readonly protocol:NativePhaseResultProtocol="saas-phase-v1") {}
   async bindCurrent(parent:PhaseResultParent):Promise<PhaseResultGrant> {
     const original=await this.readOriginal(parent),evidence=original.evidence;
     requireThat(record(evidence) && evidence.run_id===parent.parent_run_id && evidence.permit_id===parent.permit_id &&
@@ -69,8 +71,12 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
   private async readOriginal(grant:Readonly<PhaseResultParent>):Promise<Json> {
     const root=await realpath(this.root), config=grant.config_file;
     await readPhasePrivateFile(config,65536);
-    const command=path.join(root,"services/genai-support-sut/.venv/bin/python");
-    const args=[path.join(root,"tools/platform-boundary/phase_review.py"),"results","--config",config,"--permit-id",grant.permit_id];
+    // 协议仅由可信 Worker 的安装配置选择。模型、MCP 和候选均不能注入命令或环境变量。
+    const ml=this.protocol==="ml-lease-v1";
+    const command=path.join(root,ml?"tools/product-boundary/.venv/bin/python":"services/genai-support-sut/.venv/bin/python");
+    const args=ml ? [path.join(root,"tools/ml-inference/lease_result_handoff.py"),"--config",config,"--permit-id",grant.permit_id] :
+      [path.join(root,"tools/platform-boundary/phase_review.py"),"results","--config",config,"--permit-id",grant.permit_id];
+    const limit=ml?512_000:16_384;
     const raw=await new Promise<string>((resolve,reject)=>{
       const child=spawn(command,args,{cwd:root,detached:true,stdio:["ignore","pipe","ignore"],env:{
         PATH:process.env.PATH,LANG:process.env.LANG ?? "en_US.UTF-8",PYTHONNOUSERSITE:"1",PYTHONDONTWRITEBYTECODE:"1"}});
@@ -79,12 +85,20 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
       const fail=(code:string)=>{if(finished)return;finished=true;clearTimeout(timer);kill();reject(new Error(code));};
       const timer=setTimeout(()=>fail("PHASE_RESULT_READ_TIMEOUT"),20_000);
       child.on("error",()=>fail("PHASE_RESULT_READER_UNAVAILABLE"));
-      child.stdout.on("data",(chunk:Buffer)=>{bytes+=chunk.length;if(bytes>16384)fail("PHASE_RESULT_READER_RESPONSE_LIMIT");else chunks.push(chunk);});
+      child.stdout.on("data",(chunk:Buffer)=>{bytes+=chunk.length;if(bytes>limit)fail("PHASE_RESULT_READER_RESPONSE_LIMIT");else chunks.push(chunk);});
       child.on("close",code=>{if(finished)return;finished=true;clearTimeout(timer);
         if(code===0)resolve(Buffer.concat(chunks).toString("utf8"));else reject(new Error("PHASE_RESULT_REVALIDATION_FAILED"));});
     });
     let summary:Json;
     try {summary=JSON.parse(raw);}catch{throw new Error("PHASE_RESULT_READER_PROTOCOL_INVALID");}
+    if(ml) {
+      // ML 直接通过子进程私有管道交付原 PG/HTTP/Redis 重验结果，避免重复落盘。
+      // 账本摘要来自原规范，JS 不重新定义数字序列化；后续每个投影按具体字节另建摘要。
+      requireThat(record(summary)&&summary.status==="PHASE_RESULT_HANDOFF_READY"&&hash(summary.evidence_digest)&&
+        record(summary.evidence)&&summary.evidence.result_profile==="ml-lease-v1"&&
+        summary.evidence.run_id===grant.parent_run_id,"PHASE_RESULT_READER_BINDING_MISMATCH");
+      return summary;
+    }
     requireThat(record(summary) && summary.status==="PHASE_RESULT_HANDOFF_READY" && summary.run_id===grant.parent_run_id &&
       hash(summary.evidence_digest) && hash(summary.output_sha256) && typeof summary.output==="string" &&
       /^artifacts\/phase-review-executions\/[a-f0-9]{32}\/paired-result\.private\.json$/.test(summary.output),"PHASE_RESULT_READER_BINDING_MISMATCH");
@@ -153,6 +167,7 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
       baseline_sha:grant!.baseline_sha,candidate_sha:grant!.candidate_sha,evidence_digest:grant!.evidence_digest};
     const values:[string,string,unknown][]=[
       ["comparison","B/C 实际观察、业务断言与预测比较",{comparison:evidence.comparison,sides:evidence.sides,
+        ...(evidence.result_profile==="ml-lease-v1"?{result_profile:evidence.result_profile}:{}),
         final_eligible:false,release_authorized:false,scope:"SCOPED_OBSERVATIONS_NOT_FULL_BUSINESS_PASS"}],
       ["plan","原 Agent 计划及不变的业务断言",evidence.plan],
       ["baseline-qa","基线独立 QA 的问题与未完成项",(evidence.qa_follow_up as Json).baseline],

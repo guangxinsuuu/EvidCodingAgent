@@ -81,8 +81,10 @@ export class ProjectReviewAdmission {
   /** 已验证的 Git 快照 → 任务身份。GitHub 来源须先由 App 读回真实 PR，不能直接带入 Webhook 声明。 */
   freezeTask(bundle: ReleaseBundle, source: ReviewTaskSource): ReviewTask {
     const { tenant_id, project_id, repository, comparison, business_pack, product_id } = this.profile;
+    // 续查只进入已有只读审查协议。真实 PR 的执行及结果续查需要自己的当前修订 fence。
     requireThat(bundle.schema_version === 2 && bundle.product_binding?.product_id === product_id &&
-      bundle.review_request && !bundle.phase_result_source && bundle.catalog_commit === business_pack.knowledge.revision,
+      bundle.review_request && (!bundle.phase_result_source || repository.kind === "LOCAL_REGISTERED_GIT") &&
+      bundle.catalog_commit === business_pack.knowledge.revision,
     "REGISTERED_REVIEW_BUNDLE_SCOPE_MISMATCH", 400);
     requireThat(source.kind === "LOCAL_REGISTERED_GIT" && repository.kind === "LOCAL_REGISTERED_GIT" &&
       source.repository_ref === repository.repository_ref ||
