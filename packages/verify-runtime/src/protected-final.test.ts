@@ -115,6 +115,85 @@ test("原件暂不可读可重查，哈希不符和阻断 Finding 则需要解�
   assert.deepEqual(finding.issues.map(issue=>issue.code),["BLOCKING_FINDING","UNKNOWN_EFFECT","CLEANUP_PENDING"]);
 });
 
+const authorityDatabase=process.env.EGAP_FINAL_ROLE_TEST_DATABASE_URL;
+test("实际 PostgreSQL 权限允许独立写入与裁决，拒绝跨角色篡改",{
+  skip:!authorityDatabase,timeout:20000,
+},async()=>{
+  const admin=new pg.Pool({connectionString:authorityDatabase,max:2,connectionTimeoutMillis:3000});
+  const adminStore=new ProtectedFinalStore(authorityDatabase!);
+  const suffix=randomUUID().replaceAll("-",""),password=randomUUID().replaceAll("-","");
+  const roles={registry_writer:"test_reg_"+suffix,qa_original_writer:"test_qa_"+suffix,evaluator:"test_eval_"+suffix};
+  const names=Object.values(roles);
+  const login=(name:string)=>{
+    const url=new URL(authorityDatabase!);
+    url.username=name;
+    url.password=password;
+    return url.toString();
+  };
+  const registry=new pg.Pool({connectionString:login(roles.registry_writer),max:1,connectionTimeoutMillis:3000});
+  const qa=new pg.Pool({connectionString:login(roles.qa_original_writer),max:1,connectionTimeoutMillis:3000});
+  const evalStore=new ProtectedFinalStore(login(roles.evaluator));
+  const evalSql=new pg.Pool({connectionString:login(roles.evaluator),max:1,connectionTimeoutMillis:3000});
+  const f=fixture(new Date(),"isolated-"+suffix);
+  const key={tenant_id:f.scope.tenant_id,project_id:f.scope.project_id,run_id:f.scope.run_id};
+  const selector=[key.tenant_id,key.project_id,key.run_id],scopeHash=digest(f.scope);
+  const {public_key:publicKey,...issuer}=f.signer;
+  const snapshot={review:f.snapshot,issuer_keys:[{...issuer,public_key_pem:publicKey.export({type:"spki",format:"pem"})}]};
+  const created:string[]=[];
+  try{
+    for(const name of names){
+      // 所有角色及密码由本次测试生成。使用单独登录连接，验证真实有效权限。
+      await admin.query(`CREATE ROLE ${name} LOGIN PASSWORD '${password}'`);
+      created.push(name);
+    }
+    await assert.rejects(adminStore.migrate({...roles,evaluator:roles.registry_writer}),/FINAL_DATABASE_ROLES_INVALID/);
+    await adminStore.migrate(roles);
+    await adminStore.migrate(roles);
+    await registry.query("INSERT INTO protected_final.registry(tenant_id,project_id,run_id,revision,snapshot) VALUES($1,$2,$3,1,$4)",
+      [...selector,snapshot]);
+    for(const {receipt} of f.snapshot.receipts){
+      await qa.query("INSERT INTO protected_final.originals VALUES($1,$2,$3,$4)",
+        [scopeHash,receipt.evidence_ref,receipt.evidence_sha256,raw]);
+    }
+    await evalStore.assertEvaluatorRole(roles.evaluator);
+    await assert.rejects(adminStore.assertEvaluatorRole(roles.evaluator),/FINAL_DATABASE_EVALUATOR_ROLE_UNSAFE/);
+    assert.equal((await evalStore.evaluate(key)).status,"ELIGIBLE");
+    for(const [client,query] of [
+      [qa,"SELECT snapshot FROM protected_final.registry"],
+      [registry,"SELECT bytes FROM protected_final.originals"],
+      [evalSql,"UPDATE protected_final.registry SET snapshot='{}'"],
+      [evalSql,"UPDATE protected_final.originals SET bytes=''"],
+      [qa,"UPDATE protected_final.originals SET bytes=''"],
+      [evalSql,"UPDATE protected_final.decisions SET decision='{}'"],
+      [evalSql,"DELETE FROM protected_final.decisions"],
+      [evalSql,"INSERT INTO protected_final.decisions (recorded_at) VALUES (now())"],
+    ] as const)await assert.rejects(client.query(query),{code:"42501"});
+    // 即使角色配置名准确，继承的越权仍使 evaluate v2 的连接自检失败。
+    await admin.query(`GRANT ${roles.registry_writer} TO ${roles.evaluator}`);
+    await assert.rejects(evalStore.assertEvaluatorRole(roles.evaluator),/FINAL_DATABASE_EVALUATOR_ROLE_UNSAFE/);
+    await assert.rejects(adminStore.migrate(roles),/FINAL_DATABASE_ROLES_NOT_INDEPENDENT/);
+    await admin.query(`REVOKE ${roles.registry_writer} FROM ${roles.evaluator}`);
+    await evalStore.assertEvaluatorRole(roles.evaluator);
+    await registry.query("UPDATE protected_final.registry SET revision=2,snapshot=$4 WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",
+      [...selector,{...snapshot,review:{...f.snapshot,profile_status:"REVOKED"}}]);
+    assert.equal((await evalStore.evaluate(key)).status,"BLOCKED");
+  }finally{
+    await Promise.all([registry.end(),qa.end(),evalSql.end(),evalStore.close(),adminStore.close()]);
+    try{
+      const installed=(await admin.query("SELECT to_regclass('protected_final.registry') IS NOT NULL AS present")).rows[0]!.present;
+      if(installed){
+        await admin.query("DELETE FROM protected_final.decisions WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",selector);
+        await admin.query("DELETE FROM protected_final.registry WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",selector);
+        await admin.query("DELETE FROM protected_final.originals WHERE scope_sha256=$1",[scopeHash]);
+      }
+      if(created.length){
+        await admin.query(`DROP OWNED BY ${created.join(",")}`);
+        await admin.query(`DROP ROLE ${created.join(",")}`);
+      }
+    }finally{await admin.end();}
+  }
+});
+
 const database=process.env.EGAP_VERIFY_TEST_DATABASE_URL;
 test("受保护决定原子追加，登记期间撤销会丢弃旧结果",{skip:!database,timeout:15000},async()=>{
   const sql=new pg.Pool({connectionString:database,max:3,connectionTimeoutMillis:3000});

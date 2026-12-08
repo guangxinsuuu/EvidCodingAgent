@@ -10,8 +10,33 @@ interface AuthoritySnapshot {
   issuer_keys:readonly (Omit<FinalEvidenceKey,"public_key">&{public_key_pem:string})[];
 }
 interface RegistryRow {revision:string;snapshot:AuthoritySnapshot}
+export interface FinalDatabaseRoles {registry_writer:string;qa_original_writer:string;evaluator:string}
 const ref=/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$/;
+const roleName=/^[a-z_][a-z0-9_]{0,62}$/;
 const version="protected-final.v1";
+
+/** 部署者先创建各自的登录身份。此处只授予现有角色在 Final schema 内的权限。 */
+async function grantFinalRoles(client:PoolClient,roles:FinalDatabaseRoles):Promise<void>{
+  const names=[roles.registry_writer,roles.qa_original_writer,roles.evaluator];
+  requireThat(names.every(name=>typeof name==="string"&&roleName.test(name))&&new Set(names).size===3,
+    "FINAL_DATABASE_ROLES_INVALID");
+  const [registry,qa,evaluator]=names.map(name=>`"${name}"`);
+  const {rows}=await client.query<{usable:boolean}>(`SELECT count(*)=3 AND
+    bool_and(rolcanlogin AND NOT rolsuper AND NOT rolcreaterole AND NOT rolreplication AND NOT rolbypassrls)
+    AND NOT EXISTS(SELECT 1 FROM pg_roles member CROSS JOIN pg_roles owner
+      WHERE member.rolname=ANY($1::text[]) AND owner.rolname=ANY($1::text[])
+        AND member.oid<>owner.oid AND pg_has_role(member.oid,owner.oid,'MEMBER')) AS usable
+    FROM pg_roles WHERE rolname=ANY($1::text[])`,[names]);
+  requireThat(rows[0]?.usable,"FINAL_DATABASE_ROLES_NOT_INDEPENDENT");
+  await client.query(`GRANT USAGE ON SCHEMA protected_final TO ${registry},${qa},${evaluator};
+    GRANT SELECT, INSERT (tenant_id,project_id,run_id,revision,snapshot), UPDATE (revision,snapshot)
+      ON protected_final.registry TO ${registry};
+    GRANT INSERT ON protected_final.originals TO ${qa};
+    GRANT SELECT ON protected_final.registry, protected_final.originals, protected_final.decisions TO ${evaluator};
+    GRANT UPDATE (lock_guard) ON protected_final.registry TO ${evaluator};
+    GRANT INSERT (decision_ref,tenant_id,project_id,run_id,registry_revision,snapshot_sha256,gate_version,decision)
+      ON protected_final.decisions TO ${evaluator};`);
+}
 
 /**
  * 独立 Registry 发布当前审查快照，QA 保存原件并签名。Final 角色读取快照和原件，
@@ -25,7 +50,7 @@ export class ProtectedFinalStore {
   async close(){await this.db.close();}
 
   /** 部署阶段执行。并发迁移在专用事务锁下安装独立 schema，不触碰已有 Runtime Run。 */
-  async migrate():Promise<void>{
+  async migrate(roles?:FinalDatabaseRoles):Promise<void>{
     await this.db.transaction(async client=>{
       await client.query("SELECT pg_advisory_xact_lock(671894233)");
       await client.query(`CREATE SCHEMA IF NOT EXISTS protected_final;
@@ -44,7 +69,39 @@ export class ProtectedFinalStore {
           registry_revision bigint NOT NULL, snapshot_sha256 text NOT NULL, gate_version text NOT NULL,
           decision jsonb NOT NULL, recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
           FOREIGN KEY(tenant_id,project_id,run_id) REFERENCES protected_final.registry(tenant_id,project_id,run_id));`);
+      if(roles)await grantFinalRoles(client,roles);
     });
+  }
+
+  /**
+   * v2 部署 CLI 实际连接后检查 current_user。宽权限、表归属或可切换到可写角色时停在裁决前。
+   * 注册表唯一可 UPDATE 的列专供 FOR SHARE 锁，约束只允许零。决策时间由数据库时钟提供。
+   */
+  async assertEvaluatorRole(expected:string):Promise<void>{
+    requireThat(typeof expected==="string"&&roleName.test(expected),"FINAL_DATABASE_EVALUATOR_ROLE_INVALID");
+    const {rows}=await this.db.pool.query<{allowed:boolean}>(`SELECT current_user::text=$1
+      AND has_schema_privilege(current_user,'protected_final','USAGE')
+      AND has_table_privilege(current_user,'protected_final.registry','SELECT')
+      AND has_table_privilege(current_user,'protected_final.originals','SELECT')
+      AND has_table_privilege(current_user,'protected_final.decisions','SELECT')
+      AND has_column_privilege(current_user,'protected_final.registry','lock_guard','UPDATE')
+      AND has_column_privilege(current_user,'protected_final.decisions','decision','INSERT')
+      AND NOT EXISTS (
+        SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user,r.oid,'MEMBER') AND (
+          r.rolsuper OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls
+          OR has_schema_privilege(r.oid,'protected_final','CREATE')
+          OR EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid
+            WHERE n.nspname='protected_final' AND c.relname IN ('registry','originals','decisions')
+            AND (c.relowner=r.oid OR has_table_privilege(r.oid,c.oid,'DELETE,TRUNCATE,TRIGGER')
+              OR (c.relname IN ('registry','originals') AND has_any_column_privilege(r.oid,c.oid,'INSERT'))
+              OR EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped
+                AND ((c.relname<>'registry' OR a.attname<>'lock_guard')
+                  AND has_column_privilege(r.oid,c.oid,a.attname,'UPDATE')
+                  OR c.relname='decisions' AND a.attname='recorded_at'
+                  AND has_column_privilege(r.oid,c.oid,a.attname,'INSERT')))))
+        )
+      ) AS allowed`,[expected]);
+    requireThat(rows[0]?.allowed,"FINAL_DATABASE_EVALUATOR_ROLE_UNSAFE",403);
   }
 
   /**
