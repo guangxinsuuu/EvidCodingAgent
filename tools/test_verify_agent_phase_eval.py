@@ -77,6 +77,21 @@ class PhaseEvaluatorTests(unittest.TestCase):
         self.assertTrue(module.test_value_supported(module.assess_relation(
             {**plan, "main_case": "post_claim_usage", "control_case": "late_usage"}, rubric)))
 
+    def test_forecast_can_predict_unchanged_control_but_different_main_and_control_in_c(self):
+        rubric = {"relation": "BROKEN", "qualification": {"discriminating": True, "discriminating_cases": ["post_claim_usage"]},
+                  "witnesses": {"late_usage": {"baseline": True, "candidate": True},
+                                "post_claim_usage": {"baseline": True, "candidate": False}}}
+        plan = {"main_case": "post_claim_usage", "control_case": "late_usage", "observation_field": "new_job_created",
+                "expected_value": "true", "requirement_ref": "R6", "control_relation": "DIFFERENT",
+                "phase_control_forecast": {"schema_version": 1, "baseline": "SAME", "candidate": "DIFFERENT",
+                                           "control_across_versions": "SAME"}}
+        check = module.assess_relation(plan, rubric)
+        self.assertTrue(check["control_relation_matches"])
+        self.assertTrue(check["baseline_control_relation_matches"])
+        self.assertTrue(check["control_across_versions_matches"])
+        plan["phase_control_forecast"]["control_across_versions"] = "DIFFERENT"
+        self.assertFalse(module.assess_relation(plan, rubric)["control_across_versions_matches"])
+
     def test_measurement_suite_replaces_public_w_and_preserves_unrun_cases_and_negative(self):
         before,after={'coverage':'OPEN'},{'coverage':'SEALED'}
         archive={'cases':[{'before':{'context':before},'after':{'context':after}}]}

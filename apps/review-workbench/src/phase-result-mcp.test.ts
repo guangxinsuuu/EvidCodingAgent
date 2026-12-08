@@ -37,6 +37,28 @@ test("phase MCP separates forecasts, scoped QA failure and semantic follow-up; r
   assert.equal(read.segment_sha256,sha(read.content));
 });
 
+test("phase MCP compares separate control dimensions without rewriting the original runner receipt",async()=>{
+  const f=fixture();
+  Object.assign(f.original.evidence.plan,{observation_field:"new_job_created",control_relation:"DIFFERENT",
+    phase_control_forecast:{schema_version:1,baseline:"SAME",candidate:"DIFFERENT",control_across_versions:"SAME"}});
+  Object.assign(f.original.evidence.comparison,{status:"OBSERVED_PAIR",
+    actual:{baseline:{main:true,control:true},candidate:{main:false,control:true}}});
+  const material=JSON.parse((await f.registry.read(await inputFor(f))).content);
+  assert.deepEqual(material.comparison,f.original.evidence.comparison);
+  assert.deepEqual(material.versioned_control_comparisons,{
+    schema_version:1,status:"OBSERVED_PAIR",
+    within_versions:{baseline:{expected:"SAME",actual:"SAME",matches:true},
+      candidate:{expected:"DIFFERENT",actual:"DIFFERENT",matches:true}},
+    control_across_versions:{expected:"SAME",actual:"SAME",matches:true},
+  });
+  Object.assign(f.original.evidence.comparison,{status:"INCOMPLETE_PAIR",
+    actual:{baseline:{main:true,control:true},candidate:{main:false,control:null}}});
+  const partial=JSON.parse((await f.registry.read(await inputFor(f))).content);
+  assert.deepEqual(partial.versioned_control_comparisons,{
+    schema_version:1,status:"INCOMPLETE_PAIR",within_versions:null,control_across_versions:null,
+  });
+});
+
 test("every list/read reauthorizes: prior successful read cannot survive source ACL loss",async()=>{
   const f=fixture(),input=await inputFor(f);
   await f.registry.read(input);assert.equal(f.reads(),2);

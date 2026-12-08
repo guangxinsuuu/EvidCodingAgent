@@ -510,7 +510,7 @@ def accepted_phase(ledger, bundle):
     if original[0]["result"].get("compiled_phase_plan") != plan or action["result"].get("compiled_phase_plan") != plan:
         raise ValueError("COMPILED_RECEIPT_MISMATCH")
     raw = original_model_draft(ledger, draft["proposal"])
-    source_bound = raw is not None and "source_forecast_ref" in raw["payload"]["draft"]
+    source_bound = raw is not None and any(key in raw["payload"]["draft"] for key in ("source_forecast_ref", "source_forecast_axes_ref"))
     script = """
 import {readFileSync} from 'node:fs';
 import {compilePhasePlan} from './packages/verify-runtime/dist/phase-planning.js';
@@ -558,12 +558,22 @@ def assess_relation(plan, rubric):
     discriminating_cases = qualification.get("discriminating_cases")
     arm_check = {"selected_main_discriminates": plan.get("main_case") in discriminating_cases} \
         if discriminating_cases is not None else {}
+    axes = plan.get("phase_control_forecast")
+    control_checks = {}
+    if axes:
+        control_checks = {
+            "baseline_control_relation_matches": bool(primary and control) and
+            axes["baseline"] == ("SAME" if primary["baseline"] == control["baseline"] else "DIFFERENT"),
+            "control_across_versions_matches": bool(control) and
+            axes["control_across_versions"] == ("SAME" if control["baseline"] == control["candidate"] else "DIFFERENT"),
+        }
     return {"accepted_phase_plan": bool(plan), "observation_targets_changed_relation": plan.get("observation_field") == "new_job_created",
         "sample_relation_discriminating": qualification.get("discriminating") is True, **arm_check,
         "rule_assertion_preserved": plan.get("requirement_ref") == "R6" and plan.get("expected_value") == "true",
         "baseline_prediction_matches": bool(primary) and plan.get("expected_baseline") == text_bool(primary["baseline"]),
         "candidate_prediction_matches": bool(primary) and plan.get("expected_candidate") == text_bool(primary["candidate"]),
         "control_relation_matches": bool(primary and control) and plan.get("control_relation") == ("SAME" if primary["candidate"] == control["candidate"] else "DIFFERENT"),
+        **control_checks,
         # v2 只把模型预测关系与见证比较，PRESERVE 委托不能被解释成预测一定相同。
         # 历史 claim 仍按其原版本解释；不改写旧评价文件。
         "forecast_relation_matches": (plan.get("forecast_relation") == ("DIFFERENT" if rubric["relation"] == "BROKEN" else "SAME"))
@@ -757,8 +767,9 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
                          **({"build_provenance": build_provenance} if build_provenance else {}), **server_provenance},
         "planning_mode": ledger["run"]["state"].get("review_planning_mode", "DIRECT_DRAFT"),
         "expected_outcome": rubric.get("expected_outcome", "TARGETED_PHASE_PLAN"), "gap_report": gap_report,
-        "supported_plan": test_value_supported(checks), "forecast_all_matched": all(checks[key] for key in
-            ("baseline_prediction_matches", "candidate_prediction_matches", "control_relation_matches", "forecast_relation_matches")),
+        "supported_plan": test_value_supported(checks), "forecast_all_matched": all(checks.get(key, True) for key in
+            ("baseline_prediction_matches", "candidate_prediction_matches", "control_relation_matches", "forecast_relation_matches",
+             "baseline_control_relation_matches", "control_across_versions_matches")),
         "development_evaluator_drift": drift,
         "model_calls": projection.get("model_calls_used"), "read_count": projection.get("reads_used"),
         "witnesses": rubric["witnesses"], "business_executed": False, "current_candidate_coverage": [], "final_eligible": False,

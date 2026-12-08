@@ -72,6 +72,8 @@ export interface PlanDraft {
   readonly expected_baseline?: string;
   readonly expected_candidate?: string;
   readonly control_relation?: "SAME" | "DIFFERENT";
+  /** 有来源绑定的阶段计划分别记录各版本内的主控关系及对照跨版本的关系。 */
+  readonly phase_control_forecast_version?: 1;
   readonly control_reason?: string;
   readonly change_reason?: string;
 }

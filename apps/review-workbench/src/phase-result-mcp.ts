@@ -13,6 +13,31 @@ const uuid=(value:unknown):value is string=>typeof value==="string" && /^[a-f0-9
 const record=(value:unknown):value is Json=>value!==null && typeof value==="object" && !Array.isArray(value);
 const requireThat=(condition:unknown,code:string):void=>{if(!condition)throw new Error(code);};
 
+/**
+ * 对已重验的原生四格观测计算明确维度的对照关系。旧 Runner 的原回执保留原值和摘要，
+ * 新投影单独附在结果材料中。布尔观察缺失时保持不完整，不填成 false。
+ */
+function phaseControlComparison(plan:Json,comparison:Json) {
+  const expected=plan.phase_control_forecast;
+  if(expected===undefined)return;
+  const relation=(value:unknown)=>value==="SAME"||value==="DIFFERENT";
+  requireThat(record(expected)&&expected.schema_version===1&&plan.observation_field==="new_job_created"&&
+    [expected.baseline,expected.candidate,expected.control_across_versions].every(relation)&&
+    expected.candidate===plan.control_relation,"PHASE_RESULT_CONTROL_FORECAST_INVALID");
+  const forecast=expected as Json;
+  const paired=record(comparison.actual)?comparison.actual:{};
+  const b=record(paired.baseline)?paired.baseline:{},c=record(paired.candidate)?paired.candidate:{};
+  if(comparison.status!=="OBSERVED_PAIR"||![b.main,b.control,c.main,c.control].every(value=>typeof value==="boolean"))
+    return {schema_version:1,status:"INCOMPLETE_PAIR",within_versions:null,control_across_versions:null};
+  const measure=(left:unknown,right:unknown,prediction:unknown)=>{
+    const actual=left===right?"SAME":"DIFFERENT";
+    return {expected:prediction,actual,matches:actual===prediction};
+  };
+  return {schema_version:1,status:"OBSERVED_PAIR",
+    within_versions:{baseline:measure(b.main,b.control,forecast.baseline),candidate:measure(c.main,c.control,forecast.candidate)},
+    control_across_versions:measure(b.control,c.control,forecast.control_across_versions)};
+}
+
 /** 同一描述符检查类型/权限并有界读取，拒绝软链接与 FIFO；不打印私有路径。 */
 export async function readPhasePrivateFile(filename:string,limit:number):Promise<Buffer> {
   requireThat(path.isAbsolute(filename) && await realpath(filename)===filename,"PHASE_RESULT_PRIVATE_PATH_INVALID");
@@ -165,8 +190,10 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
     const provenance={parent_run_id:grant!.parent_run_id,parent_bundle_digest:grant!.parent_bundle_digest,permit_id:grant!.permit_id,
       permit_binding_digest:grant!.permit_binding_digest,plan_binding_digest:grant!.plan_binding_digest,
       baseline_sha:grant!.baseline_sha,candidate_sha:grant!.candidate_sha,evidence_digest:grant!.evidence_digest};
+    const controlComparison=phaseControlComparison(evidence.plan as Json,evidence.comparison as Json);
     const values:[string,string,unknown][]=[
       ["comparison","B/C 实际观察、业务断言与预测比较",{comparison:evidence.comparison,sides:evidence.sides,
+        ...(controlComparison?{versioned_control_comparisons:controlComparison}:{}),
         ...(evidence.result_profile==="ml-lease-v1"?{result_profile:evidence.result_profile}:{}),
         final_eligible:false,release_authorized:false,scope:"SCOPED_OBSERVATIONS_NOT_FULL_BUSINESS_PASS"}],
       ["plan","原 Agent 计划及不变的业务断言",evidence.plan],

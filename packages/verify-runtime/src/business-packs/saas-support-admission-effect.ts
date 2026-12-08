@@ -79,3 +79,11 @@ export function admissionForecastFields(view:Json,caseId:unknown) {
   return {case:row.case,expected_baseline,expected_candidate,
     forecast_relation:row.baseline===row.candidate?"SAME" as const:"DIFFERENT" as const};
 }
+
+/** 固定工况的两种比较维度来自同一四格预测。只用于预测与原件复核。 */
+export function admissionControlForecast(main:NonNullable<ReturnType<typeof admissionForecastFields>>,
+  control:NonNullable<ReturnType<typeof admissionForecastFields>>) {
+  return {schema_version:1,baseline:main.expected_baseline===control.expected_baseline?"SAME":"DIFFERENT",
+    candidate:main.expected_candidate===control.expected_candidate?"SAME":"DIFFERENT",
+    control_across_versions:control.forecast_relation} as const;
+}

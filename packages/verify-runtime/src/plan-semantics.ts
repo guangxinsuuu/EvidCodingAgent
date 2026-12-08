@@ -17,11 +17,14 @@ export function forecastConflictMessage(draft: PlanDraft, same: boolean): string
  * 断言仍由各能力的规则门禁检查；本模块不读取执行结果，也不推导模型应答。
  * 缺少版本的历史提案保持原语义，由旧编译分支继续验证。
  */
-export function assessPlanSemantics(bundle: ReleaseBundle, draft: PlanDraft): {
+export function assessPlanSemantics(bundle: ReleaseBundle, draft: PlanDraft, allowsPhaseControlForecast=false): {
   issues: { code: string; path: string; message: string }[]; semantics?: Json;
 } {
   const issues: { code: string; path: string; message: string }[] = [];
   const add = (code: string, field: string, message: string) => issues.push({code,path:"/payload/draft/"+field,message});
+  if (draft.phase_control_forecast_version !== undefined &&
+      (!allowsPhaseControlForecast || draft.plan_semantics_version !== 2 || draft.phase_control_forecast_version !== 1))
+    add("PLAN_PHASE_CONTROL_FORECAST_UNSUPPORTED","phase_control_forecast_version","此来源和计划版本未安装分开的对照维度");
   if (draft.plan_semantics_version === undefined) {
     if (draft.forecast_relation !== undefined) add("PLAN_SEMANTICS_VERSION_REQUIRED","plan_semantics_version","显式声明预测语义版本；不能把新字段按旧 claim 解释");
     return {issues};

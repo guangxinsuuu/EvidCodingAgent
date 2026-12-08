@@ -297,7 +297,7 @@ test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；�
   assert.equal(allowedCase("inputs"),"post_claim_usage");
   assert.equal(allowedCase("control_inputs"),"late_usage");
   const forecast=contextView(f.bundle,f.state).admission_forecast_basis as Json;
-  assert.deepEqual(variant.source_forecast_ref,{const:forecast.forecast_ref});
+  assert.deepEqual(variant.source_forecast_axes_ref,{const:forecast.axes_ref});
   assert.equal(variant.expected_candidate,undefined);
   assert.equal(variant.expected_baseline,undefined);
   assert.equal(variant.forecast_relation,undefined);
@@ -333,7 +333,20 @@ test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；�
   assert.equal(expanded.payload.draft.forecast_relation,"DIFFERENT");
   assert.equal(expanded.payload.draft.control_relation,"SAME");
   assert.equal("source_forecast_ref" in expanded.payload.draft,false);
-  assert.equal(compilePhasePlan(f.bundle,expanded).status,"BOUND_PLAN");
+  const legacy=compilePhasePlan(f.bundle,expanded);
+  assert.equal(legacy.status,"BOUND_PLAN");
+  assert.equal(legacy.phase_plan?.phase_control_forecast,undefined);
+  const separateWire={...reversed,payload:{draft:{...wireDraft,source_forecast_axes_ref:forecast.axes_ref}}};
+  const separate=parseReviewDecisionProposal(expandReviewModelBody(separateWire as Json,f.bundle,f.state));
+  if(separate.action_kind!=="PLAN_DRAFT")throw new Error("EXPECTED_PHASE_DRAFT");
+  assert.equal(separate.payload.draft.phase_control_forecast_version,1);
+  assert.equal(separate.payload.draft.control_relation,"DIFFERENT");
+  const compiled=compilePhasePlan(f.bundle,separate);
+  assert.equal(compiled.status,"BOUND_PLAN");
+  assert.deepEqual(compiled.phase_plan?.phase_control_forecast,
+    {schema_version:1,baseline:"SAME",candidate:"DIFFERENT",control_across_versions:"SAME"});
+  const wrongAxis={...separate,payload:{draft:{...separate.payload.draft,control_relation:"SAME" as const}}};
+  assert.equal(compilePhasePlan(f.bundle,wrongAxis).issues[0]?.code,"PHASE_CONTROL_FORECAST_COMPARISON_MISMATCH");
   const stale={...wire,payload:{draft:{...wire.payload.draft,source_forecast_ref:"forecast:"+"f".repeat(64)}}};
   assert.deepEqual((expandReviewModelBody(stale as Json,f.bundle,f.state).payload as Json).draft,stale.payload.draft);
   const mixed={...wire,payload:{draft:{...wire.payload.draft,expected_candidate:"true"}}};
