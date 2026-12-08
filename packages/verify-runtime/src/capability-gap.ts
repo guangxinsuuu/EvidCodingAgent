@@ -1,5 +1,5 @@
 import type {ReviewDecisionProposal} from "@egap/contracts";
-import {registeredContracts,selectableCapabilityDiffs} from "./capability-selection.js";
+import {directSelectionObservation,registeredContracts,selectableCapabilityDiffs} from "./capability-selection.js";
 import {assessReviewBasis} from "./review-planning.js";
 import {sourceInvestigation} from "./source-investigation.js";
 import {digest,type Json,type ReleaseBundle,type RunState} from "./types.js";
@@ -15,12 +15,33 @@ function scopedContracts(bundle:ReleaseBundle,requirement:string,diff:string):Js
     selectableCapabilityDiffs(bundle,c).includes(diff));
 }
 
-/** 动作目录与生成器共用前提；缺少规则或源码时保留 READ/CLARIFY，不凭空产生能力结论。 */
-export function canDeclareCapabilityGap(bundle:ReleaseBundle,state:RunState,grounded:readonly string[]):boolean {
+/** 每个缺口候选都对应同一条规则、变化和已安装接口。未注册范围有独立分支。 */
+function gapScopes(bundle:ReleaseBundle,state:RunState,grounded:readonly string[]) {
   const eligible=assessReviewBasis(bundle,state.planning_confirmation).eligible_requirement_refs.filter(r=>grounded.includes(r));
-  return eligible.length>0&&state.hypotheses.some(h=>h.status==="OPEN")&&bundle.changes.some(c=>
-    sourceInvestigation(bundle,state,String(c.diff_material_ref)).status!=="READ_REQUIRED"||
-    eligible.some(r=>!scopedContracts(bundle,r,String(c.diff_material_ref)).length));
+  if(!eligible.length||!state.hypotheses.some(h=>h.status==="OPEN"))return [];
+  return bundle.changes.flatMap(change=>{
+    const diff=String(change.diff_material_ref),source=sourceInvestigation(bundle,state,diff);
+    const scopes:{diff:string;requirement:string;contract:Json|null;excluded:string[]}[]=[];
+    for(const requirement of eligible) {
+      const applicable=scopedContracts(bundle,requirement,diff);
+      if(!applicable.length)scopes.push({diff,requirement,contract:null,excluded:[]});
+      if(source.status==="READ_REQUIRED")continue;
+      for(const contract of applicable) {
+        // 当前变化已找到有效的直接观察，先做能区分 B/C 的实验。另一个变化或
+        // 独立接口仍可声明缺口；静态未知、等价、被调用前提屏蔽时没有这个限制。
+        if(directSelectionObservation(bundle,state,contract,diff))continue;
+        const invocation=source.invocation_relevance as Json|undefined;
+        scopes.push({diff,requirement,contract,excluded:invocation?.capability_ref===contract.capability_ref?
+          strings(invocation?.excluded_observations):[]});
+      }
+    }
+    return scopes;
+  });
+}
+
+/** 动作菜单与模型分支以同一可用范围为准。 */
+export function canDeclareCapabilityGap(bundle:ReleaseBundle,state:RunState,grounded:readonly string[]):boolean {
+  return gapScopes(bundle,state,grounded).length>0;
 }
 
 /**
@@ -33,8 +54,10 @@ export function assessCapabilityGap(bundle:ReleaseBundle,state:RunState,p:GapPro
   const issues:Issue[]=[],add=(code:string,field:string,message:string)=>issues.push({code,path:"/payload/gap_spec"+field,message});
   const spec=p.payload.gap_spec;
   let binding:Json|undefined;
+  let registered_observation:Json|undefined;
   const finish=()=>({status:issues.length ? "NEEDS_REVISION" as const : "INTERFACE_LIMIT_IDENTIFIED" as const,issues,
     ...(binding&&!issues.length?{binding}:{}),semantic_correctness:"NOT_ESTABLISHED",global_capability_gap_confirmed:false,
+    ...(registered_observation?{registered_observation}:{}),
     execution_authorized:false,business_executed:false});
   if(!spec) {
     add("CAPABILITY_GAP_SPEC_REQUIRED","","必须指出真实合同缺少的输入字段、枚举值、观察或阶段。已有工具尚未执行、结果未知或未获执行授权，不是能力缺口；可继续形成实验计划。");
@@ -65,6 +88,13 @@ export function assessCapabilityGap(bundle:ReleaseBundle,state:RunState,p:GapPro
   }
   const contract=applicable.find(c=>c.capability_ref===spec.capability_ref);
   if(!contract) {add("CAPABILITY_GAP_CONTRACT_NOT_APPLICABLE","/capability_ref","绑定本机构建已安装且支持该要求与 diff 范围的同一合同；漂移、未登记或范围不匹配的文字不是接口依据。");return finish();}
+  const direct=directSelectionObservation(bundle,state,contract,spec.diff_ref);
+  if(direct) {
+    add("CAPABILITY_GAP_DIRECT_OBSERVATION_AVAILABLE","/kind","已读结构和登记工况给出了可区分的主观察。先读对应规则，绑定已有能力，再设计实验。");
+    registered_observation={...direct,capability_ref:contract.capability_ref,contract_digest:digest(contract),
+      diff_ref:spec.diff_ref,hypothesis_ref:spec.hypothesis_ref,phase_preconditions:contract.preconditions??contract.stage_prerequisites};
+    return finish();
+  }
   const inputs=rows(contract.inputs),outputs=rows(contract.outputs);
   switch(spec.kind) {
     case "INPUT_FIELD_MISSING":
@@ -77,9 +107,17 @@ export function assessCapabilityGap(bundle:ReleaseBundle,state:RunState,p:GapPro
       else if(input.enum.map(String).includes(spec.required_value))add("CAPABILITY_GAP_VALUE_ALREADY_SUPPORTED","/required_value","该值已经在真实接口枚举内。未知结果应由实验取得，不能登记为输入能力缺口。");
       break;
     }
-    case "OBSERVATION_MISSING":
-      if(outputs.some(o=>o.field===spec.observation_field))add("CAPABILITY_GAP_OBSERVATION_ALREADY_SUPPORTED","/observation_field","该观察已由合同返回。尚未观察其实际取值不是缺少观察能力；为当前假设设计实验或继续调查具体前提。");
+    case "OBSERVATION_MISSING": {
+      const output=outputs.find(o=>o.field===spec.observation_field);
+      if(output) {
+        add("CAPABILITY_GAP_OBSERVATION_ALREADY_SUPPORTED","/observation_field","该观察已由合同返回。尚未观察其实际取值不是缺少观察能力；为当前假设设计实验或继续调查具体前提。");
+        registered_observation={capability_ref:contract.capability_ref,contract_digest:digest(contract),
+          diff_ref:spec.diff_ref,hypothesis_ref:spec.hypothesis_ref,observation_field:output.field,
+          requirement_refs:output.requirement_refs??contract.supported_requirements,
+          phase_preconditions:contract.preconditions??contract.stage_prerequisites};
+      }
       break;
+    }
     case "STAGE_MISSING":
       if([...strings(contract.stages),contract.stage_ref].includes(spec.stage_ref))add("CAPABILITY_GAP_STAGE_ALREADY_SUPPORTED","/stage_ref","该阶段已经登记；尚未执行、前提尚未满足或缺少执行授权不是阶段能力缺口。");
       break;
@@ -103,32 +141,35 @@ export function assessCapabilityGap(bundle:ReleaseBundle,state:RunState,p:GapPro
  * 对“字段不存在”等否定主张仍由上面的确定性门禁核对；Schema 本身不能证明业务适用性。
  */
 export function capabilityGapModelSchema(bundle:ReleaseBundle,state:RunState,grounded:readonly string[],template:Json):Json|undefined {
-  const requirements=assessReviewBasis(bundle,state.planning_confirmation).eligible_requirement_refs.filter(r=>grounded.includes(r));
+  const scopes=gapScopes(bundle,state,grounded);
   const hypotheses=state.hypotheses.filter(h=>h.status==="OPEN").map(h=>h.id);
-  const diffs=bundle.changes.map(c=>String(c.diff_material_ref)).filter(ref=>sourceInvestigation(bundle,state,ref).status!=="READ_REQUIRED"||
-    requirements.some(r=>!scopedContracts(bundle,r,ref).length));
-  if(!requirements.length||!hypotheses.length||!diffs.length)return;
-  const applicable=registeredContracts(bundle).filter(c=>requirements.some(r=>strings(c.supported_requirements).includes(r))&&
-    diffs.some(d=>selectableCapabilityDiffs(bundle,c).includes(d)));
-  const noneAvailable=requirements.some(r=>diffs.some(d=>!scopedContracts(bundle,r,d).length));
+  if(!scopes.length)return;
+  // 先按要求和接口分组，再聚合具有相同屏蔽状态的 diff，避免跨变化拼接
+  // 合法字段的笛卡尔积，也避免给大批同类文件重复展开同一 Schema。
+  const groups=new Map<string,{scope:typeof scopes[number];diffs:string[]}>();
+  for(const scope of scopes) {
+    const key=JSON.stringify([scope.requirement,scope.contract?.capability_ref??null,scope.excluded]);
+    const group=groups.get(key)??{scope,diffs:[]};
+    group.diffs.push(scope.diff);groups.set(key,group);
+  }
   const variants=rows(template.oneOf).flatMap(original=>{
-    const branch=structuredClone(original),props=branch.properties as Json;
-    const kind=(props.kind as Json).const;
-    props.requirement_ref={enum:requirements};props.hypothesis_ref={enum:hypotheses};props.diff_ref={enum:diffs};
-    if(kind==="NO_REGISTERED_CAPABILITY")return noneAvailable ? [branch] : [];
-    let contracts=applicable;
-    if(kind==="INPUT_VALUE_UNSUPPORTED") {
-      contracts=contracts.filter(c=>rows(c.inputs).some(i=>Array.isArray(i.enum)));
-      props.input_name={enum:[...new Set(contracts.flatMap(c=>rows(c.inputs).filter(i=>Array.isArray(i.enum)).map(i=>i.name)))]};
-    }
-    if(kind==="INVOCATION_MASKS_CHANGE") {
-      const exclusions=diffs.map(d=>sourceInvestigation(bundle,state,d).invocation_relevance as Json|undefined).filter(x=>x&&strings(x.excluded_observations).length);
-      contracts=contracts.filter(c=>exclusions.some(x=>x!.capability_ref===c.capability_ref));
-      props.observation_field={enum:[...new Set(exclusions.flatMap(x=>strings(x!.excluded_observations)))]};
-    }
-    if(!contracts.length)return [];
-    props.capability_ref={enum:contracts.map(c=>c.capability_ref)};
-    return [branch];
+    const kind=((original.properties as Json).kind as Json).const;
+    return [...groups.values()].flatMap(({scope,diffs})=>{
+      if((kind==="NO_REGISTERED_CAPABILITY")!==(scope.contract===null))return [];
+      const branch=structuredClone(original),props=branch.properties as Json;
+      props.requirement_ref={const:scope.requirement};props.hypothesis_ref={enum:hypotheses};props.diff_ref={enum:diffs};
+      if(scope.contract)props.capability_ref={const:scope.contract.capability_ref};
+      if(kind==="INPUT_VALUE_UNSUPPORTED") {
+        const enums=rows(scope.contract!.inputs).filter(input=>Array.isArray(input.enum)).map(input=>input.name);
+        if(!enums.length)return [];
+        props.input_name={enum:enums};
+      }
+      if(kind==="INVOCATION_MASKS_CHANGE") {
+        if(!scope.excluded.length)return [];
+        props.observation_field={enum:scope.excluded};
+      }
+      return [branch];
+    });
   });
   return variants.length ? {oneOf:variants} : undefined;
 }

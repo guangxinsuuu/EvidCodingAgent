@@ -30,7 +30,8 @@ ORIGIN = "https://github.com/guangxinsuuu/EvidSupportSUT.git"
 USAGE_FIXTURES = ROOT / "protocols/verify-agent/capabilities/phase-usage-fixtures.v1.json"
 FRESH_SUBMIT_POLICY = ROOT / "protocols/verify-agent/capabilities/phase-fresh-submit.v1.json"
 ADMISSION_EFFECT_POLICY = ROOT / "protocols/verify-agent/capabilities/phase-admission-effect.v1.json"
-ADMISSION_EFFECT_SUITES = frozenset({"admission_effect_gate", "admission_roles_gate", "admission_evidence_focus_gate"})
+ADMISSION_EFFECT_SUITES = frozenset({"admission_effect_gate", "admission_roles_gate", "admission_evidence_focus_gate",
+                                    "admission_rule_route_gate"})
 MAIN_ARM_SUITES = frozenset({"release_gate", "fixture_gate", "fresh_submit_gate"}) | ADMISSION_EFFECT_SUITES
 FIXTURE_BOUND_SUITES = frozenset({"fixture_gate", "fresh_submit_gate"}) | ADMISSION_EFFECT_SUITES
 
@@ -251,6 +252,14 @@ def definitions(source, suite):
         ("phase_focus_a", parent, release_with_pending, "BROKEN", release_with_pending),
         *suites["admission_effect_gate"][1:],
     ]
+    # 新版改动的是事实刷新条件。对账匹配时才收紧，已知两组按实际用量窗口出现
+    # 相反区分方向。此前未派发的三条保留；这里不重用读过的 focus_a 或它的模型结果。
+    refreshed_when_scopes_match = (f'({facts} if not ({reconciled})\n'
+                                   f'                         else ({facts} and {units} == {native}))')
+    suites["admission_rule_route_gate"] = [
+        ("phase_route_a", facts, refreshed_when_scopes_match, "BROKEN", refreshed_when_scopes_match),
+        *suites["admission_effect_gate"][1:],
+    ]
     # H/G 已用于公开调试，只用于同候选配对比较；绝不重新标成未见样本。
     edits = suites["qualified" if suite == "comparison" else suite]
     for case_id, old, new, relation, counterfactual in edits:
@@ -325,6 +334,7 @@ def prepare(output: Path, suite: str):
                                     "admission_effect_gate": "FRESH_SAME_DOMAIN_CHANGES_WITH_BIDIRECTIONAL_CASE_CONTRASTS",
                                     "admission_roles_gate": "NEW_FIRST_CHANGE_AND_THREE_PREDECLARED_UNRUN_SAME_DOMAIN_CHANGES",
                                     "admission_evidence_focus_gate": "NEW_COMPLETENESS_GUARD_AND_THREE_PREDECLARED_UNRUN_SAME_DOMAIN_CHANGES",
+                                    "admission_rule_route_gate": "NEW_FACT_REFRESH_GUARD_AND_THREE_PREDECLARED_UNRUN_SAME_DOMAIN_CHANGES",
                                     "holdout": "HISTORIC_AUTHORED_SUITE", "qualified": "EXPOSED_PREVIOUS_QUALIFIED_SUITE"}
                                     .get(suite, "AUTHORED_ISOLATED_SMALL_FAMILY"),
                 "business_executed": False, "current_candidate_coverage": [], "cases": [],

@@ -120,7 +120,7 @@ export interface RunState {
     pending_action?:ReviewRepairAction;
     /** 最近一份可信拒绝说明独立保存，避免 READ/缓存/重启覆盖 latest_feedback 后丢失缺项。 */
     latest_rejection?:{rejected_ref:string;issues:readonly unknown[];correction:string|null;kind:"SCHEMA"|"SEMANTIC";
-      error_code?:string;draft_ref?:string};
+      error_code?:string;draft_ref?:string;registered_observation?:Json};
     /** 只有已登记选择的唯一缺项是“假设未关联该 diff”才开放；READ/重启不能丢失此受信修正范围。 */
     hypothesis_grounding?: { hypothesis_ref: string; diff_ref: string } };
   /** 总额内独立预留的最后一次主图审阅调用；未知或无效也不释放额度。 */

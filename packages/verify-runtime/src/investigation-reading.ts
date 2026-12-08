@@ -1,7 +1,7 @@
 import {assessReviewBasis} from "./review-planning.js";
 import {materialReadWindows,type ReadWindow} from "./read-windows.js";
 import {phaseResultReadStatus} from "./phase-result-source.js";
-import {selectableCapabilityDiffs} from "./capability-selection.js";
+import {directSelectionObservation,registeredContracts,selectableCapabilityDiffs,selectionOptions} from "./capability-selection.js";
 import {sourceInvestigation} from "./source-investigation.js";
 import {digest,type Json,type Material,type ReleaseBundle,type RunState} from "./types.js";
 import {reviewWorkingEvidence} from "./working-evidence.js";
@@ -31,6 +31,21 @@ export function investigationReadingFocus(bundle:ReleaseBundle,state:RunState,gr
       status:"SOURCE_STRUCTURE_INVESTIGATION_REQUIRED",
       restricted_material_refs:[...new Set(sources.map(source=>String(source.material_ref)))],
       next_question:"Read the changed-function structure for an eligible diff before selecting a capability. Choose the diff relevant to your unresolved hypothesis; not every file is required."};
+    if (!selectionOptions(bundle, state, grounded).length) {
+      // 读过相邻规则不能代替直接观察所需的规则。只定位同一 OPEN 假设关联的变化
+      // 且已有充分的结构证据，避免优先阅读一个和当前调查无关的规则或应用通用猜测。
+      const required = registeredContracts(bundle).flatMap(contract => selectableCapabilityDiffs(bundle, contract).flatMap(diffRef => {
+        if (!state.hypotheses.some(h => h.status === "OPEN" && h.evidence_refs.includes(diffRef))) return [];
+        const direct = directSelectionObservation(bundle, state, contract, diffRef);
+        if (!direct || grounded.includes(direct.requirement_ref)) return [];
+        const rule = (bundle.catalog.requirements as Json[]).find(row => row.id === direct.requirement_ref);
+        if (!rule || !bundle.materials.some(material => material.material_ref === rule.material_ref)) return [];
+        return [{ ...direct, diff_ref: diffRef, capability_ref: contract.capability_ref, material_ref: String(rule.material_ref) }];
+      }));
+      if (required.length) return { status:"DIRECT_OBSERVATION_RULE_READ_REQUIRED", required,
+        restricted_material_refs:[...new Set(required.map(row => row.material_ref))],
+        next_question:"Read the version-bound rule for this observed source relationship before selecting the experiment. The registered observation can obtain a result; its current outcome is still unknown." };
+    }
     return {status:"RULE_GROUNDED",restricted_material_refs:null,
       next_question:"Which remaining unknown actually prevents selecting a useful experiment? Reading all source files is not required."};
   }

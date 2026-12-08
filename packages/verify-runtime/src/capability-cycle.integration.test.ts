@@ -407,7 +407,13 @@ pgTest("能力缺口PG：笼统退出跨重启修正为真实绑定计划，原�
 
 pgTest("能力缺口PG：已支持观察不能冒充缺项，重复主张耗尽原修正池且不改假设",async t=>{
   const falseGap=novel({kind:"OBSERVATION_MISSING",observation_field:"decision.eligibility"});
-  const h=await harness(t,[direction(),readRule(),select(),falseGap,falseGap],{model_calls:6,reads:2,no_progress:2,plan_repairs:1});
+  const h=await harness(t,[direction(),readRule(),select(),falseGap,context=>{
+    assert.equal((context.repair_focus as Json).next_planning_action,"PLAN_DRAFT");
+    assert.equal(((context.repair_focus as Json).registered_observation as Json).observation_field,"decision.eligibility");
+    assert.ok((context.allowed_actions as string[]).includes("PLAN_DRAFT"));
+    assert.ok(!(context.allowed_actions as string[]).includes("READ"));
+    return falseGap;
+  }],{model_calls:6,reads:2,no_progress:2,plan_repairs:1});
   for(let i=0;i<3;i++)await step(h.runtime,h.runId);
   const before=await h.runtime.projection(h.runId);
   const first=await step(h.runtime,h.runId);assert.equal(first.operation.status,"REJECTED");

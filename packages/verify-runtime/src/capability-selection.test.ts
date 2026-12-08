@@ -7,8 +7,9 @@ import { assessCapabilitySelection, capabilitySelectionCatalog, selectableCapabi
 import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
 import { sourceInvestigation, validateSourceStructures } from "./source-investigation.js";
 import {invocationPolicy,invocationRelevance,validateInvocationAnalysis} from "./invocation-relevance.js";
-import {reviewModelSchema,reviewPlanBasis} from "./review-profile.js";
+import {allowedReviewActions,reviewModelSchema,reviewPlanBasis} from "./review-profile.js";
 import {assessCapabilityGap} from "./capability-gap.js";
+import {investigationReadCatalog,investigationReadingFocus} from "./investigation-reading.js";
 import {admissionEffectPolicyDigest} from "./business-packs/saas-support-admission-effect.js";
 import {phaseUsageFixtureDigest} from "./business-packs/saas-support-phase-fixtures.js";
 import {reviewWorkingEvidence} from "./working-evidence.js";
@@ -243,6 +244,32 @@ test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；�
   assert.ok(reviewWorkingEvidence(f.bundle,f.state).receipts.at(-1)?.content ||
     reviewWorkingEvidence(f.bundle,f.state).receipts.at(-1)?.content_view);
   f.state.latest_feedback = null;
+  // 重放上轮的边界：读过同一任务内的相邻规则，剩余探索刚好只够一次补读和
+  // 选测/起草。原生 Schema 和动作菜单应共同导向缺失的 R6，避免消耗修正池。
+  const adjacent=structuredClone(f.bundle);
+  adjacent.requirement_refs.push("R3");
+  (adjacent.catalog.requirements as Json[]).push({id:"R3",material_ref:"rule:R3"});
+  const request=adjacent.review_request!;
+  adjacent.review_request={...request,requirements:[...request.requirements,
+    {...request.requirements[0]!,id:"R3",material_ref:"rule:R3"}]};
+  adjacent.materials.push({...adjacent.materials.find(m=>m.material_ref==="rule:R6")!,material_ref:"rule:R3"});
+  const recovered=structuredClone(f.state);
+  recovered.read_receipts=recovered.read_receipts.filter(row=>row.material_ref!=="rule:R6");
+  recovered.review_cycle!.decisions_completed=4;
+  const focus=investigationReadingFocus(adjacent,recovered,["R3"]);
+  assert.equal(focus.status,"DIRECT_OBSERVATION_RULE_READ_REQUIRED");
+  assert.deepEqual(focus.restricted_material_refs,["rule:R6"]);
+  assert.deepEqual([...new Set(investigationReadCatalog(adjacent,recovered,["R3"]).map(row=>row.material_ref))],["rule:R6"]);
+  assert.ok(allowedReviewActions(adjacent,recovered,["R3"]).includes("READ"));
+  assert.ok(!allowedReviewActions(adjacent,recovered,["R3"]).includes("SELECT_CAPABILITY"));
+  const rejectedGap=gap(f,{kind:"OBSERVATION_MISSING",observation_field:"old_context_unchanged"});
+  const assessedGap=assessGap(f,rejectedGap);
+  assert.equal(assessedGap.registered_observation?.observation_field,"new_job_created");
+  assert.equal(assessedGap.issues[0]?.code,"CAPABILITY_GAP_DIRECT_OBSERVATION_AVAILABLE");
+  recovered.review_cycle!.decisions_completed++;
+  const after=allowedReviewActions(adjacent,recovered,["R3","R6"]);
+  assert.ok(after.includes("SELECT_CAPABILITY")&&!after.includes("READ")&&!after.includes("NOVEL_CHECK"));
+
   Object.assign(f.proposal.payload.selection,{observation_field:"old_context_unchanged"});
   assert.ok(codes(f).includes("SELECTION_DIRECT_OBSERVATION_REQUIRED"));
   allowedFields.length=0;

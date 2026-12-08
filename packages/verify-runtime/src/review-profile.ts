@@ -1,6 +1,6 @@
 import { reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
 import { assessReviewBasis } from "./review-planning.js";
-import { capabilitySelectionCatalog, selectableCapabilityDiffs, visibleDiffAnchors } from "./capability-selection.js";
+import { capabilitySelectionCatalog, selectionOptions, visibleDiffAnchors } from "./capability-selection.js";
 import { bindInstalledAssertion } from "./capability-authority.js";
 import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./paired-inputs.js";
 import { sourceInvestigation } from "./source-investigation.js";
@@ -106,6 +106,25 @@ export function canReviewRetainedPlan(bundle: ReleaseBundle,state: RunState): bo
 }
 
 /**
+ * 从 Runtime 对错误缺口的确定性回执恢复计划。当前假设、接口和读取必须仍适用。
+ * 缺规则或结构时依旧允许有目标的调查；只有能立即改选或起草时才停止漫无目的地读。
+ */
+function gapRepairPlanningAction(bundle:ReleaseBundle,state:RunState,grounded:readonly string[]):
+  "SELECT_CAPABILITY"|"PLAN_DRAFT"|undefined {
+  const repair=state.review_repair, observation=repair?.latest_rejection?.registered_observation;
+  if(repair?.status!=="PENDING"||repair.pending_action!=="NOVEL_CHECK"||!observation||
+    !state.hypotheses.some(h=>h.id===observation.hypothesis_ref&&h.status==="OPEN"&&
+      h.evidence_refs.includes(String(observation.diff_ref))))return;
+  const candidates=selectionOptions(bundle,state,grounded).filter(option=>option.capability_ref===observation.capability_ref&&
+    option.diff_ref===observation.diff_ref&&option.fields.includes(String(observation.observation_field)));
+  if(!candidates.length)return;
+  const selected=currentSelection(bundle,state);
+  if(!selected&&phaseResultReadStatus(bundle,state).status!=="PAIRED_RESULTS_READ_REQUIRED")return "SELECT_CAPABILITY";
+  if(selected&&selected.capability_ref===observation.capability_ref&&selected.diff_ref===observation.diff_ref&&
+    selected.observation_field===observation.observation_field&&!currentPlanReady(bundle,state))return "PLAN_DRAFT";
+}
+
+/**
  * contextView 的决策投影：原操作仍完整保存在 Store；这里只去掉重复协议外壳。
  * 草案的全部业务字段、来源引用、原因和编译结果保留，不能用摘要替换待修正的值。
  * 不将旧 decision_frame 在 selection、draft、latest_feedback 中重复灌入每次调用。
@@ -168,6 +187,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
   // 历史记录没有快照时回退旧反馈/草案，不给历史失败虚构新的纠错证据。
   const rejection=state.review_repair?.latest_rejection;
   const retainedPlan=canReviewRetainedPlan(bundle,state) ? state.review_cycle!.draft! : undefined;
+  const resumePlanning=gapRepairPlanningAction(bundle,state,grounded);
   const repairFocus=state.review_repair?.status === "PENDING" ? {
     rejected_ref:rejection?.rejected_ref??state.review_repair.latest_proposal_id,
     issues:rejection?.issues??state.latest_feedback?.issues??state.latest_feedback?.validation_issues??state.review_cycle?.draft?.issues??[],
@@ -176,7 +196,10 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
     draft_ref:state.review_cycle?.draft?.ref ?? null,
     retained_plan_review:retainedPlan ? {draft_ref:retainedPlan.ref,draft_digest:retainedPlan.digest,
       rejected_gap_ref:state.review_repair.latest_proposal_id,automatic_acceptance:false} : null,
+    ...(rejection?.registered_observation?{registered_observation:rejection.registered_observation,
+      next_planning_action:resumePlanning??null}:{}),
     instruction:retainedPlan ? "The rejected gap did not invalidate this bound plan. Review the exact retained draft: ACCEPT_PLAN may withdraw the rejected gap if the original experiment remains justified. Do not copy the same plan as a new draft. Use an available REOPEN_PLANNING or targeted READ for a real remaining flaw, or STOP. The same finite repair pool applies; acceptance is planning only."
+      : resumePlanning ? `The registered interface already provides the observation, and its current rule and source prerequisites are bound. Use ${resumePlanning} for that relationship, or explicitly stop if it cannot answer the hypothesis. No experiment has run.`
       : "Resolve these conflicts with a complete corrected proposal. READ or re-selection alone does not complete a pending draft/gap repair. New observations invalidate selection and require re-selection plus a new draft within the same allowance; exact recall adds no new observation. Do not change assertions to match predictions."} : null;
   const feedback=compilationFeedback({...((base.latest_feedback as Json) ?? {})});
   if (state.latest_feedback?.status === "CAPABILITY_SELECTED" && state.latest_feedback.selection && selected &&
@@ -291,14 +314,12 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
   const exits=reviewClarificationPolicy(bundle,state,grounded).available ? ["CLARIFY","STOP"] : ["STOP"];
   const terminal = [...(findingReady ? ["REPORT_FINDING"] : []),...(planReady ? ["ACCEPT_PLAN"] : []),...exits];
   const selected = currentSelection(bundle, state);
-  const groundedEligible=basis.eligible_requirement_refs.filter(ref=>grounded.includes(ref));
   const mayDeclareGap=state.read_receipts.length>0&&(!capabilityFirst(state)||canDeclareCapabilityGap(bundle,state,grounded));
   const maySelect = phaseResultReadStatus(bundle,state).status!=="PAIRED_RESULTS_READ_REQUIRED" &&
-    groundedEligible.length > 0 && state.hypotheses.some(h=>h.status === "OPEN") &&
-    (bundle.planning_contracts ?? []).some(c=>selectableCapabilityDiffs(bundle,c).some(ref=>sourceInvestigation(bundle,state,ref).status !== "READ_REQUIRED") &&
-      (c.supported_requirements as string[]).some(ref=>groundedEligible.includes(ref)));
+    selectionOptions(bundle,state,grounded).length>0;
   if (state.review_repair?.status === "PENDING") {
-    const repairActions = ["READ", ...(findingReady ? ["REPORT_FINDING"] : []), ...exits];
+    const resumePlanning=capabilityFirst(state)&&gapRepairPlanningAction(bundle,state,grounded);
+    const repairActions = [...(resumePlanning?[]:["READ"]), ...(findingReady ? ["REPORT_FINDING"] : []), ...exits];
     if (capabilityFirst(state)) {
       const retainedPlan=canReviewRetainedPlan(bundle,state);
       if (maySelect && !selected) repairActions.push("SELECT_CAPABILITY");
@@ -520,38 +541,17 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
       delete template.properties;delete template.required;delete template.additionalProperties;delete template.type;
     }
     if (branch.if.properties.action_kind.const === "SELECT_CAPABILITY") {
-      const eligible = assessReviewBasis(bundle,state.planning_confirmation).eligible_requirement_refs.filter(ref=>grounded.includes(ref));
       const hypotheses = state.hypotheses.filter(h=>h.status === "OPEN");
-      const selectionVariants = (bundle.planning_contracts ?? []).flatMap(c=>{
-        const diffs = selectableCapabilityDiffs(bundle,c).filter(ref=>sourceInvestigation(bundle,state,ref).status !== "READ_REQUIRED");
-        const requirements = (c.supported_requirements as string[]).filter(ref=>eligible.includes(ref));
-        if (!diffs.length || !requirements.length || !hypotheses.length) return [];
-        const fields = structuredClone(((defs.capabilitySelection as Json).properties ?? {})) as Json;
-        // 生成端按同一观察义务分组，避免合法枚举的笛卡尔积产生错误规则关联。
-        // 观察须适用同一规则。已读、可证的直接关系优先于它的下游观察。
-        const groups = new Map<string,{requirements:string[];fields:unknown[]}>();
-        for (const output of c.outputs as Json[]) {
-          const refs = requirements.filter(ref=>!Array.isArray(output.requirement_refs) || output.requirement_refs.includes(ref));
-          if (!refs.length) continue;
-          const key = JSON.stringify(refs), group = groups.get(key) ?? {requirements:refs,fields:[]};
-          group.fields.push(output.field); groups.set(key,group);
-        }
-        return [...groups.values()].flatMap(group=>diffs.flatMap(diff=>{
-          const relevance=sourceInvestigation(bundle,state,diff).invocation_relevance as Json|undefined;
-          const excluded=relevance&&relevance.capability_ref===c.capability_ref ? relevance.excluded_observations as string[] : [];
-          const direct = relevance && relevance.capability_ref === c.capability_ref &&
-            primaryAdmissionEffect(bundle, relevance.admission_effect as Json | undefined, state.planning_confirmation);
-          const observations=group.fields.filter(field=>!excluded.includes(String(field)) &&
-            (!direct || field === direct.observation_field));
-          if(!observations.length)return [];
-          // 与选择门禁使用同一受信结构，字段可选仍需模型提交规则、假设和可区分的对照。
-          return [{type:"object",additionalProperties:false,required:(defs.capabilitySelection as Json).required,
-          properties:{capability_ref:{const:c.capability_ref}, requirement_ref:{enum:group.requirements},
-            hypothesis_ref:{enum:hypotheses.map(h=>h.id)},diff_ref:{const:diff},
-            observation_field:{enum:observations},
-            changed_fields:{...(fields.changed_fields as Json),...(visibleDiffAnchors(bundle,state,diff).length ? {items:{type:"string",enum:visibleDiffAnchors(bundle,state,diff)}} : {})},
-            reachability_reason:fields.reachability_reason,discrimination_reason:fields.discrimination_reason}}];
-        }));
+      const fields=((defs.capabilitySelection as Json).properties ?? {}) as Json;
+      const selectionVariants=selectionOptions(bundle,state,grounded).map(option=>{
+        const anchors=visibleDiffAnchors(bundle,state,option.diff_ref);
+        // 只列出同一事实范围内的可选字段。实际假设、改动锚点和实验理由仍由模型选择。
+        return {type:"object",additionalProperties:false,required:(defs.capabilitySelection as Json).required,
+          properties:{capability_ref:{const:option.capability_ref},requirement_ref:{enum:option.requirements},
+            hypothesis_ref:{enum:hypotheses.map(h=>h.id)},diff_ref:{const:option.diff_ref},
+            observation_field:{enum:option.fields},
+            changed_fields:{...(fields.changed_fields as Json),...(anchors.length?{items:{type:"string",enum:anchors}}:{})},
+            reachability_reason:fields.reachability_reason,discrimination_reason:fields.discrimination_reason}};
       });
       branch.then.properties.payload = {type:"object",additionalProperties:false,required:["selection"],properties:{selection:{oneOf:selectionVariants}}};
       if (!capabilityFirst(state) || !selectionVariants.length) {

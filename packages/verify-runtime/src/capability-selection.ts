@@ -51,6 +51,61 @@ export function selectableCapabilityDiffs(bundle: ReleaseBundle, contract: Json)
   }))];
 }
 
+type DirectObservation = { requirement_ref: string; observation_field: string };
+
+/**
+ * 读取结构原件后，已安装能力才可把一个可区分的直接业务观察交给选测。
+ * 同一决定用于读取哪条规则、生成 Schema 和校验提交。其他 diff、规则和缺口仍各自判断。
+ */
+export function directSelectionObservation(bundle: ReleaseBundle, state: RunState, contract: Json, diffRef: string):
+  DirectObservation | undefined {
+  const relevance = sourceInvestigation(bundle, state, diffRef).invocation_relevance as Json | undefined;
+  if (relevance?.capability_ref !== contract.capability_ref) return;
+  const direct = primaryAdmissionEffect(bundle, relevance?.admission_effect as Json | undefined, state.planning_confirmation);
+  if (!direct) return;
+  const { requirement_ref, observation_field } = direct;
+  if (typeof requirement_ref !== "string" || typeof observation_field !== "string" ||
+      !strings(contract.supported_requirements).includes(requirement_ref) ||
+      strings(relevance?.excluded_observations).includes(observation_field) ||
+      !objects(contract.outputs).some(output => output.field === observation_field &&
+        (!Array.isArray(output.requirement_refs) || output.requirement_refs.includes(requirement_ref)))) return;
+  return { requirement_ref, observation_field };
+}
+
+/**
+ * Runtime 的动作菜单与原生 Schema 共用实际可选范围。规则已读但没有一个字段能绑定它时，
+ * 继续保留调查机会，不能预扣给一个生成器此时根本无法构造的 SELECT_CAPABILITY。
+ */
+export function selectionOptions(bundle: ReleaseBundle, state: RunState, grounded: readonly string[]) {
+  const eligible = assessReviewBasis(bundle, state.planning_confirmation).eligible_requirement_refs
+    .filter(ref => grounded.includes(ref));
+  if (!eligible.length || !state.hypotheses.some(h => h.status === "OPEN")) return [];
+  return registeredContracts(bundle).flatMap(contract => {
+    const supported = strings(contract.supported_requirements).filter(ref => eligible.includes(ref));
+    if (!supported.length) return [];
+    return selectableCapabilityDiffs(bundle, contract).flatMap(diffRef => {
+      const source = sourceInvestigation(bundle, state, diffRef);
+      if (source.status === "READ_REQUIRED") return [];
+      const relevance = source.invocation_relevance as Json | undefined;
+      const excluded = relevance?.capability_ref === contract.capability_ref ? strings(relevance?.excluded_observations) : [];
+      const direct = directSelectionObservation(bundle, state, contract, diffRef);
+      const groups = new Map<string, { requirements: string[]; fields: string[] }>();
+      for (const output of objects(contract.outputs)) {
+        if (typeof output.field !== "string" || excluded.includes(output.field) || direct && output.field !== direct.observation_field)
+          continue;
+        const requirements = supported.filter(ref => (!direct || ref === direct.requirement_ref) &&
+          (!Array.isArray(output.requirement_refs) || output.requirement_refs.includes(ref)));
+        if (!requirements.length) continue;
+        const key = JSON.stringify(requirements);
+        const group = groups.get(key) ?? { requirements, fields: [] };
+        group.fields.push(output.field);
+        groups.set(key, group);
+      }
+      return [...groups.values()].map(group => ({ ...group, capability_ref: String(contract.capability_ref), diff_ref: diffRef }));
+    });
+  });
+}
+
 /**
  * 给生成器提供可直接引用的标识符锚点，避免把 payment["paid_at"] 猜写成不存在的路径。
  * 只使用主图已展示的 diff 前缀及实际 READ 回执，不扫描未读源码、不推荐业务答案。
@@ -150,8 +205,7 @@ export function assessCapabilitySelection(bundle: ReleaseBundle, state: RunState
   const relevance=investigation.invocation_relevance as Json|undefined;
   if(relevance?.capability_ref===selection.capability_ref&&strings(relevance.excluded_observations).includes(selection.observation_field))
     add("SELECTION_CHANGE_MASKED_BY_INVOCATION", "observation_field", "已读源码分析表明：产生这个观察的所有已登记调用前提都使实际修改的表达式贡献相同标量。该观察不能区分这处变化；检查 invocation_relevance 的实参前提和原表达式，重新选择或登记能力缺口。其他字段并不因此自动合格。");
-  const direct = relevance?.capability_ref === selection.capability_ref &&
-    primaryAdmissionEffect(bundle, relevance.admission_effect as Json | undefined, state.planning_confirmation);
+  const direct = contract && directSelectionObservation(bundle, state, contract, selection.diff_ref);
   if (direct && selection.observation_field !== direct.observation_field)
     add("SELECTION_DIRECT_OBSERVATION_REQUIRED", "observation_field", "已读源码和登记工况给出了可区分的 Job 分配分支。先绑定该直接观察及其 R6 规则；最终资格可在对应范围内另外核实。");
   // 字面符号命中只是来源关联。即使命中也不能推断该字段必然支配所选观察结果。

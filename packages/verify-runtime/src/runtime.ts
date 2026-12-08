@@ -564,9 +564,11 @@ export class Runtime {
       // 只复制 Runtime/解析器的诊断工作产物，不复制模型原文、权限或预测答案。
       // 原件在 calls/operations；失败说明在独立字段跨 READ 保留，不能被新工具回执冲掉。
       const issues=result.issues??result.validation_issues;
+      const observation=(result.capability_gap_assessment as Json | undefined)?.registered_observation;
       pending.latest_rejection={rejected_ref:typeof result.rejected_ref==="string" ? result.rejected_ref : pending.latest_proposal_id,
         kind:result.status==="INVALID" ? "SCHEMA" : "SEMANTIC",issues:Array.isArray(issues) ? structuredClone(issues) : [],
         correction:typeof result.correction==="string" ? result.correction : null,
+        ...(observation&&Array.isArray(issues)&&issues.length===1?{registered_observation:structuredClone(observation as Json)}:{}),
         ...(typeof result.error_code==="string" ? {error_code:result.error_code} : {}),
         ...(typeof result.draft_ref==="string" ? {draft_ref:result.draft_ref} : {})};
     }
