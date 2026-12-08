@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
-import { createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomInt, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { GitHubInbox } from "./inbox.js";
 import { createGitHubApp } from "./server.js";
+import { refreshNextPullRequest } from "./intake-worker.js";
+import { GitHubReviewStore } from "./review-store.js";
+import type { GitHubPullRequestSnapshot } from "./github.js";
 import type { PullRequestDelivery } from "./webhook.js";
 
 const secret = "synthetic-github-webhook-secret-for-protocol-test";
@@ -51,12 +54,12 @@ test("PG+HTTP：并发收件幂等、原正文不可替换、过期租约不能�
     const requests = await Promise.all([post(payload()), post(payload())]);
     assert.deepEqual(requests.map(result => result.json().receipt).sort(), ["DUPLICATE", "RECORDED"]);
     assert.equal((await post(payload("reopened"))).statusCode, 409);
-    const claims = await Promise.all([store.claim(), store.claim()]);
+    const claims = await Promise.all([store.claim(30_000, ["19:31"]), store.claim(30_000, ["19:31"])]);
     const own = claims.filter(claim => claim?.delivery_id === id);
     assert.equal(own.length, 1);
     const first = own[0]!;
     await store.pool.query("UPDATE egap_github_app.deliveries SET lease_until=now() - interval '1 second' WHERE delivery_id=$1", [id]);
-    const next = await store.claim();
+    const next = await store.claim(30_000, ["19:31"]);
     assert.equal(next?.delivery_id, id);
     assert.notEqual(first.lease_id, next!.lease_id);
     assert.equal(await store.settle(first, "DONE"), false);
@@ -69,6 +72,84 @@ test("PG+HTTP：并发收件幂等、原正文不可替换、过期租约不能�
   } finally {
     await api.close();
     await store.pool.query("DELETE FROM egap_github_app.deliveries WHERE delivery_id=$1", [id]);
+    await store.close();
+  }
+});
+
+test("PG+HTTP：收件原子登记审查，旧 GET 不能覆盖，换规则或重新打开建立新修订", { skip: !databaseUrl }, async () => {
+  const store = new GitHubInbox(databaseUrl!);
+  const reviews = new GitHubReviewStore(store);
+  const api = createGitHubApp({ webhookSecret: secret, inbox: store, isInstalledProject: () => true });
+  const number = randomInt(1000, 2 ** 31 - 1);
+  const key = `19:31:${number}`;
+  const sent: string[] = [];
+  const enqueue = async (action = "synchronize") => {
+    // Webhook 附带的伪 head 不能成为审查对象。Worker 必须使用实际 GET 读取结果。
+    const body = JSON.stringify({ action, number, installation: { id: 19 }, repository: { id: 31 },
+      pull_request: { number, head: { sha: "f".repeat(40) } } });
+    const id = randomUUID();
+    sent.push(id);
+    const response = await api.inject({ method: "POST", url: "/webhooks/github", headers: headers(id, body), payload: body });
+    assert.deepEqual(response.json(), { receipt: "RECORDED" });
+    return id;
+  };
+  const testScope = { scope_sha256: "1".repeat(64), profile_sha256: "2".repeat(64), target_refs: ["refs/heads/main"] };
+  let scope = testScope;
+  let snapshot: GitHubPullRequestSnapshot = { installation_id: "19", repository_id: "31", pull_request: number,
+    source_repository_id: "31", state: "open", draft: false, candidate_sha: "a".repeat(40), target_sha: "b".repeat(40),
+    target_ref: "refs/heads/main" };
+  const refresh = async () => assert(await refreshNextPullRequest(store, reviews, new Map([["19:31",
+    { scope, github: { async readPullRequest(pr: number) { assert.equal(pr, number); return snapshot; } } }]])));
+  const current = () => reviews.currentReview(key, testScope.scope_sha256);
+  try {
+    await store.migrate();
+    await reviews.migrate();
+    const firstDelivery = await enqueue("opened");
+    await refresh();
+    const initial = await current();
+    assert.equal(initial?.revision, 1);
+    assert.equal(initial.snapshot.candidate_sha, "a".repeat(40));
+    const firstReceipt = (await store.pool.query("SELECT state,result_code,review_id FROM egap_github_app.deliveries WHERE delivery_id=$1", [firstDelivery])).rows[0];
+    assert.deepEqual(firstReceipt, { state: "DONE", result_code: "REVIEW_REGISTERED", review_id: initial.run_id });
+    await enqueue();
+    await refresh();
+    assert.equal((await current())?.run_id, initial.run_id);
+    assert.equal(await reviews.currentReview(key, "3".repeat(64)), null);
+
+    await enqueue();
+    const oldClaim = (await store.claim(30_000, ["19:31"]))!;
+    await enqueue();
+    const freshClaim = (await store.claim(30_000, ["19:31"]))!;
+    const earlier = snapshot;
+    snapshot = { ...snapshot, candidate_sha: "c".repeat(40) };
+    const next = await reviews.applyPullRequest(freshClaim, snapshot, scope);
+    assert.equal(next.code, "REVIEW_REGISTERED");
+    assert.equal((await reviews.applyPullRequest(oldClaim, earlier, scope)).code, "OLDER_REFRESH");
+    assert.equal((await current())?.run_id, next.run_id);
+    assert.equal((await current())?.revision, 2);
+
+    scope = { ...scope, profile_sha256: "4".repeat(64) };
+    await enqueue("edited");
+    await refresh();
+    assert.equal((await current())?.revision, 3);
+    assert.equal((await current())?.profile_sha256, scope.profile_sha256);
+    snapshot = { ...snapshot, draft: true };
+    await enqueue("converted_to_draft");
+    await refresh();
+    assert.equal(await current(), null);
+    snapshot = { ...snapshot, draft: false };
+    await enqueue("ready_for_review");
+    await refresh();
+    assert.equal((await current())?.revision, 4);
+    const history = (await store.pool.query(`
+      SELECT revision,superseded_at IS NOT NULL AS superseded FROM egap_github_app.review_runs WHERE pr_key=$1 ORDER BY revision
+    `, [key])).rows;
+    assert.deepEqual(history, [1, 2, 3, 4].map(revision => ({ revision, superseded: revision < 4 })));
+  } finally {
+    await api.close();
+    await store.pool.query("DELETE FROM egap_github_app.review_runs WHERE pr_key=$1", [key]);
+    await store.pool.query("DELETE FROM egap_github_app.review_heads WHERE pr_key=$1", [key]);
+    await store.pool.query("DELETE FROM egap_github_app.deliveries WHERE delivery_id=ANY($1::uuid[])", [sent]);
     await store.close();
   }
 });

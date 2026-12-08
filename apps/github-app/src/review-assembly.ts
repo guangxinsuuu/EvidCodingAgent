@@ -1,0 +1,116 @@
+import { execFile } from "node:child_process";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { parseReviewRequest, type ReviewRequest, type ReviewTask } from "@egap/contracts";
+import { digest, ProjectReviewAdmission, validateBundle, type ReleaseBundle } from "@egap/verify-runtime";
+import { GitHubAppError } from "./errors.js";
+import { initializeSource, pullRequestMergeBase, requireGitCommit, type ProductGitSource } from "./git-source.js";
+import type { RegisteredPullRequestReview, ReviewScope } from "./review-store.js";
+
+const execute = promisify(execFile);
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+
+export type ReviewRequestTemplate = Pick<ReviewRequest, "goal" | "owner_ref" | "requirements" | "known_gaps">;
+
+export interface FrozenReviewInputs {
+  readonly bundle: ReleaseBundle;
+  readonly task: ReviewTask;
+}
+
+export interface ReviewAssemblyOptions {
+  readonly source: ProductGitSource;
+  readonly admission: ProjectReviewAdmission;
+  readonly request: ReviewRequestTemplate;
+  readonly phasePlanning: boolean;
+  readonly python: string;
+  readonly scratchDirectory: string;
+}
+
+/**
+ * 项目侧受信配置 + 已登记的 PR 快照 → Python ReleaseBundle → Runtime ReviewTask。
+ * 一个任务使用自己的空 Git 工作区。Python 读取 commit/blob；候选不会进入控制平面工作树或执行环境。
+ */
+export class GitHubReleaseAssembler {
+  readonly scope: ReviewScope;
+  readonly #template: ReviewRequest;
+
+  constructor(private readonly options: ReviewAssemblyOptions) {
+    const { source, admission, request, phasePlanning } = options;
+    const repository = admission.profile.repository;
+    if (repository.kind !== "GITHUB_PULL_REQUEST" || request.goal.trim() !== request.goal)
+      throw new GitHubAppError("GITHUB_ASSEMBLY_PROJECT_INVALID");
+    // 借用共享请求协议验证部署模板。实际 PR 的身份和 Git 版本只在 prepare 时放入。
+    this.#template = parseReviewRequest({ schema_version: 1, request_id: "template", revision: 1,
+      requester_ref: `github-installation:${repository.installation_id}`, owner_ref: request.owner_ref,
+      goal: request.goal, non_goals: [], requirements: request.requirements, known_gaps: request.known_gaps,
+      baseline: { commit: "0".repeat(40), reason: "登记的比较基线", source_ref: source.repositoryUrl },
+      candidate: { commit: "0".repeat(40), source_ref: source.repositoryUrl }, predecessor_run_id: null });
+    this.scope = Object.freeze({ scope_sha256: admission.scopeDigest, target_refs: repository.allowed_target_refs,
+      profile_sha256: digest({ profile: admission.profileDigest, request: this.#template, phasePlanning }) });
+  }
+
+  async prepare(review: RegisteredPullRequestReview, predecessorRunId: string | null): Promise<FrozenReviewInputs> {
+    const { source, admission, phasePlanning, python, scratchDirectory } = this.options;
+    const registered = admission.profile.repository;
+    const { snapshot } = review;
+    if (registered.kind !== "GITHUB_PULL_REQUEST" || review.scope_sha256 !== this.scope.scope_sha256 ||
+        review.profile_sha256 !== this.scope.profile_sha256 || registered.installation_id !== snapshot.installation_id ||
+        registered.repository_id !== snapshot.repository_id || !registered.allowed_target_refs.includes(snapshot.target_ref) ||
+        snapshot.state !== "open" || snapshot.draft || snapshot.source_repository_id !== snapshot.repository_id) {
+      throw new GitHubAppError("GITHUB_REVIEW_SNAPSHOT_NOT_ADMISSIBLE", 409);
+    }
+    const privateDirectory = await mkdtemp(join(scratchDirectory, "review-"));
+    try {
+      const gitDirectory = join(privateDirectory, "product");
+      await mkdir(gitDirectory, { mode: 0o700 });
+      await initializeSource(gitDirectory, source.repositoryUrl);
+      const comparison = admission.profile.comparison;
+      const commits = [snapshot.candidate_sha, snapshot.target_sha];
+      if (comparison.basis === "REGISTERED_BASELINE") commits.push(comparison.baseline_commit);
+      await source.fetchCommits(gitDirectory, commits);
+      for (const commit of new Set(commits)) await requireGitCommit(gitDirectory, commit);
+      const baseline = comparison.basis === "REGISTERED_BASELINE" ? comparison.baseline_commit :
+        await pullRequestMergeBase(gitDirectory, snapshot.target_sha, snapshot.candidate_sha);
+      const request = parseReviewRequest({ ...this.#template,
+        request_id: `github:${snapshot.installation_id}:${snapshot.repository_id}:${snapshot.pull_request}`,
+        revision: review.revision, predecessor_run_id: predecessorRunId,
+        baseline: { ...this.#template.baseline, commit: baseline, reason: comparison.basis },
+        candidate: { ...this.#template.candidate, commit: snapshot.candidate_sha },
+      });
+      const requestFile = join(privateDirectory, "request.json");
+      const bundleFile = join(privateDirectory, "bundle.json");
+      await writeFile(requestFile, JSON.stringify(request), { mode: 0o600, flag: "wx" });
+      await assembleBundle(python, requestFile, bundleFile, gitDirectory, admission.profile.product_id,
+        admission.profile.business_pack.knowledge.revision, phasePlanning);
+      if ((await stat(bundleFile)).size > 2 * 1024 * 1024) throw new GitHubAppError("GITHUB_BUNDLE_TOO_LARGE", 409);
+      const bundle = validateBundle(JSON.parse(await readFile(bundleFile, "utf8")));
+      if (bundle.baseline_sha !== baseline || bundle.candidate_sha !== snapshot.candidate_sha ||
+          digest(bundle.review_request) !== digest(request)) throw new GitHubAppError("GITHUB_ASSEMBLY_IDENTITY_MISMATCH", 409);
+      const task = admission.freezeTask(bundle, { kind: "GITHUB_PULL_REQUEST", installation_id: snapshot.installation_id,
+        repository_id: snapshot.repository_id, pull_request: snapshot.pull_request,
+        target_ref: snapshot.target_ref, target_commit: snapshot.target_sha });
+      return { bundle, task };
+    } finally {
+      // 任务和原件在数据库按身份保存。仅移除本次 mkdtemp 创建的对象库与装配中间件。
+      await rm(privateDirectory, { recursive: true, force: true });
+    }
+  }
+}
+
+async function assembleBundle(python: string, requestFile: string, bundleFile: string, sourceDirectory: string,
+  productId: string, catalogCommit: string, phasePlanning: boolean): Promise<void> {
+  try {
+    await execute(python, ["-Es", "-m", "tools.registry.release_assembler", "--review-request", requestFile,
+      "--output", bundleFile, "--candidate-root", sourceDirectory, "--product-id", productId,
+      "--catalog-commit", catalogCommit, "--input-provenance", "REGISTERED_EXTERNAL_PRODUCT",
+      ...(phasePlanning ? ["--phase-planning"] : [])], { cwd: root, timeout: 65_000, maxBuffer: 32_768,
+      env: { PATH: process.env["PATH"], LANG: "C.UTF-8" } });
+  } catch (error) {
+    const output = typeof error === "object" && error !== null && "stdout" in error ? error.stdout : undefined;
+    // 只从既有 CLI 的稳定机器回执取错误码。路径、源码、stderr 抛栈等留在隔离进程。
+    const rejection = typeof output === "string" && /^\{"status": "REJECTED", "error_code": "([A-Z0-9_]{1,100})"\}\s*$/.exec(output);
+    throw new GitHubAppError(rejection ? rejection[1]! : "GITHUB_RELEASE_ASSEMBLY_FAILED", 422);
+  }
+}

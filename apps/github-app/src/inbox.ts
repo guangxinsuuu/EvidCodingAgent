@@ -5,6 +5,8 @@ import type { PullRequestDelivery, WebhookInbox } from "./webhook.js";
 
 export interface ClaimedDelivery extends PullRequestDelivery {
   readonly lease_id: string;
+  /** PostgreSQL bigint 保留十进制文本。用于比较同一 PR 的并发刷新顺序。 */
+  readonly lease_order: string;
   readonly attempts: number;
 }
 
@@ -21,7 +23,8 @@ export class GitHubInbox implements WebhookInbox {
 
   async close(): Promise<void> { await this.pool.end(); }
 
-  private async transaction<T>(apply: (client: PoolClient) => Promise<T>): Promise<T> {
+  /** 内部账本共用事务。收件结算和后续审查任务入队必须一起提交。 */
+  async transaction<T>(apply: (client: PoolClient) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
     try {
       await client.query("BEGIN");
@@ -41,6 +44,7 @@ export class GitHubInbox implements WebhookInbox {
       await client.query("SELECT pg_advisory_xact_lock(671894237)");
       await client.query(`
         CREATE SCHEMA IF NOT EXISTS egap_github_app;
+        CREATE SEQUENCE IF NOT EXISTS egap_github_app.refresh_order;
         CREATE TABLE IF NOT EXISTS egap_github_app.deliveries (
           delivery_id uuid PRIMARY KEY,
           body_sha256 text NOT NULL,
@@ -55,6 +59,9 @@ export class GitHubInbox implements WebhookInbox {
           received_at timestamptz NOT NULL DEFAULT now(),
           completed_at timestamptz
         );
+        ALTER TABLE egap_github_app.deliveries ADD COLUMN IF NOT EXISTS lease_order bigint;
+        ALTER TABLE egap_github_app.deliveries ADD COLUMN IF NOT EXISTS result_code text;
+        ALTER TABLE egap_github_app.deliveries ADD COLUMN IF NOT EXISTS review_id uuid;
         CREATE INDEX IF NOT EXISTS github_queued_deliveries
           ON egap_github_app.deliveries (received_at, delivery_id)
           WHERE state IN ('QUEUED','LEASED');
@@ -85,36 +92,40 @@ export class GitHubInbox implements WebhookInbox {
    * 领取读取 PR 的工作。届满可重新查询当前 PR，后续副作用使用独立执行身份。
    * lease_id 每次领先一代，旧 Worker 不能交回同一投递。所有领取均留在原记录。
    */
-  async claim(leaseMs = 30_000): Promise<ClaimedDelivery | null> {
+  async claim(leaseMs = 30_000, routes?: readonly string[]): Promise<ClaimedDelivery | null> {
     if (!Number.isSafeInteger(leaseMs) || leaseMs < 1000 || leaseMs > 120_000)
       throw new GitHubAppError("INVALID_DELIVERY_LEASE");
     const lease = randomUUID();
     return this.transaction(async client => {
       await client.query(`
-        UPDATE egap_github_app.deliveries SET state='BLOCKED', completed_at=now(), lease_id=NULL, lease_until=NULL
+        UPDATE egap_github_app.deliveries SET state='BLOCKED', result_code='DELIVERY_RETRY_LIMIT',
+          completed_at=now(), lease_id=NULL, lease_until=NULL
         WHERE state='LEASED' AND lease_until<=now() AND attempts >= $1
-      `, [maxAttempts]);
+          AND ($2::text[] IS NULL OR installation_id||':'||repository_id=ANY($2::text[]))
+      `, [maxAttempts, routes ?? null]);
       const row = (await client.query<Omit<ClaimedDelivery, "pull_request"> & { pull_request: string }>(`
         WITH next_delivery AS (
           SELECT delivery_id FROM egap_github_app.deliveries
           WHERE (state='QUEUED' OR state='LEASED' AND lease_until<=now()) AND attempts < $3
+            AND ($4::text[] IS NULL OR installation_id||':'||repository_id=ANY($4::text[]))
           ORDER BY received_at, delivery_id FOR UPDATE SKIP LOCKED LIMIT 1
         )
         UPDATE egap_github_app.deliveries SET state='LEASED', lease_id=$1, attempts=attempts+1,
+          lease_order=nextval('egap_github_app.refresh_order'),
           lease_until=now()+($2::integer * interval '1 millisecond')
         WHERE delivery_id=(SELECT delivery_id FROM next_delivery)
-        RETURNING ${selectIdentity}, lease_id::text, attempts
-      `, [lease, leaseMs, maxAttempts])).rows[0];
+        RETURNING ${selectIdentity}, lease_id::text, lease_order::text, attempts
+      `, [lease, leaseMs, maxAttempts, routes ?? null])).rows[0];
       return row ? { ...row, pull_request: Number(row.pull_request) } : null;
     });
   }
 
   /** 只结算仍有效的原租约。领取过期后旧回复不会改变当前 Worker 的处理结论。 */
-  async settle(delivery: ClaimedDelivery, state: "DONE" | "BLOCKED"): Promise<boolean> {
+  async settle(delivery: ClaimedDelivery, state: "DONE" | "BLOCKED", resultCode?: string): Promise<boolean> {
     const result = await this.pool.query(`
-      UPDATE egap_github_app.deliveries SET state=$3, completed_at=now(), lease_id=NULL, lease_until=NULL
-      WHERE delivery_id=$1 AND lease_id=$2 AND state='LEASED' AND lease_until>now()
-    `, [delivery.delivery_id, delivery.lease_id, state]);
+      UPDATE egap_github_app.deliveries SET state=$3, result_code=$4, completed_at=now(), lease_id=NULL, lease_until=NULL
+      WHERE delivery_id=$1 AND lease_id=$2 AND state='LEASED' AND lease_until>clock_timestamp()
+    `, [delivery.delivery_id, delivery.lease_id, state, resultCode ?? null]);
     return result.rowCount === 1;
   }
 }

@@ -1,5 +1,6 @@
 import { createPrivateKey, sign, type KeyObject } from "node:crypto";
 import { GitHubAppError } from "./errors.js";
+import { fetchGitHubObjects, type ProductGitSource } from "./git-source.js";
 import { githubNumericId } from "./webhook.js";
 
 const api = "https://api.github.com";
@@ -70,10 +71,11 @@ const permissions = {
  * 受信 GitHub 适配器。按项目缩小安装令牌及读/写用途，App 私钥从不离开这一层。
  * readPullRequest / createAdvisoryCheck 都走固定 GitHub API。没有任意 URL、评论、提交或合并能力。
  */
-export class GitHubClient {
+export class GitHubClient implements ProductGitSource {
   readonly #appId: string;
   readonly #signer: KeyObject;
   readonly #repositoryPath: string;
+  readonly repositoryUrl: string;
   readonly #tokens = new Map<TokenPurpose, InstallationToken>();
   readonly #registration: GitHubRepositoryRegistration;
 
@@ -91,6 +93,7 @@ export class GitHubClient {
       throw new GitHubAppError("GITHUB_APP_PRIVATE_KEY_INVALID");
     this.#registration = Object.freeze({ ...registration });
     this.#repositoryPath = `/repos/${registration.owner}/${registration.name}`;
+    this.repositoryUrl = `https://github.com/${registration.owner}/${registration.name}.git`;
   }
 
   private jwt(): string {
@@ -163,6 +166,11 @@ export class GitHubClient {
     if (!Number.isSafeInteger(number) || number < 1) throw new GitHubAppError("INVALID_PULL_REQUEST_NUMBER", 400);
     const value = await this.requestJson(`${this.#repositoryPath}/pulls/${number}`, await this.token("source"), "GET");
     return parsePullRequestSnapshot(value, this.#registration, number);
+  }
+
+  /** 只读取本项目的精确提交对象；装配器、模型和实验均拿不到安装令牌。 */
+  async fetchCommits(directory: string, commits: readonly string[]): Promise<void> {
+    await fetchGitHubObjects(directory, this.repositoryUrl, commits, await this.token("source"));
   }
 
   /** 仅发布咨询检查。固定名称与资格检查分开；尚未验证的项目永不会写 success。 */

@@ -1,0 +1,169 @@
+import { constants } from "node:fs";
+import { mkdir, open, readFile } from "node:fs/promises";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { installedBusinessPack, ProjectReviewAdmission, Runtime, type Limits, type RegisteredReviewProject,
+  type RuntimeConfig } from "@egap/verify-runtime";
+import { createVerifyServer } from "@egap/verify-runtime/server";
+import { GitHubAppError } from "./errors.js";
+import { GitHubClient, type GitHubRepositoryRegistration } from "./github.js";
+import { localGraphDriver } from "./graph-driver.js";
+import { GitHubInbox } from "./inbox.js";
+import { refreshNextPullRequest, type IntakeProject } from "./intake-worker.js";
+import { GitHubPublicationStore } from "./publication-store.js";
+import { publishNextAdvisory } from "./publication-worker.js";
+import { GitHubReleaseAssembler, type ReviewRequestTemplate } from "./review-assembly.js";
+import { GitHubReviewStore } from "./review-store.js";
+import { cancelSupersededReview, planNextReview, type PlanningProject } from "./review-worker.js";
+import { createGitHubApp } from "./server.js";
+
+const root = fileURLToPath(new URL("../../../", import.meta.url));
+
+interface ProjectConfig {
+  readonly tenant_id: string;
+  readonly project_id: string;
+  readonly product_id: string;
+  readonly business_pack_id: string;
+  readonly repository: GitHubRepositoryRegistration;
+  readonly target_refs: readonly string[];
+  readonly comparison: RegisteredReviewProject["comparison"];
+  readonly request: ReviewRequestTemplate;
+  readonly phase_planning: boolean;
+  readonly limits: Limits;
+}
+
+interface AppConfig {
+  readonly app_id: string;
+  readonly app_private_key_file: string;
+  readonly webhook_secret_file: string;
+  readonly runtime_token_key_file: string;
+  readonly database_url_file: string;
+  readonly model: RuntimeConfig["model"];
+  readonly registry_python?: string;
+  readonly graph_python?: string;
+  readonly port?: number;
+  readonly projects: readonly ProjectConfig[];
+}
+
+async function privateText(path: string): Promise<string> {
+  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = await file.stat();
+    if (!info.isFile() || (info.mode & 0o077) !== 0 || info.size > 128 * 1024)
+      throw new GitHubAppError("GITHUB_PRIVATE_CONFIG_REQUIRED");
+    // 同一 fd 检查和读取，避免符号链接及检查与读取之间替换文件。
+    const bytes = Buffer.alloc(128 * 1024 + 1);
+    let size = 0;
+    while (size < bytes.length) {
+      const { bytesRead } = await file.read(bytes, size, bytes.length - size, null);
+      if (!bytesRead) break;
+      size += bytesRead;
+    }
+    if (size === bytes.length) throw new GitHubAppError("GITHUB_PRIVATE_CONFIG_TOO_LARGE");
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, size)).trim();
+  } finally { await file.close(); }
+}
+
+async function workerLoop(name: string, signal: AbortSignal, step: () => Promise<boolean>): Promise<void> {
+  while (!signal.aborted) {
+    let didWork = false;
+    try { didWork = await step(); }
+    catch { process.stderr.write(JSON.stringify({ worker: name, status: "RETRY_PENDING" }) + "\n"); }
+    if (!didWork && !signal.aborted) await delay(750, undefined, { signal }).catch(() => {});
+  }
+}
+
+/**
+ * 操作员私有配置 → 项目注册 → PostgreSQL/Runtime → 对外验签入口与四条后台队列。
+ * 外层 TLS 入口仅转发 Webhook；每个 Runtime 使用独立回环端口，Python 只拿单 Run token。
+ */
+export async function main(argv = process.argv.slice(2)): Promise<void> {
+  if (argv.length !== 2 || argv[0] !== "--config") throw new GitHubAppError("GITHUB_CONFIG_FILE_REQUIRED");
+  const path = resolve(argv[1]!);
+  const config = JSON.parse(await privateText(path)) as AppConfig;
+  if (!Array.isArray(config.projects) || config.projects.length < 1 ||
+      (config.port !== undefined && (!Number.isInteger(config.port) || config.port < 0 || config.port > 65_535))) {
+    throw new GitHubAppError("GITHUB_APP_CONFIG_INVALID");
+  }
+  const configFile = (name: string) => resolve(dirname(path), name);
+  const [pem, webhookSecret, runtimeKey, databaseUrl, plannerPrompt] = await Promise.all([
+    privateText(configFile(config.app_private_key_file)), privateText(configFile(config.webhook_secret_file)),
+    privateText(configFile(config.runtime_token_key_file)), privateText(configFile(config.database_url_file)),
+    readFile(join(root, "services", "verify-agent", "planner-prompt.txt"), "utf8"),
+  ]);
+  if (!/^[0-9a-f]{64}$/.test(runtimeKey)) throw new GitHubAppError("GITHUB_RUNTIME_TOKEN_KEY_INVALID");
+  if ([config.graph_python, config.registry_python].some(python => python !== undefined && !isAbsolute(python)))
+    throw new GitHubAppError("GITHUB_PYTHON_PATH_MUST_BE_ABSOLUTE");
+  const registryPython = config.registry_python ?? join(root, "tools", "registry", ".venv", "bin", "python");
+  const graphPython = config.graph_python ?? join(root, "services", "verify-agent", ".venv", "bin", "python");
+  const scratchDirectory = join(root, "tmp", "github-app");
+  await mkdir(scratchDirectory, { mode: 0o700, recursive: true });
+
+  const inbox = new GitHubInbox(databaseUrl);
+  const reviews = new GitHubReviewStore(inbox);
+  const publications = new GitHubPublicationStore(inbox);
+  const routes = new Map<string, IntakeProject>();
+  const planning = new Map<string, PlanningProject>();
+  const checkByProfile = new Map<string, GitHubClient>();
+  const checkByScope = new Map<string, GitHubClient>();
+  const runtimeByScope = new Map<string, Runtime>();
+  const runtimeServers: ReturnType<typeof createVerifyServer>[] = [];
+  const workers: Promise<void>[] = [];
+  const lifetime = new AbortController();
+  const stop = () => lifetime.abort();
+  const receiver = createGitHubApp({ webhookSecret, inbox,
+    isInstalledProject: (installation, repository) => routes.has(`${installation}:${repository}`) });
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
+  try {
+    await inbox.migrate();
+    await reviews.migrate();
+    for (const project of config.projects) {
+      const routeKey = `${project.repository.installation_id}:${project.repository.repository_id}`;
+      if (routes.has(routeKey)) throw new GitHubAppError("GITHUB_DUPLICATE_REPOSITORY_REGISTRATION");
+      const github = new GitHubClient(config.app_id, pem, project.repository);
+      const registration: RegisteredReviewProject = { tenant_id: project.tenant_id, project_id: project.project_id,
+        product_id: project.product_id, comparison: project.comparison, business_pack: installedBusinessPack(project.business_pack_id),
+        repository: { kind: "GITHUB_PULL_REQUEST", installation_id: project.repository.installation_id,
+          repository_id: project.repository.repository_id, allowed_target_refs: project.target_refs } };
+      const admission = new ProjectReviewAdmission(registration);
+      const assembler = new GitHubReleaseAssembler({ admission, source: github, request: project.request,
+        phasePlanning: project.phase_planning, python: registryPython, scratchDirectory });
+      const runtime = new Runtime({ databaseUrl, model: config.model, plannerPrompt, registeredProject: admission.profile,
+        registeredRunFence: { admit: reviews.admitRuntime.bind(reviews), mayDispatch: reviews.runtimeMayDispatch.bind(reviews) } });
+      runtimeByScope.set(assembler.scope.scope_sha256, runtime);
+      await runtime.store.migrate();
+      const server = createVerifyServer(runtime);
+      runtimeServers.push(server);
+      const local = await server.listen({ host: "127.0.0.1", port: 0 });
+      const graph = localGraphDriver(graphPython, local, (config.model.timeoutMs + 20_000) * 12);
+      routes.set(routeKey, { scope: assembler.scope, github });
+      planning.set(assembler.scope.profile_sha256, { assembler, github, runtime, graph, limits: project.limits });
+      checkByProfile.set(assembler.scope.profile_sha256, github);
+      checkByScope.set(assembler.scope.scope_sha256, github);
+    }
+    const address = await receiver.listen({ host: "127.0.0.1", port: config.port ?? 4180 });
+    process.stdout.write(JSON.stringify({ status: "LISTENING", receiver: address, scope: "ADVISORY_PLANNING" }) + "\n");
+    const tokenKey = Buffer.from(runtimeKey, "hex");
+    workers.push(workerLoop("pull-request-intake", lifetime.signal, () => refreshNextPullRequest(inbox, reviews, routes)));
+    workers.push(workerLoop("review-planning", lifetime.signal, () => planNextReview(reviews, planning, tokenKey, lifetime.signal)));
+    workers.push(workerLoop("review-cancellation", lifetime.signal, () => cancelSupersededReview(reviews, runtimeByScope)));
+    workers.push(workerLoop("check-publication", lifetime.signal, () => publishNextAdvisory(publications, checkByProfile, checkByScope)));
+    await Promise.all(workers);
+  } finally {
+    lifetime.abort();
+    process.removeListener("SIGINT", stop);
+    process.removeListener("SIGTERM", stop);
+    await receiver.close();
+    await Promise.allSettled(workers);
+    // 先等待已接收的 Runtime handler 完成真实用量结算，再关闭数据库连接。
+    await Promise.allSettled(runtimeServers.map(server => server.close()));
+    await Promise.allSettled([...runtimeByScope.values()].map(runtime => runtime.close()));
+    await inbox.close();
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(() => { process.stderr.write("GitHub App startup failed. Check its private configuration and database.\n"); process.exitCode = 1; });
+}

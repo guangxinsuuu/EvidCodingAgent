@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { PoolClient } from "pg";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
 import type { RegisteredReviewProject } from "./registered-review.js";
 import { validateProductBinding, type ProductBinding } from "./product-authority.js";
@@ -55,6 +56,14 @@ export interface RuntimeConfig {
   assertEvidenceDispatchAllowed?: (runId: string) => Promise<void>;
   /** 仅受信 App/Worker 启动参数提供。旧本地任务沿用未登记的本地校准命名空间。 */
   registeredProject?: RegisteredReviewProject;
+  /**
+   * 仅同一个 PostgreSQL 中的可信调度账本可以提供。准入和派发读取/更新原授权行，
+   * 不在事务中访问 GitHub 或调用模型。已经登记派发的调用仍按正常回执和费用对账。
+   */
+  registeredRunFence?: {
+    admit(client: PoolClient, runId: string, scopeSha: string, task: ReviewTask): Promise<boolean>;
+    mayDispatch(client: PoolClient, runId: string, scopeSha: string): Promise<boolean>;
+  };
 }
 /** plan_repairs 从 model_calls 总额内预留，不能作为额外、未计费调用。 */
 export interface Limits { model_calls: number; reads: number; no_progress: number; plan_repairs?: number }

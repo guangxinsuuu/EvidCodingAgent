@@ -61,6 +61,7 @@ export class Runtime {
     requireThat(config.reviewPlanningMode === undefined || ["CAPABILITY_FIRST","DIRECT_DRAFT"].includes(config.reviewPlanningMode),"INVALID_REVIEW_PLANNING_MODE",400);
     requireThat(config.model.seed === undefined || Number.isSafeInteger(config.model.seed) && config.model.seed >= 0 && config.model.seed <= 2147483647, "INVALID_MODEL_SEED", 400);
     this.project = config.registeredProject ? new ProjectReviewAdmission(config.registeredProject) : undefined;
+    requireThat(!config.registeredRunFence || this.project, "REGISTERED_RUN_FENCE_REQUIRES_PROJECT", 400);
     this.store = new Store(config.databaseUrl);
     const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
       "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "phase-assertions.js", "plan-semantics.js", "capability-selection.js", "source-investigation.js", "read-windows.js", "investigation-reading.js", "phase-result-source.js", "paired-inputs.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
@@ -92,7 +93,8 @@ export class Runtime {
       phase_contract_sha256: digest(phaseContract),
       planning_registry_sha256: installedPlanning.identity,
       ...(this.project ? { registered_review_profile_sha256: this.project.profileDigest,
-        review_task_schema_sha256: digest(reviewTaskSchema) } : {}),
+        review_task_schema_sha256: digest(reviewTaskSchema),
+        ...(config.registeredRunFence ? { registered_run_fence: "ATOMIC_ADMISSION_AND_DISPATCH" } : {}) } : {}),
       // 测量说明虽无裁决权，也会影响 Agent 的选择；恢复必须绑定同一登记件，
       // 不能保持 JS 不变而悄悄切换源码摘录，再把不同上下文算成同一次实验。
       observation_definition_sha256:observationDefinitionDigest,
@@ -148,6 +150,10 @@ export class Runtime {
       state.review_planning_mode = this.config.reviewPlanningMode ?? "CAPABILITY_FIRST";
     }
     await this.store.transaction(async c => {
+      if (this.config.registeredRunFence && task && scope) {
+        // 先锁外部当前修订，再锁 Run。登记回执和 Run 插入必须一起提交，撤销方才可精确清理。
+        requireThat(await this.config.registeredRunFence.admit(c, id, scope, task), "REGISTERED_REVIEW_NO_LONGER_CURRENT", 409);
+      }
       if (bundle.task_mode === "RELEASE_VERIFICATION" && bundle.review_request) {
         const request = bundle.review_request;
         // 项目范围进入锁和查重键，两个租户可使用相同的审查编号。历史本地任务保留原锁身份。
@@ -197,6 +203,11 @@ export class Runtime {
   private active(row: RunRow): void {
     requireThat(row.state.status === "ACTIVE", "RUN_NOT_ACTIVE");
     requireThat(row.state.config_digest === this.configDigest, "CONFIG_DRIFT");
+  }
+  /** 调用顺序固定为调度账本行 → Runtime 行，避免准入、撤销和派发交错时形成反向锁。 */
+  private async registeredReviewCurrent(client: PoolClient, id: string): Promise<boolean> {
+    return this.config.registeredRunFence && this.project ?
+      this.config.registeredRunFence.mayDispatch(client, id, this.project.scopeDigest) : true;
   }
   private nextCommand(state: RunState): string { return `decision:${state.decision_basis_revision}:${state.model_calls_used}`; }
   /** 上游原件的使用权限独立于 Run token；历史缓存、已读回执和模型上下文均不能绕过撤权。
@@ -279,13 +290,16 @@ export class Runtime {
     await this.reconcile(id);
     await this.drainReads(id);
     const registered = await this.store.transaction(async c => {
+      const mayDispatch = await this.registeredReviewCurrent(c, id);
       const row = await this.store.lock(c, id); const s = row.state;
+      if (!mayDispatch) await this.cancelActiveRun(c, s, "REGISTERED_REVIEW_SUPERSEDED");
       const existing = await c.query<CallRow>("SELECT * FROM verify_runtime.calls WHERE run_id=$1 AND command_id=$2", [id, command.command_id]);
       if (existing.rows[0]) {
         requireThat(existing.rows[0].basis === command.based_on_decision_revision, "COMMAND_ID_CONFLICT");
         // 重放返回行锁内的原快照，避免在第二次查询时混入并发调用的新结果。
         return { ...existing.rows[0], run_status: s.status };
       }
+      if (!mayDispatch) return null;
       this.active(row);
       requireThat(command.based_on_decision_revision === s.decision_basis_revision && command.command_id === this.nextCommand(s), "STALE_DECISION");
       const pending = await c.query("SELECT id FROM verify_runtime.calls WHERE run_id=$1 AND (status IN ('RESERVED','DISPATCHED') OR (status='COMPLETED' AND applied=false)) UNION ALL SELECT id FROM verify_runtime.operations WHERE run_id=$1 AND status IN ('QUEUED','DISPATCHED')", [id]);
@@ -357,11 +371,14 @@ export class Runtime {
     });
     if (!registered) {
       const state = (await this.projection(id));
+      if (state.status === "CANCELLED") return { status: "CANCELLED", run_status: "CANCELLED" };
       return { status: "BLOCKED", reason: state.stop_reason };
     }
     if (registered.status !== "RESERVED") return this.callProjection(registered);
     const dispatch = await this.store.transaction(async c => {
+      const mayDispatch = await this.registeredReviewCurrent(c, id);
       const row = await this.store.lock(c, id);
+      if (!mayDispatch) await this.cancelActiveRun(c, row.state, "REGISTERED_REVIEW_SUPERSEDED");
       const call = (await c.query<CallRow>("SELECT * FROM verify_runtime.calls WHERE id=$1", [registered.id])).rows[0]!;
       if (call.status !== "RESERVED") return false;
       if (row.state.status !== "ACTIVE" || row.state.config_digest !== this.configDigest || row.state.decision_basis_revision !== call.basis) {
@@ -635,7 +652,12 @@ export class Runtime {
     const version = (input as {schema_version?:number})?.schema_version;
     const p: RuntimeProposal = version === 2 ? parseEvidenceDecisionProposal(input) : version === 3 ? parseReviewDecisionProposal(input) : parseDecisionProposal(input);
     const admitted = await this.store.transaction(async c => {
+      const current = await this.registeredReviewCurrent(c, id);
       const row = await this.store.lock(c, id); const s = row.state;
+      if (!current) {
+        await this.cancelActiveRun(c, s, "REGISTERED_REVIEW_SUPERSEDED");
+        return null;
+      }
       const old = (await c.query<OperationRow>("SELECT * FROM verify_runtime.operations WHERE run_id=$1 AND proposal_id=$2", [id, p.proposal_id])).rows[0];
       if (old) { requireThat(canonical(old.proposal) === canonical(p), "PROPOSAL_ID_CONFLICT"); return old.id; }
       this.active(row);
@@ -884,6 +906,7 @@ export class Runtime {
       await this.store.event(c, s, "PROPOSAL_REGISTERED", { proposal_id: p.proposal_id, operation_id: opId, status });
       await this.store.save(c, s); return opId;
     });
+    requireThat(admitted, "RUN_NOT_ACTIVE");
     await this.drainReads(id);
     return this.operation(id, admitted);
   }
@@ -894,7 +917,9 @@ export class Runtime {
    */
   private async drainReads(id: string): Promise<void> {
     const reserved = await this.store.transaction(async c => {
+      const current = await this.registeredReviewCurrent(c, id);
       const row = await this.store.lock(c, id);
+      if (!current) await this.cancelActiveRun(c, row.state, "REGISTERED_REVIEW_SUPERSEDED");
       const queued = await c.query<OperationRow>("SELECT * FROM verify_runtime.operations WHERE run_id=$1 AND status='QUEUED' ORDER BY created_at", [id]);
       const work: { op: OperationRow; bundle: RunRow["bundle"]; epoch: number }[] = [];
       for (const op of queued.rows) {
@@ -981,8 +1006,7 @@ export class Runtime {
     await this.store.transaction(async c => {
       const { state } = await this.store.lock(c, id);
       this.assertProjectAccess(state.project_scope_sha256);
-      if (state.status === "ACTIVE") { state.status = "CANCELLED"; state.stop_reason = "OPERATOR_CANCELLED"; state.decision_basis_revision += 1;
-        await this.store.event(c, state, "RUN_CANCELLED", {}); await this.store.save(c, state); }
+      await this.cancelActiveRun(c, state, "OPERATOR_CANCELLED");
     });
     try { return await this.projection(id); }
     catch (error) {
@@ -992,6 +1016,18 @@ export class Runtime {
       return { run_id: id, status: row.state.status, stop_reason: row.state.stop_reason, source_access: "UNAVAILABLE" };
     }
   }
+
+  /** 撤销只改变当前 Run，保留所有已预留/已派发操作和实际用量。调用方持有 Run 锁。 */
+  private async cancelActiveRun(client: PoolClient, state: RunState, reason: "OPERATOR_CANCELLED" | "REGISTERED_REVIEW_SUPERSEDED"): Promise<void> {
+    if (state.status !== "ACTIVE") return;
+    state.status = "CANCELLED";
+    state.stop_reason = reason;
+    state.decision_basis_revision += 1;
+    await this.store.event(client, state, "RUN_CANCELLED", reason === "OPERATOR_CANCELLED" ? {} : { reason });
+    await this.store.save(client, state);
+  }
 }
 
-export type { RuntimeConfig, EvidenceReadPort, Limits } from "./types.js";
+export type { RuntimeConfig, EvidenceReadPort, Limits, ReleaseBundle } from "./types.js";
+export { digest, validateBundle } from "./types.js";
+export { ProjectReviewAdmission, installedBusinessPack, type RegisteredReviewProject } from "./registered-review.js";

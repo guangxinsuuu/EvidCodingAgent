@@ -451,6 +451,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--candidate-root", type=Path)
     parser.add_argument("--product-id", help="安装侧登记的独立产品；必须同时提供正式请求与候选仓库")
     parser.add_argument("--phase-planning", action="store_true", help="显式登记固定阶段实验的规划接口；不授予派发权限")
+    parser.add_argument("--catalog-commit", default=CATALOG_COMMIT,
+                        help="受信安装侧登记的规则目录提交；默认保留本地校准目录版本")
     parser.add_argument("--input-provenance", choices=["LOCAL_COMMITTED_RELEASE", "CALIBRATION_SYNTHETIC", "REGISTERED_EXTERNAL_PRODUCT"], default="LOCAL_COMMITTED_RELEASE")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -464,12 +466,13 @@ def main(argv: list[str] | None = None) -> int:
             from .review_request import read_review_request
             bundle = assemble_review_request(args.root, read_review_request(args.review_request),
                                              candidate_root=args.candidate_root, input_provenance=args.input_provenance, product_id=args.product_id,
-                                             phase_planning=args.phase_planning)
+                                             catalog_commit=args.catalog_commit, phase_planning=args.phase_planning)
         else:
             _require(all(value is not None for value in (args.baseline, args.candidate, args.goal)),
                      "RELEASE_ARGUMENTS_REQUIRED")
             bundle = assemble_release(args.root, args.baseline, args.candidate, args.goal, args.requirement,
-                                      candidate_root=args.candidate_root, input_provenance=args.input_provenance)
+                                      candidate_root=args.candidate_root, input_provenance=args.input_provenance,
+                                      catalog_commit=args.catalog_commit)
         # 仅输出 bundle，不能借 CLI 覆盖冻结 docs/README 或已有实验材料。
         resolved = args.output.resolve()
         _require("docs" not in resolved.parts and resolved.name.lower() != "readme.md", "RELEASE_OUTPUT_FORBIDDEN")

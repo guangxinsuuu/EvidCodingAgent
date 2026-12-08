@@ -1,0 +1,231 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHmac, randomBytes, randomInt, randomUUID } from "node:crypto";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { installedBusinessPack, ProjectReviewAdmission, Runtime } from "@egap/verify-runtime";
+import { createVerifyServer } from "@egap/verify-runtime/server";
+import { GitHubAppError } from "./errors.js";
+import type { AdvisoryCheck, GitHubPullRequestSnapshot } from "./github.js";
+import { localGraphDriver } from "./graph-driver.js";
+import { GitHubInbox } from "./inbox.js";
+import { refreshNextPullRequest } from "./intake-worker.js";
+import { GitHubPublicationStore } from "./publication-store.js";
+import { publishNextAdvisory } from "./publication-worker.js";
+import { GitHubReleaseAssembler } from "./review-assembly.js";
+import { GitHubReviewStore } from "./review-store.js";
+import { cancelSupersededReview, planNextReview } from "./review-worker.js";
+import { createGitHubApp } from "./server.js";
+
+const python = process.env["EGAP_GITHUB_TEST_ASSEMBLER_PYTHON"];
+const databaseUrl = process.env["EGAP_GITHUB_TEST_DATABASE_URL"];
+const graphPython = process.env["EGAP_GITHUB_TEST_GRAPH_PYTHON"];
+
+test("实际 Git + Python 装配：PR 目标与 merge-base 分开，材料和任务绑定准确树", { skip: !python }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), "egap-github-assembly-test-"));
+  const repository = join(directory, "fixture");
+  const staging = join(directory, "assembly");
+  const url = "https://github.com/guangxinsuuu/EvidSupportSUT.git";
+  const git = (path: string, ...args: string[]) => execFileSync("git", args, { cwd: path,
+    env: { PATH: process.env["PATH"], GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1" },
+    encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const commit = (title: string) => {
+    git(repository, "add", "src/refund_fixture.py");
+    git(repository, "-c", "user.name=Review Test", "-c", "user.email=review@example.invalid", "commit", "-qm", title);
+    return git(repository, "rev-parse", "HEAD");
+  };
+  try {
+    await mkdir(join(repository, "src"), { recursive: true });
+    await mkdir(staging);
+    git(repository, "init", "--quiet", "--template=", "--object-format=sha1");
+    const file = join(repository, "src/refund_fixture.py");
+    await writeFile(file, "def eligible(usage):\n    return usage == 0\n");
+    const baseline = commit("base fixture");
+    await writeFile(file, "def eligible(usage):\n    return usage <= 0\n");
+    const candidate = commit("candidate fixture");
+    git(repository, "switch", "--quiet", "--detach", baseline);
+    await writeFile(file, "def eligible(usage):\n    return not usage\n");
+    const target = commit("target advanced independently");
+    const candidateTree = git(repository, "rev-parse", `${candidate}^{tree}`);
+    const admission = new ProjectReviewAdmission({ tenant_id: "test", project_id: "support", product_id: "evid-support",
+      repository: { kind: "GITHUB_PULL_REQUEST", repository_id: "33", installation_id: "11", allowed_target_refs: ["refs/heads/main"] },
+      comparison: { basis: "PULL_REQUEST_MERGE_BASE" }, business_pack: installedBusinessPack("saas-support") });
+    let fetchCount = 0;
+    const assembler = new GitHubReleaseAssembler({ admission, source: { repositoryUrl: url,
+      async fetchCommits(path, commits) {
+        assert.equal(commits[0], candidate);
+        assert([target, baseline].includes(commits[1]!));
+        fetchCount++;
+        git(path, "-c", "protocol.file.allow=always", "fetch", "--quiet", "--no-tags", repository, ...commits);
+        assert.deepEqual(await readdir(path), [".git"]);
+      } }, request: { owner_ref: "test-owner", goal: "Compare release behavior", requirements: [], known_gaps: [] },
+      phasePlanning: false, python: python!, scratchDirectory: staging });
+    const frozen = await assembler.prepare({ run_id: randomUUID(), pr_key: "11:33:5", revision: 2,
+      scope_sha256: assembler.scope.scope_sha256, profile_sha256: assembler.scope.profile_sha256,
+      snapshot: { installation_id: "11", repository_id: "33", pull_request: 5, state: "open", draft: false,
+        candidate_sha: candidate, target_sha: target, target_ref: "refs/heads/main", source_repository_id: "33" },
+    }, null);
+    assert.equal(frozen.task.source.kind, "GITHUB_PULL_REQUEST");
+    assert.equal(frozen.task.source.target_commit, target);
+    assert.equal(frozen.task.comparison.baseline.commit, baseline);
+    assert.equal(frozen.task.comparison.candidate.tree, candidateTree);
+    assert.equal(frozen.bundle.changes[0]?.["source_path"], "src/refund_fixture.py");
+    assert.equal(frozen.bundle.review_request?.revision, 2);
+    assert.deepEqual(admission.admit(frozen.bundle, frozen.task), frozen.task);
+    assert.deepEqual(await readdir(staging), []);
+
+    await t.test("签名投递到实际 LangGraph，再以 PostgreSQL 原操作对账 Check", { skip: !databaseUrl || !graphPython }, async () => {
+      const callsBefore = fetchCount;
+      const pr = randomInt(1000, 2 ** 31 - 1);
+      await runLocalReview(assembler, admission, { installation_id: "11", repository_id: "33", pull_request: pr,
+        state: "open", draft: false, candidate_sha: candidate, target_sha: target,
+        target_ref: "refs/heads/main", source_repository_id: "33" }, baseline, () => fetchCount - callsBefore);
+    });
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});
+
+async function runLocalReview(assembler: GitHubReleaseAssembler, admission: ProjectReviewAdmission,
+  original: GitHubPullRequestSnapshot, newTarget: string, assemblies: () => number): Promise<void> {
+  const inbox = new GitHubInbox(databaseUrl!);
+  const reviews = new GitHubReviewStore(inbox);
+  const publications = new GitHubPublicationStore(inbox);
+  let snapshot = original;
+  let modelRequests = 0, postCount = 0;
+  let published: AdvisoryCheck | undefined;
+  // GitHub 与模型提供方使用固定替身；HTTP、Git 对象、装配器、数据库与 LangGraph 都是真实执行。
+  const model = createServer(async (req, res) => {
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/api/tags") {
+      res.end(JSON.stringify({ models: [{ name: "github-test-model", digest: "4".repeat(64) }] }));
+      return;
+    }
+    for await (const _chunk of req) { /* 从真实 Runtime 消费请求，再返回已登记的协议响应。 */ }
+    modelRequests++;
+    const action = { action_kind: "STOP", payload: { reason: "The release request has no approved verification requirements." },
+      expected_information: "Record the missing requirements for a person to review.", rationale: "No rule was supplied.",
+      hypothesis_refs: [], hypothesis_updates: [], requirement_refs: [], evidence_refs: [], decision_frame: {
+        unresolved_questions: [{ id: "q:scope", question: "Which requirement should the change preserve?",
+          why_unresolved: "This review does not contain a requirement.", evidence_refs: [] }], selected_question_id: "q:scope",
+        outcome_branches: [{ observation: "Requirements still missing", implication: "Keep the scope unresolved", next_action: "STOP" },
+          { observation: "Rule owner confirms scope", implication: "Resume with a new review revision", next_action: "CLARIFY" }],
+      } };
+    res.end(JSON.stringify({ model: "github-test-model", done: true, message: { content: JSON.stringify(action) },
+      prompt_eval_count: 42, eval_count: 23 }));
+  });
+  await new Promise<void>(ready => model.listen(0, "127.0.0.1", ready));
+  const runtime = new Runtime({ databaseUrl: databaseUrl!, plannerPrompt: "Github integration fixture",
+    registeredProject: admission.profile, model: { name: "github-test-model", digest: "4".repeat(64), timeoutMs: 5000,
+      maxOutputTokens: 800, endpoint: `http://127.0.0.1:${(model.address() as AddressInfo).port}` },
+    registeredRunFence: { admit: reviews.admitRuntime.bind(reviews), mayDispatch: reviews.runtimeMayDispatch.bind(reviews) } });
+  const runtimeServer = createVerifyServer(runtime);
+  const secret = "local-signed-webhook-for-graph-integration";
+  const receiver = createGitHubApp({ inbox, webhookSecret: secret, isInstalledProject: () => true });
+  const github = {
+    async readPullRequest(number: number) { assert.equal(number, snapshot.pull_request); return snapshot; },
+    async createAdvisoryCheck(check: AdvisoryCheck): Promise<string> {
+      postCount++;
+      published = check;
+      throw new GitHubAppError("GITHUB_REQUEST_UNCONFIRMED", 502);
+    },
+    async findAdvisoryCheck(check: AdvisoryCheck) { assert.deepEqual(check, published); return "9001"; },
+  };
+  const { scope_sha256: scope, profile_sha256: profile } = assembler.scope;
+  const key = `11:33:${original.pull_request}`;
+  const sent: string[] = [];
+  const enqueue = async () => {
+    const id = randomUUID();
+    sent.push(id);
+    const payload = JSON.stringify({ action: "synchronize", number: original.pull_request,
+      installation: { id: 11 }, repository: { id: 33 }, pull_request: { number: original.pull_request, body: "PRIVATE_PR_TEXT" } });
+    const received = await receiver.inject({ method: "POST", url: "/webhooks/github", payload, headers: {
+      "content-type": "application/json", "x-github-event": "pull_request", "x-github-delivery": id,
+      "x-hub-signature-256": "sha256=" + createHmac("sha256", secret).update(payload).digest("hex"),
+    } });
+    assert.equal(received.statusCode, 202);
+    assert(await refreshNextPullRequest(inbox, reviews, new Map([["11:33", { scope: assembler.scope, github }]])));
+    return (await reviews.currentReview(key, scope))!;
+  };
+  try {
+    await inbox.migrate(); await reviews.migrate(); await runtime.store.migrate();
+    const local = await runtimeServer.listen({ host: "127.0.0.1", port: 0 });
+    const graph = localGraphDriver(graphPython!, local, 30_000);
+    const interrupted = async () => { throw new GitHubAppError("GITHUB_GRAPH_INTERRUPTED", 503); };
+    const tokenKey = randomBytes(32), lifetime = new AbortController();
+    const plan = (drive: typeof graph) => planNextReview(reviews, new Map([[profile, { assembler, github, runtime, graph: drive,
+      limits: { model_calls: 4, reads: 1, no_progress: 2, plan_repairs: 0 } }]]), tokenKey, lifetime.signal);
+    const first = await enqueue();
+    assert(await plan(interrupted));
+    assert.equal((await runtime.reconcileProjection(first.run_id))["status"], "ACTIVE");
+    await inbox.pool.query("UPDATE egap_github_app.review_runs SET ready_at=now() WHERE run_id=$1", [first.run_id]);
+    assert(await plan(graph));
+    assert.equal(assemblies(), 1, "恢复不能再次装配 Git 输入");
+    assert.equal(modelRequests, 1);
+    const end = await runtime.reconcileProjection(first.run_id);
+    assert.equal(end["status"], "STOPPED");
+    assert.equal(end["stop_reason"], "The release request has no approved verification requirements.");
+    assert.deepEqual(end["current_candidate_coverage"], []);
+    const usage = (await runtime.store.pool.query("SELECT applied,usage FROM verify_runtime.calls WHERE run_id=$1", [first.run_id])).rows[0];
+    assert.deepEqual([usage.applied, usage.usage.prompt_tokens, usage.usage.output_tokens], [true, 42, 23]);
+
+    const publish = () => publishNextAdvisory(publications, new Map([[profile, github]]), new Map([[scope, github]]));
+    assert(await publish());
+    assert(published);
+    assert.match(published.summary, /Business verification `NOT_RUN`/);
+    assert.doesNotMatch(published.summary, /PRIVATE_PR_TEXT|No rule was supplied|no approved verification requirements|eligible\(usage\)/);
+    const lookup = "SELECT state,check_id,result_code FROM egap_github_app.advisory_outbox WHERE run_id=$1";
+    assert.equal((await inbox.pool.query(lookup, [first.run_id])).rows[0].state, "UNKNOWN");
+    await inbox.pool.query("UPDATE egap_github_app.advisory_outbox SET ready_at=now() WHERE run_id=$1", [first.run_id]);
+    assert(await publish());
+    assert.deepEqual((await inbox.pool.query(lookup, [first.run_id])).rows[0],
+      { state: "CONFIRMED", check_id: "9001", result_code: "CHECK_RECONCILED" });
+    assert.equal(postCount, 1);
+    assert.equal(await publish(), false);
+
+    // 同一候选位于新的目标提交时也要新身份。第二轮先留在 Graph 启动前，再用第三轮取代。
+    snapshot = { ...original, target_sha: newTarget };
+    const second = await enqueue();
+    assert(await plan(interrupted));
+    const running = await runtime.reconcileProjection(second.run_id);
+    assert.equal(running["status"], "ACTIVE");
+    snapshot = original;
+    const third = await enqueue();
+    assert.equal(third.revision, 3);
+    const denied = await runtime.decide(second.run_id, { command_id: String(running["next_command_id"]),
+      based_on_decision_revision: Number(running["decision_basis_revision"]) });
+    assert.equal(denied["run_status"], "CANCELLED");
+    assert.equal(modelRequests, 1, "被替换的登记审查不能再调用模型");
+    assert(await cancelSupersededReview(reviews, new Map([[scope, runtime]])));
+    assert(await cancelSupersededReview(reviews, new Map([[scope, runtime]])));
+    assert.equal(await cancelSupersededReview(reviews, new Map([[scope, runtime]])), false);
+
+    assert(await plan(graph));
+    assert.equal(modelRequests, 2);
+    snapshot = { ...original, target_sha: newTarget };
+    assert(await publish());
+    assert.deepEqual((await inbox.pool.query(lookup, [third.run_id])).rows[0],
+      { state: "WITHDRAWN", check_id: null, result_code: "GITHUB_PR_SNAPSHOT_MOVED" });
+    assert.equal(postCount, 1, "真实读回的目标版本变化应阻止还未派发的 Check");
+    snapshot = original;
+    const back = await enqueue();
+    assert.equal(back.revision, 4, "版本移走后再回来须分配新身份，不能复用撤下的检查");
+  } finally {
+    await receiver.close();
+    await runtimeServer.close();
+    model.closeAllConnections();
+    await new Promise<void>(done => model.close(() => done()));
+    const rows = (await inbox.pool.query<{ run_id: string }>("SELECT run_id FROM egap_github_app.review_runs WHERE pr_key=$1", [key])).rows;
+    const ids = rows.map(row => row.run_id);
+    for (const table of ["calls", "operations", "events", "outbox"])
+      await runtime.store.pool.query(`DELETE FROM verify_runtime.${table} WHERE run_id=ANY($1::uuid[])`, [ids]);
+    await runtime.store.pool.query("DELETE FROM verify_runtime.runs WHERE id=ANY($1::uuid[])", [ids]);
+    await inbox.pool.query("DELETE FROM egap_github_app.advisory_outbox WHERE run_id=ANY($1::uuid[])", [ids]);
+    await inbox.pool.query("DELETE FROM egap_github_app.review_runs WHERE pr_key=$1", [key]);
+    await inbox.pool.query("DELETE FROM egap_github_app.review_heads WHERE pr_key=$1", [key]);
+    await inbox.pool.query("DELETE FROM egap_github_app.deliveries WHERE delivery_id=ANY($1::uuid[])", [sent]);
+    await runtime.close(); await inbox.close();
+  }
+}
