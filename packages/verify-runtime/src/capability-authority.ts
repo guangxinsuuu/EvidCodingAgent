@@ -46,3 +46,9 @@ export function bindInstalledAssertion(bundle: ReleaseBundle, capabilityRef: str
   const entry = planningForBundle(bundle).forTask(bundle).find(item => item.contract.capability_ref === capabilityRef);
   return entry?.bindAssertion?.(bundle, requirement, observation) ?? { status: "NOT_APPLICABLE" };
 }
+
+/** 安装范围可声明主组和对照的角色。缺少有效业务绑定时保留模型的参数选择。 */
+export function bindInstalledExperimentContrast(bundle:ReleaseBundle,capabilityRef:string,requirement:string,observation:string) {
+  const entry=planningForBundle(bundle).forTask(bundle).find(item=>item.contract.capability_ref===capabilityRef);
+  return entry?.bindExperimentContrast?.(bundle,requirement,observation);
+}

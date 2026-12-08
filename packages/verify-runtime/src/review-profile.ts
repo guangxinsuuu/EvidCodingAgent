@@ -1,7 +1,7 @@
 import { reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
 import { assessReviewBasis } from "./review-planning.js";
 import { capabilitySelectionCatalog, selectionOptions, visibleDiffAnchors } from "./capability-selection.js";
-import { bindInstalledAssertion } from "./capability-authority.js";
+import { bindInstalledAssertion,bindInstalledExperimentContrast } from "./capability-authority.js";
 import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./paired-inputs.js";
 import { sourceInvestigation } from "./source-investigation.js";
 import { admissionControlForecast, admissionForecastFields, primaryAdmissionEffect, uniqueAdmissionContrast } from "./business-packs/saas-support-admission-effect.js";
@@ -229,6 +229,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
   const contracts = base.planning_contracts as Json[];
   const selected = currentSelection(bundle, state);
   const assertion = selected ? bindInstalledAssertion(bundle,selected.capability_ref,selected.requirement_ref,selected.observation_field) : undefined;
+  const installedContrast=selected?bindInstalledExperimentContrast(bundle,selected.capability_ref,selected.requirement_ref,selected.observation_field):undefined;
   const cycle=cycleContext(state);
   const allowedActions=allowedReviewActions(bundle,state,grounded);
   const phaseScope=allowedActions.includes("ACCEPT_PLAN")?phasePlanReviewScope(bundle,state):undefined;
@@ -311,6 +312,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
       changed_field_anchors:bundle.changes.map(c=>({diff_ref:c.diff_material_ref,anchors:visibleDiffAnchors(bundle,state,String(c.diff_material_ref)),
         meaning:"LITERAL_OBSERVED_DIFF_REFERENCES_NOT_BUSINESS_RECOMMENDATIONS"})),
       normative_assertions: assertion?.status === "BOUND" ? [assertion.assertion] : [],
+      ...(installedContrast?{installed_experiment_contrast:{...installedContrast,sets_candidate_forecast:false}}:{}),
       selection_status: selected ? "CURRENT" : state.review_cycle?.selection ? "STALE_RESELECT_REQUIRED" : "NOT_SELECTED",
       reference_catalog: { hypothesis_refs: state.hypotheses.map(h=>({ref:h.id,status:h.status,statement:h.statement})),
         requirement_refs: bundle.requirement_refs, evidence_refs: base.allowed_evidence_refs },
@@ -545,14 +547,17 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
           const direct = relevance && relevance.capability_ref === c.capability_ref &&
             primaryAdmissionEffect(bundle, relevance.admission_effect as Json | undefined, state.planning_confirmation);
           const contrast = uniqueAdmissionContrast(direct && direct.observation_field === selected.observation_field ? direct : undefined);
-          if (contrast) {
-            for (const [key, value] of [["inputs", contrast.main], ["control_inputs", contrast.control]]) {
+          const installed=selected.capability_ref===c.capability_ref?
+            bindInstalledExperimentContrast(bundle,selected.capability_ref,selected.requirement_ref,selected.observation_field):undefined;
+          const roles=installed??(contrast?{factor_name:"case",main_case:contrast.main,control_case:contrast.control}:undefined);
+          if (roles) {
+            for (const [key, value] of [["inputs", roles.main_case], ["control_inputs", roles.control_case]]) {
               (properties as Json)[key!] = { type: "array", minItems: 1, maxItems: 1, items: {
                 type: "object", additionalProperties: false, required: ["name", "value"],
-                properties: { name: { const: "case" }, value: { const: value } },
+                properties: { name: { const: roles.factor_name }, value: { const: value } },
               } };
             }
-            (properties as Json).control_relation = { const: "SAME" };
+            if(contrast)(properties as Json).control_relation = { const: "SAME" };
           }
         }
         const forecast=admissionForecastContext(bundle,state,selected,assertion);

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { capabilityContract, planningContractView, planningForBundle, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
+import { bindInstalledExperimentContrast,capabilityContract, planningContractView, planningForBundle, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
 import { selectableCapabilityDiffs } from "./capability-selection.js";
 import type { DraftProposal } from "./planning-capability-registry.js";
 import { installedBusinessPack, ProjectReviewAdmission } from "./registered-review.js";
@@ -79,6 +79,17 @@ test("ML 复用同一阶段编译。规则值、候选预测和真实执行权�
   bundle.changes[0]!.path = path;
   assert.deepEqual(selectableCapabilityDiffs(bundle, contract), []);
   assert.ok(compile().issues.some(issue => issue.code === "PHASE_CHANGE_OUTSIDE_CAPABILITY_SOURCE"));
+});
+
+test("ML 固定主对照由已绑定的验收资产提供，错规则或观察不能给出角色",()=>{
+  const {bundle}=fixture(),capability=String(contract.capability_ref),field="accepted_job_completed_by_deadline";
+  const roles=bindInstalledExperimentContrast(bundle,capability,"ML.JOB_RECOVERY",field);
+  assert.deepEqual(roles,{factor_name:"case",main_case:"abandoned_job_recovery",
+    control_case:"fresh_job_with_healthy_worker",policy_ref:"ml-lease-recovery-assertions.v1"});
+  assert.equal(bindInstalledExperimentContrast(bundle,capability,"ML.UNKNOWN",field),undefined);
+  assert.equal(bindInstalledExperimentContrast(bundle,capability,"ML.JOB_RECOVERY","unknown"),undefined);
+  bundle.materials[0]!.content="candidate rewrote its rule";
+  assert.equal(bindInstalledExperimentContrast(bundle,capability,"ML.JOB_RECOVERY",field),undefined);
 });
 
 test("ML Finding 绑定原验收身份和主对照角色，拒绝收据重放及对照失败",()=>{

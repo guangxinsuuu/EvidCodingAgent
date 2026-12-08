@@ -45,6 +45,12 @@ export const mlLeaseRecoveryPlanning = new PlanningCapabilityRegistry([{
     "ML_RECOVERY_ACCEPTANCE_INSTALLATION_INVALID");
   },
   bindAssertion,
+  bindExperimentContrast(bundle,requirement,observation) {
+    // 仅当前能力、独立规则和观察已绑定时公开固定对照的角色。结果和风险
+    // 解释继续来自 Agent 与隔离实验，受保护测试并未预填任何版本结论。
+    if(bindAssertion(bundle,requirement,observation).status!=="BOUND")return;
+    return {factor_name:"case",main_case:String(policy.main_case),control_case:String(policy.control_case),policy_ref:String(policy.id)};
+  },
   describeObservation() {
     return {
       observation_scope: "A fixed image is accepted by the Gateway. With an abandoned lease, a replacement worker must complete the original Job and settle that stream entry. The healthy profile checks a new request through the same service.",

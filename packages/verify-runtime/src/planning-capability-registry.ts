@@ -6,6 +6,9 @@ import { digest, requireThat, type Json, type ReleaseBundle } from "./types.js";
 
 export type DraftProposal = Extract<ReviewDecisionProposal, { action_kind: "PLAN_DRAFT" }>;
 export type CapabilitySourceScope = "FROZEN_ENTRYPOINT_MODULE" | "DECLARED_PHASE_RELATION";
+export interface InstalledExperimentContrast {
+  factor_name:string;main_case:string;control_case:string;policy_ref:string;
+}
 
 /** 由受信部署代码装配。声明、导航和编译共用一份合同，调用方不能按模型参数加载模块。 */
 export interface InstalledPlanningCapability {
@@ -16,6 +19,7 @@ export interface InstalledPlanningCapability {
   describeObservation(): Json;
   planningView(): Json;
   bindAssertion?(bundle: ReleaseBundle, requirement: string | undefined, observation: string | undefined): ProfileAssertionBinding;
+  bindExperimentContrast?(bundle:ReleaseBundle,requirement:string,observation:string):InstalledExperimentContrast|undefined;
   compileDraft(bundle: ReleaseBundle, proposal: DraftProposal, confirmation?: PlanningConfirmation): PlanDraftCompilation;
 }
 
