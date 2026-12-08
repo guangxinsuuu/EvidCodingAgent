@@ -17,6 +17,7 @@ import {verifiedReadReceipt} from "./working-evidence.js";
 import { boundPlanCloseContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt } from "./decision-prompt.js";
 import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
 import {observationDefinitionDigest} from "./observation-definitions.js";
+import { phaseUsageFixtureDigest } from "./business-packs/saas-support-phase-fixtures.js";
 import { ProjectReviewAdmission } from "./registered-review.js";
 import { invokeLocalModel, validateModelConfig, ModelInvocationError, type ModelTransportObservation } from "./model.js";
 import { assessCheckQuality } from "./check-quality.js";
@@ -75,6 +76,7 @@ export class Runtime {
     modules["observation-definitions.js"]=sha(readFileSync(new URL("observation-definitions.js",import.meta.url),"utf8"));
     for (const path of ["planning-capability-registry.js", "profiled-phase-planning.js",
       "business-packs/saas-support-contracts.js", "business-packs/saas-support-planning.js",
+      "business-packs/saas-support-phase-fixtures.js",
       "registered-review.js", "business-pack-installation.js", "../../contracts/dist/review-task.js"]) {
       modules[path] = sha(readFileSync(new URL(path, import.meta.url), "utf8"));
     }
@@ -99,6 +101,7 @@ export class Runtime {
       // 测量说明虽无裁决权，也会影响 Agent 的选择；恢复必须绑定同一登记件，
       // 不能保持 JS 不变而悄悄切换源码摘录，再把不同上下文算成同一次实验。
       observation_definition_sha256:observationDefinitionDigest,
+      phase_usage_fixture_sha256: phaseUsageFixtureDigest,
       phase_assertion_policy_sha256: phaseAssertionPolicyDigest,
       phase_finding_policy_sha256:phaseFindingPolicyDigest,
       product_registry_sha256: sha(readFileSync(new URL("../../../config/external-products.v1.json", import.meta.url), "utf8")),

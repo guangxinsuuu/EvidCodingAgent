@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "phase-usage-fixtures.v1",
+  "contract_ref": "phase-review-plan.v2",
+  "common": {
+    "tenant_id": "tenant-b",
+    "claim_offset_seconds": 172800,
+    "distractor_units": 9,
+    "send_during_prepare": false
+  },
+  "cases": [
+    {
+      "label": "late_usage",
+      "usage_events": [
+        {"name": "delayed", "units": "1", "business_offset_seconds": 86400}
+      ]
+    },
+    {
+      "label": "post_claim_usage",
+      "usage_events": [
+        {"name": "after_claim", "units": "1", "business_offset_seconds": 259200}
+      ]
+    }
+  ]
+}

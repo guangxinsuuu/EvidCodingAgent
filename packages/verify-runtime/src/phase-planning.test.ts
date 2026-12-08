@@ -4,12 +4,12 @@ import { readFileSync } from "node:fs";
 import type { ReviewDecisionProposal, ReviewRequest } from "@egap/contracts";
 import { compilePhasePlan } from "./phase-planning.js";
 import { compileProfiledPhasePlan } from "./profiled-phase-planning.js";
-import { installedPlanning, phaseContract, verifyCapabilitySource, validatePlanningAuthority } from "./capability-authority.js";
+import { installedPlanning, phaseContract, planningContractView, verifyCapabilitySource, validatePlanningAuthority } from "./capability-authority.js";
 import { PlanningCapabilityRegistry } from "./planning-capability-registry.js";
 import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { validateConfirmation, type PlanningConfirmation } from "./planning-confirmation.js";
 import { assessReviewBasis } from "./review-planning.js";
-import { digest, sha, type ReleaseBundle } from "./types.js";
+import { digest, sha, type Json, type ReleaseBundle } from "./types.js";
 
 type B = ReleaseBundle & { review_request: ReviewRequest };
 type P = Extract<ReviewDecisionProposal, {action_kind:"PLAN_DRAFT"}>;
@@ -54,9 +54,24 @@ test("阶段计划：真实源文件指纹、断言与缺陷预测分离，绝�
   assert.equal(result.phase_plan?.expected_value,"true"); assert.equal(result.phase_plan?.expected_candidate,"false");
   assert.equal(result.phase_plan?.obligation_ref,"R6:NEW_FACTS_NEW_ASSESSMENT");
   assert.equal(result.phase_plan?.coverage_claim,"SCOPED_OBSERVATION_ONLY");
+  assert.equal(result.phase_plan?.fixture_digest, (planningContractView(phaseContract).fixture_inputs as Json).fixture_digest);
   assert.equal((result.phase_plan?.normative_assertion as {policy_ref:string}).policy_ref,"phase-r6-assertions.v1");
   assert.equal(result.execution_ready,false);assert.equal(result.semantic_correctness,"NOT_ESTABLISHED");
   assert.equal(JSON.stringify({b,p,confirmation}),before);
+});
+
+test("已登记的两组输入只改变事件相对于原申请的时点，保留原生聚合口径", () => {
+  const inputs = planningContractView(phaseContract).fixture_inputs as Json;
+  const profiles = inputs.profiles as Json[];
+  assert.deepEqual(profiles.map(row => [row.case, row.event_time_vs_original_claim, row.native_period_units_target_after_delivery,
+    row.claim_window_units_in_registered_coverage]), [
+    ["late_usage", "BEFORE", "1", "1"],
+    ["post_claim_usage", "AFTER", "1", "0"],
+  ]);
+  assert.equal(inputs.authority, "REGISTERED_INPUTS_AND_SOURCE_PRECONDITIONS");
+  profiles[0]!.claim_window_units_in_registered_coverage = "999";
+  const original = planningContractView(phaseContract).fixture_inputs as Json;
+  assert.equal((original.profiles as Json[])[0]!.claim_window_units_in_registered_coverage, "1");
 });
 
 test("第二业务接口探针复用注册和成对编译，不能从任务启用或虚构观察", () => {

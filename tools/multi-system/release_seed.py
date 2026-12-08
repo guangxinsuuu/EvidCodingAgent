@@ -24,6 +24,7 @@ from seed import Api, ROOT, Seed, SeedError, load_runtime, save_private, sha, us
 
 
 DAY = 86400
+PHASE_USAGE_FIXTURES = ROOT / "protocols/verify-agent/capabilities/phase-usage-fixtures.v1.json"
 # 只规定要生成什么业务对象。资格/动作/缺项预期由独立release_oracle维护。
 SCENARIOS = [
     {"label": "v1_history", "tenant_id": "tenant-a", "period_start": "2026-11-09T00:00:00Z", "claim_offset_seconds": 10 * DAY},
@@ -99,6 +100,24 @@ def scenario_specs(specs=None) -> list[dict]:
     return result
 
 
+def phase_usage_recipe() -> dict:
+    """固定阶段工具输入。Python 准备器与 TS 规划器读取同一安装资产。"""
+    value = json.loads(PHASE_USAGE_FIXTURES.read_text(encoding="utf-8"))
+    if (not isinstance(value, dict) or set(value) != {"schema_version", "id", "contract_ref", "common", "cases"}
+            or value["schema_version"] != 1 or value["id"] != "phase-usage-fixtures.v1"
+            or value["contract_ref"] != "phase-review-plan.v2"
+            or not isinstance(value["common"], dict)
+            or set(value["common"]) != {"tenant_id", "claim_offset_seconds", "distractor_units", "send_during_prepare"}
+            or value["common"]["send_during_prepare"] is not False
+            or not isinstance(value["cases"], list) or len(value["cases"]) != 2
+            or any(not isinstance(case, dict) or set(case) != {"label", "usage_events"}
+                   or not isinstance(case["usage_events"], list) or len(case["usage_events"]) != 1
+                   for case in value["cases"])
+            or [case["label"] for case in value["cases"]] != ["late_usage", "post_claim_usage"]):
+        raise SeedError("RELEASE_PHASE_USAGE_RECIPE_INVALID")
+    return value
+
+
 def fresh_usage_specs(period_start: str) -> list[dict]:
     """由可信操作者指定本轮真实 UTC 开始日，建立业务等价的迟到/申请后对照。
 
@@ -107,8 +126,13 @@ def fresh_usage_specs(period_start: str) -> list[dict]:
     两个主指标事件均只预登记，后续发送必须显式调用 dispatch_usage；另一个指标
     预置 9 units，供独立观察核对指标隔离，不能混入主指标的零聚合初态。
     """
-    return scenario_specs([{**deepcopy(spec), "period_start": period_start, "send_during_prepare": False, "distractor_units": 9}
-                           for spec in SCENARIOS if spec["label"] in {"late_usage", "post_claim_usage"}])
+    recipe = phase_usage_recipe()
+    specs = scenario_specs([{**recipe["common"], **case, "period_start": period_start} for case in recipe["cases"]])
+    before, after = (case["usage_events"][0] for case in specs)
+    if (before["units"] != after["units"] or not re.fullmatch(r"(?:[1-9]\d{0,3}|10000)", before["units"])
+            or not before["business_offset_seconds"] < recipe["common"]["claim_offset_seconds"] < after["business_offset_seconds"]):
+        raise SeedError("RELEASE_PHASE_USAGE_CONTRAST_INVALID")
+    return specs
 
 
 class NativeObjects(Seed):

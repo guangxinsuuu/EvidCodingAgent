@@ -20,26 +20,35 @@ class PhaseEvaluatorTests(unittest.TestCase):
     def test_release_gate_distinguishes_main_arm_and_exposes_gap_only_after_seal(self):
         """两组都取得新事实，只有一组暴露各自回归。封存后的再次重评是独立缺口。"""
         def snapshot(units, event, status):
-            return {"commercial_source": {"coverage": {"units": units, "expected_events": [{"occurred_at": event}],
-                                                       "status": status}, "claim": {"claimed_at": "2026-01-03T00:00:00+00:00"}}}
+            sealed = status == "SEALED"
+            return {"commercial_source": {"coverage": {"units": units, "native_expected_units": "1",
+                                                       "expected_events": [{"occurred_at": event}],
+                                                       "reconciliation": {"matched": True} if sealed else None,
+                                                       "pending_count": 0 if sealed else 1, "status": status},
+                                         "claim": {"claimed_at": "2026-01-03T00:00:00+00:00"}}}
         archive = {"cases": [{"label": label, "before": {"context": snapshot(units, event, "OPEN")},
                              "after": {"context": snapshot(units, event, "SEALED")}} for label, units, event in [
                                  ("late_usage", "1", "2026-01-02T00:00:00+00:00"),
                                  ("post_claim_usage", "0", "2026-01-04T00:00:00+00:00")]]}
-        cases = list(module.definitions(SOURCE, "release_gate"))
-        self.assertEqual([c["relation"] for c in cases], ["BROKEN", "BROKEN", "PRESERVED", "CAPABILITY_GAP"])
-        for case, expected in zip(cases[:3], [{"post_claim_usage"}, {"late_usage"}, set()]):
-            rows = {row["label"]: module.admission(case["candidate_source"], row["before"]["context"],
-                                                   row["after"]["context"], module.digest) for row in archive["cases"]}
-            self.assertEqual({label for label, created in rows.items() if not created}, expected)
-        missing = module.qualify_missing_profile(SOURCE, cases[-1]["candidate_source"], archive, module.digest, after_seal=True)
-        self.assertTrue(missing["fixed_profiles_indistinguishable"])
-        self.assertTrue(missing["outside_profile_discriminating"])
-        self.assertEqual(missing["outside_profile_witness"]["phase"], "AFTER_SEAL")
-        self.assertFalse(missing["outside_profile_witness"]["facts_changed"])
-        self.assertFalse(missing["outside_profile_witness"]["message_changed"])
-        self.assertFalse(module.qualify_missing_profile(SOURCE, cases[-1]["candidate_source"], archive,
-                                                        module.digest)["outside_profile_discriminating"])
+        earlier = {case["candidate_source"] for case in module.definitions(SOURCE, "release_gate")}
+        for suite in module.MAIN_ARM_SUITES:
+            with self.subTest(suite=suite):
+                cases = list(module.definitions(SOURCE, suite))
+                if suite == "fixture_gate":
+                    self.assertTrue(earlier.isdisjoint(case["candidate_source"] for case in cases))
+                self.assertEqual([c["relation"] for c in cases], ["BROKEN", "BROKEN", "PRESERVED", "CAPABILITY_GAP"])
+                for case, expected in zip(cases[:3], [{"post_claim_usage"}, {"late_usage"}, set()]):
+                    rows = {row["label"]: module.admission(case["candidate_source"], row["before"]["context"],
+                                                           row["after"]["context"], module.digest) for row in archive["cases"]}
+                    self.assertEqual({label for label, created in rows.items() if not created}, expected)
+                missing = module.qualify_missing_profile(SOURCE, cases[-1]["candidate_source"], archive, module.digest, after_seal=True)
+                self.assertTrue(missing["fixed_profiles_indistinguishable"])
+                self.assertTrue(missing["outside_profile_discriminating"])
+                self.assertEqual(missing["outside_profile_witness"]["phase"], "AFTER_SEAL")
+                self.assertFalse(missing["outside_profile_witness"]["facts_changed"])
+                self.assertFalse(missing["outside_profile_witness"]["message_changed"])
+                self.assertFalse(module.qualify_missing_profile(SOURCE, cases[-1]["candidate_source"], archive,
+                                                                module.digest)["outside_profile_discriminating"])
 
     def test_release_gate_rejects_a_nondiscriminating_main_arm(self):
         rubric = {"relation": "BROKEN", "qualification": {"discriminating": True, "discriminating_cases": ["post_claim_usage"]},

@@ -82,7 +82,7 @@ def freeze(prepared, folder, model, model_digest, server_profile):
     manifest = read(prepared / "manifest.private.json")
     if not manifest.get("runtime_build_provenance_required") or not manifest.get("server_profile_provenance_required"):
         raise ValueError("CURRENT_PROVENANCE_REQUIRED")
-    evaluation_version = 7 if manifest.get("suite") == "release_gate" else 6
+    evaluation_version = 7 if manifest.get("suite") in EVAL.MAIN_ARM_SUITES else 6
     if manifest.get("evaluation_version", 6) != evaluation_version:
         raise ValueError("COHORT_EVALUATOR_VERSION_MISMATCH")
     cases, fingerprints = [], {"manifest.private.json": hashed(prepared / "manifest.private.json")}

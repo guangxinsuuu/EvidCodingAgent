@@ -6,6 +6,7 @@ import { PlanningCapabilityRegistry } from "../planning-capability-registry.js";
 import { compilePlanDraft } from "../review-planning.js";
 import { requireThat, sha, type Json } from "../types.js";
 import { capabilityContract, phaseContract } from "./saas-support-contracts.js";
+import { phaseUsageInputsView } from "./saas-support-phase-fixtures.js";
 
 const root = new URL("../../../../", import.meta.url);
 
@@ -61,13 +62,15 @@ export const saasSupportPlanning = new PlanningCapabilityRegistry([
       return {
         observation_scope: "Observes registered before/after Job, retry and context relationships through the fixed phase runner; not an arbitrary scenario runner.",
         observation_definition: observationDefinitionView(phaseContract),
+        fixture_inputs: phaseUsageInputsView(),
         invocation_profiles: { target: structuredClone(invocationPolicy.target), profiles: structuredClone(invocationPolicy.profiles),
           observation_profiles: structuredClone(invocationPolicy.observation_profiles),
           meaning: "Registered call assumptions, not expected outcomes. Exact caller source is required; inspect source_investigation before selecting." },
       };
     },
     planningView() {
-      return { ...structuredClone(phaseContract), observation_definition: observationDefinitionView(phaseContract) };
+      return { ...structuredClone(phaseContract), observation_definition: observationDefinitionView(phaseContract),
+        fixture_inputs: phaseUsageInputsView() };
     },
     compileDraft: compilePhasePlan,
   },

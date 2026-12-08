@@ -21,6 +21,7 @@ from phase_evidence import digest, read_private
 from phase_experiment import PhaseSource, bind_candidate, experiment_directory, private, product
 from phase_observe import PhaseObserver
 from phase_qa import fetch_bundle, reuse_checker
+from release_seed import fresh_usage_specs, phase_usage_recipe
 from review_handoff import ROOT, load_handoff
 from seed import save_private
 
@@ -135,9 +136,16 @@ def pair_binding(config, handoff, sides, qa):
     plan = handoff["binding"]["plan"]
     require({plan["main_case"], plan["control_case"]} == {"late_usage", "post_claim_usage"} and
             plan["contract_ref"] == "phase-review-plan.v2", "PHASE_REVIEW_PLAN_NOT_IMPLEMENTED")
+    recipe = phase_usage_recipe()
+    require(plan.get("fixture_digest") == digest(recipe), "PHASE_REVIEW_FIXTURE_IDENTITY_MISMATCH")
     b, c = (sides[s]["basis"] for s in SIDES)
-    require(b["platform"] == c["platform"] and sides["baseline"]["seed"]["scenario_specs"] == sides["candidate"]["seed"]["scenario_specs"],
+    specs = sides["baseline"]["seed"]["scenario_specs"]
+    require(b["platform"] == c["platform"] and digest(specs) == digest(sides["candidate"]["seed"]["scenario_specs"]),
             "PHASE_REVIEW_PAIR_ENVIRONMENT_MISMATCH")
+    # 两侧相等只能说明对照用了同一输入。要使计划假设可复核，还须匹配计划绑定的正式 fixture。
+    require(isinstance(specs, list) and len(specs) == 2 and isinstance(specs[0], dict) and
+            digest(specs) == digest(fresh_usage_specs(specs[0].get("period_start"))),
+            "PHASE_REVIEW_FIXTURE_INPUT_DRIFT")
     for field in ("model", "outlet_image_id", "outlet_source_sha256", "max_calls", "max_output_tokens"):
         require(b["model"][field] == c["model"][field], "PHASE_REVIEW_PAIR_MODEL_MISMATCH")
     require(b["experiment_id"] != c["experiment_id"] and b["candidate"]["deployment_id"] != c["candidate"]["deployment_id"] and

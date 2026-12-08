@@ -28,6 +28,7 @@ def executor_digest():
             "commercial_attachment.py", "platform_attachment.py"),
         "tools/source-platform": ("client.py", "host.py"),
         "tools/registry": ("product_repository.py", "reference_resolver.py"),
+        "protocols/verify-agent/capabilities": ("phase-usage-fixtures.v1.json",),
     }
     # 不只绑定最外层 wrapper：实际派发、凭据装配、账本和来源客户端也属于受信代码。
     return digest({folder + "/" + name: hashlib.sha256((root / folder / name).read_bytes()).hexdigest()

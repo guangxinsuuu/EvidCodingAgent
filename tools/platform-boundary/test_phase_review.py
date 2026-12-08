@@ -18,14 +18,15 @@ def fixture():
               "ttl_seconds": 3600}
     handoff = {"status": "ACCEPTED_PHASE_PLAN_REVALIDATED", "binding_digest": "c" * 64,
         "binding": {k: config[k] for k in ("run_id", "baseline_sha", "candidate_sha")}}
-    handoff["binding"]["plan"] = {"main_case": "late_usage", "control_case": "post_claim_usage", "contract_ref": "phase-review-plan.v2"}
+    handoff["binding"]["plan"] = {"main_case": "late_usage", "control_case": "post_claim_usage", "contract_ref": "phase-review-plan.v2",
+                                   "fixture_digest": review.digest(review.phase_usage_recipe())}
     sides = {}
     for side in review.SIDES:
         sides[side] = {"basis": {"experiment_id": side + "_fresh", "candidate": {"deployment_id": side + "_deployment"},
             "platform": {"project": "shared-trusted-native-platform"}, "experiment_access": {"project": side + "_access"},
             "commercial_source": {"project": side + "_source"}, "model": {"model": {"name": "local-model", "digest": "d" * 64},
                 "outlet_image_id": "sha256:" + "e" * 64, "outlet_source_sha256": "f" * 64, "max_calls": 6, "max_output_tokens": 1024}},
-            "seed": {"scenario_specs": [{"kind": "same-controlled-input"}], "bindings": {"cases": [
+            "seed": {"scenario_specs": review.fresh_usage_specs("2026-11-19T00:00:00Z"), "bindings": {"cases": [
                 {"label": label, **{key: side + "_" + label + "_" + key for key in
                  ("customer_id", "invoice_id", "subscription_id", "conversation_id")}}
                 for label in ("late_usage", "post_claim_usage")]}}}
@@ -70,6 +71,17 @@ class PhaseReviewTests(TestCase):
                 if case == "object": c["seed"]["bindings"]["cases"][0]["invoice_id"] = b["seed"]["bindings"]["cases"][1]["invoice_id"]
                 if case == "plan": handoff["binding"]["plan"]["control_case"] = "unknown"
                 with self.assertRaises(PermitError): review.pair_binding(config, handoff, sides, qa)
+
+    def test_pair_rejects_an_equal_but_unregistered_seed_and_a_different_fixture_identity(self):
+        config, handoff, sides, qa = fixture()
+        different = deepcopy(sides)
+        for side in review.SIDES:
+            different[side]["seed"]["scenario_specs"][0]["usage_events"][0]["units"] = "7"
+        with self.assertRaisesRegex(PermitError, "PHASE_REVIEW_FIXTURE_INPUT_DRIFT"):
+            review.pair_binding(config, handoff, different, qa)
+        handoff["binding"]["plan"]["fixture_digest"] = "0" * 64
+        with self.assertRaisesRegex(PermitError, "PHASE_REVIEW_FIXTURE_IDENTITY_MISMATCH"):
+            review.pair_binding(config, handoff, sides, qa)
 
     def test_first_admission_requires_fresh_preflight_but_replay_does_not_reset_objects(self):
         config, handoff, sides, qa = fixture()

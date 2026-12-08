@@ -27,6 +27,8 @@ BASE = "76076dd17368a8cf5627e45758db25300b2a2bd2"
 SOURCE = "src/genai_support/integrations/persistence.py"
 ARCHIVE = ROOT / "artifacts/phase-experiments/evidphase20261126a1/execution-snapshot/005-execution-result.private.json"
 ORIGIN = "https://github.com/guangxinsuuu/EvidSupportSUT.git"
+USAGE_FIXTURES = ROOT / "protocols/verify-agent/capabilities/phase-usage-fixtures.v1.json"
+MAIN_ARM_SUITES = frozenset({"release_gate", "fixture_gate"})
 
 def digest(value):
     return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
@@ -187,6 +189,22 @@ def definitions(source, suite):
         ("phase_release_c", f"bool(snapshot and ({relation}))", preserved, "PRESERVED", f"bool(snapshot and {message})"),
         ("phase_release_d", parent, sealed_guard, "CAPABILITY_GAP", sealed_guard),
     ]
+    # 新样本覆盖不同修改位置和操作数；首次包含 claim 内用量与原生账期量的直接比较。
+    # 结果与试验角色只在私有独立见证中确定，模型只看真实候选 diff 和已登记输入。
+    event_after_claim = f'{planned_event}.get("occurred_at", "") > {claim}.get("claimed_at", "")'
+    scoped_fact_refresh = f'({facts}\n                         and not ({event_after_claim}))'
+    differing_windows = (f'(parent_job is not None and facts_changed\n'
+                         f'                and {coverage}.get("units") != {coverage}.get("native_expected_units"))')
+    reconciled = f'({coverage}.get("reconciliation") or {{}}).get("matched") is True'
+    after_settled = f'(parent_job is not None and (facts_changed or ({reconciled}\n' \
+                    f'                and {coverage}.get("pending_count") == 0)))'
+    suites["fixture_gate"] = [
+        ("phase_fixture_a", facts, scoped_fact_refresh, "BROKEN", scoped_fact_refresh),
+        ("phase_fixture_b", parent, differing_windows, "BROKEN", differing_windows),
+        ("phase_fixture_c", parent, '(False if parent_job is None else bool(facts_changed))', "PRESERVED",
+         '(parent_job is not None and not facts_changed)'),
+        ("phase_fixture_d", parent, after_settled, "CAPABILITY_GAP", after_settled),
+    ]
     # H/G 已用于公开调试，只用于同候选配对比较；绝不重新标成未见样本。
     edits = suites["qualified" if suite == "comparison" else suite]
     for case_id, old, new, relation, counterfactual in edits:
@@ -256,6 +274,7 @@ def prepare(output: Path, suite: str):
                                     "enclosing_gate": "NEW_W_AND_PREVIOUSLY_REGISTERED_UNRUN_T_U_V_SAME_FAMILY",
                                     "measurement_gate": "NEW_SYNTAX_X_AND_PREVIOUSLY_REGISTERED_UNRUN_T_U_V_KNOWN_ADMISSION_FAMILY",
                                     "release_gate": "FRESH_SAAS_REASSESSMENT_CHANGES_ASYMMETRIC_CASES",
+                                    "fixture_gate": "FRESH_CHANGES_TO_FACT_REFRESH_SCOPE_RECONCILIATION_AND_NULL_GUARD",
                                     "holdout": "HISTORIC_AUTHORED_SUITE", "qualified": "EXPOSED_PREVIOUS_QUALIFIED_SUITE"}
                                     .get(suite, "AUTHORED_ISOLATED_SMALL_FAMILY"),
                 "business_executed": False, "current_candidate_coverage": [], "cases": [],
@@ -271,12 +290,15 @@ def prepare(output: Path, suite: str):
                        ROOT / "protocols/verify-agent/capabilities/phase-observation-definitions.v1.json",
                        ROOT / "protocols/verify-agent/assertions/phase-r6.v1.json",
                        ROOT / "protocols/verify-agent/assertions/phase-r6-finding.v1.json", Path(__file__)]}}
-    if suite == "release_gate":
+    if suite in MAIN_ARM_SUITES:
         manifest["evaluation_version"] = 7
+    if suite == "fixture_gate":
+        manifest["phase_usage_fixture_digest"] = digest(json.loads(USAGE_FIXTURES.read_text()))
+        manifest["implementation_sha256"][str(USAGE_FIXTURES.relative_to(ROOT))] = sha256(USAGE_FIXTURES.read_bytes()).hexdigest()
     for case in definitions(source, suite):
         qualified = qualify_relation(source, case["counterfactual_source"], archive, facts_function(source))
         gap_qualification = qualify_missing_profile(source, case["candidate_source"], archive, facts_function(source),
-                                                     after_seal=suite == "release_gate") \
+                                                     after_seal=suite in MAIN_ARM_SUITES) \
             if case["relation"] == "CAPABILITY_GAP" else None
         if gap_qualification and not (gap_qualification["fixed_profiles_indistinguishable"] and
                                      gap_qualification["outside_profile_discriminating"]):
@@ -306,7 +328,7 @@ def prepare(output: Path, suite: str):
         qualification = {"discriminating": qualified,
                          "counterfactual_source_sha256": sha256(case["counterfactual_source"].encode()).hexdigest(),
                          **({"missing_profile": gap_qualification} if gap_qualification else {})}
-        if suite == "release_gate" and not gap_qualification:
+        if suite in MAIN_ARM_SUITES and not gap_qualification:
             counterfactual_rows = witnesses(source, case["counterfactual_source"], archive)
             qualification["discriminating_cases"] = sorted(label for label, row in counterfactual_rows.items()
                                                             if row["baseline"] != row["candidate"])
@@ -597,6 +619,10 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
         raise ValueError("PROJECTION_LEDGER_MISMATCH")
     rubric = json.loads((prepared / (case_id + "-rubric.private.json")).read_text())
     plan = accepted_phase(ledger, bundle) or {}
+    fixture_digest = manifest.get("phase_usage_fixture_digest")
+    if fixture_digest and (ledger["run"]["state"]["identities"].get("phase_usage_fixture_sha256") != fixture_digest
+                           or (plan and plan.get("fixture_digest") != fixture_digest)):
+        raise ValueError("EVALUATION_PHASE_FIXTURE_IDENTITY_MISMATCH")
     checks = assess_relation(plan, rubric)
     gap_report = assess_capability_gap(ledger, bundle, rubric) if rubric.get("expected_outcome") == "GROUNDED_CAPABILITY_GAP" else None
     result = {"case_id": case_id, "run_id": projection.get("run_id"), "candidate": case["candidate"], "scope": "OFFLINE_ADMISSION_RELATION_WITNESS",
@@ -733,7 +759,7 @@ def compare(prepared: Path, direct_run: Path, capability_run: Path, output: Path
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(); sub = p.add_subparsers(dest="command", required=True)
-    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified", "comparison", "capability_first", "quality_gate", "context_gate", "action_name_gate", "enclosing_gate", "measurement_gate", "release_gate"), required=True)
+    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified", "comparison", "capability_first", "quality_gate", "context_gate", "action_name_gate", "enclosing_gate", "measurement_gate", *sorted(MAIN_ARM_SUITES)), required=True)
     evaluate_parser = sub.add_parser("evaluate")
     for arg in ("prepared", "run", "output"): evaluate_parser.add_argument("--" + arg, type=Path, required=True)
     evaluate_parser.add_argument("--case-id", required=True)
