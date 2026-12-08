@@ -160,6 +160,8 @@ export class Runtime {
     }
     if (bundle.task_mode === "RELEASE_VERIFICATION") {
       const declaredProduct = bundle.product_binding?.product_id;
+      requireThat(bundle.product_binding?.schema_version!==2||this.project?.profile.repository.kind==="GITHUB_PULL_REQUEST",
+        "GITHUB_PRODUCT_REQUIRES_REGISTERED_PROJECT",403);
       // 旧客服实验维护自己明确的本地校准入口。新增业务包统一绑定登记项目。
       requireThat(this.project || planningForProduct(declaredProduct) === planningForProduct(),
         "PRODUCT_REQUIRES_REGISTERED_PROJECT", 403);

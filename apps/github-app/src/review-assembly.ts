@@ -28,6 +28,8 @@ export interface ReviewAssemblyOptions {
   readonly scratchDirectory: string;
 }
 
+type GitHubRepositoryBinding={repository_url:string;installation_id:string;repository_id:string};
+
 /**
  * 项目侧受信配置 + 已登记的 PR 快照 → Python ReleaseBundle → Runtime ReviewTask。
  * 一个任务使用自己的空 Git 工作区。Python 读取 commit/blob；候选不会进入控制平面工作树或执行环境。
@@ -39,7 +41,8 @@ export class GitHubReleaseAssembler {
   constructor(private readonly options: ReviewAssemblyOptions) {
     const { source, admission, request, phasePlanning } = options;
     const repository = admission.profile.repository;
-    if (repository.kind !== "GITHUB_PULL_REQUEST" || request.goal.trim() !== request.goal)
+    if (repository.kind !== "GITHUB_PULL_REQUEST" || request.goal.trim() !== request.goal ||
+        repository.repository_url !== undefined && repository.repository_url !== source.repositoryUrl)
       throw new GitHubAppError("GITHUB_ASSEMBLY_PROJECT_INVALID");
     // 借用共享请求协议验证部署模板。实际 PR 的身份和 Git 版本只在 prepare 时放入。
     this.#template = parseReviewRequest({ schema_version: 1, request_id: "template", revision: 1,
@@ -82,8 +85,12 @@ export class GitHubReleaseAssembler {
       const requestFile = join(privateDirectory, "request.json");
       const bundleFile = join(privateDirectory, "bundle.json");
       await writeFile(requestFile, JSON.stringify(request), { mode: 0o600, flag: "wx" });
+      // 注册了实际仓库的 App 始终把真实 URL 与数字身份交给 Python。候选 PR 不能
+      // 从内容选择 pack 或更换来源。兼容旧配置只使用产品登记的静态 URL。
+      const githubBinding=registered.repository_url ? {repository_url:registered.repository_url,
+        installation_id:registered.installation_id,repository_id:registered.repository_id} : undefined;
       await assembleBundle(python, requestFile, bundleFile, gitDirectory, admission.profile.product_id,
-        admission.profile.business_pack.knowledge.revision, phasePlanning);
+        admission.profile.business_pack.knowledge.revision, phasePlanning, githubBinding);
       if ((await stat(bundleFile)).size > 2 * 1024 * 1024) throw new GitHubAppError("GITHUB_BUNDLE_TOO_LARGE", 409);
       const bundle = validateBundle(JSON.parse(await readFile(bundleFile, "utf8")));
       if (bundle.baseline_sha !== baseline || bundle.candidate_sha !== snapshot.candidate_sha ||
@@ -100,11 +107,12 @@ export class GitHubReleaseAssembler {
 }
 
 async function assembleBundle(python: string, requestFile: string, bundleFile: string, sourceDirectory: string,
-  productId: string, catalogCommit: string, phasePlanning: boolean): Promise<void> {
+  productId: string, catalogCommit: string, phasePlanning: boolean, githubBinding?:GitHubRepositoryBinding): Promise<void> {
   try {
     await execute(python, ["-Es", "-m", "tools.registry.release_assembler", "--review-request", requestFile,
       "--output", bundleFile, "--candidate-root", sourceDirectory, "--product-id", productId,
       "--catalog-commit", catalogCommit, "--input-provenance", "REGISTERED_EXTERNAL_PRODUCT",
+      ...(githubBinding ? ["--github-repository",JSON.stringify(githubBinding)] : []),
       ...(phasePlanning ? ["--phase-planning"] : [])], { cwd: root, timeout: 65_000, maxBuffer: 32_768,
       env: { PATH: process.env["PATH"], LANG: "C.UTF-8" } });
   } catch (error) {

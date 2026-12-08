@@ -83,11 +83,11 @@ async function loadAppConfig(filename:string):Promise<AppConfig> {
   return config;
 }
 
-function projectAdmission(project:ProjectConfig) {
+function projectAdmission(project:ProjectConfig,repositoryUrl:string) {
   return new ProjectReviewAdmission({tenant_id:project.tenant_id,project_id:project.project_id,product_id:project.product_id,
     comparison:project.comparison,business_pack:installedBusinessPack(project.business_pack_id),
     repository:{kind:"GITHUB_PULL_REQUEST",installation_id:project.repository.installation_id,
-      repository_id:project.repository.repository_id,allowed_target_refs:project.target_refs}});
+      repository_id:project.repository.repository_id,allowed_target_refs:project.target_refs,repository_url:repositoryUrl}});
 }
 
 /** 只用于实际部署前的安装核对，既不启动 Worker，也不写 GitHub Check 或 PostgreSQL。 */
@@ -105,12 +105,12 @@ async function preflight(args:string[]) {
     throw new GitHubAppError("INVALID_WEBHOOK_SECRET");
   const seen=new Set<string>();
   const clients=config.projects.map(project=>{
-    const scoped=projectAdmission(project);
+    const client=new GitHubClient(config.app_id,pem,project.repository);
+    const scoped=projectAdmission(project,client.repositoryUrl);
     const key=`${project.repository.installation_id}:${project.repository.repository_id}`;
     if(seen.has(key))throw new GitHubAppError("GITHUB_DUPLICATE_REPOSITORY_REGISTRATION");
     seen.add(key);
-    return {project_id:scoped.profile.project_id,scope:scoped.scopeDigest,repository:project.repository,
-      client:new GitHubClient(config.app_id,pem,project.repository)};
+    return {project_id:scoped.profile.project_id,scope:scoped.scopeDigest,repository:project.repository,client};
   });
   const webhook=await clients[0]!.client.verifyWebhookConfiguration(webhookUrl);
   const projects=[];
@@ -182,7 +182,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       const routeKey = `${project.repository.installation_id}:${project.repository.repository_id}`;
       if (routes.has(routeKey)) throw new GitHubAppError("GITHUB_DUPLICATE_REPOSITORY_REGISTRATION");
       const github = new GitHubClient(config.app_id, pem, project.repository);
-      const admission=projectAdmission(project);
+      const admission=projectAdmission(project,github.repositoryUrl);
       const assembler = new GitHubReleaseAssembler({ admission, source: github, request: project.request,
         phasePlanning: project.phase_planning, python: registryPython, scratchDirectory });
       const runtime = new Runtime({ databaseUrl, model: config.model, plannerPrompt, registeredProject: admission.profile,

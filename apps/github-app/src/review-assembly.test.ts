@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { installedBusinessPack, ProjectReviewAdmission, Runtime } from "@egap/verify-runtime";
 import { createVerifyServer } from "@egap/verify-runtime/server";
@@ -27,35 +27,42 @@ const python = process.env["EGAP_GITHUB_TEST_ASSEMBLER_PYTHON"];
 const databaseUrl = process.env["EGAP_GITHUB_TEST_DATABASE_URL"];
 const graphPython = process.env["EGAP_GITHUB_TEST_GRAPH_PYTHON"];
 
-test("实际 Git + Python 装配：PR 目标与 merge-base 分开，材料和任务绑定准确树", { skip: !python }, async t => {
+const appProjects=[
+  {product:"evid-support",pack:"saas-support",repo:"33",url:"https://github.com/guangxinsuuu/EvidSupportSUT.git",file:"src/refund_fixture.py"},
+  {product:"ml-inference",pack:"ml-inference",repo:"34",url:"https://github.com/example-team/ml-inference-fixture.git",
+    file:"src/inference_service/worker/queue.py"},
+] as const;
+
+for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓库和业务包: "+profile.product, { skip: !python }, async t => {
   const directory = await mkdtemp(join(tmpdir(), "egap-github-assembly-test-"));
   const repository = join(directory, "fixture");
   const staging = join(directory, "assembly");
-  const url = "https://github.com/guangxinsuuu/EvidSupportSUT.git";
+  const {url,file}=profile;
   const git = (path: string, ...args: string[]) => execFileSync("git", args, { cwd: path,
     env: { PATH: process.env["PATH"], GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_NO_REPLACE_OBJECTS: "1" },
     encoding: "utf8", timeout: 15_000, stdio: ["ignore", "pipe", "pipe"] }).trim();
   const commit = (title: string) => {
-    git(repository, "add", "src/refund_fixture.py");
+    git(repository, "add", file);
     git(repository, "-c", "user.name=Review Test", "-c", "user.email=review@example.invalid", "commit", "-qm", title);
     return git(repository, "rev-parse", "HEAD");
   };
   try {
-    await mkdir(join(repository, "src"), { recursive: true });
+    await mkdir(dirname(join(repository,file)), { recursive: true });
     await mkdir(staging);
     git(repository, "init", "--quiet", "--template=", "--object-format=sha1");
-    const file = join(repository, "src/refund_fixture.py");
-    await writeFile(file, "def eligible(usage):\n    return usage == 0\n");
+    const sourceFile=join(repository,file);
+    await writeFile(sourceFile, "def eligible(usage):\n    return usage == 0\n");
     const baseline = commit("base fixture");
-    await writeFile(file, "def eligible(usage):\n    return usage <= 0\n");
+    await writeFile(sourceFile, "def eligible(usage):\n    return usage <= 0\n");
     const candidate = commit("candidate fixture");
     git(repository, "switch", "--quiet", "--detach", baseline);
-    await writeFile(file, "def eligible(usage):\n    return not usage\n");
+    await writeFile(sourceFile, "def eligible(usage):\n    return not usage\n");
     const target = commit("target advanced independently");
     const candidateTree = git(repository, "rev-parse", `${candidate}^{tree}`);
-    const admission = new ProjectReviewAdmission({ tenant_id: "test", project_id: "support", product_id: "evid-support",
-      repository: { kind: "GITHUB_PULL_REQUEST", repository_id: "33", installation_id: "11", allowed_target_refs: ["refs/heads/main"] },
-      comparison: { basis: "PULL_REQUEST_MERGE_BASE" }, business_pack: installedBusinessPack("saas-support") });
+    const admission = new ProjectReviewAdmission({ tenant_id: "test", project_id: profile.product, product_id: profile.product,
+      repository: { kind: "GITHUB_PULL_REQUEST", repository_id: profile.repo, installation_id: "11", allowed_target_refs: ["refs/heads/main"],
+        repository_url:url },
+      comparison: { basis: "PULL_REQUEST_MERGE_BASE" }, business_pack: installedBusinessPack(profile.pack) });
     let fetchCount = 0;
     const assembler = new GitHubReleaseAssembler({ admission, source: { repositoryUrl: url,
       async fetchCommits(path, commits) {
@@ -66,26 +73,37 @@ test("实际 Git + Python 装配：PR 目标与 merge-base 分开，材料和任
         assert.deepEqual(await readdir(path), [".git"]);
       } }, request: { owner_ref: "test-owner", goal: "Compare release behavior", requirements: [], known_gaps: [] },
       phasePlanning: false, python: python!, scratchDirectory: staging });
-    const frozen = await assembler.prepare({ run_id: randomUUID(), pr_key: "11:33:5", revision: 2,
+    const frozen = await assembler.prepare({ run_id: randomUUID(), pr_key: `11:${profile.repo}:5`, revision: 2,
       scope_sha256: assembler.scope.scope_sha256, profile_sha256: assembler.scope.profile_sha256,
-      snapshot: { installation_id: "11", repository_id: "33", pull_request: 5, state: "open", draft: false,
-        candidate_sha: candidate, target_sha: target, target_ref: "refs/heads/main", source_repository_id: "33" },
+      snapshot: { installation_id: "11", repository_id: profile.repo, pull_request: 5, state: "open", draft: false,
+        candidate_sha: candidate, target_sha: target, target_ref: "refs/heads/main", source_repository_id: profile.repo },
     }, null);
     assert.equal(frozen.task.source.kind, "GITHUB_PULL_REQUEST");
     assert.equal(frozen.task.source.target_commit, target);
     assert.equal(frozen.task.comparison.baseline.commit, baseline);
     assert.equal(frozen.task.comparison.candidate.tree, candidateTree);
-    assert.equal(frozen.bundle.changes[0]?.["source_path"], "src/refund_fixture.py");
+    assert.equal(frozen.bundle.changes[0]?.["source_path"],file);
     assert.equal(frozen.bundle.review_request?.revision, 2);
     assert.deepEqual(admission.admit(frozen.bundle, frozen.task), frozen.task);
+    const product=frozen.bundle.product_binding;
+    assert.ok(product?.schema_version===2);
+    assert.equal(product.repository_url,url);
+    assert.deepEqual(product.github_repository,{installation_id:"11",repository_id:profile.repo});
+    assert.equal(frozen.task.business_pack.pack_id,profile.pack);
+    for(const substitute of [{repository_url:"https://github.com/another-team/duplicate.git"},
+      {github_repository:{...product.github_repository,repository_id:"98"}},
+      {github_repository:{...product.github_repository,installation_id:"99"}}]) {
+      assert.throws(()=>admission.freezeTask({...frozen.bundle,product_binding:{...product,...substitute}},frozen.task.source),
+        /REVIEW_PROJECT_GITHUB_PRODUCT_SOURCE_MISMATCH/);
+    }
     assert.deepEqual(await readdir(staging), []);
 
     await t.test("签名投递到实际 LangGraph，再以 PostgreSQL 原操作对账 Check", { skip: !databaseUrl || !graphPython }, async () => {
       const callsBefore = fetchCount;
       const pr = randomInt(1000, 2 ** 31 - 1);
-      await runLocalReview(assembler, admission, { installation_id: "11", repository_id: "33", pull_request: pr,
+      await runLocalReview(assembler, admission, { installation_id: "11", repository_id: profile.repo, pull_request: pr,
         state: "open", draft: false, candidate_sha: candidate, target_sha: target,
-        target_ref: "refs/heads/main", source_repository_id: "33" }, baseline, () => fetchCount - callsBefore);
+        target_ref: "refs/heads/main", source_repository_id: profile.repo }, baseline, () => fetchCount - callsBefore);
     });
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
@@ -136,14 +154,16 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
     async findAdvisoryCheck(check: AdvisoryCheck) { assert.deepEqual(check, published); return "9001"; },
   };
   const { scope_sha256: scope, profile_sha256: profile } = assembler.scope;
-  const key = `11:33:${original.pull_request}`;
+  const route=`${original.installation_id}:${original.repository_id}`;
+  const key = `${route}:${original.pull_request}`;
   const sent: string[] = [];
   const signatures=new Map<string,string>();
   const enqueue = async () => {
     const id = randomUUID();
     sent.push(id);
     const payload = JSON.stringify({ action: "synchronize", number: original.pull_request,
-      installation: { id: 11 }, repository: { id: 33 }, pull_request: { number: original.pull_request, body: "PRIVATE_PR_TEXT" } });
+      installation: { id: original.installation_id }, repository: { id: original.repository_id },
+      pull_request: { number: original.pull_request, body: "PRIVATE_PR_TEXT" } });
     const signature="sha256="+createHmac("sha256",secret).update(payload).digest("hex");
     signatures.set(id,deliverySignatureDigest(signature));
     const received = await receiver.inject({ method: "POST", url: "/webhooks/github", payload, headers: {
@@ -151,7 +171,7 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
       "x-hub-signature-256":signature,
     } });
     assert.equal(received.statusCode, 202);
-    assert(await refreshNextPullRequest(inbox, reviews, new Map([["11:33", { scope: assembler.scope, github }]])));
+    assert(await refreshNextPullRequest(inbox, reviews, new Map([[route, { scope: assembler.scope, github }]])));
     return (await reviews.currentReview(key, scope))!;
   };
   try {
@@ -190,7 +210,7 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
     assert.equal(postCount, 1);
     assert.equal(await publish(), false);
     const proof={delivery_id:sent[0]!,signature_sha256:signatures.get(sent[0]!)!,remote_id:"9000",
-      installation_id:"11",repository_id:"33",pull_request:original.pull_request,action:"synchronize"};
+      installation_id:original.installation_id,repository_id:original.repository_id,pull_request:original.pull_request,action:"synchronize"};
     const audited=await auditLiveAdvisory(inbox,github,scope,proof);
     assert.equal(audited.status,"GITHUB_LIVE_ADVISORY_VERIFIED");
     assert.equal(audited.run_id,first.run_id);

@@ -216,7 +216,8 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
                       catalog_commit: str = CATALOG_COMMIT,
                       input_provenance: str = "LOCAL_COMMITTED_RELEASE",
                       retain_missing_requirements: bool = False, product_id: str | None = None,
-                      published_rules: dict | None = None, related_pair_paths: tuple[str, ...] = ()) -> dict:
+                      published_rules: dict | None = None, related_pair_paths: tuple[str, ...] = (),
+                      github_repository: dict | None = None) -> dict:
     """冻结 B/C、真实差异及可读材料，返回尚未运行或获准派发的发布任务。
 
     root 是可信目录所在仓库。旧 candidate_root 入口仍只接受隔离合成版本对；
@@ -228,6 +229,7 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
     root = Path(root).resolve()
     candidate_root = Path(candidate_root).resolve() if candidate_root is not None else root
     external = product_id is not None
+    _require(github_repository is None or external, "PRODUCT_GITHUB_SOURCE_REQUIRES_REGISTRATION")
     _require(input_provenance in ({"REGISTERED_EXTERNAL_PRODUCT"} if external else
              {"LOCAL_COMMITTED_RELEASE", "CALIBRATION_SYNTHETIC"}), "RELEASE_PROVENANCE_INVALID")
     _require(external or candidate_root == root or input_provenance == "CALIBRATION_SYNTHETIC", "RELEASE_SYNTHETIC_LABEL_REQUIRED")
@@ -257,7 +259,8 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
         resolved_catalog_commit, catalog_basis = reader.catalog_commit, reader.catalog_basis_commit
         related_paths = RELATED_SOURCE_FILES
     from .product_repository import ProductGitReader
-    git = ProductGitReader(candidate_root, product_id=product_id, authority_root=root) if external else LocalGitReader(candidate_root)
+    git = (ProductGitReader(candidate_root, product_id=product_id, authority_root=root, github_repository=github_repository)
+           if external else LocalGitReader(candidate_root))
     _commit(git, baseline_sha)
     _commit(git, candidate_sha)
     _require(git._git("merge-base", baseline_sha, candidate_sha).strip().decode("ascii") == baseline_sha,
@@ -376,12 +379,14 @@ def assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: st
 def assemble_review_request(root: Path, request: object, *, candidate_root: Path | None = None,
                             catalog_commit: str = CATALOG_COMMIT,
                             input_provenance: str = "LOCAL_COMMITTED_RELEASE", product_id: str | None = None,
-                            published_rules: dict | None = None, phase_planning: bool = False) -> dict:
+                            published_rules: dict | None = None, phase_planning: bool = False,
+                            github_repository: dict | None = None) -> dict:
     """ReviewRequest v1 → ReleaseBundle v2，保留准确任务及所有材料缺项。
 
     格式、Git 对象、固定目录及材料字节分别校验。请求只能引用现有规则，不能
     用 material_ref 开放文件读取；未接入/错配的要求保留供 Runtime 澄清。
-    CONFIRMED_LOCAL 仅表示操作员的本地确认声明，不升级目录或实验执行权限。
+    CONFIRMED_LOCAL 仅表示操作员的本地确认声明。App 提供 github_repository 时，
+    Git 来源冻结到实际安装仓库，发版规则和读取白名单仍来自本产品安装资产。
     """
     # 延迟导入使既有 v1 CLI 不额外要求新协议的 Python 校验依赖。
     from .review_request import validate_review_request
@@ -408,7 +413,8 @@ def assemble_review_request(root: Path, request: object, *, candidate_root: Path
                                value["goal"], refs, candidate_root=candidate_root,
                                catalog_commit=catalog_commit, input_provenance=input_provenance,
                                retain_missing_requirements=True, product_id=product_id, published_rules=published_rules,
-                               related_pair_paths=tuple(policy["caller_source_sha256"]) if policy else ())
+                               related_pair_paths=tuple(policy["caller_source_sha256"]) if policy else (),
+                               github_repository=github_repository)
     if product_id is not None:
         _require(all(value[side]["source_ref"] == bundle["product_binding"]["repository_url"]
                      for side in ("baseline", "candidate")), "REVIEW_PRODUCT_SOURCE_MISMATCH")
@@ -468,6 +474,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--candidate-root", type=Path)
     parser.add_argument("--product-id", help="安装侧登记的独立产品；必须同时提供正式请求与候选仓库")
+    parser.add_argument("--github-repository", help="App 安装侧的仓库绑定 JSON，保留实际 URL 和数字身份")
     parser.add_argument("--phase-planning", action="store_true", help="显式登记固定阶段实验的规划接口；不授予派发权限")
     parser.add_argument("--catalog-commit", default=CATALOG_COMMIT,
                         help="受信安装侧登记的规则目录提交；默认保留本地校准目录版本")
@@ -478,13 +485,23 @@ def main(argv: list[str] | None = None) -> int:
         _require(not args.phase_planning or args.review_request is not None, "PHASE_REVIEW_REQUEST_REQUIRED")
         _require(args.product_id is None or (args.review_request is not None and args.candidate_root is not None),
                  "REGISTERED_PRODUCT_REVIEW_REQUEST_REQUIRED")
+        github_repository = None
+        if args.github_repository is not None:
+            _require(args.product_id is not None and len(args.github_repository) <= 1024,
+                     "PRODUCT_GITHUB_SOURCE_REQUIRES_REGISTRATION")
+            try:
+                github_repository = json.loads(args.github_repository)
+            except json.JSONDecodeError:
+                raise MaterialError("PRODUCT_GITHUB_SOURCE_INVALID") from None
+            _require(isinstance(github_repository, dict), "PRODUCT_GITHUB_SOURCE_INVALID")
         if args.review_request is not None:
             _require(all(value is None for value in (args.baseline, args.candidate, args.goal, args.requirement)),
                      "REVIEW_REQUEST_LEGACY_ARGUMENT_CONFLICT")
             from .review_request import read_review_request
             bundle = assemble_review_request(args.root, read_review_request(args.review_request),
                                              candidate_root=args.candidate_root, input_provenance=args.input_provenance, product_id=args.product_id,
-                                             catalog_commit=args.catalog_commit, phase_planning=args.phase_planning)
+                                             catalog_commit=args.catalog_commit, phase_planning=args.phase_planning,
+                                             github_repository=github_repository)
         else:
             _require(all(value is not None for value in (args.baseline, args.candidate, args.goal)),
                      "RELEASE_ARGUMENTS_REQUIRED")

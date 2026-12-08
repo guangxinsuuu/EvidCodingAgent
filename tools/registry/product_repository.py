@@ -13,10 +13,24 @@ import re
 from .reference_resolver import LocalGitReader, MaterialError, _registered_path
 
 REGISTRATION = Path(__file__).resolve().parents[2] / "config/external-products.v1.json"
+GITHUB_URL = re.compile(r"https://github\.com/[A-Za-z0-9-]{1,39}/[A-Za-z0-9_.-]{1,100}\.git", re.ASCII)
+GITHUB_ID = re.compile(r"[1-9][0-9]{0,19}", re.ASCII)
+
+
+def github_registration(value: object) -> dict:
+    """安装侧交接只允许绑定 App 已读取的仓库身份，不修改产品源路径白名单。"""
+    if not isinstance(value, dict) or value.keys() != {"repository_url", "installation_id", "repository_id"}:
+        raise MaterialError("PRODUCT_GITHUB_SOURCE_INVALID")
+    url = value["repository_url"]
+    if (not isinstance(url, str) or not GITHUB_URL.fullmatch(url) or url.rsplit("/", 1)[-1] in {"..git", "...git"}
+            or not all(isinstance(value[key], str) and GITHUB_ID.fullmatch(value[key])
+                       for key in ("installation_id", "repository_id"))):
+        raise MaterialError("PRODUCT_GITHUB_SOURCE_INVALID")
+    return dict(value)
 
 
 class ProductGitReader(LocalGitReader):
-    def __init__(self, root: Path, *, product_id: str, authority_root: Path):
+    def __init__(self, root: Path, *, product_id: str, authority_root: Path, github_repository: dict | None = None):
         super().__init__(root)
         if self.root == authority_root.resolve():
             raise MaterialError("PRODUCT_REPOSITORY_MUST_BE_SEPARATE")
@@ -26,12 +40,14 @@ class ProductGitReader(LocalGitReader):
             raise MaterialError("PRODUCT_NOT_REGISTERED")
         self.profile = matches[0]
         self.prefix = self.profile["logical_prefix"]
+        self.github_repository = github_registration(github_repository) if github_repository is not None else None
+        self.repository_url = (self.github_repository or self.profile)["repository_url"]
         # 工作树必须是真正独立的仓库根，不能给子目录而让 Git 向上回落到 EGAP。
         actual = self._git("rev-parse", "--show-toplevel").decode().strip()
         if Path(actual).resolve() != self.root:
             raise MaterialError("PRODUCT_REPOSITORY_ROOT_REQUIRED")
         origin = self._git("config", "--get", "remote.origin.url").decode().strip()
-        if origin != self.profile["repository_url"]:
+        if origin != self.repository_url:
             raise MaterialError("PRODUCT_REPOSITORY_ORIGIN_MISMATCH")
 
     def logical_path(self, physical: str) -> str:
@@ -55,8 +71,11 @@ class ProductGitReader(LocalGitReader):
             if not re.fullmatch(r"[a-f0-9]{40}", commit):
                 raise MaterialError("PRODUCT_COMMIT_INVALID")
             return {"commit": commit, "tree": self._git("rev-parse", commit + "^{tree}").decode().strip()}
-        return {"schema_version": 1, "product_id": self.profile["id"],
-            "repository_url": self.profile["repository_url"], "logical_prefix": self.prefix,
+        github = self.github_repository
+        return {"schema_version": 2 if github else 1, "product_id": self.profile["id"],
+            "repository_url": self.repository_url, "logical_prefix": self.prefix,
             "baseline": revision(baseline), "candidate": revision(candidate),
             "egap_commit": LocalGitReader(egap_root)._git("rev-parse", "HEAD").decode().strip(),
-            "authority": "OPERATOR_REGISTERED_LOCAL_CHECKOUT", "remote_attestation": False}
+            "authority": "REGISTERED_GITHUB_ADVISORY_SOURCE" if github else "OPERATOR_REGISTERED_LOCAL_CHECKOUT",
+            "remote_attestation": False,
+            **({"github_repository": {key: github[key] for key in ("installation_id", "repository_id")}} if github else {})}

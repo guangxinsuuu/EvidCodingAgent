@@ -1,12 +1,15 @@
 import { parseBusinessPackBinding, parseReviewTask, type BusinessPackBinding, type ReviewTask, type ReviewTaskSource } from "@egap/contracts";
 import { readBusinessPackInstallation } from "./business-pack-installation.js";
 import { freezeInstalledContract } from "./planning-capability-registry.js";
+import { isRegisteredGitHubRepositoryUrl } from "./product-authority.js";
 import { digest, requireThat, type ReleaseBundle } from "./types.js";
 
 type RegisteredRepository =
   | Extract<ReviewTaskSource, { kind: "LOCAL_REGISTERED_GIT" }>
   | { readonly kind: "GITHUB_PULL_REQUEST"; readonly installation_id: string; readonly repository_id: string;
-      readonly allowed_target_refs: readonly string[] };
+      readonly allowed_target_refs: readonly string[];
+      /** 新 App 登记安装仓库的实际 URL。旧配置仍接受原本的静态产品来源。 */
+      readonly repository_url?:string };
 
 /** 由服务侧项目登记提供。PR 和任务不能临时选择发布者、业务包、默认分支或比较策略。 */
 export interface RegisteredReviewProject {
@@ -64,6 +67,7 @@ export class ProjectReviewAdmission {
       requireThat(repository.kind === "GITHUB_PULL_REQUEST" &&
         typeof repository.installation_id === "string" && typeof repository.repository_id === "string" &&
         githubId.test(repository.installation_id) && githubId.test(repository.repository_id) &&
+        (repository.repository_url===undefined||isRegisteredGitHubRepositoryUrl(repository.repository_url))&&
         Array.isArray(repository.allowed_target_refs) && repository.allowed_target_refs.length >= 1 &&
         repository.allowed_target_refs.length <= 16 &&
         new Set(repository.allowed_target_refs).size === repository.allowed_target_refs.length &&
@@ -91,6 +95,16 @@ export class ProjectReviewAdmission {
       source.kind === "GITHUB_PULL_REQUEST" && repository.kind === "GITHUB_PULL_REQUEST" &&
       source.installation_id === repository.installation_id && source.repository_id === repository.repository_id &&
       repository.allowed_target_refs.includes(source.target_ref), "REVIEW_PROJECT_SOURCE_MISMATCH", 403);
+    // 业务包决定规则和工具范围，App 项目登记决定该包应用在哪个真实仓库。
+    // 只有实际 source、部署登记和装配材料三者一致时才接受新绑定。
+    const product=bundle.product_binding;
+    if(product.schema_version===2||repository.kind==="GITHUB_PULL_REQUEST"&&repository.repository_url!==undefined) {
+      requireThat(product.schema_version===2&&repository.kind==="GITHUB_PULL_REQUEST"&&
+        product.repository_url===repository.repository_url&&
+        product.github_repository.installation_id===repository.installation_id&&
+        product.github_repository.repository_id===repository.repository_id,
+        "REVIEW_PROJECT_GITHUB_PRODUCT_SOURCE_MISMATCH",403);
+    }
     requireThat(comparison.basis !== "REGISTERED_BASELINE" || comparison.baseline_commit === bundle.baseline_sha,
       "REVIEW_PROJECT_BASELINE_MISMATCH", 409);
     const request = bundle.review_request;
