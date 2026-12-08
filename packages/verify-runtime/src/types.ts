@@ -52,7 +52,7 @@ export interface RuntimeConfig {
   sourceReader?: SourceReader;
   phaseResultSource?:PhaseResultSourcePort;
   /** 仅结果 Worker 可开启。先从 MCP 核对本轮必需原件，再让 Graph 选择新调查。 */
-  phaseResultIntake?:"BOUND_ORIGINALS_V1";
+  phaseResultIntake?:"BOUND_ORIGINALS_V1"|"BOUND_ORIGINALS_AND_RULE_V1";
   repairRecheckSource?:RepairRecheckSourcePort;
   /** 由复验启动器选择，使用相同 READ 预算和出箱核对 C1 的执行状态或独立 QA。 */
   repairRecheckIntake?:"BOUND_ORIGINALS_V1";

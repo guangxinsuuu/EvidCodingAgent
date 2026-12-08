@@ -48,6 +48,7 @@ export interface DecisionPromptProjection {
 
 export const boundPlanCloseContextVersion = "BOUND_PLAN_CLOSE_V1";
 export const phaseResultContextVersion = "BOUND_PHASE_RESULT_CONTEXT_V2";
+export const scopedFindingContextVersion = "BOUND_SCOPED_FINDING_CONTEXT_V1";
 export const repairRecheckContextVersion = "BOUND_REPAIR_RECHECK_CONTEXT_V1";
 const phaseResultActions=new Set(["UPDATE_DIRECTION","READ","REPORT_FINDING","CLARIFY","STOP"]);
 
@@ -96,10 +97,47 @@ export function projectPhaseResultContext(view:Json) {
   const {capabilities,scenarios,...requirementCatalog}=catalog as Json;
   const projected:Json={...basis,model_context_projection:phaseResultContextVersion,catalog:requirementCatalog,
     finding_assessment:projectFindingEvidence(view.finding_assessment as Json)};
-  const fullBytes=Buffer.byteLength(JSON.stringify(view)),projectedBytes=Buffer.byteLength(JSON.stringify(projected));
-  if(projectedBytes>=fullBytes)return null;
-  return {view:projected,receipt:{version:phaseResultContextVersion,full_bytes:fullBytes,projected_bytes:projectedBytes,
+  const scoped=projectScopedFindingContext(projected);
+  const modelView=scoped??projected;
+  const fullBytes=Buffer.byteLength(JSON.stringify(view)),modelBytes=Buffer.byteLength(JSON.stringify(modelView));
+  if(modelBytes>=fullBytes)return null;
+  return {view:modelView,receipt:{version:scoped?scopedFindingContextVersion:phaseResultContextVersion,
+    full_bytes:fullBytes,projected_bytes:modelBytes,
     paired_originals_retained:true}};
+}
+
+/**
+ * 独立门禁已核对规则与双侧原件时，把本轮模型任务收窄为审查这个反例或继续读证。
+ * basis 与可用窗口完整保留。省略重复的任务目录和配对摘要，数据库及准入继续使用全量上下文。
+ */
+function projectScopedFindingContext(view:Json):Json|null {
+  const {finding_assessment:assessment,task,allowed_actions:actions,read_receipts:reads}=view;
+  const finding=assessment as Json|undefined,basis=finding?.basis as Json|undefined;
+  if(finding?.status!=="SCOPED_FAILURE_SUPPORTED"||typeof basis?.ref!=="string"||!Array.isArray(basis.evidence_material_refs)||
+    !Array.isArray(basis.read_receipt_refs)||!Array.isArray(actions)||!actions.includes("REPORT_FINDING")||
+    !task||typeof task!=="object"||Array.isArray(task)||!Array.isArray(reads))return null;
+  const {goal,scope,task_mode,baseline_sha,candidate_sha,result_review_goal,product_binding}=task as Json;
+  const projected:Json={model_context_projection:scopedFindingContextVersion,
+    task:{goal,scope,task_mode,baseline_sha,candidate_sha,result_review_goal,product_id:(product_binding as Json|undefined)?.product_id},
+    allowed_actions:actions,finding_assessment:finding,phase_result_review:view.phase_result_review,
+    changes:view.changes,requirement_refs:view.requirement_refs,review_request:view.review_request,known_gaps:view.known_gaps,
+    hypotheses:view.hypotheses,review_cycle:view.review_cycle,latest_feedback:view.latest_feedback,epistemic_rules:view.epistemic_rules,
+    current_candidate_coverage:view.current_candidate_coverage,final_eligibility:view.final_eligibility,
+    clarification_policy:view.clarification_policy,investigation_focus:view.investigation_focus,review_basis:view.review_basis,
+    source_investigation:view.source_investigation,
+    // 保留逐字回看的窗口和引用；此次少发的是导航字段，不会对原件作生成式摘要。
+    read_receipts:reads.map(item=>{
+      const row=item as Json;
+      if(row?.body_status!=="OMITTED_RECALL_AVAILABLE"||typeof row.recall_window_ref!=="string")return row;
+      const {receipt_ref,material_ref,source_sha256,fragment_sha256,start_line,end_line,transport,provenance_ref,
+        recall_window_ref,original_content_ref,body_status}=row;
+      return {receipt_ref,material_ref,source_sha256,fragment_sha256,start_line,end_line,transport,provenance_ref,
+        recall_window_ref,original_content_ref,body_status};
+    }),
+    material_index:view.material_index,read_navigation:view.read_navigation,working_evidence:view.working_evidence,
+    allowed_evidence_refs:view.allowed_evidence_refs,model_action_encoding:view.model_action_encoding,
+    planning_stage:view.planning_stage,review_repair:view.review_repair,repair_focus:view.repair_focus};
+  return Buffer.byteLength(JSON.stringify(projected))<Buffer.byteLength(JSON.stringify(view))?projected:null;
 }
 
 /**

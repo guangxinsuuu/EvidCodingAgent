@@ -18,7 +18,7 @@ import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequir
 import {verifiedReadReceipt} from "./working-evidence.js";
 import {materialReadWindows,readWindowGaps} from "./read-windows.js";
 import { boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
-  projectPhaseResultContext, projectRepairRecheckContext, repairRecheckContextVersion } from "./decision-prompt.js";
+  projectPhaseResultContext, projectRepairRecheckContext, repairRecheckContextVersion, scopedFindingContextVersion } from "./decision-prompt.js";
 import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
 import {observationDefinitionDigest} from "./observation-definitions.js";
 import { phaseUsageFixtureDigest } from "./business-packs/saas-support-phase-fixtures.js";
@@ -76,7 +76,8 @@ export class Runtime {
     requireThat(config.reviewPlanningMode === undefined || ["CAPABILITY_FIRST","DIRECT_DRAFT"].includes(config.reviewPlanningMode),"INVALID_REVIEW_PLANNING_MODE",400);
     requireThat(config.model.seed === undefined || Number.isSafeInteger(config.model.seed) && config.model.seed >= 0 && config.model.seed <= 2147483647, "INVALID_MODEL_SEED", 400);
     requireThat(!config.registeredRunFence || this.project, "REGISTERED_RUN_FENCE_REQUIRES_PROJECT", 400);
-    requireThat(config.phaseResultIntake===undefined||config.phaseResultIntake==="BOUND_ORIGINALS_V1"&&config.phaseResultSource,
+    requireThat(config.phaseResultIntake===undefined||config.phaseResultSource&&
+      ["BOUND_ORIGINALS_V1","BOUND_ORIGINALS_AND_RULE_V1"].includes(config.phaseResultIntake),
       "PHASE_INTAKE_REQUIRES_CURRENT_RESULT_SOURCE",400);
     requireThat(config.repairRecheckIntake===undefined||config.repairRecheckIntake==="BOUND_ORIGINALS_V1"&&config.repairRecheckSource,
       "REPAIR_RECHECK_INTAKE_REQUIRES_SOURCE",400);
@@ -112,7 +113,8 @@ export class Runtime {
       evidence_dispatch_fence: Boolean(config.assertEvidenceDispatchAllowed),
       phase_result_source:config.phaseResultSource?.identity ?? null,
       phase_result_read_transport:config.phaseResultSource ? "MCP_PHASE_RESULT" : null,
-      ...(config.phaseResultIntake?{phase_result_intake:config.phaseResultIntake,phase_result_context:phaseResultContextVersion}:{}),
+      ...(config.phaseResultIntake?{phase_result_intake:config.phaseResultIntake,phase_result_context:phaseResultContextVersion,
+        scoped_finding_context:scopedFindingContextVersion}:{}),
       ...(config.repairRecheckSource?{repair_recheck_source:config.repairRecheckSource.identity,
         repair_recheck_read_transport:"MCP_REPAIR_RECHECK",repair_recheck_prompt_sha256:sha(repairRecheckPrompt),
         repair_recheck_diagnostic_prompt_sha256:sha(repairRecheckDiagnosticPrompt)}:{}),
@@ -366,6 +368,7 @@ export class Runtime {
           transport_observation:call.transport_observation })),
         operations: ops.rows.map(op => ({ operation_id: op.id, status: op.status, action_kind: op.proposal.action_kind, result: op.result })),
         ...(phaseEvidence?{phase_evidence_assessment:{status:phaseEvidence.status,reason:phaseEvidence.reason,
+          ...(phaseEvidence.required_rule_material_ref?{required_rule_material_ref:phaseEvidence.required_rule_material_ref}:{}),
           ...(phaseEvidence.basis?{basis_ref:phaseEvidence.basis.ref,requirement_ref:phaseEvidence.basis.requirement_ref,
             obligation_ref:phaseEvidence.basis.obligation_ref,evidence_material_refs:phaseEvidence.basis.evidence_material_refs}:{}),
           registered_finding_ref:state.review_cycle?.registered_finding_ref??null}}:{}),
@@ -378,9 +381,9 @@ export class Runtime {
   /** Worker 对 UNKNOWN/待入库结果只对账，不触发任何新模型或 MCP 调用。 */
   async reconcileProjection(id: string): Promise<Json> { return this.projection(id, { dispatchReads: false }); }
 
-  /** 配对实验 Worker 从当前 permit 读取四份结果原件，Graph 再决定补哪些材料。 */
+  /** 配对实验 Worker 核对原件，v5 也会核对已接受计划绑定的唯一规则。 */
   async intakePhaseResultOriginals(id:string):Promise<Json> {
-    requireThat(this.config.phaseResultIntake==="BOUND_ORIGINALS_V1","PHASE_INTAKE_NOT_INSTALLED",403);
+    requireThat(this.config.phaseResultIntake,"PHASE_INTAKE_NOT_INSTALLED",403);
     return this.intakeBoundOriginals(id,"PHASE_RESULT_INTAKE");
   }
   /** C1 Worker 从新许可读取三份状态或四份 QA 原件，各自保留原来的来源权威。 */
@@ -396,7 +399,7 @@ export class Runtime {
     const phase=origin==="PHASE_RESULT_INTAKE";
     const manifest=(bundle:RunRow["bundle"])=>bundle.task_mode==="RELEASE_VERIFICATION"?
       (phase?bundle.phase_result_source:bundle.repair_recheck_source):undefined;
-    const transport=phase?"MCP_PHASE_RESULT":"MCP_REPAIR_RECHECK";
+    const phaseRule=phase&&this.config.phaseResultIntake==="BOUND_ORIGINALS_AND_RULE_V1";
     await this.sourceAccess(id);
     const beforeModel=await this.store.transaction(async client=>{
       const row=await this.store.lock(client,id);
@@ -419,10 +422,20 @@ export class Runtime {
         requireThat(bundle.task_mode==="RELEASE_VERIFICATION"&&source?.review_run_id===id,
           phase?"PHASE_INTAKE_REQUIRES_CURRENT_RESULT_SOURCE":"REPAIR_RECHECK_INTAKE_REQUIRES_SOURCE",403);
         const originals=source.materials.map(entry=>bundle.materials.find(m=>m.material_ref===entry.material_ref)!);
-        const receipts=state.read_receipts.filter(receipt=>receipt.transport===transport&&verifiedReadReceipt(bundle,state,receipt));
-        const remaining=originals.flatMap(material=>materialReadWindows(bundle,{read_receipts:receipts},material)
-          .map(({start_line,end_line})=>({material_ref:material.material_ref,start_line,end_line})));
-        if(originals.some(m=>readWindowGaps(m).length)||remaining.length>state.limits.reads-state.reads_used)
+        // verifiedReadReceipt 对实验、C1 与普通规则分别核对真实传输、原件身份及行号。
+        const receipts=state.read_receipts.filter(receipt=>verifiedReadReceipt(bundle,state,receipt));
+        const windows=(materials:ReleaseBundle["materials"])=>materials.flatMap(material=>
+          materialReadWindows(bundle,{read_receipts:receipts},material).map(({start_line,end_line})=>({material_ref:material.material_ref,start_line,end_line})));
+        let remaining=windows(originals);
+        let required=originals;
+        let ruleRead=false;
+        if(phaseRule&&!remaining.length){
+          // 只有原配对、计划、业务义务与已安装断言绑定后，门禁才返回缺失的准确规则引用。
+          const ruleRef=assessPhaseFinding(bundle,state).required_rule_material_ref;
+          const rule=bundle.materials.find(m=>m.material_ref===ruleRef&&m.kind==="REGISTERED_RULE_EXCERPT");
+          if(rule){required=[rule];remaining=windows(required);ruleRead=true;}
+        }
+        if(required.some(m=>readWindowGaps(m).length)||remaining.length>state.limits.reads-state.reads_used)
           return {status:"INTAKE_SCOPE_REQUIRES_TARGETED_READ"} as const;
         const payload=remaining[0];
         if(!payload)return {status:"INTAKE_ORIGINALS_COMPLETE"} as const;
@@ -436,7 +449,7 @@ export class Runtime {
           VALUES($1,$2,$3,$4,$5,'QUEUED')`,[operationId,id,proposal.proposal_id,key,proposal]);
         await client.query("INSERT INTO verify_runtime.outbox(id,run_id,kind,status) VALUES($1,$2,'READ','PENDING')",[operationId,id]);
         state.reads_used++;
-        await this.store.event(client,state,phase?"PHASE_RESULT_ORIGINAL_RESERVED":"REPAIR_RECHECK_ORIGINAL_RESERVED",
+        await this.store.event(client,state,ruleRead?"PHASE_RESULT_RULE_RESERVED":phase?"PHASE_RESULT_ORIGINAL_RESERVED":"REPAIR_RECHECK_ORIGINAL_RESERVED",
           {operation_id:operationId,...payload});
         await this.store.save(client,state);
         return {status:"INTAKE_READ_QUEUED",operationId} as const;

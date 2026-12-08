@@ -39,6 +39,8 @@ export interface PhaseFindingAssessment {
     "PRECONDITION_OR_OTHER_FAILURE"|"NO_CANDIDATE_ASSERTION_FAILURE"|"SCOPED_FAILURE_SUPPORTED";
   reason:string;
   basis?:ScopedFindingBasis;
+  /** 只有配对原件和定版计划相符，且缺唯一可用规则原文时给出。 */
+  required_rule_material_ref?:string;
 }
 
 /**
@@ -90,9 +92,6 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
     return result("UNSUPPORTED_RULE","VERSION_BOUND_FINDING_POLICY_REQUIRED");
   const obligation=assertion.obligation_ref??assertion.id;
   const contract=native?.contract??phaseContract,rule=bundle.materials.find(m=>m.material_ref===assertion.source_material_ref);
-  const ruleReads=rule&&fullyRead(bundle,state,rule);
-  if(!ruleReads||!assessReviewBasis(bundle,state.planning_confirmation).eligible_requirement_refs.includes(String(requirement)))
-    return result("READ_REQUIRED","ELIGIBLE_RULE_ORIGINAL_REQUIRED");
   const profiles=native?.profiles??phaseFindingPolicy.required_profiles as string[];
   const diff=bundle.materials.find(m=>m.material_ref===plan.diff_ref&&m.kind==="UNTRUSTED_DIFF");
   if(plan.baseline_sha!==bundle.baseline_sha||plan.candidate_sha!==bundle.candidate_sha||
@@ -102,6 +101,10 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
     !profiles.includes(String(plan.main_case))||!profiles.includes(String(plan.control_case))||plan.main_case===plan.control_case||
     !diff||sha(diff.content)!==diff.sha256||!bundle.changes.some(c=>c.diff_material_ref===diff.material_ref))
     return result("CONFLICTING_EVIDENCE","PLAN_RULE_OR_CANDIDATE_BINDING_MISMATCH");
+  if(!rule||!assessReviewBasis(bundle,state.planning_confirmation).eligible_requirement_refs.includes(String(requirement)))
+    return result("READ_REQUIRED","ELIGIBLE_RULE_ORIGINAL_REQUIRED");
+  const ruleReads=fullyRead(bundle,state,rule);
+  if(!ruleReads)return {status:"READ_REQUIRED",reason:"ELIGIBLE_RULE_ORIGINAL_REQUIRED",required_rule_material_ref:rule.material_ref};
   const sides=comparison.sides,paired=comparison.comparison;
   if(!object(sides)||!object(paired)||paired.status!=="OBSERVED_PAIR"||
     comparison.final_eligible!==false||comparison.release_authorized!==false)

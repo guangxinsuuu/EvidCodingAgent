@@ -17,7 +17,7 @@ export interface PhaseResultWorkerInput {
   databaseUrl:string;phaseConfigFile:string;parentRunId:string;permitId:string;baselineSha:string;candidateSha:string;
   installationDigest:string;assertInstallation:()=>Promise<void>;
   nativeResultProtocol?:NativePhaseResultProtocol;registeredProject?:RegisteredReviewProject;
-  intakePolicy?:"BOUND_ORIGINALS_V1";
+  intakePolicy?:RuntimeConfig["phaseResultIntake"];
   sourceReader?:SourceReader;model:RuntimeConfig["model"];limits:Limits;
 }
 const requireThat=(ok:unknown,code:string):void=>{if(!ok)throw new Error(code);};

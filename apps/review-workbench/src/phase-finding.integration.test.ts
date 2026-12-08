@@ -13,14 +13,15 @@ import {McpPhaseResultSource} from "./phase-result-source.js";
 import {createPhaseResultMcpServer,McpPhaseResultReader} from "./phase-result-mcp.js";
 import {findingFixture} from "./phase-finding-test-fixtures.js";
 
-const faults={none:null,automatic_intake:null,intake_unknown:null,wrong_basis:"FINDING_BASIS_STALE",closing_rejection:"FINDING_BASIS_STALE",missing_original:"FINDING_ORIGINAL_REFERENCES_REQUIRED",
+const faults={none:null,automatic_intake:null,bound_rule_intake:null,bound_rule_budget:null,intake_unknown:null,wrong_basis:"FINDING_BASIS_STALE",closing_rejection:"FINDING_BASIS_STALE",missing_original:"FINDING_ORIGINAL_REFERENCES_REQUIRED",
   scope:"FINDING_REQUIREMENT_SCOPE_INVALID",hypothesis_update:"FINDING_HYPOTHESIS_UPDATE_NOT_ALLOWED",revoked:null,report_unknown:null};
 
 for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP + Graph 限定 Finding、有限纠正与恢复: "+fault,
   {skip:!process.env.EGAP_REVIEW_TEST_DATABASE_URL,timeout:40_000},async t=>{
   // 真实基础设施 + 合成 Provider/QA。此测试证明协议与事务，不声称模型发现缺陷。
   const f=findingFixture(),task=await f.assemble(),id=f.grant.review_run_id,token=randomUUID()+randomUUID();
-  const automaticIntake=fault==="automatic_intake"||fault==="intake_unknown"||fault==="report_unknown";
+  const boundRule=fault==="bound_rule_intake"||fault==="bound_rule_budget";
+  const automaticIntake=boundRule||fault==="automatic_intake"||fault==="intake_unknown"||fault==="report_unknown";
   const contexts:Json[]=[],bodies:Json[]=[];let reportAttempts=0;
   const model=createServer(async(req,res)=>{
     res.setHeader("content-type","application/json");
@@ -31,16 +32,17 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
     const initial=!(view.hypotheses as unknown[]).length;
     const restricted=(view.investigation_focus as Json).restricted_material_refs as string[]|null;
     const material=(view.material_index as Json[]).find(m=>(restricted??[]).includes(String(m.material_ref))&&(m.read_windows as unknown[]).length);
-    const action=initial?"UPDATE_DIRECTION":basis?"REPORT_FINDING":material?"READ":"STOP";
+    const openDirection=initial&&!basis;
+    const action=openDirection?"UPDATE_DIRECTION":basis?"REPORT_FINDING":material?"READ":"STOP";
     const refs=basis?basis.evidence_material_refs as string[]:["diff:change"];
     const body:Json={action_kind:action,requirement_refs:["R6"],hypothesis_refs:initial?[]:["H1"],evidence_refs:refs,
       expected_information:"核对当前候选违反哪项已绑定规则，保留未决根因",rationale:"原始实验观察和规则绑定支持限定问题，模型解释不签发业务结论",
       decision_frame:{unresolved_questions:[{id:"Q1",question:"新事实是否保留了新评估义务？",why_unresolved:"根因与相邻行为仍需独立调查",evidence_refs:refs}],
         selected_question_id:"Q1",outcome_branches:[{observation:"原件支持行为反例",implication:"登记限定问题供人员审查",next_action:"REPORT_FINDING"},
           {observation:"证据不完整",implication:"补充原始观察",next_action:"READ"}]},
-      payload:initial?{focus:"H1"}:basis?{version:1,basis_ref:basis.ref,summary:"当前候选在已登记主场景未生成新 Job。",
+      payload:openDirection?{focus:"H1"}:basis?{version:1,basis_ref:basis.ref,summary:"当前候选在已登记主场景未生成新 Job。",
         unresolved_causes:["需要进一步核对准入条件和重试键；尚未定位代码根因。"]}:material?{window_ref:(material.read_windows as Json[])[0]!.window_ref}:{reason:"TEST_UNEXPECTED_GAP"},
-      ...(initial?{hypothesis_updates:[{id:"H1",statement:"候选准入变化可能复用了旧 Job",status:"OPEN",evidence_refs:["diff:change"]}]}:
+      ...(openDirection?{hypothesis_updates:[{id:"H1",statement:"候选准入变化可能复用了旧 Job",status:"OPEN",evidence_refs:["diff:change"]}]}:
         action==="REPORT_FINDING"?{}:{hypothesis_updates:[]})};
     if(action==="REPORT_FINDING") {
       reportAttempts++;
@@ -72,7 +74,7 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
     lostReadRequests++;throw new Error("FIXTURE_LOST_READ_RECEIPT");
   }}:source;
   const parentRuntime=new Runtime(base),config={...base,phaseResultSource:port,
-    ...(automaticIntake?{phaseResultIntake:"BOUND_ORIGINALS_V1" as const}:{})},runtime=new Runtime(config);
+    ...(automaticIntake?{phaseResultIntake:boundRule?"BOUND_ORIGINALS_AND_RULE_V1" as const:"BOUND_ORIGINALS_V1" as const}:{})},runtime=new Runtime(config);
   await runtime.store.migrate();
   const api=createVerifyServer(runtime);await api.listen({host:"127.0.0.1",port:0});
   const folder=join(process.cwd(),"artifacts/phase-finding-tests",id);await mkdir(folder,{recursive:true,mode:0o700});
@@ -89,7 +91,8 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
   const reads=task.materials.filter(m=>m.kind==="CURRENT_PHASE_RESULT"||m.kind==="REGISTERED_RULE_EXCERPT")
     .reduce((n,m)=>n+Math.ceil(m.content.split("\n").length/200),0);
   const repairs=faults[fault]?2:0,closes=repairs===0||fault==="closing_rejection";
-  const limits={model_calls:automaticIntake?3:reads+2+repairs+(closes?0:1),reads,no_progress:3,plan_repairs:repairs};
+  const limits={model_calls:automaticIntake?3:reads+2+repairs+(closes?0:1),reads:fault==="bound_rule_budget"?reads-1:reads,
+    no_progress:3,plan_repairs:repairs};
   await runtime.acceptRun(task,token,limits,id);
   if(fault==="intake_unknown"){
     assert.equal((await runtime.intakePhaseResultOriginals(id)).status,"INTAKE_ORIGINAL_NOT_CONFIRMED");
@@ -103,13 +106,22 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
     return;
   }
   if(automaticIntake){
-    assert.equal((await runtime.intakePhaseResultOriginals(id)).status,"INTAKE_ORIGINALS_COMPLETE");
-    assert.equal((await runtime.intakePhaseResultOriginals(id)).status,"INTAKE_ORIGINALS_COMPLETE");
+    const expected=fault==="bound_rule_budget"?"INTAKE_SCOPE_REQUIRES_TARGETED_READ":"INTAKE_ORIGINALS_COMPLETE";
+    assert.equal((await runtime.intakePhaseResultOriginals(id)).status,expected);
+    assert.equal((await runtime.intakePhaseResultOriginals(id)).status,expected);
     const staged=await runtime.reconcileProjection(id);
     assert.equal(staged.model_calls_used,0);
     assert.equal((staged.review_cycle as Json).decisions_completed,0);
-    assert.equal(staged.reads_used,reads-1);
-    assert.equal((staged.read_receipts as Json[]).filter(read=>read.read_origin==="PHASE_RESULT_INTAKE").length,reads-1);
+    const stagedReads=fault==="bound_rule_intake"?reads:reads-1;
+    assert.equal(staged.reads_used,stagedReads);
+    assert.equal((staged.read_receipts as Json[]).filter(read=>read.read_origin==="PHASE_RESULT_INTAKE").length,stagedReads);
+    if(fault==="bound_rule_intake")assert.equal((staged.phase_evidence_assessment as Json).status,"SCOPED_FAILURE_SUPPORTED");
+    if(fault==="bound_rule_budget"){
+      assert.equal((staged.phase_evidence_assessment as Json).status,"READ_REQUIRED");
+      assert.equal((staged.phase_evidence_assessment as Json).required_rule_material_ref,"rule:R6");
+      assert.equal(contexts.length,0);
+      return;
+    }
   }
   const tokenFile=join(folder,"token.private"),output=join(folder,"graph.private.json");await writeFile(tokenFile,token,{mode:0o600});
   const launch={runtime_origin:`http://127.0.0.1:${(api.server.address() as AddressInfo).port}`,run_id:id,token_file:tokenFile,output_file:output};
@@ -149,11 +161,21 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
   assert.equal(basis.candidate_sha,task.candidate_sha);assert.equal(basis.failure_attribution,"NOT_ESTABLISHED");
   assert.equal((finding.model_note as Json).authority,"UNVERIFIED_MODEL_ANNOTATION");
   assert.deepEqual((report.projection as Json).current_candidate_coverage,[]);assert.equal(((report.projection as Json).final_eligibility as Json).eligible,false);
-  assert.equal(saved.review_close_calls_reserved??0,closes?1:0);assert.equal(saved.reads_used,reads);
-  if(automaticIntake){
+  const usedClose=closes&&fault!=="bound_rule_intake";
+  assert.equal(saved.review_close_calls_reserved??0,usedClose?1:0);assert.equal(saved.reads_used,reads);
+  if(fault==="bound_rule_intake"){
+    assert.equal(contexts.length,1);
+    const first=contexts[0]!;
+    assert.equal(first.model_context_projection,"BOUND_SCOPED_FINDING_CONTEXT_V1");
+    assert.equal(((first.finding_assessment as Json).basis as Json).ref,basis.ref);
+    assert.ok((first.allowed_actions as unknown[]).includes("REPORT_FINDING"));
+    assert.equal(bodies[0]!.action_kind,"REPORT_FINDING");
+  } else if(automaticIntake){
     assert.equal(contexts.length,3);
-    const first=contexts[0]!,summary=first.current_paired_observations as Json;
+    const first=contexts[0]!,summary=first.current_paired_observations as Json,close=contexts.at(-1)!;
     assert.equal(first.model_context_projection,"BOUND_PHASE_RESULT_CONTEXT_V2");
+    assert.equal(close.model_context_projection,"BOUND_SCOPED_FINDING_CONTEXT_V1");
+    assert.equal(((close.finding_assessment as Json).basis as Json).ref,basis.ref);
     assert.deepEqual(summary.actual,{baseline:{main:true,control:true},candidate:{main:false,control:true}});
     assert.equal(summary.full_coverage,false);
     const modelReceipts=first.read_receipts as Json[];
@@ -171,7 +193,7 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
   assert.equal(assessment.status,"SCOPED_FAILURE_SUPPORTED");
   assert.equal(assessment.basis_ref,basis.ref);
   assert.equal(assessment.registered_finding_ref,finding.ref);
-  assert.equal(closeEvent.some(e=>e.payload.budget_pool==="REVIEW_CLOSE"),closes);
+  assert.equal(closeEvent.some(e=>e.payload.budget_pool==="REVIEW_CLOSE"),usedClose);
   const completed=contexts.length,restarted=new Runtime(config);t.after(()=>restarted.close());
   await restarted.acceptRun(task,token,limits,id);
   assert.equal((await restarted.submit(id,findings[0]!.proposal)).operation_id,findings[0]!.id,"相同提案重放返回原操作");

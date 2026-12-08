@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
-  projectPhaseResultContext} from "./decision-prompt.js";
+  projectPhaseResultContext,scopedFindingContextVersion} from "./decision-prompt.js";
 import {capabilityFirstPrompt} from "./review-profile.js";
 import {sha,type Json} from "./types.js";
 
@@ -178,4 +178,40 @@ test("Finding 视图保留原裁决身份和规则，只压缩可按原材料回
   assert.deepEqual((observed.original_qa as Json[]).map(qa=>qa.qa_receipt),originalQa.map(qa=>qa.qa_receipt));
   assert.ok((observed.original_qa as Json[]).every(qa=>!Object.hasOwn(qa,"original_completion")));
   assert.equal((input.finding_assessment as Json).basis,basis);
+});
+
+test("可登记反例的模型上下文保留准入依据、读证窗口和失败反馈",()=>{
+  const evidenceRefs=["phase:baseline","phase:candidate","rule:R6"],receiptRefs=["read:a","read:b","read:rule"];
+  const finding={status:"SCOPED_FAILURE_SUPPORTED",reason:"CURRENT_NATIVE_OBSERVATION_VIOLATES_BOUND_RULE",
+    basis:{ref:"finding-basis:current",requirement_ref:"R6",assertion:{expected_value:"true"},
+      evidence_material_refs:evidenceRefs,read_receipt_refs:receiptRefs,actual:{baseline:{main:true},candidate:{main:false}},
+      failure_attribution:"NOT_ESTABLISHED"}};
+  const original={material_ref:evidenceRefs[0]!,receipt_ref:receiptRefs[0]!,body_status:"OMITTED_RECALL_AVAILABLE",
+    recall_window_ref:"RECALL:phase-0",original_content_ref:"read:a.content",source_sha256:sha("source"),long_repeated_authorization:"x".repeat(1000)};
+  const rule={receipt_ref:receiptRefs[2],material_ref:evidenceRefs[2],content:"业务规则原文"};
+  const input=view(["READ","REPORT_FINDING","UPDATE_DIRECTION","CLARIFY","STOP"],{
+    task:{goal:"核对候选行为",baseline_sha:"a".repeat(40),candidate_sha:"b".repeat(40),
+      phase_result_source:{duplicate_full_manifest:"x".repeat(3000)}},
+    current_paired_observations:{status:"CURRENT_PAIRED_OBSERVATIONS",duplicate_observations:"y".repeat(3000)},
+    read_receipts:[original,rule],material_index:[{read_windows:[{window_ref:"RECALL:phase-0"}]}],
+    phase_result_review:{status:"PAIRED_RESULTS_READ_COMPLETE"},finding_assessment:finding,
+    changes:[{diff_excerpt:"candidate diff"}],latest_feedback:{status:"NEEDS_REVISION",error_code:"FINDING_BASIS_STALE"},
+    epistemic_rules:["Empty is scope-limited."],review_basis:{eligible_requirement_refs:["R6"]},
+    clarification_policy:{available:true,requirement_refs:["R5"]},known_gaps:["R5:missing contract"],
+    catalog:{sources:["trusted:source"],requirements:["R6"],capabilities:["probe:test"]},
+  });
+  const before=JSON.stringify(input),projection=projectPhaseResultContext(input)!;
+  assert.equal(JSON.stringify(input),before);
+  assert.equal(projection.receipt.version,scopedFindingContextVersion);
+  assert.ok(projection.receipt.projected_bytes<projection.receipt.full_bytes/2);
+  for(const key of ["finding_assessment","allowed_actions","material_index","epistemic_rules","latest_feedback","review_basis",
+    "clarification_policy","known_gaps","changes"])assert.deepEqual(projection.view[key],input[key]);
+  const receipts=projection.view.read_receipts as Json[];
+  assert.equal(receipts[0]!.recall_window_ref,original.recall_window_ref);
+  assert.equal(receipts[0]!.source_sha256,original.source_sha256);
+  assert.deepEqual(receipts[1],rule);
+  const prompt=project(projection.view);
+  assert.ok(prompt.receipt.included_sections.includes("scoped_finding"));
+  assert.ok(prompt.receipt.included_sections.includes("working_evidence"));
+  assert.notEqual(projectPhaseResultContext({...input,allowed_actions:["UPDATE_DIRECTION","STOP"]})?.receipt.version,scopedFindingContextVersion);
 });

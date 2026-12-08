@@ -26,10 +26,11 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
   };
   const file=await read(filename,16384),config:unknown=JSON.parse(file.bytes.toString("utf8"));
   const common=["schema_version","phase_config_file","permit_id","model","limits"];
-  // 当前完整原件的自动接收在两种注册来源间复用；旧格式仍由模型自行挑选读取。
-  const intake=record(config)&&config.schema_version===4&&
-    (config.native_result_protocol==="ml-lease-v1"||config.native_result_protocol==="saas-qa-approved-v1")&&
-    config.intake_policy==="BOUND_ORIGINALS_V1"&&exact(config,[...common,"native_result_protocol","intake_policy"]);
+  // v4 核对完整配对结果。v5 再核对已绑定的规则，二者独立冻结以保证旧 Run 的读预算可追查。
+  const intake=record(config)&&(config.native_result_protocol==="ml-lease-v1"||config.native_result_protocol==="saas-qa-approved-v1")&&
+    exact(config,[...common,"native_result_protocol","intake_policy"])&&
+    (config.schema_version===4&&config.intake_policy==="BOUND_ORIGINALS_V1"||
+      config.schema_version===5&&config.intake_policy==="BOUND_ORIGINALS_AND_RULE_V1");
   const legacyNative=record(config)&&exact(config,[...common,"native_result_protocol"]);
   const ml=record(config)&&config.native_result_protocol==="ml-lease-v1"&&(intake||legacyNative&&config.schema_version===2);
   const approved=record(config)&&config.native_result_protocol==="saas-qa-approved-v1"&&(intake||legacyNative&&config.schema_version===3);
@@ -79,7 +80,7 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     baselineSha:String(p.baseline_sha),candidateSha:String(p.candidate_sha),model,limits,installationDigest,
     ...(sourcePaths.length?{sourceReader:SourceReaderSet.fromFiles(sourcePaths)}:{}),
     ...(approved?{nativeResultProtocol:"saas-qa-approved-v1" as const}:{}),
-    ...(intake?{intakePolicy:"BOUND_ORIGINALS_V1" as const}:{}),
+    ...(intake?{intakePolicy:c.intake_policy as RuntimeConfig["phaseResultIntake"]}:{}),
     ...(registeredProject?{registeredProject,nativeResultProtocol:"ml-lease-v1" as const}:{}),
     async assertInstallation(){
       for(const [name,meta] of frozen){

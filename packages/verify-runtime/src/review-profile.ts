@@ -406,7 +406,8 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
   }
   const remaining = discoveryRemaining(state);
   if (remaining === 0) return terminal;
-  if (!cycle?.directions.length) return ["UPDATE_DIRECTION", ...exits];
+  // 结果续查可能已在启动阶段拿齐原件与规则。已有独立证伪时，首轮允许登记或另行调查。
+  if (!cycle?.directions.length) return ["UPDATE_DIRECTION",...(findingReady?["REPORT_FINDING","READ"]:[]),...exits];
   if (capabilityFirst(state)) {
     const result = [...exits];
     if (findingReady) result.push("REPORT_FINDING");
