@@ -1,0 +1,110 @@
+import {createPublicKey} from "node:crypto";
+import type {PoolClient} from "pg";
+import {Store} from "./store.js";
+import {evaluateProtectedFinal,type FinalReadSnapshot,type FinalEvidenceKey} from "./protected-final.js";
+import {digest,requireThat} from "./types.js";
+
+interface FinalSubjectKey {tenant_id:string;project_id:string;run_id:string}
+interface AuthoritySnapshot {
+  review:FinalReadSnapshot;
+  issuer_keys:readonly (Omit<FinalEvidenceKey,"public_key">&{public_key_pem:string})[];
+}
+interface RegistryRow {revision:string;snapshot:AuthoritySnapshot}
+const ref=/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$/;
+const version="protected-final.v1";
+
+/**
+ * 独立 Registry 发布当前审查快照，QA 保存原件并签名。Final 角色读取快照和原件，
+ * 只向决定表追加记录。PostgreSQL 行锁还要求 UPDATE(lock_guard)，这一列只能为零。
+ * 迁移和 Registry 写入均使用另外的数据库角色。
+ * 入口仅提供读入已有审查身份、核对证据和登记决定。没有 Agent token 或外部发布权限。
+ */
+export class ProtectedFinalStore {
+  private readonly db:Store;
+  constructor(url:string){this.db=new Store(url);}
+  async close(){await this.db.close();}
+
+  /** 部署阶段执行。并发迁移在专用事务锁下安装独立 schema，不触碰已有 Runtime Run。 */
+  async migrate():Promise<void>{
+    await this.db.transaction(async client=>{
+      await client.query("SELECT pg_advisory_xact_lock(671894233)");
+      await client.query(`CREATE SCHEMA IF NOT EXISTS protected_final;
+        CREATE TABLE IF NOT EXISTS protected_final.registry (
+          tenant_id text NOT NULL, project_id text NOT NULL, run_id text NOT NULL,
+          revision bigint NOT NULL CHECK(revision>0), snapshot jsonb NOT NULL,
+          lock_guard smallint NOT NULL DEFAULT 0 CHECK(lock_guard=0),
+          PRIMARY KEY(tenant_id,project_id,run_id));
+        CREATE TABLE IF NOT EXISTS protected_final.originals (
+          scope_sha256 text NOT NULL CHECK(scope_sha256~'^[a-f0-9]{64}$'), evidence_ref text NOT NULL,
+          evidence_sha256 text NOT NULL CHECK(evidence_sha256~'^[a-f0-9]{64}$'), bytes bytea NOT NULL,
+          CHECK(octet_length(bytes) BETWEEN 1 AND 33554432),
+          PRIMARY KEY(scope_sha256,evidence_ref,evidence_sha256));
+        CREATE TABLE IF NOT EXISTS protected_final.decisions (
+          decision_ref text PRIMARY KEY, tenant_id text NOT NULL, project_id text NOT NULL, run_id text NOT NULL,
+          registry_revision bigint NOT NULL, snapshot_sha256 text NOT NULL, gate_version text NOT NULL,
+          decision jsonb NOT NULL, recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+          FOREIGN KEY(tenant_id,project_id,run_id) REFERENCES protected_final.registry(tenant_id,project_id,run_id));`);
+    });
+  }
+
+  /**
+   * 读取当前独立发布的规则与签名索引 → 在事务外读原件 → 比较并提交决定。
+   * Registry 变更后重试会使用新版本。调用者拿到的是本次裁决收据，发布前须现场复核。
+   */
+  async evaluate(key:FinalSubjectKey) {
+    const params=[key.tenant_id,key.project_id,key.run_id];
+    requireThat(params.every(value=>typeof value==="string"&&ref.test(value)),"FINAL_SUBJECT_KEY_INVALID");
+    const row=(await this.db.pool.query<RegistryRow&{read_at:Date}>(
+      `SELECT revision::text,snapshot,clock_timestamp() AS read_at FROM protected_final.registry
+       WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3`,params)).rows[0];
+    requireThat(row,"FINAL_SUBJECT_NOT_REGISTERED",404);
+    const {review,issuer_keys:issuerKeys}=row.snapshot;
+    const subject=review?.subject;
+    requireThat(subject&&subject.tenant_id===params[0]&&subject.project_id===params[1]&&subject.run_id===params[2],
+      "FINAL_REGISTRY_SUBJECT_MISMATCH");
+    requireThat(Array.isArray(issuerKeys)&&issuerKeys.length<=32,"FINAL_REGISTRY_KEYRING_INVALID");
+    const keys:FinalEvidenceKey[]=issuerKeys.map(({public_key_pem,...metadata})=>{
+      requireThat(typeof public_key_pem==="string"&&public_key_pem.length<=512&&public_key_pem.startsWith("-----BEGIN PUBLIC KEY-----"),
+        "FINAL_REGISTRY_KEYRING_INVALID");
+      const publicKey=createPublicKey(public_key_pem);
+      requireThat(publicKey.asymmetricKeyType==="ed25519","FINAL_REGISTRY_KEYRING_INVALID");
+      return {...metadata,public_key:publicKey};
+    });
+    const snapshotHash=digest(row.snapshot);
+    const decision=await evaluateProtectedFinal(review,keys,{read:async(scope,evidenceRef,sha256)=>{
+      // 同一个 ref 可以跨候选出现。原件必须同时命中完整 scope hash、对象名和摘要。
+      const original=(await this.db.pool.query<{bytes:Buffer}>(
+        "SELECT bytes FROM protected_final.originals WHERE scope_sha256=$1 AND evidence_ref=$2 AND evidence_sha256=$3",
+        [digest(scope),evidenceRef,sha256])).rows[0];
+      requireThat(original,"FINAL_ORIGINAL_NOT_REGISTERED",404);
+      return original.bytes;
+    }},row.read_at);
+    return this.db.transaction(async client=>{
+      await client.query("SET LOCAL lock_timeout = '3s'");
+      const current=await this.lockSnapshot(client,params);
+      requireThat(current?.revision===row.revision&&digest(current.snapshot)===snapshotHash,"FINAL_SNAPSHOT_CHANGED");
+      // 原件读取可能跨越到期时刻。在短事务中使用数据库时钟复核，拒绝登记已过期的通过。
+      if(decision.final_eligible) {
+        const databaseNow=(await client.query<{now:Date}>("SELECT clock_timestamp() AS now")).rows[0]!.now;
+        requireThat(databaseNow.getTime()<Date.parse(review.profile.expires_at),"FINAL_PROFILE_EXPIRED");
+      }
+      const decisionRef="final:"+digest({key:params,revision:row.revision,snapshotHash,version,decision});
+      await client.query(`INSERT INTO protected_final.decisions
+        (decision_ref,tenant_id,project_id,run_id,registry_revision,snapshot_sha256,gate_version,decision)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(decision_ref) DO NOTHING`,
+      [decisionRef,...params,row.revision,snapshotHash,version,decision]);
+      const recorded=(await client.query<{recorded_at:Date;decision:unknown}>(
+        "SELECT recorded_at,decision FROM protected_final.decisions WHERE decision_ref=$1",[decisionRef])).rows[0];
+      requireThat(recorded&&digest(recorded.decision)===digest(decision),"FINAL_DECISION_RECORD_MISMATCH");
+      return {...decision,decision_ref:decisionRef,recorded_at:recorded.recorded_at.toISOString(),registry_revision:row.revision,
+        snapshot_sha256:snapshotHash,gate_version:version};
+    });
+  }
+
+  private async lockSnapshot(client:PoolClient,params:string[]):Promise<RegistryRow|undefined>{
+    // FOR SHARE 允许相同输入的并发评价，阻止规则、候选和签名身份在登记提交前被替换。
+    return (await client.query<RegistryRow>(
+      `SELECT revision::text,snapshot FROM protected_final.registry
+      WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3 FOR SHARE`,params)).rows[0];
+  }
+}

@@ -1,0 +1,178 @@
+import assert from "node:assert/strict";
+import {generateKeyPairSync,randomUUID,sign} from "node:crypto";
+import {setTimeout} from "node:timers/promises";
+import test from "node:test";
+import pg from "pg";
+import {evaluateProtectedFinal,type FinalAssertionReceipt,type FinalCandidateScope,type FinalEvidenceKey,
+  type FinalEvidenceReader,type FinalReadSnapshot,type ProtectedAcceptanceProfile} from "./protected-final.js";
+import {ProtectedFinalStore} from "./protected-final-store.js";
+import {canonical,digest,sha} from "./types.js";
+
+const now=new Date("2026-12-09T01:02:00.000Z");
+const raw=Buffer.from("independent observer retained fixture");
+function fixture(instant=now,runId="run-a") {
+  const profile:ProtectedAcceptanceProfile={schema_version:1,profile_ref:"qa:release",publisher_ref:"qa:separate-runner",
+    valid_from:new Date(instant.getTime()-120_000).toISOString(),expires_at:new Date(instant.getTime()+3600_000).toISOString(),
+    authority:"INDEPENDENT_PROTECTED_RELEASE",
+    required:[{obligation_ref:"R6:NEW_FACTS_NEW_ASSESSMENT",assertion_ref:"qa:transition",oracle_sha256:"3".repeat(64),
+      runner_sha256:"4".repeat(64),slots:[{slot_ref:"qa:repeat-1",seed_ref:"seed:1"},{slot_ref:"qa:repeat-2",seed_ref:"seed:2"}]}]};
+  const scope:FinalCandidateScope={tenant_id:"tenant-a",project_id:"service-a",run_id:runId,candidate_epoch:1,
+    baseline_commit:"1".repeat(40),candidate_commit:"2".repeat(40),candidate_tree:"3".repeat(40),
+    release_manifest_sha256:"1".repeat(64),contract_bundle_sha256:"2".repeat(64),acceptance_profile_sha256:digest(profile)};
+  const key=generateKeyPairSync("ed25519");
+  const signer:FinalEvidenceKey={key_id:"qa-key",issuer_ref:profile.publisher_ref,tenant_id:scope.tenant_id,project_id:scope.project_id,
+    active:true,profile_sha256:digest(profile),public_key:key.publicKey};
+  function receipt(slot:number,fields:Partial<FinalAssertionReceipt>={}) {
+    const requirement=profile.required[0]!;
+    const data:FinalAssertionReceipt={schema_version:1,kind:"SIGNED_FINAL_ASSERTION",scope_sha256:digest(scope),
+      issuer_ref:signer.issuer_ref,obligation_ref:requirement.obligation_ref,assertion_ref:requirement.assertion_ref,
+      oracle_sha256:requirement.oracle_sha256,runner_sha256:requirement.runner_sha256,slot_ref:"qa:repeat-"+slot,seed_ref:"seed:"+slot,
+      observation_at:new Date(instant.getTime()-60_000).toISOString(),operation_ref:"op:"+slot,attempt_ref:"attempt:"+slot,
+      environment_generation_ref:"env:"+slot,evidence_ref:"observation:"+slot,evidence_sha256:sha(raw.toString()),
+      purpose:"FINAL_MANDATORY",execution_status:"COMPLETED",assertion_status:"PASS",attribution:"NONE",...fields};
+    return {receipt:data,key_id:signer.key_id,signature:sign(null,Buffer.from(canonical(data)),key.privateKey).toString("base64url")};
+  }
+  const snapshot:FinalReadSnapshot={subject:scope,profile,profile_status:"CURRENT_APPROVED",receipts:[receipt(1),receipt(2)],interruptions:[]};
+  const reads:string[]=[];
+  const store:FinalEvidenceReader={async read(subject,ref) {
+    assert.deepEqual(subject,scope);reads.push(ref);
+    return raw;
+  }};
+  return {snapshot,receipt,profile,scope,signer,store,reads};
+}
+
+test("当前候选的强制槽都有签名与原件才符合 Final，再单独判断发布",async()=>{
+  const f=fixture(),result=await evaluateProtectedFinal(f.snapshot,[f.signer],f.store,now);
+  assert.equal(result.status,"ELIGIBLE");
+  assert.equal(result.final_eligible,true);
+  assert.equal(result.release_authorized,false);
+  assert.deepEqual(f.reads,["observation:1","observation:2"]);
+  assert.deepEqual(result.verified.map(item=>item.slot_ref),["qa:repeat-1","qa:repeat-2"]);
+  const absent=await evaluateProtectedFinal({...f.snapshot,receipts:[f.receipt(1)]},[f.signer],f.store,now);
+  assert.equal(absent.status,"INCOMPLETE");
+  assert.deepEqual(absent.issues.map(issue=>issue.code),["FINAL_ASSERTION_MISSING"]);
+});
+
+test("执行未知优先于断言，候选失败和归因缺失各有出口",async()=>{
+  const f=fixture();
+  const unsettled=await evaluateProtectedFinal({...f.snapshot,receipts:[
+    f.receipt(1,{execution_status:"UNKNOWN"}),f.receipt(2,{attribution:"UNKNOWN"})]},[f.signer],f.store,now);
+  assert.equal(unsettled.status,"INCOMPLETE");
+  assert.deepEqual(unsettled.issues.map(issue=>issue.code),["FINAL_EXECUTION_UNSETTLED","FINAL_ASSERTION_UNRESOLVED"]);
+  assert.deepEqual(f.reads,["observation:2"]);
+  const failed=await evaluateProtectedFinal({...f.snapshot,receipts:[
+    f.receipt(1,{assertion_status:"FAIL",attribution:"CANDIDATE_DEFECT"}),f.receipt(2)]},[f.signer],f.store,now);
+  assert.equal(failed.status,"BLOCKED");
+  assert.equal(failed.issues[0]?.code,"FINAL_CANDIDATE_ASSERTION_FAILED");
+});
+
+test("过期、撤销或本地校准策略无法让门禁读取原件",async()=>{
+  const f=fixture();
+  const calibration={...f.profile,authority:"LOCAL_CALIBRATION"} as const;
+  const states:Array<[FinalReadSnapshot,Date]>=[
+    [{...f.snapshot,profile_status:"REVOKED"},now],
+    [{...f.snapshot,profile:calibration,subject:{...f.scope,acceptance_profile_sha256:digest(calibration)}},now],
+    [f.snapshot,new Date(f.profile.expires_at)],
+  ];
+  for(const [input,time] of states){
+    const result=await evaluateProtectedFinal(input,[f.signer],f.store,time);
+    assert.equal(result.status,"BLOCKED");
+    assert.equal(result.issues[0]?.code,"FINAL_PROTECTED_PROFILE_UNAVAILABLE");
+  }
+  assert.deepEqual(f.reads,[]);
+});
+
+test("当前候选、规则端签名、重复运行身份分别核验",async()=>{
+  const f=fixture(),signed=f.receipt(1);
+  const changedEpoch=await evaluateProtectedFinal({...f.snapshot,subject:{...f.scope,candidate_epoch:2}},[f.signer],f.store,now);
+  assert.equal(changedEpoch.status,"BLOCKED");
+  assert.ok(changedEpoch.issues.every(issue=>issue.code==="FINAL_ASSERTION_SCOPE_MISMATCH"));
+  signed.receipt.assertion_status="FAIL";
+  const tampered=await evaluateProtectedFinal({...f.snapshot,receipts:[signed,f.receipt(2)]},[f.signer],f.store,now);
+  assert.equal(tampered.issues[0]?.code,"FINAL_ASSERTION_SIGNATURE_INVALID");
+  const wrongProject=await evaluateProtectedFinal(f.snapshot,[{...f.signer,project_id:"other-project"}],f.store,now);
+  assert.ok(wrongProject.issues.every(issue=>issue.code==="FINAL_ASSERTION_SIGNATURE_INVALID"));
+  for(const repeated of [{operation_ref:"op:1"},{attempt_ref:"attempt:1"},{environment_generation_ref:"env:1"}]){
+    const evaluated=await evaluateProtectedFinal({...f.snapshot,receipts:[f.receipt(1),f.receipt(2,repeated)]},[f.signer],f.store,now);
+    assert.equal(evaluated.issues[0]?.code,"FINAL_REPETITION_REUSED");
+  }
+  const ambiguous=await evaluateProtectedFinal({...f.snapshot,receipts:[f.receipt(1),f.receipt(1),f.receipt(2)]},[f.signer],f.store,now);
+  assert.equal(ambiguous.issues[0]?.code,"FINAL_ASSERTION_AMBIGUOUS");
+});
+
+test("原件暂不可读可重查，哈希不符和阻断 Finding 则需要解决",async()=>{
+  const f=fixture();
+  const missing=await evaluateProtectedFinal(f.snapshot,[f.signer],{async read(){throw new Error("not available");}},now);
+  assert.equal(missing.status,"INCOMPLETE");
+  assert.ok(missing.issues.every(issue=>issue.code==="FINAL_ORIGINAL_UNAVAILABLE"));
+  const tampered=await evaluateProtectedFinal(f.snapshot,[f.signer],{async read(){return Buffer.from("different");}},now);
+  assert.equal(tampered.status,"BLOCKED");
+  assert.ok(tampered.issues.every(issue=>issue.code==="FINAL_ORIGINAL_DIGEST_MISMATCH"));
+  const finding=await evaluateProtectedFinal({...f.snapshot,interruptions:[
+    {subject_ref:"finding:a",kind:"BLOCKING_FINDING"},{subject_ref:"source:a",kind:"UNKNOWN_EFFECT"},
+    {subject_ref:"env:a",kind:"CLEANUP_PENDING"}]},[f.signer],f.store,now);
+  assert.equal(finding.status,"BLOCKED");
+  assert.deepEqual(finding.issues.map(issue=>issue.code),["BLOCKING_FINDING","UNKNOWN_EFFECT","CLEANUP_PENDING"]);
+});
+
+const database=process.env.EGAP_VERIFY_TEST_DATABASE_URL;
+test("受保护决定原子追加，登记期间撤销会丢弃旧结果",{skip:!database,timeout:15000},async()=>{
+  const sql=new pg.Pool({connectionString:database,max:3,connectionTimeoutMillis:3000});
+  const service=new ProtectedFinalStore(database!);
+  const runId="test-final-"+randomUUID();
+  const f=fixture(new Date(),runId),scope=f.scope;
+  const key={tenant_id:scope.tenant_id,project_id:scope.project_id,run_id:runId};
+  const selector=[key.tenant_id,key.project_id,key.run_id],scopeHash=digest(scope);
+  const {public_key:publicKey,...issuer}=f.signer;
+  const snapshot={review:f.snapshot,issuer_keys:[{...issuer,public_key_pem:publicKey.export({type:"spki",format:"pem"})}]};
+  let pending:Promise<unknown>|undefined;
+  try{
+    await service.migrate();
+    await sql.query("INSERT INTO protected_final.registry(tenant_id,project_id,run_id,revision,snapshot) VALUES($1,$2,$3,1,$4)",
+      [...selector,snapshot]);
+    for(const signed of f.snapshot.receipts){
+      const receipt=signed.receipt;
+      await sql.query("INSERT INTO protected_final.originals VALUES($1,$2,$3,$4)",
+        [scopeHash,receipt.evidence_ref,receipt.evidence_sha256,raw]);
+    }
+    const [left,right]=await Promise.all([service.evaluate(key),service.evaluate(key)]);
+    assert.equal(left.status,"ELIGIBLE");
+    assert.deepEqual(left,right);
+    await assert.rejects(service.evaluate({...key,tenant_id:"other-tenant"}),/FINAL_SUBJECT_NOT_REGISTERED/);
+
+    // 确定性屏障使旧评价先读取 Registry，再等待原件。此时撤销赢得提交，
+    // 原件读取恢复后，旧评价要在最终登记时失败，不能追加一个旧版本的 PASS。
+    const blocker=await sql.connect();
+    try {
+      await blocker.query("BEGIN");
+      await blocker.query("LOCK TABLE protected_final.originals IN ACCESS EXCLUSIVE MODE");
+      pending=assert.rejects(service.evaluate(key),/FINAL_SNAPSHOT_CHANGED/);
+      void pending.catch(()=>{});
+      let waiting=false;
+      for(let i=0;i<100&&!waiting;i++){
+        waiting=(await sql.query<{waiting:boolean}>(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+          WHERE wait_event_type='Lock' AND query LIKE 'SELECT bytes FROM protected_final.originals WHERE scope_sha256=%') AS waiting`)).rows[0]!.waiting;
+        if(!waiting)await setTimeout(25);
+      }
+      assert.equal(waiting,true);
+      await sql.query("UPDATE protected_final.registry SET revision=2,snapshot=$4 WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",
+        [...selector,{...snapshot,review:{...f.snapshot,profile_status:"REVOKED"}}]);
+    } finally {await blocker.query("ROLLBACK");blocker.release();}
+    await pending;
+    const revoked=await service.evaluate(key);
+    assert.equal(revoked.status,"BLOCKED");
+    assert.equal(revoked.registry_revision,"2");
+    assert.equal(revoked.release_authorized,false);
+    const history=(await sql.query<{registry_revision:string;status:string}>(`SELECT registry_revision::text, decision->>'status' AS status
+      FROM protected_final.decisions WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3 ORDER BY registry_revision`,selector)).rows;
+    assert.deepEqual(history,[{registry_revision:"1",status:"ELIGIBLE"},{registry_revision:"2",status:"BLOCKED"}]);
+  }finally{
+    await pending?.catch(()=>{});
+    await service.close();
+    try {
+      await sql.query("DELETE FROM protected_final.decisions WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",selector);
+      await sql.query("DELETE FROM protected_final.registry WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",selector);
+      await sql.query("DELETE FROM protected_final.originals WHERE scope_sha256=$1",[scopeHash]);
+    }finally{await sql.end();}
+  }
+});
