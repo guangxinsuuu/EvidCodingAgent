@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import {createHash,generateKeyPairSync,randomUUID,sign} from "node:crypto";
+import {mkdtemp,rm,writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import test from "node:test";
+import pg from "pg";
+import {digest,installedBusinessPack,ProjectReviewAdmission} from "@egap/verify-runtime";
+import {finalAssertionSigningBytes,ProtectedFinalStore,type FinalAssertionReceipt,
+  type FinalCandidateScope,type ProtectedAcceptanceProfile} from "@egap/verify-runtime/protected-final";
+import {parseFinalPreviewRequest,previewGitHubFinal} from "./final-preview.js";
+import {GitHubClient} from "./github.js";
+import {main} from "./main.js";
+
+const registration={installation_id:"11",repository_id:"33",owner:"example",name:"support"};
+const {privateKey}=generateKeyPairSync("rsa",{modulusLength:2048});
+const pem=privateKey.export({format:"pem",type:"pkcs8"}).toString();
+
+function fixture() {
+  const target={kind:"GITHUB_MERGE_GROUP",app_id:"21",installation_id:"11",repository_id:"33",
+    delivery_id:randomUUID(),target_ref:"refs/heads/main",head_ref:"refs/heads/gh-readonly-queue/main/pr-3-fixture"} as const;
+  const scope:FinalCandidateScope={tenant_id:"preview:"+randomUUID(),project_id:"support",run_id:randomUUID(),candidate_epoch:1,
+    baseline_commit:"a".repeat(40),candidate_commit:"b".repeat(40),candidate_tree:"c".repeat(40),release_manifest_sha256:"d".repeat(64),
+    contract_bundle_sha256:"e".repeat(64),acceptance_profile_sha256:"f".repeat(64),github_target:target};
+  const request={schema_version:1,webhook_url:"https://egap.example.invalid/webhooks/github",delivery_number:"1234",
+    final_database_url_file:"fixture-dsn.private",decision_ref:"final:"+"1".repeat(64),expected_scope:scope} as const;
+  const project=new ProjectReviewAdmission({tenant_id:scope.tenant_id,project_id:scope.project_id,product_id:"evid-support",
+    business_pack:installedBusinessPack("saas-support"),comparison:{basis:"PULL_REQUEST_MERGE_BASE"},
+    repository:{kind:"GITHUB_PULL_REQUEST",installation_id:target.installation_id,repository_id:target.repository_id,
+      allowed_target_refs:[target.target_ref],repository_url:"https://github.com/example/support.git"}});
+  const group={base_ref:target.target_ref,base_sha:scope.baseline_commit,head_ref:target.head_ref,head_sha:scope.candidate_commit};
+  let actualHead=scope.candidate_commit,actualTree=scope.candidate_tree,reads=0,tokens=0;
+  let duringRefRead:()=>Promise<void>=async()=>{};
+  const requestGitHub:typeof fetch=async(url,init)=>{
+    const path=new URL(String(url));
+    assert.equal(path.origin,"https://api.github.com");
+    if(path.pathname==="/app/hook/config")return Response.json({url:request.webhook_url,content_type:"json",insecure_ssl:"0"});
+    if(path.pathname==="/app/hook/deliveries/1234")return Response.json({id:1234,guid:target.delivery_id,url:request.webhook_url,
+      event:"merge_group",action:"checks_requested",status_code:202,installation_id:11,repository_id:33,
+      request:{headers:{"X-GitHub-Delivery":target.delivery_id,"X-GitHub-Event":"merge_group","X-Hub-Signature-256":"sha256="+"a".repeat(64)},
+        payload:{action:"checks_requested",installation:{id:11},repository:{id:33},merge_group:group}}});
+    if(path.pathname==="/app/installations/11/access_tokens"){
+      tokens++;assert.equal(init?.method,"POST");
+      const body=JSON.parse(String(init?.body));
+      assert.deepEqual(body,{repository_ids:[33],permissions:{contents:"read",merge_queues:"read"}});
+      return Response.json({token:"preview_only_installation_token",expires_at:new Date(Date.now()+300_000).toISOString(),
+        permissions:body.permissions,repositories:[{id:33}]});
+    }
+    assert.equal(init?.method,"GET");
+    assert.equal(new Headers(init.headers).get("authorization"),"Bearer preview_only_installation_token");
+    if(path.pathname===`/repos/example/support/git/ref/${target.head_ref.slice(5)}`){
+      ++reads;await duringRefRead();
+      return Response.json({ref:target.head_ref,object:{type:"commit",sha:actualHead}});
+    }
+    assert.equal(path.pathname,`/repos/example/support/git/commits/${scope.candidate_commit}`);
+    return Response.json({sha:scope.candidate_commit,tree:{sha:actualTree}});
+  };
+  const github=new GitHubClient(target.app_id,pem,registration,requestGitHub);
+  return {target,scope,request,project,github,requestGitHub,
+    get counts(){return {reads,tokens};},moveHead(value:string){actualHead=value;},changeTree(value:string){actualTree=value;},
+    onRefRead(fn:()=>Promise<void>){duringRefRead=fn;}};
+}
+
+test("队列预检拒绝普通 PR、其他仓库、不同候选和错 Git 树",async()=>{
+  const f=fixture(),final={async receiptFreshness():Promise<never>{assert.fail("错误外部目标必须先退出");}};
+  for(const bad of [{head_ref:"refs/heads/ordinary-pr"},{target_ref:"refs/heads/release"}])
+    assert.throws(()=>parseFinalPreviewRequest({...f.request,expected_scope:{...f.scope,github_target:{...f.target,...bad}}}),
+      /GITHUB_FINAL_PREVIEW_SCOPE_INVALID/);
+  await assert.rejects(previewGitHubFinal({...f.request,expected_scope:{...f.scope,github_target:{...f.target,repository_id:"34"}}},
+    f.project,f.github,final),/GITHUB_FINAL_PREVIEW_PROJECT_MISMATCH/);
+  await assert.rejects(previewGitHubFinal({...f.request,expected_scope:{...f.scope,candidate_commit:"0".repeat(40)}},
+    f.project,f.github,final),/GITHUB_FINAL_PREVIEW_DELIVERY_SCOPE_MISMATCH/);
+  f.changeTree("1".repeat(40));
+  await assert.rejects(previewGitHubFinal(f.request,f.project,f.github,final),/GITHUB_FINAL_PREVIEW_TREE_MISMATCH/);
+  f.moveHead("2".repeat(40));
+  await assert.rejects(previewGitHubFinal(f.request,f.project,f.github,final),/GITHUB_MERGE_GROUP_HEAD_MOVED/);
+  assert.deepEqual(f.counts,{reads:2,tokens:1});
+});
+
+const database=process.env.EGAP_GITHUB_TEST_DATABASE_URL;
+test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销",{skip:!database,timeout:20_000},async t=>{
+  const f=fixture(),db=new pg.Pool({connectionString:database,max:2,connectionTimeoutMillis:3000});
+  const store=new ProtectedFinalStore(database!);
+  const profile:ProtectedAcceptanceProfile={schema_version:1,profile_ref:"qa:merge-queue",publisher_ref:"qa:independent",
+    valid_from:new Date(Date.now()-60_000).toISOString(),expires_at:new Date(Date.now()+600_000).toISOString(),
+    authority:"INDEPENDENT_PROTECTED_RELEASE",required:[{obligation_ref:"R6",assertion_ref:"qa:job-transition",oracle_sha256:"a".repeat(64),
+      runner_sha256:"b".repeat(64),slots:[{slot_ref:"required:1",seed_ref:"seed:1"}]}]};
+  f.scope.acceptance_profile_sha256=digest(profile);
+  const scopeHash=digest(f.scope),evidence=Buffer.from("isolated synthetic acceptance original"),evidenceHash=createHash("sha256").update(evidence).digest("hex");
+  const assertion:FinalAssertionReceipt={schema_version:1,kind:"SIGNED_FINAL_ASSERTION",scope_sha256:scopeHash,issuer_ref:profile.publisher_ref,
+    obligation_ref:"R6",assertion_ref:"qa:job-transition",oracle_sha256:"a".repeat(64),runner_sha256:"b".repeat(64),
+    slot_ref:"required:1",seed_ref:"seed:1",observation_at:new Date().toISOString(),operation_ref:"op:1",attempt_ref:"attempt:1",
+    environment_generation_ref:"generation:1",evidence_ref:"evidence:1",evidence_sha256:evidenceHash,purpose:"FINAL_MANDATORY",
+    execution_status:"COMPLETED",assertion_status:"PASS",attribution:"NONE"};
+  const signer=generateKeyPairSync("ed25519");
+  const review={subject:f.scope,profile,profile_status:"CURRENT_APPROVED",interruptions:[],receipts:[{receipt:assertion,key_id:"qa-1",
+    signature:sign(null,finalAssertionSigningBytes(assertion),signer.privateKey).toString("base64url")}]};
+  const snapshot={review,issuer_keys:[{key_id:"qa-1",issuer_ref:profile.publisher_ref,tenant_id:f.scope.tenant_id,project_id:f.scope.project_id,
+    profile_sha256:digest(profile),active:true,public_key_pem:signer.publicKey.export({type:"spki",format:"pem"})}]};
+  const keys=[f.scope.tenant_id,f.scope.project_id,f.scope.run_id];
+  try {
+    // GitHub 接口和 QA 是夹具，签名验收、原件读取和规则撤销走实际 PostgreSQL。
+    await store.migrate();
+    await db.query("INSERT INTO protected_final.registry(tenant_id,project_id,run_id,revision,snapshot) VALUES($1,$2,$3,1,$4)",
+      [...keys,snapshot]);
+    await db.query("INSERT INTO protected_final.originals VALUES($1,$2,$3,$4)",[scopeHash,assertion.evidence_ref,evidenceHash,evidence]);
+    const result=await store.evaluate(f.scope),request={...f.request,decision_ref:result.decision_ref};
+    assert.equal(result.status,"ELIGIBLE");
+    const matched=await previewGitHubFinal(request,f.project,f.github,store);
+    assert.equal(matched.status,"GITHUB_FINAL_SHADOW_MATCHED");
+    assert.equal(matched.check_published,false);
+    assert.equal(matched.release_authorized,false);
+    const scratch=await mkdtemp(join(tmpdir(),"egap-final-preview-"));
+    t.after(()=>rm(scratch,{recursive:true,force:true}));
+    const appFile=join(scratch,"app.private.json"),requestFile=join(scratch,"request.private.json");
+    await Promise.all([writeFile(appFile,JSON.stringify({app_id:f.target.app_id,app_private_key_file:"test.pem",
+      projects:[{tenant_id:f.scope.tenant_id,project_id:f.scope.project_id,product_id:"evid-support",business_pack_id:"saas-support",
+        repository:registration,target_refs:[f.target.target_ref],comparison:{basis:"PULL_REQUEST_MERGE_BASE"}}]}),{mode:0o600}),
+    writeFile(requestFile,JSON.stringify(request),{mode:0o600}),writeFile(join(scratch,"test.pem"),pem,{mode:0o600}),
+    writeFile(join(scratch,request.final_database_url_file),database!,{mode:0o600})]);
+    const fake=t.mock.method(globalThis,"fetch",f.requestGitHub);
+    try {await main(["final-preview","--config",appFile,"--request",requestFile]);}
+    finally {fake.mock.restore();}
+    assert.equal(process.exitCode,undefined);
+    const expectedSecondRead=f.counts.reads+2;
+    f.onRefRead(async()=>{
+      if(f.counts.reads===expectedSecondRead)await db.query("UPDATE protected_final.registry SET revision=2,snapshot=$4 WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",
+        [...keys,{...snapshot,review:{...review,profile_status:"REVOKED"}}]);
+    });
+    const stale=await previewGitHubFinal(request,f.project,f.github,store);
+    assert.equal(stale.status,"GITHUB_FINAL_PREVIEW_REGISTRY_NOT_CURRENT");
+    assert.equal(stale.receipt_status,"REGISTRY_RECEIPT_SUPERSEDED");
+    assert.equal(stale.candidate_sha,matched.candidate_sha);
+    assert.equal(stale.registry_revision,"2");
+    assert.equal((await db.query("SELECT 1 FROM protected_final.decisions WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",keys)).rowCount,1);
+  } finally {
+    await store.close();
+    try {
+      await db.query("DELETE FROM protected_final.decisions WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",keys);
+      await db.query("DELETE FROM protected_final.registry WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",keys);
+      await db.query("DELETE FROM protected_final.originals WHERE scope_sha256=$1",[scopeHash]);
+    } finally {await db.end();}
+  }
+});

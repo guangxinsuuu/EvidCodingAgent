@@ -6,12 +6,14 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { installedBusinessPack, ProjectReviewAdmission, Runtime, type Limits, type RegisteredReviewProject,
   type RuntimeConfig } from "@egap/verify-runtime";
 import { createVerifyServer } from "@egap/verify-runtime/server";
+import { ProtectedFinalStore } from "@egap/verify-runtime/protected-final";
 import { GitHubAppError } from "./errors.js";
 import { GitHubClient, publicWebhookUrl, type GitHubRepositoryRegistration } from "./github.js";
 import { localGraphDriver } from "./graph-driver.js";
 import { GitHubInbox } from "./inbox.js";
 import { refreshNextPullRequest, type IntakeProject } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
+import {parseFinalPreviewRequest,previewGitHubFinal} from "./final-preview.js";
 import { GitHubPublicationStore } from "./publication-store.js";
 import { publishNextAdvisory } from "./publication-worker.js";
 import { GitHubReleaseAssembler, type ReviewRequestTemplate } from "./review-assembly.js";
@@ -132,12 +134,34 @@ async function preflight(args:string[]) {
     check_published:false,release_authorized:false})+"\n");
 }
 
+/** 只读预检使用独立 Final Registry 连接。日常评审 Worker 无需接触这一套配置。 */
+async function finalPreview(args:string[]) {
+  if(args.length!==4||args[0]!=="--config"||args[2]!=="--request")throw new GitHubAppError("GITHUB_FINAL_PREVIEW_USAGE");
+  const filename=resolve(args[1]!),requestFile=resolve(args[3]!);
+  const [config,source]=await Promise.all([loadAppConfig(filename),privateText(requestFile)]);
+  const request=parseFinalPreviewRequest(JSON.parse(source));
+  const target=request.expected_scope.github_target!;
+  const scoped=config.projects.filter(project=>project.repository.installation_id===target.installation_id&&
+    project.repository.repository_id===target.repository_id);
+  if(config.app_id!==target.app_id||scoped.length!==1)throw new GitHubAppError("GITHUB_FINAL_PREVIEW_INSTALLATION_MISMATCH",403);
+  const [pem,dsn]=await Promise.all([privateText(resolve(dirname(filename),config.app_private_key_file)),
+    privateText(resolve(dirname(requestFile),request.final_database_url_file))]);
+  const entry=scoped[0]!,github=new GitHubClient(config.app_id,pem,entry.repository);
+  const final=new ProtectedFinalStore(dsn);
+  try {
+    const result=await previewGitHubFinal(request,projectAdmission(entry,github.repositoryUrl),github,final);
+    process.stdout.write(JSON.stringify(result)+"\n");
+    if(result.status!=="GITHUB_FINAL_SHADOW_MATCHED")process.exitCode=2;
+  } finally {await final.close();}
+}
+
 /**
  * 操作员私有配置 → 项目注册 → PostgreSQL/Runtime → 对外验签入口与四条后台队列。
  * 外层 TLS 入口仅转发 Webhook；每个 Runtime 使用独立回环端口，Python 只拿单 Run token。
  */
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   if(argv[0]==="preflight")return preflight(argv.slice(1));
+  if(argv[0]==="final-preview")return finalPreview(argv.slice(1));
   if (argv.length !== 2 || argv[0] !== "--config") throw new GitHubAppError("GITHUB_CONFIG_FILE_REQUIRED");
   const path = resolve(argv[1]!);
   const config=await loadAppConfig(path);

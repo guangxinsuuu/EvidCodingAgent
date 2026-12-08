@@ -5,6 +5,12 @@ export interface FinalCandidateScope {
   tenant_id:string;project_id:string;run_id:string;candidate_epoch:number;
   baseline_commit:string;candidate_commit:string;candidate_tree:string;
   release_manifest_sha256:string;contract_bundle_sha256:string;acceptance_profile_sha256:string;
+  /** 队列检查签名还覆盖实际投递和 App/仓库。普通本地裁决没有外部目标。 */
+  github_target?:FinalGitHubMergeGroup;
+}
+export interface FinalGitHubMergeGroup {
+  kind:"GITHUB_MERGE_GROUP";app_id:string;installation_id:string;repository_id:string;
+  delivery_id:string;target_ref:string;head_ref:string;
 }
 export interface FinalAssertionRequirement {
   obligation_ref:string;assertion_ref:string;oracle_sha256:string;runner_sha256:string;
@@ -26,6 +32,10 @@ export interface FinalAssertionReceipt {
   attribution:"NONE"|"CANDIDATE_DEFECT"|"ENVIRONMENT"|"ACCESS"|"CONTRACT_AMBIGUITY"|"UNKNOWN"|null;
 }
 export interface SignedFinalReceipt {receipt:FinalAssertionReceipt;key_id:string;signature:string}
+/** 独立 QA 签发器与 Final 复核使用相同规范字节，签名覆盖完整候选范围摘要。 */
+export function finalAssertionSigningBytes(receipt:FinalAssertionReceipt):Buffer {
+  return Buffer.from(canonical(receipt),"utf8");
+}
 export interface FinalEvidenceKey {
   key_id:string;issuer_ref:string;tenant_id:string;project_id:string;profile_sha256:string;
   public_key:KeyObject;active:boolean;
@@ -44,7 +54,43 @@ const hash=/^[a-f0-9]{64}$/;
 const git=/^[a-f0-9]{40}$/;
 const ref=/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$/;
 const validRef=(value:unknown)=>typeof value==="string"&&ref.test(value);
+const githubId=/^[1-9][0-9]{0,19}$/;
+const deliveryId=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const maxEvidenceBytes=32*1024*1024;
+
+function branch(value:unknown):value is string {
+  return typeof value==="string"&&value.startsWith("refs/heads/")&&value.length<=512&&
+    !/[\x00-\x20\x7f~^:?*\[\\]/.test(value)&&!value.includes("..")&&!value.includes("@{")&&
+    !value.endsWith(".")&&value.split("/").every(part=>part&&!part.startsWith(".")&&!part.endsWith(".lock"));
+}
+
+/** 合并队列使用目标分支下的临时 head；tag、普通 PR head 和别的目标分支不能充数。 */
+export function isFinalMergeQueueRef(target:unknown,head:unknown):boolean {
+  if(!branch(target)||!branch(head)||target.startsWith("refs/heads/gh-readonly-queue/"))return false;
+  const prefix="refs/heads/gh-readonly-queue/"+target.slice("refs/heads/".length)+"/";
+  return head.startsWith(prefix)&&head.length>prefix.length;
+}
+
+/** 裁决、签名和发布预检共享完整范围字段。旧本地范围继续使用原摘要。 */
+export function validateFinalCandidateScope(value:unknown):asserts value is FinalCandidateScope {
+  const scope=value as FinalCandidateScope|undefined;
+  const fields=["tenant_id","project_id","run_id","candidate_epoch","baseline_commit","candidate_commit","candidate_tree",
+    "release_manifest_sha256","contract_bundle_sha256","acceptance_profile_sha256"];
+  const exact=(v:unknown,keys:string[])=>!!v&&typeof v==="object"&&!Array.isArray(v)&&Object.keys(v).length===keys.length&&
+    keys.every(key=>Object.hasOwn(v,key));
+  requireThat(scope&&exact(scope,[...fields,...(Object.hasOwn(scope,"github_target")?["github_target"]:[])])&&
+    [scope.tenant_id,scope.project_id,scope.run_id].every(validRef)&&
+    [scope.baseline_commit,scope.candidate_commit,scope.candidate_tree].every(value=>typeof value==="string"&&git.test(value))&&
+    [scope.release_manifest_sha256,scope.contract_bundle_sha256,scope.acceptance_profile_sha256]
+      .every(value=>typeof value==="string"&&hash.test(value))&&
+    Number.isSafeInteger(scope.candidate_epoch)&&scope.candidate_epoch>0,"FINAL_SCOPE_INVALID",400);
+  if(!Object.hasOwn(scope,"github_target"))return;
+  const target=scope.github_target;
+  requireThat(target&&exact(target,["kind","app_id","installation_id","repository_id","delivery_id","target_ref","head_ref"])&&
+    target.kind==="GITHUB_MERGE_GROUP"&&[target.app_id,target.installation_id,target.repository_id]
+      .every(id=>typeof id==="string"&&githubId.test(id))&&typeof target.delivery_id==="string"&&deliveryId.test(target.delivery_id)&&
+    isFinalMergeQueueRef(target.target_ref,target.head_ref),"FINAL_GITHUB_TARGET_INVALID",400);
+}
 function instant(value:unknown):number {
   if(typeof value!=="string")return NaN;
   const time=Date.parse(value);
@@ -74,11 +120,9 @@ function requiredSlots(profile:ProtectedAcceptanceProfile) {
 export async function evaluateProtectedFinal(input:FinalReadSnapshot,keys:readonly FinalEvidenceKey[],source:FinalEvidenceReader,now:Date) {
   // 原件检查可能较慢，后续 await 不允许调用者换掉本轮候选或适用合同。
   const {subject,profile,profile_status,receipts,interruptions}=structuredClone(input);
+  validateFinalCandidateScope(subject);
+  if(subject.github_target)Object.freeze(subject.github_target);
   const scope=Object.freeze(subject),scopeSha=digest(scope),profileSha=digest(profile);
-  requireThat([scope.tenant_id,scope.project_id,scope.run_id].every(validRef)&&
-    [scope.baseline_commit,scope.candidate_commit,scope.candidate_tree].every(value=>git.test(value))&&
-    [scope.release_manifest_sha256,scope.contract_bundle_sha256,scope.acceptance_profile_sha256].every(value=>hash.test(value))&&
-    Number.isSafeInteger(scope.candidate_epoch)&&scope.candidate_epoch>0,"FINAL_SCOPE_INVALID");
   const slots=requiredSlots(profile),issues:FinalIssue[]=[];
   const verified:{slot_ref:string;obligation_ref:string;receipt_sha256:string;evidence_ref:string}[]=[];
   const time=now.getTime(),validFrom=instant(profile.valid_from),expires=instant(profile.expires_at);
@@ -116,7 +160,7 @@ export async function evaluateProtectedFinal(input:FinalReadSnapshot,keys:readon
     const envelope=matches[0]!,r=envelope.receipt,observedAt=instant(r.observation_at);
     const signer=signers.filter(key=>key.key_id===envelope.key_id);
     const signed=signer.length===1&&signer[0]!.public_key.type==="public"&&signer[0]!.public_key.asymmetricKeyType==="ed25519"&&
-      /^[A-Za-z0-9_-]{86}$/.test(envelope.signature)&&verify(null,Buffer.from(canonical(r)),
+      /^[A-Za-z0-9_-]{86}$/.test(envelope.signature)&&verify(null,finalAssertionSigningBytes(r),
         signer[0]!.public_key,Buffer.from(envelope.signature,"base64url"));
     if(!signed){issue("BLOCKED","FINAL_ASSERTION_SIGNATURE_INVALID",slot);continue;}
     if(r.schema_version!==1||r.kind!=="SIGNED_FINAL_ASSERTION"||r.scope_sha256!==scopeSha||r.purpose!=="FINAL_MANDATORY"||

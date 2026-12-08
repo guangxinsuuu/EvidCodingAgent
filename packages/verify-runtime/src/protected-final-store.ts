@@ -1,9 +1,10 @@
 import {createPublicKey} from "node:crypto";
 import type {PoolClient} from "pg";
 import {Store} from "./store.js";
-import {evaluateProtectedFinal,type FinalReadSnapshot,type FinalEvidenceKey,type FinalCandidateScope} from "./protected-final.js";
+import {evaluateProtectedFinal,validateFinalCandidateScope,type FinalReadSnapshot,type FinalEvidenceKey,type FinalCandidateScope} from "./protected-final.js";
 import {digest,requireThat} from "./types.js";
-export type {FinalCandidateScope} from "./protected-final.js";
+export {isFinalMergeQueueRef,validateFinalCandidateScope,finalAssertionSigningBytes,type FinalCandidateScope,
+  type FinalGitHubMergeGroup,type FinalAssertionReceipt,type ProtectedAcceptanceProfile} from "./protected-final.js";
 
 interface FinalSubjectKey {tenant_id:string;project_id:string;run_id:string}
 interface AuthoritySnapshot {
@@ -105,16 +106,21 @@ export class ProtectedFinalStore {
    * 返回该时点的收据新鲜度。真正发出远端动作前还要核对原件和远端版本及发布授权。
    */
   async receiptFreshness(scope:FinalCandidateScope,decisionRef:string){
+    validateFinalCandidateScope(scope);
     const params=finalSubjectParameters(scope);
     requireThat(typeof decisionRef==="string"&&finalRef.test(decisionRef),"FINAL_DECISION_REF_INVALID");
     const scopeSha=digest(scope);
-    const result=await this.db.pool.query<RegistryRow&{
-      snapshot_sha256:string;registry_revision:string;checked_at:Date;recorded_at:Date;gate_version:string;
-      decision:{scope_sha256:string;status:string;final_eligible:boolean;release_authorized:boolean};
-    }>(`SELECT r.revision::text,r.snapshot,d.snapshot_sha256,d.registry_revision::text,d.gate_version,d.decision,
-        d.recorded_at,statement_timestamp() AS checked_at
-      FROM protected_final.decisions d JOIN protected_final.registry r USING(tenant_id,project_id,run_id)
-      WHERE d.tenant_id=$1 AND d.project_id=$2 AND d.run_id=$3 AND d.decision_ref=$4`,[...params,decisionRef]);
+    const result=await this.db.transaction(async client=>{
+      await client.query("SET TRANSACTION READ ONLY");
+      await client.query("SET LOCAL statement_timeout = '5s'");
+      return client.query<RegistryRow&{
+        snapshot_sha256:string;registry_revision:string;checked_at:Date;recorded_at:Date;gate_version:string;
+        decision:{scope_sha256:string;status:string;final_eligible:boolean;release_authorized:boolean};
+      }>(`SELECT r.revision::text,r.snapshot,d.snapshot_sha256,d.registry_revision::text,d.gate_version,d.decision,
+          d.recorded_at,statement_timestamp() AS checked_at
+        FROM protected_final.decisions d JOIN protected_final.registry r USING(tenant_id,project_id,run_id)
+        WHERE d.tenant_id=$1 AND d.project_id=$2 AND d.run_id=$3 AND d.decision_ref=$4`,[...params,decisionRef]);
+    });
     const row=result.rows[0];
     requireThat(row,"FINAL_DECISION_NOT_FOUND",404);
     const {decision}=row;

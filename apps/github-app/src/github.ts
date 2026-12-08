@@ -1,4 +1,5 @@
 import { createPrivateKey, sign, type KeyObject } from "node:crypto";
+import { isFinalMergeQueueRef } from "@egap/verify-runtime/protected-final";
 import { GitHubAppError } from "./errors.js";
 import { fetchGitHubObjects, type ProductGitSource } from "./git-source.js";
 import { canonicalDeliveryId,deliverySignatureDigest,githubNumericId,type PullRequestDelivery } from "./webhook.js";
@@ -62,14 +63,20 @@ export interface AdvisoryCheck {
 export type GitHubDeliveryProof=Omit<PullRequestDelivery,"body_sha256"|"signature_sha256"> & {
   readonly remote_id:string;readonly signature_sha256:string;
 };
+export interface GitHubMergeGroupProof {
+  readonly remote_id:string;readonly delivery_id:string;readonly signature_sha256:string;
+  readonly app_id:string;readonly installation_id:string;readonly repository_id:string;
+  readonly target_ref:string;readonly base_sha:string;readonly head_ref:string;readonly head_sha:string;
+}
 
 export const advisoryCheckName = "EvidCodingAgent / Review advisory";
-type TokenPurpose = "source" | "checks";
 type InstallationToken = { token: string; expiry: number };
 const permissions = {
   source: { contents: "read", pull_requests: "read" },
   checks: { checks: "write" },
+  merge_group: { contents: "read", merge_queues: "read" },
 } as const;
+type TokenPurpose=keyof typeof permissions;
 const requiredAppPermissions={...permissions.source,...permissions.checks};
 
 export function publicWebhookUrl(value:string):URL {
@@ -226,9 +233,27 @@ export class GitHubClient implements ProductGitSource {
    * 响应正文都留在适配器。历史 JSON 不是原字节，不能用重序列化来冒充本地验签。
    */
   async readDeliveryProof(deliveryNumber:string,webhookUrl:string):Promise<GitHubDeliveryProof> {
+    const {proof,action,body}=await this.readOriginalDelivery(deliveryNumber,webhookUrl,"pull_request");
+    if(!Number.isSafeInteger(body.number)||Number(body.number)<1||
+      !object(body.pull_request)||body.pull_request.number!==body.number)
+      throw new GitHubAppError("GITHUB_DELIVERY_PROOF_MISMATCH",502);
+    return {...proof,pull_request:Number(body.number),action};
+  }
+
+  /** GitHub 原生投递回读绑定临时队列 head，独立于常规 PR 规划。 */
+  async readMergeGroupDeliveryProof(deliveryNumber:string,webhookUrl:string):Promise<GitHubMergeGroupProof> {
+    const {proof,action,body}=await this.readOriginalDelivery(deliveryNumber,webhookUrl,"merge_group");
+    const group=body.merge_group;
+    if(action!=="checks_requested"||!object(group)||typeof group.base_ref!=="string"||typeof group.head_ref!=="string"||
+      !isFinalMergeQueueRef(group.base_ref,group.head_ref))throw new GitHubAppError("GITHUB_MERGE_GROUP_PROOF_INVALID",502);
+    return {...proof,app_id:this.#appId,target_ref:group.base_ref,base_sha:checkedCommit(group.base_sha),
+      head_ref:group.head_ref,head_sha:checkedCommit(group.head_sha)};
+  }
+
+  private async readOriginalDelivery(deliveryNumber:string,webhookUrl:string,event:"pull_request"|"merge_group") {
     const id=githubNumericId(deliveryNumber),expected=publicWebhookUrl(webhookUrl).href;
     const value=await this.requestJson("/app/hook/deliveries/"+id,this.jwt(),"GET");
-    if(!object(value)||githubNumericId(value.id)!==id||value.event!=="pull_request"||value.url!==expected||
+    if(!object(value)||githubNumericId(value.id)!==id||value.event!==event||value.url!==expected||
       typeof value.status_code!=="number"||value.status_code<200||value.status_code>=300||typeof value.action!=="string"||
       githubNumericId(value.installation_id)!==this.#registration.installation_id||
       githubNumericId(value.repository_id)!==this.#registration.repository_id||!object(value.request)||
@@ -239,15 +264,28 @@ export class GitHubClient implements ProductGitSource {
       const values=Object.entries(headers).filter(([key])=>key.toLowerCase()===name);
       return values.length===1?values[0]![1]:undefined;
     };
-    if(!Number.isSafeInteger(raw.number)||Number(raw.number)<1||raw.action!==value.action||
-      !object(raw.pull_request)||raw.pull_request.number!==raw.number||
-      !object(raw.repository)||githubNumericId(raw.repository.id)!==this.#registration.repository_id||
+    if(raw.action!==value.action||!object(raw.repository)||githubNumericId(raw.repository.id)!==this.#registration.repository_id||
       !object(raw.installation)||githubNumericId(raw.installation.id)!==this.#registration.installation_id||
-      canonicalDeliveryId(header("x-github-delivery"))!==deliveryId||header("x-github-event")!=="pull_request")
+      canonicalDeliveryId(header("x-github-delivery"))!==deliveryId||header("x-github-event")!==event)
       throw new GitHubAppError("GITHUB_DELIVERY_PROOF_MISMATCH",502);
-    return {remote_id:id,delivery_id:deliveryId,signature_sha256:deliverySignatureDigest(header("x-hub-signature-256")),
-      installation_id:this.#registration.installation_id,repository_id:this.#registration.repository_id,
-      pull_request:Number(raw.number),action:value.action};
+    return {proof:{remote_id:id,delivery_id:deliveryId,signature_sha256:deliverySignatureDigest(header("x-hub-signature-256")),
+      installation_id:this.#registration.installation_id,repository_id:this.#registration.repository_id},action:value.action,body:raw};
+  }
+
+  /** 通过只读队列令牌回读同一临时 ref 与提交树。队列重新构建时旧投递立即失配。 */
+  async readMergeGroupTree(group:GitHubMergeGroupProof):Promise<string> {
+    if(group.app_id!==this.#appId||group.installation_id!==this.#registration.installation_id||
+      group.repository_id!==this.#registration.repository_id||!isFinalMergeQueueRef(group.target_ref,group.head_ref))
+      throw new GitHubAppError("GITHUB_MERGE_GROUP_SCOPE_DENIED",403);
+    const head=checkedCommit(group.head_sha),token=await this.token("merge_group");
+    const ref=group.head_ref.slice("refs/".length).split("/").map(segment=>encodeURIComponent(segment)).join("/");
+    const value=await this.requestJson(`${this.#repositoryPath}/git/ref/${ref}`,token,"GET");
+    if(!object(value)||value.ref!==group.head_ref||!object(value.object)||value.object.type!=="commit")
+      throw new GitHubAppError("GITHUB_MERGE_GROUP_REF_INVALID",502);
+    if(checkedCommit(value.object.sha)!==head)throw new GitHubAppError("GITHUB_MERGE_GROUP_HEAD_MOVED",409);
+    const commit=await this.requestJson(`${this.#repositoryPath}/git/commits/${head}`,token,"GET");
+    if(!object(commit)||commit.sha!==head||!object(commit.tree))throw new GitHubAppError("GITHUB_MERGE_GROUP_COMMIT_INVALID",502);
+    return checkedCommit(commit.tree.sha);
   }
 
   /** 只读取本项目的精确提交对象；装配器、模型和实验均拿不到安装令牌。 */
