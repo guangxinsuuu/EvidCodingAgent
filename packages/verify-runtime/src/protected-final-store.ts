@@ -1,8 +1,9 @@
 import {createPublicKey} from "node:crypto";
 import type {PoolClient} from "pg";
 import {Store} from "./store.js";
-import {evaluateProtectedFinal,type FinalReadSnapshot,type FinalEvidenceKey} from "./protected-final.js";
+import {evaluateProtectedFinal,type FinalReadSnapshot,type FinalEvidenceKey,type FinalCandidateScope} from "./protected-final.js";
 import {digest,requireThat} from "./types.js";
+export type {FinalCandidateScope} from "./protected-final.js";
 
 interface FinalSubjectKey {tenant_id:string;project_id:string;run_id:string}
 interface AuthoritySnapshot {
@@ -12,8 +13,15 @@ interface AuthoritySnapshot {
 interface RegistryRow {revision:string;snapshot:AuthoritySnapshot}
 export interface FinalDatabaseRoles {registry_writer:string;qa_original_writer:string;evaluator:string}
 const ref=/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$/;
+const finalRef=/^final:[a-f0-9]{64}$/;
 const roleName=/^[a-z_][a-z0-9_]{0,62}$/;
 const version="protected-final.v1";
+
+function finalSubjectParameters(key:FinalSubjectKey):string[] {
+  const params=[key.tenant_id,key.project_id,key.run_id];
+  requireThat(params.every(value=>typeof value==="string"&&ref.test(value)),"FINAL_SUBJECT_KEY_INVALID");
+  return params;
+}
 
 /** 部署者先创建各自的登录身份。此处只授予现有角色在 Final schema 内的权限。 */
 async function grantFinalRoles(client:PoolClient,roles:FinalDatabaseRoles):Promise<void>{
@@ -68,9 +76,62 @@ export class ProtectedFinalStore {
           decision_ref text PRIMARY KEY, tenant_id text NOT NULL, project_id text NOT NULL, run_id text NOT NULL,
           registry_revision bigint NOT NULL, snapshot_sha256 text NOT NULL, gate_version text NOT NULL,
           decision jsonb NOT NULL, recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
-          FOREIGN KEY(tenant_id,project_id,run_id) REFERENCES protected_final.registry(tenant_id,project_id,run_id));`);
+          FOREIGN KEY(tenant_id,project_id,run_id) REFERENCES protected_final.registry(tenant_id,project_id,run_id));
+        CREATE OR REPLACE FUNCTION protected_final.ensure_forward_registry_revision()
+          RETURNS trigger LANGUAGE plpgsql AS $guard$
+        BEGIN
+          IF NEW.revision < OLD.revision OR
+            (NEW.snapshot IS DISTINCT FROM OLD.snapshot AND NEW.revision = OLD.revision) THEN
+            RAISE EXCEPTION 'FINAL_REGISTRY_REVISION_MUST_ADVANCE' USING ERRCODE = '23514';
+          END IF;
+          RETURN NEW;
+        END;
+        $guard$;
+        DO $install$
+        BEGIN
+          IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='protected_final.registry'::regclass
+            AND tgname='ensure_forward_registry_revision') THEN
+            CREATE TRIGGER ensure_forward_registry_revision BEFORE UPDATE ON protected_final.registry
+              FOR EACH ROW EXECUTE FUNCTION protected_final.ensure_forward_registry_revision();
+          END IF;
+        END;
+        $install$;`);
       if(roles)await grantFinalRoles(client,roles);
     });
+  }
+
+  /**
+   * 发布预检或 Workbench 读取既有决定时，以同一数据库快照核对 Registry 代次和作用域。
+   * 返回该时点的收据新鲜度。真正发出远端动作前还要核对原件和远端版本及发布授权。
+   */
+  async receiptFreshness(scope:FinalCandidateScope,decisionRef:string){
+    const params=finalSubjectParameters(scope);
+    requireThat(typeof decisionRef==="string"&&finalRef.test(decisionRef),"FINAL_DECISION_REF_INVALID");
+    const scopeSha=digest(scope);
+    const result=await this.db.pool.query<RegistryRow&{
+      snapshot_sha256:string;registry_revision:string;checked_at:Date;recorded_at:Date;gate_version:string;
+      decision:{scope_sha256:string;status:string;final_eligible:boolean;release_authorized:boolean};
+    }>(`SELECT r.revision::text,r.snapshot,d.snapshot_sha256,d.registry_revision::text,d.gate_version,d.decision,
+        d.recorded_at,statement_timestamp() AS checked_at
+      FROM protected_final.decisions d JOIN protected_final.registry r USING(tenant_id,project_id,run_id)
+      WHERE d.tenant_id=$1 AND d.project_id=$2 AND d.run_id=$3 AND d.decision_ref=$4`,[...params,decisionRef]);
+    const row=result.rows[0];
+    requireThat(row,"FINAL_DECISION_NOT_FOUND",404);
+    const {decision}=row;
+    requireThat(row.gate_version===version&&["ELIGIBLE","BLOCKED","INCOMPLETE"].includes(decision?.status)&&
+      decision.final_eligible===(decision.status==="ELIGIBLE")&&decision.release_authorized===false&&
+      decisionRef==="final:"+digest({key:params,revision:row.registry_revision,snapshotHash:row.snapshot_sha256,version,decision}),
+      "FINAL_DECISION_RECORD_MISMATCH");
+    const sameScope=decision.scope_sha256===scopeSha&&digest(row.snapshot.review?.subject??null)===scopeSha;
+    const current=sameScope&&row.revision===row.registry_revision&&digest(row.snapshot)===row.snapshot_sha256;
+    const profile=row.snapshot.review?.profile,time=row.checked_at.getTime();
+    const reviewable=current&&profile?.authority==="INDEPENDENT_PROTECTED_RELEASE"&&row.snapshot.review.profile_status==="CURRENT_APPROVED"&&
+      Date.parse(profile.valid_from)<=time&&time<Date.parse(profile.expires_at);
+    return {status:!current?"REGISTRY_RECEIPT_SUPERSEDED":reviewable?"REGISTRY_RECEIPT_CURRENT":"REGISTRY_PROFILE_UNAVAILABLE",
+      decision_ref:decisionRef,recorded_status:decision.status,expected_scope_sha256:scopeSha,
+      recorded_scope_sha256:decision.scope_sha256,recorded_at:row.recorded_at.toISOString(),
+      checked_at:row.checked_at.toISOString(),recorded_revision:row.registry_revision,current_revision:row.revision,
+      release_authorized:false};
   }
 
   /**
@@ -109,8 +170,7 @@ export class ProtectedFinalStore {
    * Registry 变更后重试会使用新版本。调用者拿到的是本次裁决收据，发布前须现场复核。
    */
   async evaluate(key:FinalSubjectKey) {
-    const params=[key.tenant_id,key.project_id,key.run_id];
-    requireThat(params.every(value=>typeof value==="string"&&ref.test(value)),"FINAL_SUBJECT_KEY_INVALID");
+    const params=finalSubjectParameters(key);
     const row=(await this.db.pool.query<RegistryRow&{read_at:Date}>(
       `SELECT revision::text,snapshot,clock_timestamp() AS read_at FROM protected_final.registry
        WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3`,params)).rows[0];

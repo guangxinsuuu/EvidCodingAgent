@@ -157,7 +157,13 @@ test("实际 PostgreSQL 权限允许独立写入与裁决，拒绝跨角色篡�
     }
     await evalStore.assertEvaluatorRole(roles.evaluator);
     await assert.rejects(adminStore.assertEvaluatorRole(roles.evaluator),/FINAL_DATABASE_EVALUATOR_ROLE_UNSAFE/);
-    assert.equal((await evalStore.evaluate(key)).status,"ELIGIBLE");
+    const eligible=await evalStore.evaluate(key);
+    assert.equal(eligible.status,"ELIGIBLE");
+    const inspected=await evalStore.receiptFreshness(f.scope,eligible.decision_ref);
+    assert.equal(inspected.status,"REGISTRY_RECEIPT_CURRENT");
+    assert.equal(inspected.release_authorized,false);
+    assert.equal((await evalStore.receiptFreshness({...f.scope,candidate_epoch:2},eligible.decision_ref)).status,
+      "REGISTRY_RECEIPT_SUPERSEDED");
     for(const [client,query] of [
       [qa,"SELECT snapshot FROM protected_final.registry"],
       [registry,"SELECT bytes FROM protected_final.originals"],
@@ -174,8 +180,14 @@ test("实际 PostgreSQL 权限允许独立写入与裁决，拒绝跨角色篡�
     await assert.rejects(adminStore.migrate(roles),/FINAL_DATABASE_ROLES_NOT_INDEPENDENT/);
     await admin.query(`REVOKE ${roles.registry_writer} FROM ${roles.evaluator}`);
     await evalStore.assertEvaluatorRole(roles.evaluator);
+    const revoked={...snapshot,review:{...f.snapshot,profile_status:"REVOKED"}};
+    await assert.rejects(registry.query("UPDATE protected_final.registry SET snapshot=$4 WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",
+      [...selector,revoked]),/FINAL_REGISTRY_REVISION_MUST_ADVANCE/);
     await registry.query("UPDATE protected_final.registry SET revision=2,snapshot=$4 WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",
-      [...selector,{...snapshot,review:{...f.snapshot,profile_status:"REVOKED"}}]);
+      [...selector,revoked]);
+    await assert.rejects(registry.query("UPDATE protected_final.registry SET revision=1,snapshot=$4 WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",
+      [...selector,snapshot]),/FINAL_REGISTRY_REVISION_MUST_ADVANCE/);
+    assert.equal((await evalStore.receiptFreshness(f.scope,eligible.decision_ref)).status,"REGISTRY_RECEIPT_SUPERSEDED");
     assert.equal((await evalStore.evaluate(key)).status,"BLOCKED");
   }finally{
     await Promise.all([registry.end(),qa.end(),evalSql.end(),evalStore.close(),adminStore.close()]);
