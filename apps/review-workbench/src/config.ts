@@ -3,7 +3,9 @@ import { REVIEW_ROLES } from "./types.js";
 import type { LocalIdentity } from "./auth.js";
 
 export const DEFAULT_CONFIG = "artifacts/review-workbench/config.private.json";
-export interface ReviewConfig { database_url: string; port: number; identities: LocalIdentity[]; repair_reviews?:unknown }
+export interface ReviewConfig {
+  database_url:string;port:number;identities:LocalIdentity[];repair_reviews?:unknown;phase_plan_review_files?:string[];
+}
 
 /** pg 的 query.host 会覆盖 URL hostname；本地版禁用参数/fragment，校验实际连接边界。 */
 export function assertLocalDatabase(value: string): void {
@@ -33,5 +35,8 @@ export async function loadConfig(path = DEFAULT_CONFIG): Promise<ReviewConfig> {
     if (ids.length < 1) throw new Error("INVALID_IDENTITY");
   }
   if (new Set(data.identities.map(i => i.actor.id)).size !== data.identities.length || new Set(data.identities.map(i => i.code_hash)).size !== data.identities.length) throw new Error("DUPLICATE_IDENTITY");
+  if(data.phase_plan_review_files!==undefined&&(!Array.isArray(data.phase_plan_review_files)||data.phase_plan_review_files.length>16||
+    !data.phase_plan_review_files.every(name=>typeof name==="string"&&name.length>=1&&name.length<=1024)||
+    new Set(data.phase_plan_review_files).size!==data.phase_plan_review_files.length))throw new Error("PHASE_PLAN_REVIEW_FILES_INVALID");
   return data;
 }

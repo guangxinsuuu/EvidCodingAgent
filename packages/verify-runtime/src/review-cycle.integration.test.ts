@@ -10,7 +10,7 @@ import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { digest, sha, type Json, type Limits, type ReleaseBundle } from "./types.js";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
-import { buildAcceptedPhaseHandoff, type PhaseReviewSnapshot } from "./phase-handoff.js";
+import { buildAcceptedPhaseHandoff, buildRetainedPhasePlanReview, type PhaseReviewSnapshot } from "./phase-handoff.js";
 
 const databaseUrl = process.env["EGAP_VERIFY_TEST_DATABASE_URL"];
 const pgTest = (name: string, fn: (t: TestContext) => Promise<void>) => test(name, { skip: !databaseUrl, timeout: 20_000 }, fn);
@@ -156,13 +156,7 @@ pgTest("阶段计划实际PG循环：独立确认、缺项修正、重启、主�
     assert.deepEqual(call.proposal.requirement_refs,["R6"],"已解析提案绑定模型自己选择的要求，原文不变");
   }
   // 接受回执只是下游交接依据。用真实 PG 的同一快照再编译，并证明它不能升级为执行权限。
-  const snapshot = await resumed.store.transaction(async client => {
-    await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
-    const run = (await client.query("SELECT id,bundle,bundle_digest,state FROM verify_runtime.runs WHERE id=$1", [h.runId])).rows[0];
-    const operations = (await client.query("SELECT id,proposal_id,proposal,status,result FROM verify_runtime.operations WHERE run_id=$1", [h.runId])).rows;
-    const modelCalls = (await client.query("SELECT id,status,basis,context_ref,applied,proposal,raw_response FROM verify_runtime.calls WHERE run_id=$1", [h.runId])).rows;
-    return {run,operations,calls:modelCalls,observed_at:new Date().toISOString()} as PhaseReviewSnapshot;
-  });
+  const snapshot = await phaseSnapshot(resumed,h.runId);
   const expected = {run_id:h.runId,baseline_sha:input.baseline_sha,candidate_sha:input.candidate_sha};
   const handoff = buildAcceptedPhaseHandoff(snapshot, expected);
   assert.equal(handoff.status,"ACCEPTED_PHASE_PLAN_REVALIDATED");
@@ -184,7 +178,37 @@ pgTest("阶段计划实际PG循环：独立确认、缺项修正、重启、主�
   for(const [code,mutate] of tampering){const changed=structuredClone(snapshot);mutate(changed);
     assert.throws(()=>buildAcceptedPhaseHandoff(changed,expected),new RegExp(code),code);}
   assert.throws(()=>buildAcceptedPhaseHandoff(snapshot,{...expected,candidate_sha:"f".repeat(40)}),/TASK_MISMATCH/);
+  const second=await harness(t,[phaseDecision(direction()),read,propose(true),
+    phaseDecision(decision("STOP",{reason:"另一项独立义务仍未验证"}))],input,
+    {model_calls:4,reads:2,no_progress:3,plan_repairs:0},confirmation);
+  await step(second.runtime,second.runId);await step(second.runtime,second.runId);
+  assert.equal((await step(second.runtime,second.runId)).result.status,"BOUND_PLAN");
+  assert.equal((await step(second.runtime,second.runId)).result.status,"STOPPED");
+  const stopped=await phaseSnapshot(second.runtime,second.runId),exact={...expected,run_id:second.runId};
+  const qa=buildRetainedPhasePlanReview(stopped,exact);
+  assert.equal(qa.status,"BOUND_PHASE_DRAFT_AWAITING_QA");
+  assert.deepEqual(qa.current_candidate_coverage,[]);
+  assert.equal(qa.execution_authorized,false);assert.equal(qa.final_eligible,false);
+  assert.equal((qa.binding as Json).stop_reason,"另一项独立义务仍未验证");
+  assert.equal((qa.binding as Json).accepted_operation_id,undefined);
+  assert.throws(()=>buildAcceptedPhaseHandoff(stopped,exact),/PHASE_HANDOFF_NOT_ACCEPTED/);
+  assert.throws(()=>buildRetainedPhasePlanReview(snapshot,expected),/PHASE_DRAFT_REVIEW_NOT_STOPPED/);
+  const stale=structuredClone(stopped);
+  stale.run.state.stop_reason="被换过的停止理由";
+  assert.throws(()=>buildRetainedPhasePlanReview(stale,exact),/PHASE_DRAFT_REVIEW_STOP_MISMATCH/);
+  assert.deepEqual(await phaseSnapshot(second.runtime,second.runId).then(value=>value.run),stopped.run);
 });
+
+/** 计划与停止决定必须读取同一个 PostgreSQL 截面，不能用夹具拼回执。 */
+async function phaseSnapshot(runtime:Runtime,runId:string):Promise<PhaseReviewSnapshot> {
+  return runtime.store.transaction(async client=>{
+    await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const run=(await client.query("SELECT id,bundle,bundle_digest,state FROM verify_runtime.runs WHERE id=$1",[runId])).rows[0];
+    const operations=(await client.query("SELECT id,proposal_id,proposal,status,result FROM verify_runtime.operations WHERE run_id=$1",[runId])).rows;
+    const calls=(await client.query("SELECT id,status,basis,context_ref,applied,proposal,raw_response FROM verify_runtime.calls WHERE run_id=$1",[runId])).rows;
+    return {run,operations,calls,observed_at:new Date().toISOString()} as PhaseReviewSnapshot;
+  });
+}
 
 async function step(runtime: Runtime, runId: string) {
   const call = await runtime.decide(runId, command(await runtime.projection(runId)));

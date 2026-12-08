@@ -8,6 +8,8 @@ import { WorkflowStore } from "./workflow-store.js";
 import { loadEvidenceArchive } from "./evidence-archive.js";
 import {RepairApprovalStore} from "./repair-approvals.js";
 import {installLocalRepairReviews} from "./repair-review-installation.js";
+import {PhasePlanReviewStore} from "./phase-plan-reviews.js";
+import {loadLocalPhasePlanReviewSource} from "./phase-plan-source.js";
 
 /**
  * 启动：私密配置 → v1/v2 审查 schema → 固定历史材料/原件登记 → 同源 HTTP。
@@ -18,8 +20,9 @@ export async function main(): Promise<void> {
   const store = new ReviewStore(config.database_url);
   const workflow = new WorkflowStore(store.pool);
   const repairs = config.repair_reviews === undefined ? undefined : new RepairApprovalStore(store.pool);
+  const phasePlans = config.phase_plan_review_files?.length ? new PhasePlanReviewStore(store.pool) : undefined;
   const origin = `http://127.0.0.1:${config.port}`;
-  const app = createReviewServer(store,{origin,identities:config.identities,workflow,...(repairs?{repairs}:{})});
+  const app = createReviewServer(store,{origin,identities:config.identities,workflow,...(repairs?{repairs}:{}),...(phasePlans?{phasePlans}:{})});
   try {
     await store.migrate();
     await workflow.migrate();
@@ -31,6 +34,15 @@ export async function main(): Promise<void> {
     if(repairs) {
       await repairs.migrate();
       await installLocalRepairReviews(repairs,config.repair_reviews,config.identities);
+    }
+    if(phasePlans) {
+      await phasePlans.migrate();
+      for(const filename of config.phase_plan_review_files!) {
+        const source=await loadLocalPhasePlanReviewSource(filename);
+        if(!config.identities.some(({actor})=>actor.role==="QA"&&actor.tenant_id===source.tenant_id&&actor.id===source.reviewer_actor_id))
+          throw new Error("PHASE_PLAN_REVIEW_QA_REQUIRED");
+        await phasePlans.install(source);
+      }
     }
     await app.listen({ host: "127.0.0.1", port: config.port });
   } catch (error) { await app.close(); await store.close(); throw error; }

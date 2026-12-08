@@ -1,7 +1,7 @@
 import { parseReviewDecisionProposal } from "@egap/contracts";
 import { phaseContract, planningForBundle, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
 import { validateConfirmation } from "./planning-confirmation.js";
-import { capabilityFirst, currentPlanReady, currentSelection, expandReviewModelBody, reviewPlanBasis } from "./review-profile.js";
+import { capabilityFirst, currentPlanReady, currentSelection, expandReviewModelBody, phasePlanReviewScope, reviewPlanBasis } from "./review-profile.js";
 import { digest, requireThat, sha, validateBundle, type Json, type RunState } from "./types.js";
 import type { ProjectReviewAdmission } from "./registered-review.js";
 
@@ -33,13 +33,24 @@ export function buildRegisteredLocalPhaseHandoff(snapshot: PhaseReviewSnapshot, 
 }
 
 /**
+ * Workbench 的 QA 可审阅模型停止前已编译的同一草案。只读重建原草案、选测和停止
+ * 回执；原 Run 继续保持 STOPPED。返回对象不能被执行端读取为已接受交接。
+ */
+export function buildRetainedPhasePlanReview(snapshot:PhaseReviewSnapshot,expected:ExpectedPhaseReview,
+  project?:ProjectReviewAdmission):Json {
+  requireThat(project ? project.profile.repository.kind==="LOCAL_REGISTERED_GIT" : snapshot.run.state.review_task===undefined,
+    "PHASE_DRAFT_REVIEW_LOCAL_SCOPE_REQUIRED");
+  return revalidatePhaseHandoff(snapshot,expected,project,"STOPPED_DRAFT");
+}
+
+/**
  * 只读交接 CLI → buildAcceptedPhaseHandoff → 现有编译器/身份校验器。
  * 复核 ACCEPT_PLAN、原 PLAN_DRAFT、模型回执和当前状态四者一致；不会派发业务，
  * 不创建执行 permit。后续准入仍须重新检查来源权限、B/C 实物、资源和预算。
  * 数据库/本机操作员仍是信任边界；摘要不能抵御拥有数据库写权限的攻击者。
  */
 function revalidatePhaseHandoff(snapshot: PhaseReviewSnapshot, expected: ExpectedPhaseReview,
-  project?: ProjectReviewAdmission): Json {
+  project?: ProjectReviewAdmission, mode:"ACCEPTED"|"STOPPED_DRAFT"="ACCEPTED"): Json {
   const { run, operations, calls } = snapshot, state = run.state;
   const bundle = validateBundle(run.bundle);
   // 配对结果续查只能读原回执。即使模型在续查里形成新计划，也没有签出执行许可的资格。
@@ -54,7 +65,10 @@ function revalidatePhaseHandoff(snapshot: PhaseReviewSnapshot, expected: Expecte
     "REGISTERED_HANDOFF_PROJECT_MISMATCH");
     project.admit(bundle, state.review_task);
   }
-  requireThat(state.status === "PLANNED" && state.stop_reason === "SCOPED_PLAN_ACCEPTED",
+  const stopped=mode==="STOPPED_DRAFT";
+  if(stopped) requireThat(state.status==="STOPPED"&&!state.review_cycle?.accepted_plan_ref,
+    "PHASE_DRAFT_REVIEW_NOT_STOPPED");
+  else requireThat(state.status === "PLANNED" && state.stop_reason === "SCOPED_PLAN_ACCEPTED",
     "PHASE_HANDOFF_NOT_ACCEPTED");
   requireThat(operations.length > 0 && operations.length <= 256 && calls.length > 0 && calls.length <= 128 &&
     new Set(operations.map(op => op.id)).size === operations.length && new Set(calls.map(call => call.id)).size === calls.length,
@@ -103,22 +117,27 @@ function revalidatePhaseHandoff(snapshot: PhaseReviewSnapshot, expected: Expecte
     requireThat(digest(reconstructed) === digest(proposal), "PHASE_HANDOFF_RAW_RESPONSE_MISMATCH");
     return { proposal, call: originals[0]! };
   };
-  const accepted = operations.filter(op => (op.proposal as Json)?.action_kind === "ACCEPT_PLAN" && op.status === "COMPLETED");
-  requireThat(accepted.length === 1, "PHASE_HANDOFF_ACCEPT_AMBIGUOUS");
-  const accept = accepted[0]!, acceptedOrigin = origin(accept);
-  requireThat(acceptedOrigin.proposal.action_kind === "ACCEPT_PLAN" &&
+  const completed = (action:string)=>operations.filter(op => (op.proposal as Json)?.action_kind===action&&op.status==="COMPLETED");
+  const accepted=completed("ACCEPT_PLAN"),terminal=stopped?completed("STOP"):accepted;
+  requireThat(terminal.length===1&&(!stopped||accepted.length===0),
+    stopped?"PHASE_DRAFT_REVIEW_STOP_AMBIGUOUS":"PHASE_HANDOFF_ACCEPT_AMBIGUOUS");
+  const closing=terminal[0]!,closingOrigin=origin(closing);
+  if(stopped) requireThat(closingOrigin.proposal.action_kind==="STOP"&&closing.result?.status==="STOPPED"&&
+    closingOrigin.proposal.payload.reason===state.stop_reason&&closing.result.reason===state.stop_reason,
+    "PHASE_DRAFT_REVIEW_STOP_MISMATCH");
+  else requireThat(closingOrigin.proposal.action_kind === "ACCEPT_PLAN" &&
     cycle.accepted_plan_ref === draft.ref &&
-    digest(acceptedOrigin.proposal.payload) === digest({ draft_ref: draft.ref, draft_digest: draft.digest }) &&
-    accept.result?.status === "PLAN_ACCEPTED_FOR_REVIEW" && accept.result.draft_ref === draft.ref &&
-    accept.result.draft_digest === draft.digest, "PHASE_HANDOFF_ACCEPT_MISMATCH");
+    digest(closingOrigin.proposal.payload) === digest({ draft_ref: draft.ref, draft_digest: draft.digest }) &&
+    closing.result?.status === "PLAN_ACCEPTED_FOR_REVIEW" && closing.result.draft_ref === draft.ref &&
+    closing.result.draft_digest === draft.digest, "PHASE_HANDOFF_ACCEPT_MISMATCH");
   const drafts = operations.filter(op => "plan:" + op.id === draft.ref);
   requireThat(drafts.length === 1, "PHASE_HANDOFF_DRAFT_AMBIGUOUS");
   const original = drafts[0]!, draftOrigin = origin(original);
   requireThat(draftOrigin.proposal.action_kind === "PLAN_DRAFT" && digest(draftOrigin.proposal) === digest(draft.proposal) &&
     original.result?.status === "BOUND_PLAN" && original.result.draft_ref === draft.ref &&
     original.result.draft_digest === draft.digest, "PHASE_HANDOFF_DRAFT_MISMATCH");
-  requireThat(draftOrigin.proposal.based_on_decision_revision < acceptedOrigin.proposal.based_on_decision_revision &&
-    acceptedOrigin.proposal.based_on_decision_revision < state.decision_basis_revision,
+  requireThat(draftOrigin.proposal.based_on_decision_revision < closingOrigin.proposal.based_on_decision_revision &&
+    closingOrigin.proposal.based_on_decision_revision < state.decision_basis_revision,
     "PHASE_HANDOFF_OPERATION_ORDER_INVALID");
   if (capabilityFirst(state)) {
     const selections = operations.filter(op => "selection:" + op.id === selected?.ref);
@@ -134,25 +153,39 @@ function revalidatePhaseHandoff(snapshot: PhaseReviewSnapshot, expected: Expecte
   requireThat(compilation.status === "BOUND_PLAN" && compilation.phase_plan && draft.compiled === null,
     "PHASE_HANDOFF_COMPILATION_REJECTED");
   const plan = compilation.phase_plan;
-  requireThat([draft.phase_plan, original.result?.compiled_phase_plan, accept.result?.compiled_phase_plan]
+  const recordedPlans=[draft.phase_plan,original.result?.compiled_phase_plan];
+  const recordedSemantics=[draft.planning_semantics,original.result?.planning_semantics];
+  if(!stopped){recordedPlans.push(closing.result?.compiled_phase_plan);
+    recordedSemantics.push(closing.result?.planning_semantics);}
+  requireThat(recordedPlans
     .every(value => digest(value ?? null) === digest(plan)) &&
-    [draft.planning_semantics, original.result?.planning_semantics, accept.result?.planning_semantics]
-    .every(value => digest(value ?? null) === digest(compilation.planning_semantics ?? null)) &&
-    original.result?.compiled_check === null && accept.result?.compiled_check === null,
+    recordedSemantics.every(value => digest(value ?? null) === digest(compilation.planning_semantics ?? null)) &&
+    original.result?.compiled_check === null && (stopped || closing.result?.compiled_check === null),
     "PHASE_HANDOFF_COMPILED_PLAN_MISMATCH");
   const recomputed = digest({ basis: reviewPlanBasis(bundle, state), draft: draft.proposal.payload.draft,
     compiled: null, phase: plan,
     ...(capabilityFirst(state) ? { selection: { ref: selected!.ref, digest: selected!.digest } } : {}) });
   requireThat(draft.digest === recomputed, "PHASE_HANDOFF_PLAN_DIGEST_MISMATCH");
-  const binding = { run_id: run.id, candidate_epoch: state.candidate_epoch, decision_revision: state.decision_basis_revision,
+  const base = { run_id: run.id, candidate_epoch: state.candidate_epoch, decision_revision: state.decision_basis_revision,
     event_seq: state.event_seq, bundle_digest: run.bundle_digest, baseline_sha: bundle.baseline_sha, candidate_sha: bundle.candidate_sha,
-    product_binding: bundle.product_binding ?? null, accepted_operation_id: accept.id, draft_ref: draft.ref, draft_digest: draft.digest,
+    product_binding: bundle.product_binding ?? null,draft_ref: draft.ref, draft_digest: draft.digest,
     contract_digest: contractDigest, plan,
     ...(project ? { registered_task: state.review_task, project_scope_sha256: project.scopeDigest,
       project_profile_sha256: project.profileDigest } : {}) };
+  const originReceipts=[draftOrigin,closingOrigin].map(({call})=>({model_call_id:call.id,raw_response_sha256:sha(call.raw_response!)}));
+  if(stopped) {
+    const scope=phasePlanReviewScope(bundle,state);
+    requireThat(scope,"PHASE_DRAFT_REVIEW_SCOPE_REQUIRED");
+    const binding={...base,draft_operation_id:original.id,stop_operation_id:closing.id,stop_reason:state.stop_reason,scope,
+      origin_receipts:originReceipts};
+    return {schema_version:1,status:"BOUND_PHASE_DRAFT_AWAITING_QA",binding,binding_digest:digest(binding),
+      read_at:snapshot.observed_at,qa_review_authorized:false,execution_authorized:false,release_authorized:false,
+      semantic_correctness:"NOT_ESTABLISHED",current_candidate_coverage:[],final_eligible:false};
+  }
+  const binding={...base,accepted_operation_id:closing.id};
   return { schema_version: 1, status: "ACCEPTED_PHASE_PLAN_REVALIDATED", binding, binding_digest: digest(binding),
     read_at: snapshot.observed_at,
-    origin_receipts: [draftOrigin, acceptedOrigin].map(({ call }) => ({ model_call_id: call.id, raw_response_sha256: sha(call.raw_response!) })),
+    origin_receipts: originReceipts,
     scope: project ? "REGISTERED_LOCAL_LEDGER_HANDOFF" : "LOCAL_TRUSTED_LEDGER_HANDOFF",
     fresh_source_access_required: true, fresh_deployments_required: true,
     execution_authorized: false, semantic_correctness: "NOT_ESTABLISHED", current_candidate_coverage: [], final_eligible: false };
