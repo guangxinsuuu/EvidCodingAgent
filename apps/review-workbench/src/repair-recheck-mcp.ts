@@ -1,0 +1,154 @@
+import {execFile} from "node:child_process";
+import {createHash} from "node:crypto";
+import {realpath} from "node:fs/promises";
+import path from "node:path";
+import {fileURLToPath} from "node:url";
+import {promisify} from "node:util";
+import {createBoundedReadMcpServer,McpArchiveReader,type ArchiveRead,type ArchiveReadResult,type BoundedReadRegistry} from "./evidence-mcp.js";
+import {readPhasePrivateFile} from "./phase-result-mcp.js";
+
+type Json=Record<string,unknown>;
+const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const hash=/^[a-f0-9]{64}$/;
+const gitId=/^[a-f0-9]{40}$/;
+const sha=(value:string)=>createHash("sha256").update(value).digest("hex");
+const runNative=promisify(execFile);
+const rootPath=fileURLToPath(new URL("../../../",import.meta.url));
+const sides=["baseline","candidate"] as const;
+function record(value:unknown):value is Json {return value!==null&&typeof value==="object"&&!Array.isArray(value);}
+function requireThat(ok:unknown,code:string):asserts ok {if(!ok)throw new Error(code);}
+
+interface CommitIdentity {readonly commit:string;readonly tree:string}
+/** 受信启动器按已核验的 C1、实验许可和独立 QA 原件登记一个读取对象。 */
+export interface RepairRecheckEvidenceBinding {
+  review_run_id:string;
+  experiment_run_id:string;
+  permit_id:string;
+  subject_digest:string;
+  evidence_digest:string;
+  baseline:CommitIdentity;
+  repair_input:CommitIdentity;
+  candidate:CommitIdentity;
+}
+export interface RepairRecheckOriginalPort {
+  readFresh(binding:Readonly<RepairRecheckEvidenceBinding>):Promise<unknown>;
+}
+
+/**
+ * 固定本机工具重新读 PostgreSQL 和两侧 QA 原件。argv 仅来自安装配置，子进程
+ * 不继承数据库变量或模型凭据。超时和不完整原件由调用方记账，没有派发业务的入口。
+ */
+export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort {
+  constructor(private readonly ticketFile:string,private readonly runnerDigest:string) {
+    requireThat(path.isAbsolute(ticketFile)&&hash.test(runnerDigest),"REPAIR_RECHECK_INSTALLATION_INVALID");
+  }
+  async readFresh(binding:Readonly<RepairRecheckEvidenceBinding>):Promise<unknown> {
+    const root=await realpath(rootPath);
+    await readPhasePrivateFile(this.ticketFile,65_536);
+    try {
+      const {stdout}=await runNative(path.join(root,"tools/product-boundary/.venv/bin/python"),
+        [path.join(root,"tools/ml-inference/lease_recheck_result.py"),"--ticket",this.ticketFile,"--permit-id",binding.permit_id,
+          "--runner-sha256",this.runnerDigest],
+        {cwd:root,encoding:"utf8",timeout:18_000,maxBuffer:256*1024,env:{PATH:process.env.PATH,
+          LANG:"en_US.UTF-8",PYTHONNOUSERSITE:"1",PYTHONDONTWRITEBYTECODE:"1"}});
+      return JSON.parse(stdout) as unknown;
+    } catch {throw new Error("REPAIR_RECHECK_REVALIDATION_FAILED");}
+  }
+}
+
+interface RepairRecheckMaterial {
+  material_ref:string;
+  title:string;
+  sha256:string;
+  content:string;
+  provenance:{candidate_sha:string;experiment_run_id:string;permit_id:string;evidence_digest:string};
+}
+function matchesCommit(value:unknown,expected:CommitIdentity) {
+  return record(value)&&value.commit===expected.commit&&value.tree===expected.tree;
+}
+
+/**
+ * Run 授权 → 原生只读重验 → 分片发布。Run、C1 和 QA 摘要确认后才返回材料。
+ * 每次请求都重新核对调用域的读取许可。晚到、换候选和换源都不能复用先前的成功。
+ */
+export class RegisteredRepairRecheckEvidence implements BoundedReadRegistry {
+  private readonly binding:Readonly<RepairRecheckEvidenceBinding>;
+  constructor(binding:RepairRecheckEvidenceBinding,private readonly port:RepairRecheckOriginalPort,
+    private readonly assertReadAllowed:(binding:Readonly<RepairRecheckEvidenceBinding>)=>Promise<void>) {
+    requireThat([binding.review_run_id,binding.experiment_run_id,binding.permit_id].every(id=>uuid.test(id))&&
+      binding.review_run_id!==binding.experiment_run_id&&[binding.subject_digest,binding.evidence_digest].every(value=>hash.test(value))&&
+      [binding.baseline,binding.repair_input,binding.candidate].every(commit=>gitId.test(commit.commit)&&gitId.test(commit.tree))&&
+      new Set([binding.baseline.commit,binding.repair_input.commit,binding.candidate.commit]).size===3,"REPAIR_RECHECK_BINDING_INVALID");
+    this.binding=Object.freeze({...binding,baseline:Object.freeze({...binding.baseline}),
+      repair_input:Object.freeze({...binding.repair_input}),candidate:Object.freeze({...binding.candidate})});
+  }
+  async snapshot(runId:string):Promise<RepairRecheckMaterial[]> {
+    const binding=this.binding;
+    requireThat(runId===binding.review_run_id,"REPAIR_RECHECK_SCOPE_DENIED");
+    await this.assertReadAllowed(binding);
+    const original=await this.port.readFresh(binding);
+    // 原生重验可能耗时。期间撤权也必须有效，不能把刚读完的回执交给失权会话。
+    await this.assertReadAllowed(binding);
+    requireThat(record(original)&&original.status==="LOCAL_RECHECK_RESULT_ORIGINALS_READY"&&
+      original.evidence_digest===binding.evidence_digest&&record(original.evidence),"REPAIR_RECHECK_ORIGINAL_REQUIRED");
+    const evidence=original.evidence;
+    requireThat(evidence.schema_version===1&&evidence.kind==="ML_LOCAL_REPAIR_RECHECK_OBSERVATIONS"&&
+      evidence.authority==="ORIGINAL_COMPLETIONS_FROM_LOCAL_SCRIPTED_REPAIR_CALIBRATION"&&
+      evidence.run_id===binding.experiment_run_id&&evidence.permit_id===binding.permit_id&&
+      evidence.recheck_subject_digest===binding.subject_digest&&matchesCommit(evidence.candidate,binding.candidate)&&
+      matchesCommit(evidence.repair_input,binding.repair_input)&&matchesCommit(evidence.comparison_baseline,binding.baseline)&&
+      record(evidence.independent_qa)&&record(evidence.original_obligation)&&
+      ["SCOPED_RECOVERY_PRESERVED","SCOPED_RECOVERY_REGRESSION","INCONCLUSIVE"].includes(String(evidence.verdict))&&
+      Array.isArray(evidence.current_candidate_coverage)&&evidence.current_candidate_coverage.length===0&&
+      evidence.business_execution_authorized===false&&evidence.final_eligible===false&&evidence.release_authorized===false,
+      "REPAIR_RECHECK_ORIGINAL_SCOPE_MISMATCH");
+    for(const side of sides) {
+      const qa=evidence.independent_qa[side];
+      requireThat(record(qa)&&typeof qa.action_id==="string"&&uuid.test(qa.action_id)&&record(qa.observation)&&
+        record(qa.source_operations),"REPAIR_RECHECK_QA_ORIGINAL_REQUIRED");
+    }
+    const provenance={candidate_sha:binding.candidate.commit,experiment_run_id:binding.experiment_run_id,
+      permit_id:binding.permit_id,evidence_digest:binding.evidence_digest};
+    const parts:[string,string,unknown][]=[
+      ["scope","修复前后候选和待复验义务",{baseline:binding.baseline,repair_input:binding.repair_input,candidate:binding.candidate,
+        subject_digest:binding.subject_digest,obligation:evidence.original_obligation}],
+      ["verdict","独立 QA 的限定结论",{verdict:evidence.verdict,authority:evidence.authority,coverage:[],
+        final_eligible:false,release_authorized:false}],
+      ["baseline-qa","基线原始观察与 QA",evidence.independent_qa.baseline],
+      ["candidate-qa","C1 原始观察与 QA",evidence.independent_qa.candidate],
+    ];
+    return parts.map(([key,title,value])=>{
+      const content=JSON.stringify(value,null,2);
+      requireThat(Buffer.byteLength(content)<=131_072,"REPAIR_RECHECK_MATERIAL_LIMIT");
+      return {material_ref:`repair-recheck:${binding.evidence_digest}:${key}`,title,sha256:sha(content),content,provenance};
+    });
+  }
+  async list(runId:string) {
+    return (await this.snapshot(runId)).map(({content,...material})=>({...material,line_count:content.split("\n").length}));
+  }
+  async read(input:ArchiveRead):Promise<ArchiveReadResult> {
+    const keys=["run_id","operation_id","material_ref","sha256","start_line","end_line"];
+    requireThat(record(input)&&Object.keys(input).length===keys.length&&keys.every(key=>Object.hasOwn(input,key))&&
+      typeof input.run_id==="string"&&uuid.test(input.run_id)&&typeof input.operation_id==="string"&&uuid.test(input.operation_id)&&
+      typeof input.material_ref==="string"&&typeof input.sha256==="string"&&hash.test(input.sha256)&&
+      Number.isSafeInteger(input.start_line)&&Number.isSafeInteger(input.end_line)&&input.start_line>=1&&
+      input.end_line>=input.start_line&&input.end_line-input.start_line<200,"REPAIR_RECHECK_READ_ARGUMENTS_INVALID");
+    const selected=(await this.snapshot(input.run_id)).find(material=>material.material_ref===input.material_ref&&material.sha256===input.sha256);
+    requireThat(selected,"REPAIR_RECHECK_MATERIAL_DENIED");
+    const lines=selected.content.split("\n");
+    requireThat(input.end_line<=lines.length,"REPAIR_RECHECK_RANGE_INVALID");
+    const content=lines.slice(input.start_line-1,input.end_line).join("\n");
+    requireThat(Buffer.byteLength(content)<=16_384,"REPAIR_RECHECK_RANGE_LIMIT");
+    return {material_ref:selected.material_ref,sha256:selected.sha256,start_line:input.start_line,end_line:input.end_line,
+      content,segment_sha256:sha(content)};
+  }
+}
+
+export function createRepairRecheckMcpServer(registry:RegisteredRepairRecheckEvidence,token:string) {
+  return createBoundedReadMcpServer(registry,token,"repair_recheck");
+}
+
+/** 可信运行端的固定读取适配器，读取参数只引用已登记的原件。 */
+export class McpRepairRecheckReader extends McpArchiveReader {
+  constructor(endpoint:string,token:string){super(endpoint,token,25_000,"repair.recheck.read");}
+}

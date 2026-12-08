@@ -4,6 +4,13 @@ import type { EvidenceMaterial } from "@egap/contracts";
 
 const VERSION = "2025-06-18";
 const digest = (v: string): string => createHash("sha256").update(v).digest("hex");
+const readScopes={
+  archive:{name:"egap-registered-archive",list:"evidence.list_registered",read:"evidence.read_registered"},
+  phase_result:{name:"egap-paired-phase-results",list:"phase.results.list",read:"phase.results.read"},
+  repair_recheck:{name:"egap-repair-recheck-results",list:"repair.recheck.list",read:"repair.recheck.read"},
+} as const;
+type ReadScope=keyof typeof readScopes;
+type ReadTool=(typeof readScopes)[ReadScope]["read"];
 export interface ArchiveRead {
   run_id: string; operation_id: string; material_ref: string; sha256: string; start_line: number; end_line: number;
 }
@@ -70,14 +77,13 @@ export function createArchiveMcpServer(registry: RegisteredArchive, token: strin
 }
 
 /**
- * 两类固定只读工具共用鉴权、协议与字节边界。scope 由服务端启动器指定，
+ * 固定只读工具共用鉴权、协议与字节边界。scope 由服务端启动器指定，
  * MCP 参数不能安装工具、登记材料、切换作用域或取得执行/审查决定权限。
  */
-export function createBoundedReadMcpServer(registry:BoundedReadRegistry,token:string,scope:"archive"|"phase_result") {
+export function createBoundedReadMcpServer(registry:BoundedReadRegistry,token:string,scope:ReadScope) {
   if (token.length < 32) throw new Error("MCP_PRIVATE_TOKEN_REQUIRED");
-  if(!["archive","phase_result"].includes(scope)) throw new Error("MCP_SCOPE_INVALID");
-  const listTool=scope==="archive" ? "evidence.list_registered" : "phase.results.list";
-  const readTool=scope==="archive" ? "evidence.read_registered" : "phase.results.read";
+  if(!Object.hasOwn(readScopes,scope)) throw new Error("MCP_SCOPE_INVALID");
+  const {name,list:listTool,read:readTool}=readScopes[scope];
   const app = Fastify({ logger: false, bodyLimit: 16_384, requestTimeout: 10_000 });
   app.addHook("onRequest", async (request, reply) => {
     const host = request.headers.host ?? "";
@@ -101,7 +107,7 @@ export function createBoundedReadMcpServer(registry:BoundedReadRegistry,token:st
     if (msg.method !== "initialize" && request.headers["mcp-protocol-version"] !== VERSION) return reply.code(400).send(error(-32600, "Protocol version required"));
     let result: unknown;
     if (msg.method === "initialize") {
-      result = { protocolVersion: VERSION, capabilities: { tools: { listChanged: false } }, serverInfo: { name: scope==="archive" ? "egap-registered-archive" : "egap-paired-phase-results", version: "0.1.0" } };
+      result = { protocolVersion: VERSION, capabilities: { tools: { listChanged: false } }, serverInfo: { name, version: "0.1.0" } };
     } else if (msg.method === "ping") result = {};
     else if (msg.method === "tools/list") result = { tools: [
       { name: listTool, description: "列出该 Run 已登记且当前允许读取的材料；不扩展来源范围。", inputSchema: {
@@ -129,10 +135,10 @@ export class McpArchiveReader {
   private sequence = 0;
   private ready: Promise<void> | undefined;
   constructor(private readonly endpoint: string, private readonly token: string, private readonly timeoutMs = 5_000,
-    private readonly readTool:"evidence.read_registered"|"phase.results.read"="evidence.read_registered") {
+    private readonly readTool:ReadTool="evidence.read_registered") {
     const url = new URL(endpoint);
     if (url.protocol !== "http:" || url.hostname !== "127.0.0.1" || url.pathname !== "/mcp" || url.username || url.password || url.search || url.hash) throw new Error("LOCAL_MCP_REQUIRED");
-    if(!["evidence.read_registered","phase.results.read"].includes(readTool)) throw new Error("MCP_SCOPE_INVALID");
+    if(!Object.values(readScopes).some(scope=>scope.read===readTool)) throw new Error("MCP_SCOPE_INVALID");
   }
   private async call(method: string, params: object): Promise<Record<string, unknown>> {
     const id = ++this.sequence;
