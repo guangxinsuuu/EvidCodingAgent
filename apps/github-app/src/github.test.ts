@@ -121,3 +121,44 @@ test("GitHub App 按准确仓库缩小读令牌与 Checks 令牌，回执绑定 
   await assert.rejects(client.createAdvisoryCheck(report), /GITHUB_CHECK_RECEIPT_MISMATCH/);
   assert.equal(minted, 2);
 });
+
+test("分页只读对账定位原 Check，重复、移动和过大列表保留未知",async()=>{
+  const receipt={id:801,app:{id:100},head_sha:candidate,name:advisoryCheckName,external_id:report.external_id,
+    status:"completed",conclusion:"neutral",output:{title:report.title,summary:report.summary}};
+  const earlier=Array.from({length:100},(_,index)=>({id:index+1,external_id:"other:"+index}));
+  let scenario="late";
+  const pages:number[]=[];
+  const stub:typeof fetch=async(url,init)=>{
+    const path=new URL(String(url));
+    if(path.pathname==="/app/installations/123/access_tokens")
+      return Response.json({token:tokenChecks,expires_at:new Date(Date.now()+300_000).toISOString(),
+        permissions:{checks:"write",metadata:"read"},repositories:[{id:456}]});
+    assert.equal(path.origin,"https://api.github.com");
+    assert.equal(path.pathname,`/repos/example/support/commits/${candidate}/check-runs`);
+    assert.equal(init?.method,"GET");
+    assert.equal(path.searchParams.get("check_name"),advisoryCheckName);
+    assert.equal(path.searchParams.get("app_id"),"100");
+    const page=Number(path.searchParams.get("page"));pages.push(page);
+    if(scenario==="large")return Response.json({total_count:401,check_runs:earlier});
+    const first=scenario==="ambiguous"?[{...receipt,id:800},...earlier.slice(1)]:earlier;
+    if(page===1)return Response.json({total_count:101,check_runs:first});
+    assert.equal(page,2);
+    if(scenario==="count moved")return Response.json({total_count:102,check_runs:[receipt]});
+    if(scenario==="overlap")return Response.json({total_count:101,check_runs:[earlier[99]]});
+    return Response.json({total_count:101,check_runs:[scenario==="none"?{...receipt,external_id:"other"}:receipt]});
+  };
+  const client=new GitHubClient("100",pem,registration,stub);
+  assert.equal(await client.findAdvisoryCheck(report),"801");
+  assert.deepEqual(pages.splice(0),[1,2]);
+  scenario="none";
+  assert.equal(await client.findAdvisoryCheck(report),null);
+  assert.deepEqual(pages.splice(0),[1,2]);
+  for(const [next,error] of [
+    ["ambiguous",/GITHUB_CHECK_LOOKUP_AMBIGUOUS/],["count moved",/GITHUB_CHECK_LOOKUP_INCOMPLETE/],
+    ["overlap",/GITHUB_CHECK_LOOKUP_INCOMPLETE/],["large",/GITHUB_CHECK_LOOKUP_PAGE_LIMIT/],
+  ] as const){
+    scenario=next;
+    await assert.rejects(client.findAdvisoryCheck(report),error);
+    assert.deepEqual(pages.splice(0),next==="large"?[1]:[1,2]);
+  }
+});

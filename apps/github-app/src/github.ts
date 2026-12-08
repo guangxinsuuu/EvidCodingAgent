@@ -6,6 +6,7 @@ import { canonicalDeliveryId,deliverySignatureDigest,githubNumericId,type PullRe
 const api = "https://api.github.com";
 const apiVersion = "2026-03-10";
 const maxResponse = 2 * 1024 * 1024;
+const maxCheckPages = 4, checksPerPage = 100;
 const sha = /^[0-9a-f]{40}$/;
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
@@ -266,18 +267,40 @@ export class GitHubClient implements ProductGitSource {
     return this.checkReceipt(value, check);
   }
 
-  /** UNKNOWN 只查原 App、提交、检查名与外部操作身份。找不到记录可继续对账，不能盲发 POST。 */
+  /**
+   * UNKNOWN 只查原 App、提交、检查名与外部操作身份。同一提交有多轮审查时遍历有界分页。
+   * 数量不一致或页间复用 Check ID 表示列表可能在查询期间改变，原操作继续 UNKNOWN。
+   * 四页与取令牌的请求上界给 90 秒发布租约留下结算时间。
+   */
   async findAdvisoryCheck(check: AdvisoryCheck): Promise<string | null> {
     checkedCommit(check.candidate_sha);
-    const query = new URLSearchParams({ app_id: this.#appId, check_name: advisoryCheckName, filter: "all", per_page: "100" });
-    const value = await this.requestJson(`${this.#repositoryPath}/commits/${check.candidate_sha}/check-runs?${query}`,
-      await this.token("checks"), "GET");
-    if (!object(value) || !Array.isArray(value.check_runs) || !Number.isSafeInteger(value.total_count) ||
-        Number(value.total_count) !== value.check_runs.length)
-      throw new GitHubAppError("GITHUB_CHECK_LOOKUP_INCOMPLETE", 502);
-    const matching = value.check_runs.filter(row => object(row) && row.external_id === check.external_id);
-    if (matching.length > 1) throw new GitHubAppError("GITHUB_CHECK_LOOKUP_AMBIGUOUS", 502);
-    return matching.length === 0 ? null : this.checkReceipt(matching[0], check);
+    const token=await this.token("checks");
+    const query=new URLSearchParams({app_id:this.#appId,check_name:advisoryCheckName,filter:"all",per_page:String(checksPerPage)});
+    const ids=new Set<string>();
+    let total:number|undefined,match:string|null=null;
+    for(let page=1;page<=maxCheckPages;page++){
+      // page 与其他参数都由本地构造，凭据始终用于固定仓库、提交和 API 入口。
+      query.set("page",String(page));
+      const value=await this.requestJson(`${this.#repositoryPath}/commits/${check.candidate_sha}/check-runs?${query}`,token,"GET");
+      if(!object(value)||!Array.isArray(value.check_runs)||typeof value.total_count!=="number"||
+        !Number.isSafeInteger(value.total_count)||value.total_count<0||(total!==undefined&&value.total_count!==total))
+        throw new GitHubAppError("GITHUB_CHECK_LOOKUP_INCOMPLETE",502);
+      total=value.total_count;
+      if(total>maxCheckPages*checksPerPage)throw new GitHubAppError("GITHUB_CHECK_LOOKUP_PAGE_LIMIT",502);
+      if(value.check_runs.length!==Math.min(checksPerPage,total-ids.size))
+        throw new GitHubAppError("GITHUB_CHECK_LOOKUP_INCOMPLETE",502);
+      for(const row of value.check_runs){
+        if(!object(row))throw new GitHubAppError("GITHUB_CHECK_LOOKUP_INCOMPLETE",502);
+        const id=githubNumericId(row.id);
+        if(ids.has(id))throw new GitHubAppError("GITHUB_CHECK_LOOKUP_INCOMPLETE",502);
+        ids.add(id);
+        if(row.external_id!==check.external_id)continue;
+        if(match)throw new GitHubAppError("GITHUB_CHECK_LOOKUP_AMBIGUOUS",502);
+        match=this.checkReceipt(row,check);
+      }
+      if(ids.size===total)return match;
+    }
+    throw new GitHubAppError("GITHUB_CHECK_LOOKUP_INCOMPLETE",502);
   }
 
   private checkReceipt(value: unknown, expected: AdvisoryCheck): string {
