@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import type { ReviewDecisionProposal } from "@egap/contracts";
+import {parseReviewDecisionProposal,type ReviewDecisionProposal} from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { assessCapabilitySelection, capabilitySelectionCatalog, selectableCapabilityDiffs, visibleDiffAnchors } from "./capability-selection.js";
 import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
 import { sourceInvestigation, validateSourceStructures } from "./source-investigation.js";
 import {invocationPolicy,invocationRelevance,validateInvocationAnalysis} from "./invocation-relevance.js";
-import {allowedReviewActions,reviewModelSchema,reviewPlanBasis} from "./review-profile.js";
+import {allowedReviewActions,expandReviewModelBody,reviewModelSchema,reviewPlanBasis} from "./review-profile.js";
 import {assessCapabilityGap} from "./capability-gap.js";
 import {investigationReadCatalog,investigationReadingFocus} from "./investigation-reading.js";
 import {admissionEffectPolicyDigest} from "./business-packs/saas-support-admission-effect.js";
@@ -286,16 +286,22 @@ test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；�
   f.state.read_receipts[0]={status:"COMPLETED",candidate_epoch:f.state.candidate_epoch,material_ref:normative.material_ref,
     receipt_ref:"read:R6",source_sha256:normative.sha256,git_commit:normative.git_commit,content:normative.content,
     fragment_sha256:normative.sha256,start_line:1,end_line:normative.content.split("\n").length};
-  f.state.review_cycle!.selection = { ...selected, ref:"selection:structural-branch", digest:"digest",
-    basis_digest:reviewPlanBasis(f.bundle,f.state), status:"BOUND_CAPABILITY",proposal:f.proposal };
-  // 主组角色由当前读取的静态预测推导，产物仍需模型提出实际的预测和实验理由。
+  const selectionBasis=reviewPlanBasis(f.bundle,f.state);
+  f.state.review_cycle!.selection = { ...selected, ref:"selection:structural-branch",
+    digest:digest({basis:selectionBasis,selection:f.proposal.payload.selection,contract_digest:selected.contract_digest}),
+    basis_digest:selectionBasis,status:"BOUND_CAPABILITY",proposal:f.proposal };
+  // 已读源码只在准确选择上解锁引用。模型仍需填写试验理由，不能覆写来源值。
   const definitions = reviewModelSchema(f.bundle,f.state,f.grounded).$defs as Json;
   const variant = ((definitions.planDraft as Json).oneOf as Json[])[0]!.properties as Json;
   const allowedCase = (field: string) => ((((variant[field] as Json).items as Json).properties as Json).value as Json).const;
   assert.equal(allowedCase("inputs"),"post_claim_usage");
   assert.equal(allowedCase("control_inputs"),"late_usage");
-  assert.deepEqual(variant.expected_candidate,{type:"string",enum:["true","false"]});
   const forecast=contextView(f.bundle,f.state).admission_forecast_basis as Json;
+  assert.deepEqual(variant.source_forecast_ref,{const:forecast.forecast_ref});
+  assert.equal(variant.expected_candidate,undefined);
+  assert.equal(variant.expected_baseline,undefined);
+  assert.equal(variant.forecast_relation,undefined);
+  assert.equal(variant.control_relation,undefined);
   assert.deepEqual(forecast.main,{case:"post_claim_usage",expected_baseline:"true",expected_candidate:"false",forecast_relation:"DIFFERENT"});
   assert.deepEqual(forecast.normative,{expected_value:"true",source_material_ref:"rule:R6"});
   assert.equal(forecast.business_executed,false);
@@ -316,6 +322,22 @@ test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；�
   assert.equal(rejected.phase_plan,undefined);
   const corrected={...reversed,payload:{draft:{...reversed.payload.draft,expected_baseline:"true",expected_candidate:"false"}}};
   assert.equal(compilePhasePlan(f.bundle,corrected).status,"BOUND_PLAN");
+  const {expected_baseline,expected_candidate,forecast_relation,control_relation,...wireDraft}=reversed.payload.draft;
+  const wire={...reversed,payload:{draft:{...wireDraft,source_forecast_ref:forecast.forecast_ref}}};
+  const expanded=parseReviewDecisionProposal(expandReviewModelBody(wire as Json,f.bundle,f.state));
+  assert.equal(expanded.action_kind,"PLAN_DRAFT");
+  if(expanded.action_kind!=="PLAN_DRAFT")throw new Error("EXPECTED_PHASE_DRAFT");
+  assert.equal(expanded.payload.draft.expected_baseline,"true");
+  assert.equal(expanded.payload.draft.expected_candidate,"false");
+  assert.equal(expanded.payload.draft.expected_value,"true");
+  assert.equal(expanded.payload.draft.forecast_relation,"DIFFERENT");
+  assert.equal(expanded.payload.draft.control_relation,"SAME");
+  assert.equal("source_forecast_ref" in expanded.payload.draft,false);
+  assert.equal(compilePhasePlan(f.bundle,expanded).status,"BOUND_PLAN");
+  const stale={...wire,payload:{draft:{...wire.payload.draft,source_forecast_ref:"forecast:"+"f".repeat(64)}}};
+  assert.deepEqual((expandReviewModelBody(stale as Json,f.bundle,f.state).payload as Json).draft,stale.payload.draft);
+  const mixed={...wire,payload:{draft:{...wire.payload.draft,expected_candidate:"true"}}};
+  assert.deepEqual((expandReviewModelBody(mixed as Json,f.bundle,f.state).payload as Json).draft,mixed.payload.draft);
   const badEffect={...effect,fixture_digest:"f".repeat(64)};
   assert.throws(()=>validateInvocationAnalysis(f.bundle,change,{...structure,
     content:[header,unknown,pristine,badEffect].map(value=>JSON.stringify(value)).join("\n")}),/ADMISSION_EFFECT_BINDING_MISMATCH/);

@@ -31,7 +31,7 @@ USAGE_FIXTURES = ROOT / "protocols/verify-agent/capabilities/phase-usage-fixture
 FRESH_SUBMIT_POLICY = ROOT / "protocols/verify-agent/capabilities/phase-fresh-submit.v1.json"
 ADMISSION_EFFECT_POLICY = ROOT / "protocols/verify-agent/capabilities/phase-admission-effect.v1.json"
 ADMISSION_EFFECT_SUITES = frozenset({"admission_effect_gate", "admission_roles_gate", "admission_evidence_focus_gate",
-                                    "admission_rule_route_gate", "admission_forecast_gate"})
+                                    "admission_rule_route_gate", "admission_forecast_gate", "admission_source_bound_gate"})
 MAIN_ARM_SUITES = frozenset({"release_gate", "fixture_gate", "fresh_submit_gate"}) | ADMISSION_EFFECT_SUITES
 FIXTURE_BOUND_SUITES = frozenset({"fixture_gate", "fresh_submit_gate"}) | ADMISSION_EFFECT_SUITES
 
@@ -268,6 +268,13 @@ def definitions(source, suite):
         ("phase_forecast_a", parent, allocated_outside_settled_empty, "BROKEN", allocated_outside_settled_empty),
         *suites["admission_effect_gate"][1:],
     ]
+    # 已输入模型的 forecast_a 退出评测。这个新分支同时依赖封存、零用量和对账状态。
+    allocate_manually_reconciled = (f'({parent} and ({settlement} != "SEALED" or {units} != "0"'
+                                    f' or (({reconciled}) and {pending} != 0)))')
+    suites["admission_source_bound_gate"] = [
+        ("phase_bound_a", parent, allocate_manually_reconciled, "BROKEN", allocate_manually_reconciled),
+        *suites["admission_effect_gate"][1:],
+    ]
     # H/G 已用于公开调试，只用于同候选配对比较；绝不重新标成未见样本。
     edits = suites["qualified" if suite == "comparison" else suite]
     for case_id, old, new, relation, counterfactual in edits:
@@ -362,6 +369,8 @@ def prepare(output: Path, suite: str):
                        ADMISSION_EFFECT_POLICY, ROOT / "tools/registry/admission_effect.py", Path(__file__)]}}
     if suite in MAIN_ARM_SUITES:
         manifest["evaluation_version"] = 7
+    if suite == "admission_source_bound_gate":
+        manifest["forecast_origin_tracking"] = True
     if suite in FIXTURE_BOUND_SUITES:
         manifest["phase_usage_fixture_digest"] = digest(json.loads(USAGE_FIXTURES.read_text()))
         manifest["implementation_sha256"][str(USAGE_FIXTURES.relative_to(ROOT))] = sha256(USAGE_FIXTURES.read_bytes()).hexdigest()
@@ -458,6 +467,22 @@ def selected_capability_binding(ledger, draft):
         raise ValueError("PLAN_SELECTION_HYPOTHESIS_MISMATCH")
     return record
 
+def original_model_draft(ledger, proposal):
+    """匹配已消费的原模型响应。其他草案、同名称动作和手工提交都不能提供预测来源。"""
+    calls = [call for call in ledger.get("calls", []) if call.get("status") == "COMPLETED" and
+             call.get("applied") is True and call.get("proposal") == proposal]
+    if len(calls) != 1:
+        return None
+    try:
+        envelope = json.loads(calls[0]["raw_response"])
+        body = json.loads(envelope["message"]["content"])
+        if envelope["done"] is True and body["action_kind"] == "PLAN_DRAFT" and isinstance(body["payload"]["draft"], dict):
+            return body
+    except (KeyError, TypeError, ValueError):
+        return None
+    return None
+
+
 def accepted_phase(ledger, bundle):
     """投影不是独立权威：核对数据库原提案、编译回执、接受动作，再用受信编译器重绑。
     不允许从多次尝试里挑最好的一份，也不能修改 compiled 结果来代替模型业务选择。
@@ -484,12 +509,14 @@ def accepted_phase(ledger, bundle):
     if not plan: return None
     if original[0]["result"].get("compiled_phase_plan") != plan or action["result"].get("compiled_phase_plan") != plan:
         raise ValueError("COMPILED_RECEIPT_MISMATCH")
+    raw = original_model_draft(ledger, draft["proposal"])
+    source_bound = raw is not None and "source_forecast_ref" in raw["payload"]["draft"]
     script = """
 import {readFileSync} from 'node:fs';
 import {compilePhasePlan} from './packages/verify-runtime/dist/phase-planning.js';
 import {validateConfirmation} from './packages/verify-runtime/dist/planning-confirmation.js';
 import {parseReviewDecisionProposal} from './packages/contracts/dist/review-decision.js';
-import {reviewPlanBasis} from './packages/verify-runtime/dist/review-profile.js';
+import {expandReviewModelBody,reviewPlanBasis} from './packages/verify-runtime/dist/review-profile.js';
 import {digest} from './packages/verify-runtime/dist/types.js';
 const v=JSON.parse(readFileSync(0,'utf8'));
 if(v.selection) {
@@ -499,16 +526,26 @@ if(v.selection) {
       digest({basis:s.basis_digest,selection:s.proposal.payload.selection,contract_digest:s.contract_digest})!==s.digest)
     throw new Error('SELECTION_AUTHORITY_OR_BASIS_MISMATCH');
 }
+if(v.sourceBoundWire) {
+  const raw=v.sourceBoundWire;
+  const identity=["schema_version","proposal_id","based_on_decision_revision","candidate_epoch","context_view_ref"];
+  if(identity.some(key=>key in raw))throw new Error('MODEL_DRAFT_IDENTITY_OVERRIDE');
+  const original=parseReviewDecisionProposal({...expandReviewModelBody(raw,v.bundle,v.state),
+    ...Object.fromEntries(identity.map(key=>[key,v.proposal[key]]))});
+  if(digest(original)!==digest(v.proposal))throw new Error('SOURCE_FORECAST_REPLAY_MISMATCH');
+}
 const result=compilePhasePlan(v.bundle,parseReviewDecisionProposal(v.proposal),validateConfirmation(v.bundle,v.confirmation));
 process.stdout.write(JSON.stringify(result));
 """
     result = subprocess.run(["node", "--input-type=module", "-e", script], cwd=ROOT, capture_output=True, text=True, timeout=20,
         input=json.dumps({"bundle": bundle, "proposal": draft["proposal"], "confirmation": state["planning_confirmation"],
-                          "selection": selection, "state": state}), check=True)
+                          "selection": selection, "state": state, "sourceBoundWire": raw if source_bound else None}), check=True)
     rebound = json.loads(result.stdout)
     if rebound["status"] != "BOUND_PLAN" or rebound.get("phase_plan") != plan:
         raise ValueError("MODEL_BUSINESS_FIELDS_OR_AUTHORITY_CHANGED")
-    return plan
+    if source_bound and not plan.get("admission_effect_digest"):
+        raise ValueError("SOURCE_FORECAST_AUTHORITY_MISSING")
+    return plan, ("BOUND_SOURCE" if source_bound else "MODEL_PROPOSAL" if raw else "ORIGINAL_UNAVAILABLE")
 
 def assess_relation(plan, rubric):
     """有接口并不代表有检验价值：用独立准入见证评价观察目标、规则断言和可证伪预测。
@@ -694,7 +731,7 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
     if ledger["run_id"] != projection["run_id"] or ledger["run"]["state"].get("review_cycle") != projection.get("review_cycle"):
         raise ValueError("PROJECTION_LEDGER_MISMATCH")
     rubric = json.loads((prepared / (case_id + "-rubric.private.json")).read_text())
-    plan = accepted_phase(ledger, bundle) or {}
+    plan, forecast_origin = accepted_phase(ledger, bundle) or ({}, "NO_ACCEPTED_PLAN")
     fixture_digest = manifest.get("phase_usage_fixture_digest")
     if fixture_digest and (ledger["run"]["state"]["identities"].get("phase_usage_fixture_sha256") != fixture_digest
                            or (plan and plan.get("fixture_digest") != fixture_digest)):
@@ -727,6 +764,10 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
         "witnesses": rubric["witnesses"], "business_executed": False, "current_candidate_coverage": [], "final_eligible": False,
         "limits": ["Small authored mutation set; no general accuracy claim", "Fixed phase profiles, not novel generated business scenarios",
                    "Interpreted admission expressions only; no new B/C database, queue, worker or model execution"]}
+    if manifest.get("forecast_origin_tracking") is True:
+        # 独立见证评价预测是否匹配。来源展开成功不能统计为模型自己猜对了 B/C。
+        result["forecast_origin"] = forecast_origin
+        result["model_forecast_all_matched"] = result["forecast_all_matched"] if forecast_origin == "MODEL_PROPOSAL" else None
     if not output.resolve().is_relative_to(ROOT / "artifacts"): raise ValueError("PRIVATE_EVIDENCE_OUTPUT_REQUIRED")
     # 槽位控制器恢复时重算原评价再比较，不能因为磁盘已有一份 PASS 文件就信任它。
     # 旧原件永不覆盖；新评价仍采用排他创建，所有模型/业务操作都发生在别处。
@@ -735,7 +776,8 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
             raise ValueError("EVALUATION_EXISTING_RESULT_MISMATCH")
     else:
         private(output, result)
-    return {k: result[k] for k in ("case_id", "runtime_status", "planning_mode", "checks", "supported_plan", "gap_report", "model_calls")}
+    return {k: result[k] for k in ("case_id", "runtime_status", "planning_mode", "checks", "supported_plan", "gap_report",
+                                  "model_calls", "forecast_origin", "model_forecast_all_matched") if k in result}
 
 def comparison_basis(ledger):
     """比较前固定同一任务、模型和预算；模式是唯一允许不同的显式配置维度。

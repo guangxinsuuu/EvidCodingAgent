@@ -13,6 +13,7 @@ import {canDeclareCapabilityGap,capabilityGapModelSchema} from "./capability-gap
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 const actions = ["UPDATE_DIRECTION", "READ", "SELECT_CAPABILITY", "PLAN_DRAFT", "ACCEPT_PLAN", "REOPEN_PLANNING", "CLARIFY", "NOVEL_CHECK", "STOP", "REPORT_FINDING"];
+const sourceForecastFields=["expected_baseline","expected_candidate","forecast_relation","control_relation"] as const;
 export const planningReopenLimit = 2;
 export const capabilityFirst = (state: RunState): boolean => state.review_planning_mode === "CAPABILITY_FIRST";
 /** 选择与草案共用证据/假设依据，选择身份不放入自身 basis，避免自我失效。 */
@@ -126,21 +127,25 @@ function gapRepairPlanningAction(bundle:ReleaseBundle,state:RunState,grounded:re
 
 /**
  * 只在当前选择命中已读、可区分的 Job 分配时投影字段级源码预测。版侧来自同一
- * 原件和工况，expected_value 来自独立规则。Schema 保留模型提案和拒绝路径。
+ * 原件和工况，expected_value 来自独立规则。引用绑定当前候选、选择和两组工况，
+ * 供原生生成和原响应重放使用，不能指向其他候选或篡改预测值。
  */
 function admissionForecastContext(bundle:ReleaseBundle,state:RunState,selected:ReturnType<typeof currentSelection>,
-  assertion:ReturnType<typeof bindInstalledAssertion>|undefined):Json|undefined {
+  assertion:ReturnType<typeof bindInstalledAssertion>|undefined) {
   if(!selected||assertion?.status!=="BOUND")return;
   const invocation=sourceInvestigation(bundle,state,selected.diff_ref).invocation_relevance as Json|undefined;
   if(invocation?.capability_ref!==selected.capability_ref)return;
   const view=primaryAdmissionEffect(bundle,invocation?.admission_effect as Json|undefined,state.planning_confirmation);
   const contrast=uniqueAdmissionContrast(view);
   if(!view||!contrast||view.observation_field!==selected.observation_field||view.requirement_ref!==selected.requirement_ref)return;
-  return {authority:"SCOPED_STATIC_FORECAST",source_material_ref:invocation?.material_ref,effect_digest:view.effect_digest,
+  const main=admissionForecastFields(view,contrast.main),control=admissionForecastFields(view,contrast.control);
+  if(!main||!control)return;
+  const basis={authority:"SCOPED_STATIC_FORECAST",source_material_ref:invocation.material_ref,effect_digest:view.effect_digest,
     selection_ref:selected.ref,baseline_sha:bundle.baseline_sha,candidate_sha:bundle.candidate_sha,
-    main:admissionForecastFields(view,contrast.main),control:admissionForecastFields(view,contrast.control),
+    main,control,
     normative:{expected_value:assertion.assertion.expected_value,source_material_ref:assertion.assertion.source_material_ref},
     business_executed:false};
+  return {...basis,forecast_ref:"forecast:"+digest(basis)};
 }
 
 /**
@@ -479,6 +484,7 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
         inputs:{...(draft.inputs as Json),items:{$ref:"#/$defs/"+inputRef}},
         control_inputs:{...(draft.control_inputs as Json),items:{$ref:"#/$defs/"+inputRef}},
         observation_field:{enum:(c.outputs as Json[]).map(o=>o.field)} };
+      let required=phase ? [...complete,"phase_stages"] : complete;
       if (phase) {
         const outputs=(c.outputs as Json[]).filter(o=>!capabilityFirst(state) || !selected || o.field === selected.observation_field);
         // Phase adapter 只实现合同声明的比较操作。通用 CHECK 的 UNCHANGED 等
@@ -486,16 +492,14 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
         (properties as Json).operator={type:"string",enum:[...new Set(outputs.flatMap(o=>o.operators as string[]))]};
         const values = [...new Set(outputs.flatMap(o=>o.type === "boolean" ? ["true","false"] : (o.enum as string[] ?? [])))];
         for (const key of ["expected_value","expected_baseline","expected_candidate"]) (properties as Json)[key]={type:"string",enum:values};
-        // 只有匹配已登记规则原文的固定不变量才约束验收预期；B/C 预测仍由模型提出，
-        // 不能把“应当满足”自动写成“实际上已经满足”。R3 复合结果没有此类常量断言。
+        // 只有匹配已登记规则原文的固定不变量才约束验收预期。R3 复合结果没有此类常量断言。
         const assertion=selected ? bindInstalledAssertion(bundle,selected.capability_ref,selected.requirement_ref,selected.observation_field) : undefined;
         if (assertion?.status === "BOUND") (properties as Json).expected_value={const:assertion.assertion.expected_value};
         if (capabilityFirst(state)) {
           for (const key of ["inputs","control_inputs"]) (properties as Json)[key]={...((properties as Json)[key] as Json),minItems:1,maxItems:1};
           (properties as Json).phase_stages={const:c.stages};
         }
-        // 写入原生 Schema，避免重复付费生成一个经源码和真实输入已证明无区分力的主组。
-        // 仍由模型解释变化、给出预测并接受草案。独立业务断言与实际结果另有来源。
+        // 固定已知主组与对照。模型仍解释因果、审查试验可区分性并选择是否接受。
         if (selected) {
           const relevance = sourceInvestigation(bundle, state, selected.diff_ref).invocation_relevance as Json | undefined;
           const direct = relevance && relevance.capability_ref === c.capability_ref &&
@@ -511,8 +515,16 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
             (properties as Json).control_relation = { const: "SAME" };
           }
         }
+        const forecast=admissionForecastContext(bundle,state,selected,assertion);
+        if(forecast&&c.capability_ref===selected?.capability_ref) {
+          // 已有准确的源绑定时，让模型引用原件，避免在四个重复值里写反版侧。
+          // 未绑定的工况保留模型预测，实际业务结论始终来自独立观察。
+          for(const key of sourceForecastFields)delete (properties as Json)[key];
+          (properties as Json).source_forecast_ref={const:forecast.forecast_ref};
+          required=required.filter(key=>!(sourceForecastFields as readonly string[]).includes(key)).concat("source_forecast_ref");
+        }
       } else delete (properties as Json).phase_stages;
-      const variant={type:"object",additionalProperties:false,required:phase ? [...complete,"phase_stages"] : complete, properties};
+      const variant={type:"object",additionalProperties:false,required,properties};
       if(!phase && capabilityFirst(state) && selected) {
         const output=(c.outputs as Json[]).find(o=>o.field===selected.observation_field)!;
         // 一次生成同一因素的两组取值，避免将整份默认夹具复制到两个数组。
@@ -658,8 +670,8 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
 }
 /** Runtime.decide → ModelPort 原文 → 完整 v3 提案前的机械展开；原文仍独立归档。
  * grounded 与生成端使用同一份已读规则，由 Runtime 提供而非模型声明。
- * 只展开选中的 READ 窗口或已选能力的重复身份；未知窗口、混合坐标和显式错误范围
- * 留给共享解析器拒绝，不代填业务答案。HTTP 提案仍独立经过共享协议与准入检查。
+ * 展开精确 READ 窗口、已选能力和显式引用的源码预测。未知或混合引用留给共享解析器拒绝，
+ * 执行结果和独立断言仍由各自的受信校验提供。HTTP 提案照常经过共享协议与准入检查。
  */
 export function expandReviewModelBody(body: Json, bundle?: ReleaseBundle, state?: RunState, grounded:readonly string[]=[]): Json {
   if(state&&capabilityFirst(state))body=expandModelActionNames(body);
@@ -689,6 +701,16 @@ export function expandReviewModelBody(body: Json, bundle?: ReleaseBundle, state?
   if (!selected && "requirement_refs" in body) return body;
   const selectedContract = bundle?.planning_contracts?.find(contract => contract.capability_ref === selected?.capability_ref);
   const expanded={...(selectedContract?.execution_mode === "PURE_FIXTURE" ? expandPairedInputs(draft as Json) : draft as Json)};
+  if("source_forecast_ref" in expanded) {
+    if(!bundle||!state||!selected||selectedContract?.execution_mode!=="DECLARED_PHASE_SEQUENCE"||
+      sourceForecastFields.some(key=>key in expanded))return body;
+    const assertion=bindInstalledAssertion(bundle,selected.capability_ref,selected.requirement_ref,selected.observation_field);
+    const bound=admissionForecastContext(bundle,state,selected,assertion);
+    if(!bound||expanded.source_forecast_ref!==bound.forecast_ref)return body;
+    delete expanded.source_forecast_ref;
+    Object.assign(expanded,{expected_baseline:bound.main.expected_baseline,expected_candidate:bound.main.expected_candidate,
+      forecast_relation:bound.main.forecast_relation,control_relation:bound.control.forecast_relation});
+  }
   if (selected) for (const [key,value] of Object.entries({selection_ref:selected.ref,selection_digest:selected.digest,
     capability_ref:selected.capability_ref,requirement_ref:selected.requirement_ref,diff_ref:selected.diff_ref,
     changed_fields:selected.proposal.payload.selection.changed_fields,observation_field:selected.observation_field}))
@@ -790,12 +812,12 @@ For READ, select exactly one window_ref from material_index.read_windows. Its na
 working_evidence separates the full ledger from this turn's receipt bodies. OMITTED_RECALL_AVAILABLE is only a provenance/coordinate record, not a content summary. To inspect omitted detail, READ its exact RECALL_RECEIPT window. It reauthorizes access and returns the original observation, preserving selection/plan basis when hypotheses are unchanged; it consumes a decision and no-progress allowance, not a new READ reservation. New source reads still invalidate selection. Rules and business observations stay pinned; a soft byte limit is not a token-window guarantee. Do not infer absent facts from an omitted body.
 For SELECT_CAPABILITY omit outer requirement_refs/hypothesis_refs: Runtime copies your selected references. Omit hypothesis_updates on SELECT_CAPABILITY, PLAN_DRAFT and ACCEPT_PLAN: Runtime supplies the fixed empty array. Use UPDATE_DIRECTION separately when new evidence warrants a hypothesis change. If no hypotheses exist yet, omit outer hypothesis_refs. Selection errors return concrete issue paths and allowed references.
 For changed_fields copy literal anchors from the selected diff's changed_field_anchors. Do not invent a dotted property path to paraphrase a bracket/get expression. Anchors prove only a text reference; they do not establish business relevance.
-After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planning_contracts. Runtime copies the selected capability, requirement, hypothesis, diff, changed_fields, observation and selection identity. Do not repeat or replace those fields. Use plan_semantics_version=2. Choose objective, main/control inputs, rule-backed expected_value, B/C predictions, forecast_relation and control/change reasons. requirement_intents comes from the frozen request and is not a model choice. Values are strings. For a phase capability copy its full ordered phase_stages. Use fixture_inputs to substitute each profile's actual inputs into both changed and surrounding B/C conditions before ordering the profiles. If only one profile exposes the changed relationship, put it in inputs as main and keep the invariant profile as control. Explain the relevant operands and the two effects in change_reason and control_reason. Keep each measurement's registered time, source and identity scope. Equal outcomes may be meaningful if the design tests a required invariant. expected_value is the unchanged rule assertion; predictions can be wrong. forecast_relation describes only your predictions: SAME means equal B/C values; DIFFERENT means different values. A PRESERVE requirement can legitimately have DIFFERENT predictions when you suspect a regression. Do not emit legacy claim.
+After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planning_contracts. Runtime copies the selected capability, requirement, hypothesis, diff, changed_fields, observation and selection identity. Do not repeat or replace those fields. Use plan_semantics_version=2. Choose objective, main/control inputs, rule-backed expected_value and control/change reasons. Include forecast fields only when requested by the schema. requirement_intents comes from the frozen request and is not a model choice. Values are strings. For a phase capability copy its full ordered phase_stages. Use fixture_inputs to substitute each profile's actual inputs into both changed and surrounding B/C conditions before ordering the profiles. If only one profile exposes the changed relationship, put it in inputs as main and keep the invariant profile as control. Explain the relevant operands and the two effects in change_reason and control_reason. Keep each measurement's registered time, source and identity scope. Equal outcomes may be meaningful if the design tests a required invariant. expected_value is the unchanged rule assertion; predictions can be wrong. forecast_relation compares the B/C forecasts: SAME means equal values; DIFFERENT means different values. A PRESERVE requirement can legitimately have DIFFERENT predictions when you suspect a regression. Do not emit legacy claim.
 A new READ receipt or hypothesis change invalidates the selection and draft. When planning_stage is REVIEW_BOUND_PLAN, review the existing plan instead of generating it again. Compare the actual main/control choices with the fixture inputs and changed conditions before accepting. Accept only if its inputs reach the changed relationship, observations can distinguish it, and assertions follow rules. If a concrete flaw remains, use REOPEN_PLANNING with a current artifact and precise issue_paths; otherwise READ an identified missing source, report a capability gap, clarify or stop. Reopening consumes discovery budget, is capped, and is not new evidence. There is no automatic acceptance. You cannot silently reselect or overwrite a bound plan. ACCEPT_PLAN refers to the current bound draft only; inspect its feedback and remaining obligations. Acceptance is scoped planning, not coverage, business correctness or release permission.
 CLARIFY follows clarification_policy: name eligible requirement_refs and the specific missing human decision. A recorded authority/material gap or ambiguity in a read rule can need a person. In empirical_scope the selected observation already has an exact rule-bound assertion: asking whether the changed candidate satisfies it is the purpose of an experiment, not a missing requirement. Investigate, plan or review that experiment, or STOP with the unresolved limitation. Other requirements may still be clarified. Neither narrowing clarification nor a BOUND_PLAN compels acceptance, execution or PASS.
-When normative_assertions is present, its expected_value is the unchanged, version-bound rule assertion. It is not a prediction: expected_baseline and expected_candidate remain your uncertain forecasts. A suspected bug can predict false while the rule still requires true. Never relax the assertion to match a suspected failure. A different rule version requires a new trusted binding, not a model override.
+When normative_assertions is present, its expected_value is the unchanged, version-bound rule assertion. A suspected bug can predict false while the rule still requires true. Never relax the assertion to match a suspected failure. A different rule version requires a new trusted binding, not a model override.
 For PURE_FIXTURE, use input_encoding=PAIRED_OVERRIDES_V1. input_contrasts lists 1 to 4 factors: each has one exact input name, main_value and control_value. Choose values that distinguish the changed business relationship, with at least one genuinely different pair. shared_inputs contains only necessary common overrides, usually an empty array; defaults are already retained. Runtime expands these exact values into two independent fixture copies; it does not choose values for you. Do not copy the default input catalog or repeat a name across shared_inputs/input_contrasts. For phase capabilities keep the registered inputs/control_inputs case profiles instead. B versus C predicts the code change; main versus control varies the experimental condition. expected_value is an actual value of the chosen output type, never the output field's name.
-For boolean and enumerated behavior outputs, v2 requires an exact EQUALS assertion. Merely finding a field present cannot distinguish correct and incorrect truth values or business states. Select the rule-supported value yourself; a nullable output can be checked against explicit null when the applicable requirement calls for missing information. If admission_forecast_basis is present, use the named expected_baseline and expected_candidate fields for the main case, retain the separate normative.expected_value, and explain the source guard and contrast. A forecast still needs a real experiment.
+For boolean and enumerated behavior outputs, v2 requires an exact EQUALS assertion. Merely finding a field present cannot distinguish correct and incorrect truth values or business states. If admission_forecast_basis is present, use its forecast_ref as source_forecast_ref. Runtime expands the four source forecast fields; omit them from your draft and retain the separate rule-backed expected_value. Explain the changed guard, main/control contrast and what would falsify the source forecast. Without a source binding give your own uncertain predictions. Real experiments establish behavior.
 Use decision_frame to name the current evidence gap, select its question and give two distinguishable possible observations with their implications/next actions. Explanations are brief auditable work products, not evidence.
 REPORT_FINDING is available only when finding_assessment has a current SCOPED_FAILURE_SUPPORTED basis. Read the original rule and all paired originals first. Refer to that exact basis_ref, require only its requirement_ref, and cite every evidence_material_ref. Omit hypothesis_updates; Runtime supplies the fixed empty array. Summarize the scoped behavior conflict and name unresolved causes; these annotations remain unverified. Model forecast errors are not business failures. Incomplete observations, unrelated QA failures and unknown operations require investigation. A finding does not establish root cause, complete coverage, repair permission or release eligibility.
 Discovery, shared finite repair and one review-close call are within the same total budget. The last two discovery turns preserve selection then draft. A repair must be a complete replacement, never a field-only patch. Reads, invalid output and unsuccessful retries still cost budget. Re-selecting does not reset repair allowance. Never fabricate results to finish. CLARIFY and STOP retain uncertainty; neither sends a message or passes the candidate.`;

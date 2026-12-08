@@ -17,6 +17,16 @@ SOURCE = '''class IntegrationStore:
 '''
 
 class PhaseEvaluatorTests(unittest.TestCase):
+    def test_forecast_source_requires_exact_applied_model_original(self):
+        saved = {"proposal_id": "one", "action_kind": "PLAN_DRAFT"}
+        raw = {"action_kind": "PLAN_DRAFT", "payload": {"draft": {"source_forecast_ref": "forecast:registered"}}}
+        attempt = {"status": "COMPLETED", "applied": True, "proposal": saved,
+                   "raw_response": json.dumps({"done": True, "message": {"content": json.dumps(raw)}})}
+        self.assertEqual(module.original_model_draft({"calls": [attempt]}, saved), raw)
+        for calls in ([{**attempt, "applied": False}], [attempt, attempt],
+                      [{**attempt, "proposal": {**saved, "proposal_id": "other"}}]):
+            self.assertIsNone(module.original_model_draft({"calls": calls}, saved))
+
     def test_release_gate_distinguishes_main_arm_and_exposes_gap_only_after_seal(self):
         """两组都取得新事实，只有一组暴露各自回归。封存后的再次重评是独立缺口。"""
         def snapshot(units, event, status):

@@ -87,7 +87,7 @@ function revalidatePhaseHandoff(snapshot: PhaseReviewSnapshot, expected: Expecte
       typeof originals[0]!.raw_response === "string" && originals[0]!.raw_response!.length > 0,
       "PHASE_HANDOFF_MODEL_ORIGIN_MISMATCH");
     // 从原 wire 响应重建提案；不能只相信后来保存的 proposal JSON 恰好一致。
-    // Runtime 只补身份与已选能力的重复字段，复用同一个展开器，不补实验答案。
+    // 复用 Runtime 展开器重建身份、已选能力和已读源码预测，原始观测仍来自实验。
     let reconstructed: unknown;
     try {
       const response = JSON.parse(originals[0]!.raw_response!);
