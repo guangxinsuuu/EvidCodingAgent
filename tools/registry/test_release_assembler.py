@@ -345,6 +345,10 @@ class CalibrationGeneratorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaisesRegex(MaterialError, "CALIBRATION_OUTPUT_ALREADY_EXISTS"):
                 self.generator.generate(Path(directory))
+            temporary_root = Path(directory).resolve() / "project"
+            with patch.object(self.generator, "ROOT", temporary_root):
+                with self.assertRaisesRegex(MaterialError, "CALIBRATION_OUTPUT_OUTSIDE_TEMP_SCOPE"):
+                    self.generator.generate(temporary_root / "docs" / "unapproved")
 
 
 if __name__ == "__main__":

@@ -91,7 +91,10 @@ def generate(output_directory: Path, source_commit: str | None = None) -> dict:
     或系统临时目录；本函数没有数据库或网络调用，也不能把生成包变成执行许可。
     """
     output = Path(output_directory).resolve()
-    allowed = [ROOT / "artifacts", ROOT / "tmp", Path(tempfile.gettempdir()).resolve(), Path("/private/tmp")]
+    allowed = [ROOT / "artifacts", ROOT / "tmp"]
+    # 当整个工作树在系统临时目录内时，项目内路径仍须服从自己的输出边界。
+    if not output.is_relative_to(ROOT.resolve()):
+        allowed.extend((Path(tempfile.gettempdir()).resolve(), Path("/private/tmp")))
     if not any(output.is_relative_to(parent.resolve()) and output != parent.resolve() for parent in allowed):
         raise MaterialError("CALIBRATION_OUTPUT_OUTSIDE_TEMP_SCOPE")
     if output.exists():
