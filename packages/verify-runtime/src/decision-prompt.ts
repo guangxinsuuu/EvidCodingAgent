@@ -44,6 +44,38 @@ export interface DecisionPromptProjection {
     included_sections:readonly string[];omitted_sections:readonly string[];reason:string|null;action_name_encoding:string|null};
 }
 
+export const boundPlanCloseContextVersion = "BOUND_PLAN_CLOSE_V1";
+
+/**
+ * Runtime.decide 仅在已预留的收口调用使用此模型视图。保留完整草案、差异、选中的
+ * 能力、独立断言、已读回执和未决项。目录只保留仍有缺项的材料及需求，减少模型
+ * 无法使用的导航。账本的 context_ref 仍绑定完整状态，另存实际发送的字节和投影回执。
+ */
+export function projectBoundPlanCloseContext(view: Json) {
+  const actions = view.allowed_actions;
+  if (view.planning_stage !== "REVIEW_BOUND_PLAN" || !Array.isArray(actions) ||
+      actions.length !== 2 || !actions.includes("ACCEPT_PLAN") || !actions.includes("STOP")) return null;
+
+  const { capability_catalog, material_index, catalog, reopen_targets, reopening_allowance, ...basis } = view;
+  if (!Array.isArray(material_index) || !catalog || typeof catalog !== "object" || Array.isArray(catalog)) return null;
+  const { capabilities, scenarios, sources, ...requirementCatalog } = catalog as Json;
+  const materialGaps = material_index.filter(material => Array.isArray(material.read_window_gaps) && material.read_window_gaps.length);
+  const projected: Json = {
+    ...basis,
+    model_context_projection: boundPlanCloseContextVersion,
+    catalog: requirementCatalog,
+    material_index: materialGaps,
+  };
+  const projectedBytes = Buffer.byteLength(JSON.stringify(projected));
+  const fullBytes = Buffer.byteLength(JSON.stringify(view));
+  if (projectedBytes >= fullBytes) return null;
+  return {
+    view: projected,
+    receipt: { version: boundPlanCloseContextVersion, full_bytes: fullBytes, projected_bytes: projectedBytes,
+      material_gaps_retained: materialGaps.length },
+  };
+}
+
 /**
  * Runtime.decide 先冻结本轮 contextView，再调用本函数选取适用说明，并把实际文本存入 request_text。
  * 只读实际上下文的合法动作、已选合同和已展示的回执形状；不读评分表、不挑业务答案，

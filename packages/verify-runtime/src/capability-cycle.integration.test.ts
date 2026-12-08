@@ -15,7 +15,7 @@ import { Runtime } from "./runtime.js";
 import {createVerifyServer} from "./server.js";
 import {contextView} from "./context.js";
 import { allowedReviewActions, currentPlanReady, currentSelection,reviewPlanBasis,capabilityFirstPrompt } from "./review-profile.js";
-import {projectDecisionPrompt} from "./decision-prompt.js";
+import {boundPlanCloseContextVersion, projectDecisionPrompt} from "./decision-prompt.js";
 import { sha, type Json, type Limits, type ReleaseBundle, type RuntimeConfig, type RunState } from "./types.js";
 
 const databaseUrl = process.env["EGAP_VERIFY_TEST_DATABASE_URL"];
@@ -733,7 +733,7 @@ pgTest("原草案审查PG：纠错中取得新材料后，不能接受已过期�
   assert.deepEqual(final.current_candidate_coverage,[]);
 });
 
-pgTest("澄清范围PG：准确断言与草案不代替实测，拒绝泛泛澄清后可跨重启停止",async t=>{
+function boundPhaseFixture() {
   // 固定回复仅验证协议，不以本夹具的选择或计划评价模型选测质量。
   const input=JSON.parse(JSON.stringify(bundle()).replaceAll("R4","R6")) as ReviewBundle;
   input.planning_contracts=[phaseContract];
@@ -744,6 +744,11 @@ pgTest("澄清范围PG：准确断言与草案不代替实测，拒绝泛泛澄�
   const selection=phase(select({capability_ref:phaseContract.capability_ref,observation_field:"new_job_created"}));
   const plan=phase(draft({inputs:[{name:"case",value:"late_usage"}],control_inputs:[{name:"case",value:"post_claim_usage"}],
     phase_stages:phaseContract.stages,expected_value:"true",expected_baseline:"true",expected_candidate:"false",control_relation:"SAME"}));
+  return { input, read, selection, plan, phase };
+}
+
+pgTest("澄清范围PG：准确断言与草案不代替实测，拒绝泛泛澄清后可跨重启停止",async t=>{
+  const { input, read, selection, plan, phase } = boundPhaseFixture();
   const h=await harness(t,[phase(direction()),read,selection,plan,
     phase(decision("CLARIFY",{question:"变更后的逻辑是否影响重试与重新评估行为？"})),
     phase(decision("STOP",{reason:"仍未获得候选实测证据，本轮停止，不接受实验或候选。"}))],
@@ -764,6 +769,46 @@ pgTest("澄清范围PG：准确断言与草案不代替实测，拒绝泛泛澄�
   const call=(await resumed.store.pool.query("SELECT raw_response,proposal FROM verify_runtime.calls WHERE run_id=$1 AND proposal->>'action_kind'='CLARIFY'",[h.runId])).rows[0]!;
   assert.equal(call.proposal.payload.question,"变更后的逻辑是否影响重试与重新评估行为？");
   assert.equal(JSON.parse(JSON.parse(call.raw_response).message.content).action_kind,"CLARIFY");
+});
+
+pgTest("收口投影PG：保留同一草案和身份，跨重启只消费已结算调用", async t => {
+  const { input, read, selection, plan, phase } = boundPhaseFixture();
+  const h = await harness(t, [phase(direction()), read, selection, plan, view => phase(accept(view))],
+    { model_calls: 7, reads: 2, no_progress: 3, plan_repairs: 2 }, input);
+  for (let i = 0; i < 4; i++) await step(h.runtime, h.runId);
+
+  const before = await h.runtime.projection(h.runId);
+  const full = contextView(h.input, before as unknown as RunState);
+  const call = await h.runtime.decide(h.runId, command(before));
+  assert.equal(call.status, "COMPLETED");
+  assert.equal((call.proposal as Json).context_view_ref, before.context_view_ref);
+  const wire = h.requests.at(-1)!;
+  const body = JSON.parse((wire.messages as Json[])[1]!.content as string);
+  const projected = body.context_view;
+  assert.equal(body.execution_limits.decision_phase, "REVIEW_CLOSE");
+  assert.deepEqual(projected.allowed_actions, ["ACCEPT_PLAN", "STOP"]);
+  assert.equal(projected.model_context_projection, boundPlanCloseContextVersion);
+  assert.deepEqual(projected.review_cycle, full.review_cycle);
+  assert.deepEqual(projected.read_receipts, full.read_receipts);
+  assert.deepEqual(projected.normative_assertions, full.normative_assertions);
+  const receipt = (await h.runtime.store.pool.query(
+    "SELECT payload FROM verify_runtime.events WHERE run_id=$1 AND kind='MODEL_RESERVED' ORDER BY seq DESC LIMIT 1",
+    [h.runId])).rows[0]!.payload;
+  assert.equal(receipt.model_context_projection.version, boundPlanCloseContextVersion);
+  assert.ok(receipt.model_context_projection.projected_bytes < receipt.model_context_projection.full_bytes);
+  assert.equal(receipt.request_bytes_sha256, sha(JSON.stringify(wire)));
+
+  await h.close(h.runtime);
+  const resumed = await h.open();
+  const cached = await resumed.decide(h.runId, command(before));
+  assert.equal(cached.model_call_id, call.model_call_id);
+  assert.equal(h.requests.length, 5);
+  const accepted = await resumed.submit(h.runId, cached.proposal);
+  assert.equal((accepted.result as Json).status, "PLAN_ACCEPTED_FOR_REVIEW");
+  const final = await resumed.projection(h.runId);
+  assert.equal(final.status, "PLANNED");
+  assert.deepEqual(final.current_candidate_coverage, []);
+  assert.equal((final.final_eligibility as Json).eligible, false);
 });
 
 pgTest("澄清范围PG：复合规则真实歧义保留，空范围拒绝后可明确请求人员决定",async t=>{

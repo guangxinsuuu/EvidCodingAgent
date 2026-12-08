@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {projectDecisionPrompt} from "./decision-prompt.js";
+import {boundPlanCloseContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt} from "./decision-prompt.js";
 import {capabilityFirstPrompt} from "./review-profile.js";
 import {sha,type Json} from "./types.js";
 
@@ -98,4 +98,35 @@ test("决策提示：未知动作、缺失合同和未知执行方式均不能�
     assert.equal(p.text,capabilityFirstPrompt);assert.equal(p.receipt.status,"FULL_POLICY_FALLBACK");
     assert.deepEqual(p.receipt.included_sections,["FULL_POLICY"]);assert.deepEqual(p.receipt.omitted_sections,[]);
   }
+});
+
+test("收口投影保留草案、证据和材料缺口；有其他合法动作时保留完整视图", () => {
+  const evidence = {
+    planning_stage: "REVIEW_BOUND_PLAN",
+    changes: [{ diff_excerpt: "核对实际变化" }],
+    read_receipts: [{ content: "独立规则原文" }],
+    review_cycle: { draft: { ref: "plan:current", digest: "f".repeat(64), raw_draft: {} } },
+    normative_assertions: [{ expected_value: true }],
+    known_gaps: [{ rule: "需额外确认" }],
+    catalog: { status: "DRAFT", requirements: ["R6"], capabilities: ["capability:index"], sources: ["source:index"] },
+  };
+  const missing = { material_ref: "source:missing", read_window_gaps: [{ reason: "AUTHORITY_UNAVAILABLE" }] };
+  const original = view(["ACCEPT_PLAN", "STOP"], { ...evidence,
+    material_index: [{ material_ref: "source:already_read" }, missing], capability_catalog: [{ capability_ref: "probe:test" }] });
+  const before = JSON.stringify(original);
+  const projected = projectBoundPlanCloseContext(original);
+  assert.ok(projected);
+  assert.equal(JSON.stringify(original), before);
+  assert.equal(projected.receipt.version, boundPlanCloseContextVersion);
+  assert.ok(projected.receipt.projected_bytes < projected.receipt.full_bytes);
+  assert.equal(projected.receipt.material_gaps_retained, 1);
+  assert.deepEqual(projected.view.material_index, [missing]);
+  assert.deepEqual(projected.view.catalog, { status: "DRAFT", requirements: ["R6"] });
+  for (const key of ["allowed_actions", "changes", "read_receipts", "review_cycle", "normative_assertions", "known_gaps"] as const) {
+    assert.deepEqual(projected.view[key], original[key]);
+  }
+  for (const action of ["READ", "CLARIFY", "REPORT_FINDING", "REOPEN_PLANNING"]) {
+    assert.equal(projectBoundPlanCloseContext({ ...original, allowed_actions: ["ACCEPT_PLAN", "STOP", action] }), null);
+  }
+  assert.equal(projectBoundPlanCloseContext({ ...original, planning_stage: "REVIEW_SCOPED_FINDING" }), null);
 });

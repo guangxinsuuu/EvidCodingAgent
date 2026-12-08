@@ -14,7 +14,7 @@ import { parseReviewDecisionProposal, reviewDecisionProposalSchema, reviewReques
 import { Store, type RunRow } from "./store.js";
 import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequirements, modelBodySchema, modelShapeHint } from "./context.js";
 import {verifiedReadReceipt} from "./working-evidence.js";
-import {projectDecisionPrompt} from "./decision-prompt.js";
+import { boundPlanCloseContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt } from "./decision-prompt.js";
 import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
 import {observationDefinitionDigest} from "./observation-definitions.js";
 import { ProjectReviewAdmission } from "./registered-review.js";
@@ -82,6 +82,7 @@ export class Runtime {
       planner_prompt_sha256: sha(config.plannerPrompt), action_schema_sha256: digest(decisionProposalSchema), evidence_action_schema_sha256: digest(evidenceDecisionProposalSchema),
       review_planning_mode: config.reviewPlanningMode ?? "CAPABILITY_FIRST",
       review_prompt_projection:config.reviewPlanningMode==="DIRECT_DRAFT" ? "FULL_POLICY" : "ACTION_SCOPED_V1_WITH_FULL_FALLBACK",
+      bound_plan_close_context: config.reviewPlanningMode === "DIRECT_DRAFT" ? null : boundPlanCloseContextVersion,
       model_action_encoding:config.reviewPlanningMode==="DIRECT_DRAFT"?null:modelActionEncoding,
       model_server_profile_sha256:config.model.serverProfileDigest??null,
       review_prompt_sha256: sha(config.reviewPlanningMode === "DIRECT_DRAFT" ? reviewPrompt : capabilityFirstPrompt), review_action_schema_sha256: digest(reviewDecisionProposalSchema), review_request_schema_sha256: digest(reviewRequestSchema),
@@ -332,13 +333,16 @@ export class Runtime {
       s.model_calls_used += 1;
       const callId = randomUUID(); const ref = contextRef(row.bundle, s);
       const view=contextView(row.bundle,s);
+      // 收口池与动作仍由 Runtime 准入。这里只缩减发送给模型的导航，保留原裁决依据和恢复身份。
+      const closeContext = closing && capabilityFirst(s) ? projectBoundPlanCloseContext(view) : null;
+      const modelView = closeContext?.view ?? view;
       const promptProjection=row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.schema_version===2&&capabilityFirst(s)
-        ? projectDecisionPrompt(capabilityFirstPrompt,view) : null;
+        ? projectDecisionPrompt(capabilityFirstPrompt,modelView) : null;
       const request = { model: this.config.model.name, stream: false, format: modelBodySchema(row.bundle, s),
         options: { temperature: 0, seed: this.config.model.seed ?? 19, num_ctx: 16384, num_predict: this.config.model.maxOutputTokens },
         keep_alive: "5m", messages: [
           { role: "system", content: (row.bundle.task_mode === "EVIDENCE_REVIEW" ? evidenceProfilePrompt + "\n" + evidenceShapeHint() : row.bundle.schema_version === 2 ? (promptProjection?.text??reviewPrompt) : this.config.plannerPrompt + "\n" + modelShapeHint()) },
-          { role: "user", content: JSON.stringify({ context_view: view,
+          { role: "user", content: JSON.stringify({ context_view: modelView,
             execution_limits: { model_calls_remaining_after_this: s.limits.model_calls - s.model_calls_used,
               discovery_calls_remaining_after_this: pendingRepair || closing ? 0 : Math.max(0, discoveryLimit - discoveryUsed - 1),
               review_close_calls_remaining_after_this: reviewMode ? 1 - (s.review_close_calls_reserved ?? 0) : 0,
@@ -366,7 +370,8 @@ export class Runtime {
       await this.store.event(c, s, "MODEL_RESERVED", { model_call_id: callId, budget_pool: pendingRepair ? "CHECK_REPAIR" : closing ? "REVIEW_CLOSE" : "DISCOVERY", config_digest: this.configDigest,
         repair_root_proposal_id: pendingRepair?.root_proposal_id ?? null, repair_attempt: pendingRepair?.attempts_used ?? null,
         // 同一事务保存政策选择回执和真实 wire 摘要；恢复只能重放这份请求，不能按新状态重选提示。
-        prompt_projection:promptProjection?.receipt??null,request_bytes_sha256: sha(requestText) });
+        prompt_projection:promptProjection?.receipt??null,model_context_projection:closeContext?.receipt??null,
+        request_bytes_sha256: sha(requestText) });
       await this.store.save(c, s); return { ...result.rows[0]!, run_status: s.status };
     });
     if (!registered) {
