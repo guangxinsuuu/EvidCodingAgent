@@ -41,9 +41,11 @@ export function phaseWorkerSummary(runId:string,projection:Json,graphStarted:boo
   // 只投影权威登记状态，不打印模型注解或原业务材料。STOPPED 也可能是预算耗尽，
   // 必须再比终止原因，不能把所有正常退出当作成功发现问题。
   const findingRegistered=projection.status==="STOPPED"&&projection.stop_reason==="SCOPED_FINDING_REGISTERED";
+  const assessment=projection.phase_evidence_assessment as Json|undefined;
   return {status:"PHASE_RESULT_REVIEW_SNAPSHOT",run_id:runId,run_status:projection.status,event_seq:projection.event_seq,
     model_calls_used:projection.model_calls_used,reads_used:projection.reads_used,graph_started:graphStarted,
     graph_interrupted:graphInterrupted,pending_reconciliation:uncertain,scoped_finding_registered:findingRegistered,
+    ...(assessment?{independent_evidence_status:assessment.status,basis_ref:assessment.basis_ref??null}:{}),
     business_executed:false,current_candidate_coverage_updated:false,final_eligible:false,release_authorized:false};
 }
 

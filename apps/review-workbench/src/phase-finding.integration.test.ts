@@ -14,13 +14,13 @@ import {createPhaseResultMcpServer,McpPhaseResultReader} from "./phase-result-mc
 import {findingFixture} from "./phase-finding-test-fixtures.js";
 
 const faults={none:null,automatic_intake:null,intake_unknown:null,wrong_basis:"FINDING_BASIS_STALE",closing_rejection:"FINDING_BASIS_STALE",missing_original:"FINDING_ORIGINAL_REFERENCES_REQUIRED",
-  scope:"FINDING_REQUIREMENT_SCOPE_INVALID",hypothesis_update:"FINDING_HYPOTHESIS_UPDATE_NOT_ALLOWED",revoked:null};
+  scope:"FINDING_REQUIREMENT_SCOPE_INVALID",hypothesis_update:"FINDING_HYPOTHESIS_UPDATE_NOT_ALLOWED",revoked:null,report_unknown:null};
 
 for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP + Graph 限定 Finding、有限纠正与恢复: "+fault,
   {skip:!process.env.EGAP_REVIEW_TEST_DATABASE_URL,timeout:40_000},async t=>{
   // 真实基础设施 + 合成 Provider/QA。此测试证明协议与事务，不声称模型发现缺陷。
   const f=findingFixture(),task=await f.assemble(),id=f.grant.review_run_id,token=randomUUID()+randomUUID();
-  const automaticIntake=fault==="automatic_intake"||fault==="intake_unknown";
+  const automaticIntake=fault==="automatic_intake"||fault==="intake_unknown"||fault==="report_unknown";
   const contexts:Json[]=[],bodies:Json[]=[];let reportAttempts=0;
   const model=createServer(async(req,res)=>{
     res.setHeader("content-type","application/json");
@@ -46,6 +46,11 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
       reportAttempts++;
       assert.ok((view.allowed_actions as string[]).includes(action));
       assert.match(request.messages[0].content,/REPORT_FINDING is available only/);
+      if(fault==="report_unknown"){
+        // 第三次模型请求已收到。主动关闭连接，让 Runtime 保留原派发和已证实的独立观察。
+        res.destroy();
+        return;
+      }
       if(reportAttempts===1) {
         if(fault==="wrong_basis"||fault==="closing_rejection")(body.payload as Json).basis_ref="finding-basis:"+"0".repeat(64);
         if(fault==="missing_original")body.evidence_refs=refs.slice(1);
@@ -113,6 +118,16 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
   const saved=(await runtime.store.pool.query<{state:Json}>("SELECT state FROM verify_runtime.runs WHERE id=$1",[id])).rows[0]!.state;
   const operations=(await runtime.store.pool.query<{id:string;status:string;proposal:Json;result:Json}>("SELECT * FROM verify_runtime.operations WHERE run_id=$1 ORDER BY created_at",[id])).rows;
   const findings=operations.filter(o=>o.result?.status==="SCOPED_FINDING_REGISTERED_FOR_REVIEW");
+  if(fault==="report_unknown"){
+    const current=await runtime.reconcileProjection(id),independent=current.phase_evidence_assessment as Json;
+    assert.equal(current.stop_reason,"MODEL_EXECUTION_UNCERTAIN");
+    assert.equal(reportAttempts,1);assert.equal(findings.length,0);
+    assert.equal(independent.status,"SCOPED_FAILURE_SUPPORTED");
+    assert.equal(independent.registered_finding_ref,null);
+    assert.ok(String(independent.basis_ref).startsWith("finding-basis:"));
+    assert.deepEqual(current.current_candidate_coverage,[]);assert.equal((current.final_eligibility as Json).eligible,false);
+    return;
+  }
   if(fault==="revoked"){
     assert.equal(saved.status,"BLOCKED");assert.equal(saved.stop_reason,"SOURCE_ACCESS_LOST_AFTER_MODEL");assert.equal(findings.length,0);
     assert.equal(saved.model_calls_used,contexts.length);
@@ -138,7 +153,7 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
   if(automaticIntake){
     assert.equal(contexts.length,3);
     const first=contexts[0]!,summary=first.current_paired_observations as Json;
-    assert.equal(first.model_context_projection,"BOUND_PHASE_RESULT_CONTEXT_V1");
+    assert.equal(first.model_context_projection,"BOUND_PHASE_RESULT_CONTEXT_V2");
     assert.deepEqual(summary.actual,{baseline:{main:true,control:true},candidate:{main:false,control:true}});
     assert.equal(summary.full_coverage,false);
     const modelReceipts=first.read_receipts as Json[];
@@ -152,6 +167,10 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
     assert.equal((saved.hypotheses as Json[])[0]!.status,"OPEN","拒绝的假设更新不能生效");
   }
   const closeEvent=(await runtime.store.pool.query<{payload:Json}>("SELECT payload FROM verify_runtime.events WHERE run_id=$1 AND kind='MODEL_RESERVED' ORDER BY seq",[id])).rows;
+  const assessment=(await runtime.reconcileProjection(id)).phase_evidence_assessment as Json;
+  assert.equal(assessment.status,"SCOPED_FAILURE_SUPPORTED");
+  assert.equal(assessment.basis_ref,basis.ref);
+  assert.equal(assessment.registered_finding_ref,finding.ref);
   assert.equal(closeEvent.some(e=>e.payload.budget_pool==="REVIEW_CLOSE"),closes);
   const completed=contexts.length,restarted=new Runtime(config);t.after(()=>restarted.close());
   await restarted.acceptRun(task,token,limits,id);

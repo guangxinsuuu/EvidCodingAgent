@@ -158,3 +158,24 @@ test("已取得配对原件时减少无关导航，保留规则、证据回看�
   assert.equal(projectPhaseResultContext({...input,allowed_actions:["STOP","SELECT_CAPABILITY"]}),null);
   assert.equal(projectPhaseResultContext({...input,current_paired_observations:null}),null);
 });
+
+test("Finding 视图保留原裁决身份和规则，只压缩可按原材料回看的完整回执",()=>{
+  const originalQa=["baseline","candidate"].map(side=>({side,qa_receipt:{attempt_id:side,output_sha256:"a".repeat(64)},
+    scoped_result:"FAIL",qa_binding_digest:"b".repeat(64),failed_checks:[{name:"transition"}],
+    semantic_review_items:[{text:"original"}],original_completion:{body:"same information in original".repeat(100)}}));
+  const basis={ref:"finding-basis:current",digest:"f".repeat(64),requirement_ref:"R6",obligation_ref:"R6.O1",
+    baseline_relation:"BASELINE_SATISFIES_CANDIDATE_VIOLATES",assertion:{expected_value:"true"},
+    evidence_material_refs:["phase:qa-candidate","phase:qa-baseline","rule:R6"],read_receipt_refs:["receipt:orig"],
+    original_qa:originalQa,failure_attribution:"NOT_ESTABLISHED"};
+  const input=view(["READ","REPORT_FINDING","STOP"],{phase_result_review:{status:"PAIRED_RESULTS_READ_COMPLETE"},
+    current_paired_observations:{status:"CURRENT_PAIRED_OBSERVATIONS"},catalog:{requirements:["R6"]},
+    finding_assessment:{status:"SCOPED_FAILURE_SUPPORTED",basis}});
+  const projected=projectPhaseResultContext(input);
+  assert.ok(projected);
+  const finding=projected.view.finding_assessment as Json;
+  const observed=finding.basis as Json;
+  for(const [key,value] of Object.entries(basis))if(key!=="original_qa")assert.deepEqual(observed[key],value);
+  assert.deepEqual((observed.original_qa as Json[]).map(qa=>qa.qa_receipt),originalQa.map(qa=>qa.qa_receipt));
+  assert.ok((observed.original_qa as Json[]).every(qa=>!Object.hasOwn(qa,"original_completion")));
+  assert.equal((input.finding_assessment as Json).basis,basis);
+});

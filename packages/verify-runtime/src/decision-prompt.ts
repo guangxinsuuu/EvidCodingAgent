@@ -47,7 +47,8 @@ export interface DecisionPromptProjection {
 }
 
 export const boundPlanCloseContextVersion = "BOUND_PLAN_CLOSE_V1";
-export const phaseResultContextVersion = "BOUND_PHASE_RESULT_CONTEXT_V1";
+export const phaseResultContextVersion = "BOUND_PHASE_RESULT_CONTEXT_V2";
+const phaseResultActions=new Set(["UPDATE_DIRECTION","READ","REPORT_FINDING","CLARIFY","STOP"]);
 
 /**
  * Runtime.decide 仅在已预留的收口调用使用此模型视图。保留完整草案、差异、选中的
@@ -86,18 +87,30 @@ export function projectBoundPlanCloseContext(view: Json) {
  */
 export function projectPhaseResultContext(view:Json) {
   const actions=view.allowed_actions,observations=view.current_paired_observations as Json|undefined;
-  const supported=new Set(["UPDATE_DIRECTION","READ","REPORT_FINDING","CLARIFY","STOP"]);
-  if(!Array.isArray(actions)||!actions.length||actions.some(action=>!supported.has(action))||
+  if(!Array.isArray(actions)||!actions.length||actions.some(action=>!phaseResultActions.has(action))||
     observations?.status!=="CURRENT_PAIRED_OBSERVATIONS"||view.current_selection||!view.phase_result_review||
     !view.finding_assessment||!Array.isArray(view.read_receipts))return null;
   const {capability_catalog,planning_contracts,reopen_targets,reopening_allowance,catalog,...basis}=view;
   if(!catalog||typeof catalog!=="object"||Array.isArray(catalog))return null;
   const {capabilities,scenarios,...requirementCatalog}=catalog as Json;
-  const projected:Json={...basis,model_context_projection:phaseResultContextVersion,catalog:requirementCatalog};
+  const projected:Json={...basis,model_context_projection:phaseResultContextVersion,catalog:requirementCatalog,
+    finding_assessment:projectFindingEvidence(view.finding_assessment as Json)};
   const fullBytes=Buffer.byteLength(JSON.stringify(view)),projectedBytes=Buffer.byteLength(JSON.stringify(projected));
   if(projectedBytes>=fullBytes)return null;
   return {view:projected,receipt:{version:phaseResultContextVersion,full_bytes:fullBytes,projected_bytes:projectedBytes,
     paired_originals_retained:true}};
+}
+
+/** 给模型保留可提交的精确 basis 及双侧 QA 身份。大体积原完成回执仍按材料/READ 引用回看。 */
+function projectFindingEvidence(assessment:Json):Json {
+  const basis=assessment.basis as Json|undefined,originals=basis?.original_qa;
+  if(assessment.status!=="SCOPED_FAILURE_SUPPORTED"||!basis||!Array.isArray(originals)||originals.length!==2||
+    !originals.every(row=>row&&typeof row==="object"&&!Array.isArray(row)&&typeof row.side==="string"&&row.qa_receipt&&
+      Array.isArray(row.failed_checks)&&Array.isArray(row.semantic_review_items)))return assessment;
+  return {...assessment,basis:{...basis,original_qa:originals.map(row=>({
+    side:row.side,qa_binding_digest:row.qa_binding_digest,qa_receipt:row.qa_receipt,scoped_result:row.scoped_result,
+    failed_checks:row.failed_checks,semantic_review_count:row.semantic_review_items.length,
+  })),qa_projection:"Original QA completion and semantic review bodies remain in the exact evidence_material_refs."}};
 }
 
 /**

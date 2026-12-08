@@ -335,6 +335,10 @@ export class Runtime {
       const ops = await c.query<OperationRow>("SELECT * FROM verify_runtime.operations WHERE run_id=$1 ORDER BY created_at,id", [id]);
       const pending = calls.rows.find(call => call.status === "COMPLETED" && !call.applied && call.basis === state.decision_basis_revision);
       const inFlight = calls.rows.find(call => ["RESERVED", "DISPATCHED"].includes(call.status));
+      // Runtime 已重新授权当前来源。即使模型超时，也能读到独立反例的依据与精确范围。
+      // 这里只投影原观察，不登记 Finding，不改变候选覆盖。
+      const phaseEvidence=bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.phase_result_source?
+        assessPhaseFinding(bundle,state):undefined;
       return { ...state, context_view_ref: contextRef(bundle, state),
         next_command_id: inFlight?.command_id ?? this.nextCommand(state),
         pending_decision: pending ? { model_call_id: pending.id, status: "COMPLETED", proposal: pending.proposal } : null,
@@ -356,6 +360,10 @@ export class Runtime {
         model_calls: calls.rows.map(call => ({ model_call_id: call.id, status: call.status, basis: call.basis, applied: call.applied,
           transport_observation:call.transport_observation })),
         operations: ops.rows.map(op => ({ operation_id: op.id, status: op.status, action_kind: op.proposal.action_kind, result: op.result })),
+        ...(phaseEvidence?{phase_evidence_assessment:{status:phaseEvidence.status,reason:phaseEvidence.reason,
+          ...(phaseEvidence.basis?{basis_ref:phaseEvidence.basis.ref,requirement_ref:phaseEvidence.basis.requirement_ref,
+            obligation_ref:phaseEvidence.basis.obligation_ref,evidence_material_refs:phaseEvidence.basis.evidence_material_refs}:{}),
+          registered_finding_ref:state.review_cycle?.registered_finding_ref??null}}:{}),
         current_candidate_coverage: [], final_eligibility: finalEligibility(),
         ...(bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.repair_recheck_source?
           {repair_recheck_read_status:repairRecheckReadStatus(bundle,state)}:{}),
