@@ -1,9 +1,7 @@
 import type { ReviewDecisionProposal } from "@egap/contracts";
-import { capabilityContract, phaseContract } from "./capability-authority.js";
+import { installedPlanning } from "./capability-authority.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { sourceInvestigation } from "./source-investigation.js";
-import {invocationPolicy} from "./invocation-relevance.js";
-import {observationDefinitionView} from "./observation-definitions.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 type SelectionProposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
@@ -23,17 +21,13 @@ export interface CapabilitySelectionAssessment {
   dispatch_qualified: false;
 }
 
-const installed = [capabilityContract, phaseContract];
 const strings = (value: unknown): string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 const objects = (value: unknown): Json[] => Array.isArray(value)
   ? value.filter((item): item is Json => item !== null && typeof item === "object" && !Array.isArray(item)) : [];
 
 /** 只返回本机构建认识、且与任务冻结合同逐字义相同的能力。Bundle 文字不能安装新工具。 */
 export function registeredContracts(bundle: ReleaseBundle): Json[] {
-  return installed.filter(authority => {
-    const declared = bundle.planning_contracts?.filter(c => c.capability_ref === authority.capability_ref);
-    return declared?.length === 1 && digest(declared[0]) === digest(authority);
-  });
+  return installedPlanning.forTask(bundle).map(entry => entry.contract);
 }
 
 /** 原生生成 Schema 与接收门禁共用的确定性范围过滤，不替模型选择有价值的实验。
@@ -41,13 +35,14 @@ export function registeredContracts(bundle: ReleaseBundle): Json[] {
  * 身份，不以“可选”冒充因果可达。未安装或漂移合同得到空集，不能靠调用此 helper 安装工具。
  */
 export function selectableCapabilityDiffs(bundle: ReleaseBundle, contract: Json): string[] {
-  if (!registeredContracts(bundle).some(c => digest(c) === digest(contract))) return [];
+  const entry = installedPlanning.match(contract);
+  if (!entry || !installedPlanning.forTask(bundle).includes(entry)) return [];
   const entrypoint = contract.entrypoint as { path: string };
   return [...new Set(bundle.changes.flatMap(change => {
     const materials = bundle.materials.filter(m => m.material_ref === change.diff_material_ref);
     const material = materials.length === 1 ? materials[0] : undefined;
     if (!material || material.kind !== "UNTRUSTED_DIFF" || material.path !== change.path ||
-        contract.execution_mode === "PURE_FIXTURE" && change.path !== entrypoint.path) return [];
+        entry.sourceScope === "FROZEN_ENTRYPOINT_MODULE" && change.path !== entrypoint.path) return [];
     return [material.material_ref];
   }))];
 }
@@ -78,27 +73,25 @@ export function visibleDiffAnchors(bundle: ReleaseBundle,state: RunState,ref: st
  * 导航来自安装侧合同，不带 fixture 正解、候选评价或执行授权；目录中存在工具不等于适合当前变化。
  */
 export function capabilitySelectionCatalog(bundle: ReleaseBundle): Json[] {
-  return registeredContracts(bundle).map(contract => ({
-    capability_ref: contract.capability_ref, contract_ref: contract.id, contract_digest: digest(contract),
-    execution_mode: contract.execution_mode, supported_requirements: strings(contract.supported_requirements),
-    observations: objects(contract.outputs).map(({ field, type, requirement_refs, obligation_ref, observation_meaning }) =>
-      ({ field, type, ...(requirement_refs ? {requirement_refs,obligation_ref,observation_meaning} : {}) })),
-    entrypoint: contract.entrypoint,
-    observation_scope: contract.execution_mode === "PURE_FIXTURE"
-      ? "Calls the frozen commercial_decision module with a supplied context; cannot observe upstream caller, Job admission or queue transitions."
-      : "Observes registered before/after Job, retry and context relationships through the fixed phase runner; not an arbitrary scenario runner.",
-    source_scope: contract.execution_mode === "PURE_FIXTURE" ? "FROZEN_ENTRYPOINT_MODULE" : "DECLARED_PHASE_RELATION",
-    preconditions: contract.preconditions ?? contract.stage_prerequisites,
-    ...(contract.operation_semantics ? { operation_semantics: contract.operation_semantics } : {}),
-    // 选择前就能看到受信工具实际比较的原始量；字段名/业务简称不能替代测量定义。
-    // 这是安装侧工具说明，不是候选 READ，也不替模型选观察或产生覆盖。
-    ...(contract.projection ? {observation_definition:observationDefinitionView(contract)} : {}),
-    ...(contract.capability_ref===invocationPolicy.capability_ref ? {invocation_profiles:{target:invocationPolicy.target,
-      profiles:invocationPolicy.profiles,observation_profiles:invocationPolicy.observation_profiles,
-      meaning:"Registered call assumptions, not expected outcomes. Exact caller source is required; inspect source_investigation before selecting."}} : {}),
-    ...(contract.limitations ? { limitations: contract.limitations } : {}),
-    execution_authorized: false,
-  }));
+  return installedPlanning.forTask(bundle).map(entry => {
+    const { contract } = entry;
+    // 安装侧定义实际测量范围。导航可以带调用前提或指标定义，均无执行与裁决权限。
+    const { observation_scope, ...measurement } = entry.describeObservation();
+    return {
+      capability_ref: contract.capability_ref, contract_ref: contract.id, contract_digest: digest(contract),
+      execution_mode: contract.execution_mode, supported_requirements: strings(contract.supported_requirements),
+      observations: objects(contract.outputs).map(({ field, type, requirement_refs, obligation_ref, observation_meaning }) =>
+        ({ field, type, ...(requirement_refs ? { requirement_refs, obligation_ref, observation_meaning } : {}) })),
+      entrypoint: contract.entrypoint,
+      observation_scope,
+      source_scope: entry.sourceScope,
+      preconditions: contract.preconditions ?? contract.stage_prerequisites,
+      ...(contract.operation_semantics ? { operation_semantics: contract.operation_semantics } : {}),
+      ...measurement,
+      ...(contract.limitations ? { limitations: contract.limitations } : {}),
+      execution_authorized: false,
+    };
+  });
 }
 
 /**
@@ -120,7 +113,8 @@ export function assessCapabilitySelection(bundle: ReleaseBundle, state: RunState
     execution_ready: false, execution_authorized: false, dispatch_qualified: false,
   });
 
-  const contract = registeredContracts(bundle).find(c => c.capability_ref === selection.capability_ref);
+  const entry = installedPlanning.forTask(bundle).find(item => item.contract.capability_ref === selection.capability_ref);
+  const contract = entry?.contract;
   if (!contract) add("SELECTION_CAPABILITY_NOT_REGISTERED", "capability_ref", "选择必须绑定本任务中的同一安装侧能力合同；未知或漂移合同不能成为可执行能力。");
 
   if (proposal.requirement_refs.length !== 1 || proposal.requirement_refs[0] !== selection.requirement_ref)
@@ -169,15 +163,15 @@ export function assessCapabilitySelection(bundle: ReleaseBundle, state: RunState
     if (selection[field].trim().length < 12)
       add("SELECTION_RELATION_EXPLANATION_REQUIRED", field, "简述修改如何到达该工具，以及什么不同观察能区分假设；文字本身不是验证证据。");
 
-  if (contract?.execution_mode === "PURE_FIXTURE") {
+  if (entry?.sourceScope === "FROZEN_ENTRYPOINT_MODULE") {
     // 这个入口只加载被固定的商业模块并接收现成 context。调用者/准入路径的变化
     // 不会因改写 fixture 标量而被它执行。这里核对准确合同路径，不推断通用调用图。
-    if (!selectableCapabilityDiffs(bundle, contract).includes(selection.diff_ref))
-      add("SELECTION_CHANGE_OUTSIDE_CAPABILITY_SOURCE", "capability_ref", "该纯函数工具只执行合同绑定的入口模块，不能检验这个入口之外的调用者、Job 准入或上下文刷新变化。");
+    if (!selectableCapabilityDiffs(bundle, entry.contract).includes(selection.diff_ref))
+      add("SELECTION_CHANGE_OUTSIDE_CAPABILITY_SOURCE", "capability_ref", "工具只执行合同绑定的入口模块。需要可到达这项变化的能力。");
   }
-  if (!contract) return finish();
+  if (!contract || !entry) return finish();
   return finish({ capability_ref: selection.capability_ref, contract_ref: String(contract.id), contract_digest: digest(contract),
     requirement_ref: selection.requirement_ref, hypothesis_ref: selection.hypothesis_ref, diff_ref: selection.diff_ref,
     observation_field: selection.observation_field, baseline_sha: bundle.baseline_sha, candidate_sha: bundle.candidate_sha,
-    source_scope: contract.execution_mode === "PURE_FIXTURE" ? "FROZEN_ENTRYPOINT_MODULE" : "DECLARED_PHASE_RELATION" });
+    source_scope: entry.sourceScope });
 }

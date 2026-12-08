@@ -292,7 +292,7 @@ def build_runtime(directory: Path, node: str, environment: dict[str, str]) -> di
         raise DriverError("RUNTIME_BUILD_INPUT_CHANGED")
     outputs = {str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest()
                for package in ("verify-runtime", "contracts")
-               for path in sorted((ROOT / "packages" / package / "dist").glob("*.js"))}
+               for path in sorted((ROOT / "packages" / package / "dist").rglob("*.js"))}
     if "packages/verify-runtime/dist/main.js" not in outputs or "packages/contracts/dist/verify.js" not in outputs:
         raise DriverError("RUNTIME_BUILD_OUTPUT_MISSING")
     receipt = {"schema_version": 1, "status": "BUILT_FROM_CURRENT_INPUTS", "built_at": now(),

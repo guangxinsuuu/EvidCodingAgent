@@ -5,8 +5,7 @@ import {assessCapabilityGap} from "./capability-gap.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
 import {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} from "./phase-finding.js";
 import type {PhaseResultReviewBundle} from "./phase-result-source.js";
-import { assessReviewBasis, compilePlanDraft } from "./review-planning.js";
-import { compilePhasePlan } from "./phase-planning.js";
+import { assessReviewBasis } from "./review-planning.js";
 import { buildEvidenceResponse, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint } from "./evidence-profile.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -21,7 +20,7 @@ import {observationDefinitionDigest} from "./observation-definitions.js";
 import { invokeLocalModel, validateModelConfig, ModelInvocationError, type ModelTransportObservation } from "./model.js";
 import { assessCheckQuality } from "./check-quality.js";
 import { assessCheckBinding } from "./check-binding.js";
-import { capabilityContract, capabilityContractDigest, phaseContract, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
+import { capabilityContract, capabilityContractDigest, installedPlanning, phaseContract, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
 import { canonical, digest, requireThat, RuntimeError, sha, validateBundle,
   type Json, type Limits, type ReleaseBundle, type RuntimeConfig, type RunState, type RuntimeProposal,type ReviewRepairAction } from "./types.js";
 
@@ -70,6 +69,10 @@ export class Runtime {
     modules["phase-finding.js"]=sha(readFileSync(new URL("phase-finding.js",import.meta.url),"utf8"));
     modules["model-action-names.js"]=sha(readFileSync(new URL("model-action-names.js",import.meta.url),"utf8"));
     modules["observation-definitions.js"]=sha(readFileSync(new URL("observation-definitions.js",import.meta.url),"utf8"));
+    for (const path of ["planning-capability-registry.js", "profiled-phase-planning.js",
+      "business-packs/saas-support-contracts.js", "business-packs/saas-support-planning.js"]) {
+      modules[path] = sha(readFileSync(new URL(path, import.meta.url), "utf8"));
+    }
     this.identities = { runtime_build_sha256: digest(modules), module_sha256: modules,
       planner_prompt_sha256: sha(config.plannerPrompt), action_schema_sha256: digest(decisionProposalSchema), evidence_action_schema_sha256: digest(evidenceDecisionProposalSchema),
       review_planning_mode: config.reviewPlanningMode ?? "CAPABILITY_FIRST",
@@ -83,6 +86,7 @@ export class Runtime {
       phase_result_read_transport:config.phaseResultSource ? "MCP_PHASE_RESULT" : null,
       capability_contract_sha256: capabilityContractDigest,
       phase_contract_sha256: digest(phaseContract),
+      planning_registry_sha256: installedPlanning.identity,
       // 测量说明虽无裁决权，也会影响 Agent 的选择；恢复必须绑定同一登记件，
       // 不能保持 JS 不变而悄悄切换源码摘录，再把不同上下文算成同一次实验。
       observation_definition_sha256:observationDefinitionDigest,
@@ -726,14 +730,8 @@ export class Runtime {
         reviewProgress=false;
       }
       else if (p.schema_version === 3 && row.bundle.task_mode === "RELEASE_VERIFICATION" && p.action_kind === "PLAN_DRAFT") {
-        // 阶段计划与纯函数计划分别编译。未知能力不能悄悄回退为另一种实验。
-        const requested = p.payload.draft.capability_ref;
-        const compilation = requested === phaseContract.capability_ref
-          ? compilePhasePlan(row.bundle, p, s.planning_confirmation)
-          : requested === capabilityContract.capability_ref || requested === undefined && !row.bundle.planning_contracts?.some(c => c.capability_ref !== capabilityContract.capability_ref)
-            ? compilePlanDraft(row.bundle, p, capabilityContract, s.planning_confirmation)
-            : { status: "NEEDS_REVISION" as const, proposal: null, issues: [{ code: requested ? "CAPABILITY_NOT_REGISTERED" : "CAPABILITY_SELECTION_REQUIRED",
-              path: "/payload/draft/capability_ref", message: "选择本任务登记的能力；不能编造可执行工具。" }] };
+        // Registry 只调用该任务已绑定能力的编译器。草案编译与获准派发仍是两个动作。
+        const compilation = installedPlanning.compile(row.bundle, p, s.planning_confirmation);
         const previous = s.review_cycle!.draft;
         const nextHypotheses = [...s.hypotheses.filter(h => !p.hypothesis_updates.some(next => next.id === h.id)), ...p.hypothesis_updates];
         const basis = reviewPlanBasis(row.bundle, { ...s, hypotheses: nextHypotheses });

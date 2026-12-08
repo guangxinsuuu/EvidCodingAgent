@@ -3,7 +3,9 @@ import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import type { ReviewDecisionProposal, ReviewRequest } from "@egap/contracts";
 import { compilePhasePlan } from "./phase-planning.js";
-import { phaseContract, verifyCapabilitySource, validatePlanningAuthority } from "./capability-authority.js";
+import { compileProfiledPhasePlan } from "./profiled-phase-planning.js";
+import { installedPlanning, phaseContract, verifyCapabilitySource, validatePlanningAuthority } from "./capability-authority.js";
+import { PlanningCapabilityRegistry } from "./planning-capability-registry.js";
 import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { validateConfirmation, type PlanningConfirmation } from "./planning-confirmation.js";
 import { assessReviewBasis } from "./review-planning.js";
@@ -47,6 +49,7 @@ test("阶段计划：真实源文件指纹、断言与缺陷预测分离，绝�
   const {b,p,confirmation}=fixture(); const before=JSON.stringify({b,p,confirmation});
   assert.deepEqual(assessReviewBasis(b).eligible_requirement_refs,[]);
   const result=compilePhasePlan(b,p,validateConfirmation(b,confirmation));
+  assert.deepEqual(installedPlanning.compile(b,p,confirmation),result);
   assert.equal(result.status,"BOUND_PLAN"); assert.deepEqual(result.issues,[]);
   assert.equal(result.phase_plan?.expected_value,"true"); assert.equal(result.phase_plan?.expected_candidate,"false");
   assert.equal(result.phase_plan?.obligation_ref,"R6:NEW_FACTS_NEW_ASSESSMENT");
@@ -54,6 +57,84 @@ test("阶段计划：真实源文件指纹、断言与缺陷预测分离，绝�
   assert.equal((result.phase_plan?.normative_assertion as {policy_ref:string}).policy_ref,"phase-r6-assertions.v1");
   assert.equal(result.execution_ready,false);assert.equal(result.semantic_correctness,"NOT_ESTABLISHED");
   assert.equal(JSON.stringify({b,p,confirmation}),before);
+});
+
+test("第二业务接口探针复用注册和成对编译，不能从任务启用或虚构观察", () => {
+  // 此处表达计划形状。归档的 ML 服务没有验证运行资格，也不声称能观测实际模型版本。
+  const requirement = "ML.IDEMPOTENCY";
+  const ref = "experiment.ml-duplicate-submission";
+  const rule = "同一个逻辑请求的重投应返回同一个任务身份。";
+  const observation = "same_job";
+  const contract = {
+    id: "ml-duplicate-submission.protocol-probe.v1", capability_ref: ref, dispatch_enabled: false,
+    inputs: [{ name: "submission_pattern", enum: ["repeat_request_id", "distinct_request_id"] }],
+    outputs: [{ field: observation, type: "boolean", requirement_refs: [requirement], obligation_ref: "ML.SAME_JOB" }],
+    supported_requirements: [requirement], stages: ["prepare", "submit", "submit_again", "observe"],
+    preconditions: ["isolated queue", "same model configuration"], cost: { queue_submissions_per_side: 4 },
+  };
+  const registry = new PlanningCapabilityRegistry([{
+    contract,
+    sourceScope: "DECLARED_PHASE_RELATION",
+    verifyInstalledSource() {},
+    describeObservation: () => ({ observation_scope: "Protocol fixture for comparing logical job identities." }),
+    planningView: () => structuredClone(contract),
+    compileDraft(bundle, proposal, confirmation) {
+      return compileProfiledPhasePlan(bundle, proposal, contract, (task, requirementRef, field) => {
+        if (requirementRef !== requirement || field !== observation) return { status: "NOT_APPLICABLE" };
+        const original = task.materials.find(material => material.material_ref === "rule:ml-idempotency");
+        return original?.content === rule && original.sha256 === sha(rule)
+          ? { status: "BOUND", assertion: { id: "ML.SAME_JOB", expected_value: "true" } }
+          : { status: "SOURCE_MISMATCH" };
+      }, confirmation);
+    },
+  }]);
+  const diff = "-existing = store.get_by_request_id(request_id)\n+existing = None\n";
+  const bundle = {
+    schema_version: 2, baseline_sha: "c".repeat(40), candidate_sha: "d".repeat(40),
+    requirement_refs: [requirement], planning_contracts: [contract],
+    changes: [{ path: "worker/jobs.py", diff_material_ref: "diff:worker/jobs.py" }],
+    materials: [
+      { material_ref: "diff:worker/jobs.py", kind: "UNTRUSTED_DIFF", content: diff, sha256: sha(diff) },
+      { material_ref: "rule:ml-idempotency", kind: "REGISTERED_RULE_EXCERPT", content: rule, sha256: sha(rule) },
+    ],
+    catalog: { requirements: [{ id: requirement, material_ref: "rule:ml-idempotency" }] },
+    review_request: { known_gaps: [], requirements: [{
+      id: requirement, kind: "PRESERVE", status: "CONFIRMED_LOCAL", authority: "LOCAL_CALIBRATION",
+      material_ref: "rule:ml-idempotency",
+    }] },
+  } as unknown as ReleaseBundle;
+  const proposal = {
+    requirement_refs: [requirement], evidence_refs: ["diff:worker/jobs.py", "rule:ml-idempotency"],
+    payload: { draft: {
+      objective: "检查重投是否重用同一个任务", capability_ref: ref, requirement_ref: requirement,
+      diff_ref: "diff:worker/jobs.py", changed_fields: ["get_by_request_id"],
+      inputs: [{ name: "submission_pattern", value: "repeat_request_id" }],
+      control_inputs: [{ name: "submission_pattern", value: "distinct_request_id" }],
+      phase_stages: contract.stages, observation_field: observation, operator: "EQUALS",
+      expected_value: "true", expected_baseline: "true", expected_candidate: "false", control_relation: "SAME",
+      control_reason: "两侧使用相同模型和输入，仅改变逻辑请求身份是否重复",
+      change_reason: "删除重用已有任务的查询可能导致同个请求创建两个任务",
+      plan_semantics_version: 2, forecast_relation: "DIFFERENT",
+    } },
+  } as unknown as P;
+  registry.validateTaskContracts(bundle.planning_contracts);
+  const compiled = registry.compile(bundle, proposal);
+  assert.equal(compiled.status, "BOUND_PLAN");
+  assert.equal(compiled.phase_plan?.main_case, "repeat_request_id");
+  assert.equal(compiled.phase_plan?.expected_candidate, "false");
+  assert.equal(compiled.phase_plan?.expected_value, "true");
+  assert.equal(compiled.execution_ready, false);
+  assert.equal(installedPlanning.compile(bundle, proposal).status, "NEEDS_REVISION");
+  assert.throws(() => validatePlanningAuthority([contract]), /PLANNING_CONTRACT_AUTHORITY_MISMATCH/);
+
+  const differentObservation = structuredClone(proposal);
+  Object.assign(differentObservation.payload.draft, { observation_field: "executed_model_digest" });
+  assert.ok(registry.compile(bundle, differentObservation).issues.some(issue => issue.code === "PHASE_OBSERVATION_NOT_BOUND"));
+  const falseStandard = structuredClone(proposal);
+  Object.assign(falseStandard.payload.draft, { expected_value: "false" });
+  assert.ok(registry.compile(bundle, falseStandard).issues.some(issue => issue.code === "PHASE_RULE_ASSERTION_MISMATCH"));
+  const swappedContract = { ...bundle, planning_contracts: [{ ...contract, stages: ["submit"] }] };
+  assert.equal(registry.compile(swappedContract, proposal).issues[0]?.code, "CAPABILITY_NOT_REGISTERED");
 });
 test("阶段编译一次列全缺项；拒绝跳阶段、错字段、无区分对照及脱离diff",()=>{
   const {b,p,confirmation}=fixture();Object.assign(p.payload,{draft:{objective:"过于笼统",capability_ref:"experiment.usage_reassessment"}});

@@ -1,5 +1,5 @@
 import {readFileSync} from "node:fs";
-import {phaseContract} from "./capability-authority.js";
+import {phaseContract} from "./business-packs/saas-support-contracts.js";
 import {bindPhaseAssertion,phaseAssertionPolicy} from "./phase-assertions.js";
 import {validatePhaseResultBinding} from "./phase-result-source.js";
 import {verifiedReadReceipt} from "./working-evidence.js";

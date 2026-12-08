@@ -1,6 +1,6 @@
 import {readFileSync} from "node:fs";
 import {createHash} from "node:crypto";
-import {phaseContract} from "./capability-authority.js";
+import {phaseContract} from "./business-packs/saas-support-contracts.js";
 import {digest,requireThat,type Json,type Material,type ReleaseBundle} from "./types.js";
 
 const raw=readFileSync(new URL("../../../protocols/verify-agent/capabilities/phase-invocation-profiles.v1.json",import.meta.url),"utf8");

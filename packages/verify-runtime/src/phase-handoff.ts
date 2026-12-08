@@ -1,6 +1,5 @@
 import { parseReviewDecisionProposal } from "@egap/contracts";
-import { phaseContract, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
-import { compilePhasePlan } from "./phase-planning.js";
+import { installedPlanning, phaseContract, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
 import { validateConfirmation } from "./planning-confirmation.js";
 import { capabilityFirst, currentPlanReady, currentSelection, expandReviewModelBody, reviewPlanBasis } from "./review-profile.js";
 import { digest, requireThat, sha, validateBundle, type Json, type RunState } from "./types.js";
@@ -96,7 +95,7 @@ export function buildAcceptedPhaseHandoff(snapshot: PhaseReviewSnapshot,
         contract_digest: digest(phaseContract) }) && selections[0]!.result?.selection_digest === selected.digest,
       "PHASE_HANDOFF_SELECTION_MISMATCH");
   }
-  const compilation = compilePhasePlan(bundle, draftOrigin.proposal, state.planning_confirmation);
+  const compilation = installedPlanning.compile(bundle, draftOrigin.proposal, state.planning_confirmation);
   requireThat(compilation.status === "BOUND_PLAN" && compilation.phase_plan && draft.compiled === null &&
     draft.proposal.payload.draft.capability_ref === phaseContract.capability_ref,
     "PHASE_HANDOFF_COMPILATION_REJECTED");
