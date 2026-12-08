@@ -1,12 +1,16 @@
 import test,{type TestContext} from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID,createHash} from "node:crypto";
+import {mkdtemp,mkdir,readFile,readdir,rm,writeFile} from "node:fs/promises";
+import path from "node:path";
+import {execFileSync} from "node:child_process";
 import {digest,installedBusinessPack} from "@egap/verify-runtime/review-inputs";
 import {bindRepairReservation,RepairApprovalStore,type LocalRepairPolicy} from "./repair-approvals.js";
 import {createReviewServer} from "./server.js";
 import {ReviewStore} from "./store.js";
 import {ReviewError,type Actor} from "./types.js";
 import type {PhaseRepairBrief} from "./repair-brief.js";
+import {runLocalRepair,type CodingProposalPort} from "./repair-worker.js";
 
 const databaseUrl=process.env["EGAP_REVIEW_TEST_DATABASE_URL"];
 const pgTest=(name:string,fn:(t:TestContext)=>Promise<void>)=>test(name,{skip:!databaseUrl,timeout:20_000},fn);
@@ -34,16 +38,21 @@ function briefFor(tenant:string):PhaseRepairBrief {
   return {...body,brief_ref:"repair-brief:"+fingerprint,brief_digest:fingerprint};
 }
 
-async function setup(t:TestContext,ttl=3600) {
+async function setup(t:TestContext,ttl=3600,source?:Pick<PhaseRepairBrief,"source"|"proposed_source_paths">,maxRunSeconds=90) {
   const webStore=new ReviewStore(databaseUrl!),store=new RepairApprovalStore(webStore.pool);
   const owner:Actor={id:"repair-source:"+randomUUID(),display_name:"协议测试负责人",role:"SOURCE",tenant_id:"repair-test:"+randomUUID()};
-  const policy:LocalRepairPolicy={approver_actor_id:owner.id,allowed_paths:[sourcePath],approval_ttl_seconds:ttl,max_run_seconds:90};
-  const brief=briefFor(owner.tenant_id);
+  const policy:LocalRepairPolicy={approver_actor_id:owner.id,allowed_paths:[sourcePath],approval_ttl_seconds:ttl,max_run_seconds:maxRunSeconds};
+  const initial=briefFor(owner.tenant_id);
+  const {brief_ref:_ref,brief_digest:_digest,...body}=initial;
+  const exact={...body,...source},fingerprint=digest(exact);
+  const brief={...exact,brief_ref:"repair-brief:"+fingerprint,brief_digest:fingerprint};
   let original=brief,available=true;
   const read=async()=>{if(!available)throw new Error("ORIGINAL_SOURCE_UNAVAILABLE");return original;};
   await store.migrate();
   const id=await store.install(read,policy);
   t.after(async()=>{
+    await webStore.pool.query(`DELETE FROM egap_repair_reviews.outcomes WHERE attempt_id IN
+        (SELECT id FROM egap_repair_reviews.attempts WHERE approval_id=$1)`,[id]);
     for(const table of ["events","commands","attempts","approvals"])
       await webStore.pool.query(`DELETE FROM egap_repair_reviews.${table} WHERE ${table==="approvals"?"id":"approval_id"}=$1`,[id]);
     await webStore.close();
@@ -168,4 +177,115 @@ pgTest("与执行器竞争的撤销按记录结果显示已阻止或可能在途
     assert.equal(view.attempt?.state,"BLOCKED_BEFORE_DISPATCH");
     assert.equal(view.possibly_dispatched,false);
   }
+});
+
+async function localCandidate(t:TestContext,maxRunSeconds=90) {
+  const temporary=await mkdtemp("/private/tmp/egap-repair-objects-");
+  t.after(()=>rm(temporary,{recursive:true,force:true}));
+  const source=path.join(temporary,"local-source"),artifacts=path.join(temporary,"artifacts");
+  await mkdir(path.dirname(path.join(source,sourcePath)),{recursive:true,mode:0o700});
+  const git=(...args:string[])=>execFileSync("/usr/bin/git",
+    ["-c","core.hooksPath=/dev/null","-c","user.name=Test Repair","-c","user.email=test@localhost","-c","commit.gpgsign=false",...args],
+    {cwd:source,encoding:"utf8"}).trim();
+  git("init","--quiet","--template=");
+  await writeFile(path.join(source,"fixture.py"),"PRESERVED = True\n");
+  await writeFile(path.join(source,sourcePath),"LEASE_MULTIPLIER = 1\n");
+  git("add",".");git("commit","--quiet","-m","B");
+  const baseline={commit:git("rev-parse","HEAD"),tree:git("rev-parse","HEAD^{tree}")};
+  const broken="LEASE_MULTIPLIER = 60\n";
+  await writeFile(path.join(source,sourcePath),broken);
+  git("add",".");git("commit","--quiet","-m","C0 synthetic");
+  const candidate={commit:git("rev-parse","HEAD"),tree:git("rev-parse","HEAD^{tree}")};
+  const f=await setup(t,3600,{source:{product_id:"ml-inference",repository:"local synthetic fixture",baseline,candidate},
+    proposed_source_paths:[{path:sourcePath,candidate_sha256:createHash("sha256").update(broken).digest("hex"),
+      diff_material_ref:"diff:queue",diff_sha256:"b".repeat(64)}]},maxRunSeconds);
+  return {...f,source,artifacts,candidate,baseline,git};
+}
+
+pgTest("单次批准从准确 C0 封存完整 C1，数据库结算中断后只恢复回执",async t=>{
+  const f=await localCandidate(t),calls={n:0};
+  await f.store.decide(f.id,f.owner,f.approval());
+  const provider:CodingProposalPort={identity:{adapter:"scripted-protocol",execution_mode:"scripted-fake",identity_digest:"7".repeat(64)},
+    async propose(input) {
+      calls.n++; assert.deepEqual(input.files.map(file=>file.path),[sourcePath]);
+      assert.match(input.files[0]!.source,/60/);
+      return {proposal:{outcome:"PROPOSE_CHANGES",reason:"校准单一租约条件。",edits:[
+        {path:sourcePath,content:"LEASE_MULTIPLIER = 1\n"}]},usage:{input_tokens:null,output_tokens:null}};
+    }};
+  const settle=f.store.settleDispatch.bind(f.store);
+  f.store.settleDispatch=async()=>{throw new Error("LOCAL_FIXTURE_RESULT_CONNECTION_LOST");};
+  await assert.rejects(runLocalRepair(f.store,f.id,f.source,f.artifacts,provider),/LOCAL_FIXTURE_RESULT_CONNECTION_LOST/);
+  const afterRestart=new RepairApprovalStore(f.webStore.pool);
+  await afterRestart.install(f.read,f.policy);
+  // 阻断重复派发借由 durable original receipt，第二个 Store 实例不调用 provider。
+  const recovered=await runLocalRepair(afterRestart,f.id,f.source,f.artifacts,provider);
+  assert.equal(recovered.state,"SETTLED");
+  if(recovered.state!=="SETTLED")throw new Error("FIXTURE_NOT_SETTLED");
+  const result=recovered.receipt.result;
+  assert.equal(result.status,"CANDIDATE_PROPOSED");
+  if(result.status!=="CANDIDATE_PROPOSED")throw new Error(JSON.stringify(result));
+  assert.equal(calls.n,1);
+  assert.equal(recovered.receipt.business_verified,false);
+  assert.equal(recovered.receipt.usage.input_tokens,null);
+  const [attempt]=await readdir(f.artifacts);
+  const folder=path.join(f.artifacts,attempt!,result.candidate_digest);
+  const manifest=JSON.parse(await readFile(path.join(folder,"candidate.private.json"),"utf8"));
+  assert.equal(manifest.repair_input,f.candidate.commit);
+  assert.equal(manifest.comparison_baseline,f.baseline.commit);
+  assert.equal(manifest.reviewed_object_digest,f.id);
+  const bundle=path.join(folder,"candidate.bundle");
+  const independent=path.join(f.artifacts,"collector-test.git");
+  f.git("clone","--quiet","--bare",bundle,independent);
+  assert.equal(f.git("--git-dir="+independent,"rev-parse","HEAD"),result.candidate_commit);
+  assert.equal(f.git("--git-dir="+independent,"rev-list","--parents","-n","1",result.candidate_commit),
+    result.candidate_commit+" "+f.candidate.commit);
+  assert.equal(f.git("--git-dir="+independent,"diff-tree","--no-commit-id","--name-only","-r",f.candidate.commit,result.candidate_commit),sourcePath);
+  assert.equal(f.git("rev-parse","HEAD"),f.candidate.commit);
+  assert.deepEqual(await runLocalRepair(afterRestart,f.id,f.source,f.artifacts,provider),recovered);
+  f.store.settleDispatch=settle;
+});
+
+pgTest("越界提案不会封存 C1，无修改结论保留真实修复输入",async t=>{
+  for(const escaped of [true,false]) {
+    const f=await localCandidate(t);
+    await f.store.decide(f.id,f.owner,f.approval());
+    const receipt=await runLocalRepair(f.store,f.id,f.source,f.artifacts,{
+      identity:{adapter:"scripted-protocol",execution_mode:"scripted-fake",identity_digest:"7".repeat(64)},
+      async propose(input) {
+        return {proposal:{outcome:"PROPOSE_CHANGES",reason:"校准收集器范围。",edits:[
+          {path:escaped?"fixture.py":sourcePath,content:input.files[0]!.source}]},usage:{input_tokens:20,output_tokens:6}};
+      },
+    });
+    assert.equal(receipt.state,"SETTLED");
+    if(receipt.state!=="SETTLED")throw new Error("FIXTURE_NOT_SETTLED");
+    assert.deepEqual(receipt.receipt.result,escaped?
+      {status:"PROPOSAL_REJECTED",code:"REPAIR_PROPOSAL_SCOPE_EXCEEDED"}:{status:"NO_CHANGE_PROPOSED"});
+    const [attempt]=await readdir(f.artifacts);
+    assert.deepEqual((await readdir(path.join(f.artifacts,attempt!))).sort(),["outcome.private.json","provider-proposal.private.json"]);
+    assert.equal(f.git("rev-parse","HEAD"),f.candidate.commit);
+  }
+});
+
+pgTest("超时外部执行只确认 UNKNOWN，取消、重查和迟到结果都不会产生新 C1",async t=>{
+  const f=await localCandidate(t,1);
+  await f.store.decide(f.id,f.owner,f.approval());
+  let calls=0,cancelled=false,finish:(value:Awaited<ReturnType<CodingProposalPort["propose"]>>)=>void=()=>{};
+  const provider:CodingProposalPort={identity:{adapter:"scripted-timeout",execution_mode:"scripted-fake",identity_digest:"9".repeat(64)},
+    propose(_input,signal) {
+      calls++;
+      signal.addEventListener("abort",()=>{cancelled=true;},{once:true});
+      return new Promise(resolve=>{finish=resolve;});
+    }};
+  const result=await runLocalRepair(f.store,f.id,f.source,f.artifacts,provider);
+  assert.equal(result.state,"SETTLED");
+  if(result.state!=="SETTLED")throw new Error("FIXTURE_NOT_SETTLED");
+  assert.deepEqual(result.receipt.result,{status:"UNKNOWN",code:"REPAIR_DISPATCH_DEADLINE_ELAPSED"});
+  assert.equal(cancelled,true);
+  finish({proposal:{outcome:"PROPOSE_CHANGES",reason:"迟到的外部返回。",edits:[
+    {path:sourcePath,content:"LEASE_MULTIPLIER = 1\n"}]},usage:{input_tokens:0,output_tokens:0}});
+  assert.deepEqual(await runLocalRepair(f.store,f.id,f.source,f.artifacts,provider),result);
+  assert.equal(calls,1);
+  assert.equal((await f.store.view(f.id,f.owner)).possibly_dispatched,true);
+  const [attempt]=await readdir(f.artifacts);
+  assert.deepEqual(await readdir(path.join(f.artifacts,attempt!)),["outcome.private.json"]);
 });

@@ -355,8 +355,14 @@ function renderRepairReview(main, view) {
   const reviewed = view.reviewed_object, brief = reviewed.brief;
   const approval = view.decision_record, revoked = view.revocation_record;
   const decision = approval?.decision === 'APPROVED' ? '已批准' : approval?.decision === 'REJECTED' ? '已拒绝' : '待审批';
-  const effect = view.possibly_dispatched ? '可能在途，待确认' : view.attempt?.state === 'BLOCKED_BEFORE_DISPATCH'
-    ? '派发前已阻止' : view.attempt?.state === 'RESERVED' ? '已占用额度，待派发' : '尚未占用额度';
+  // 修复回执只说明执行结果。已封存 C1 还需要独立复验，历史审批不能给它通过状态。
+  const result = view.outcome?.result;
+  const resultLabel = {
+    CANDIDATE_PROPOSED: '已封存 C1，待独立复验', NO_CHANGE_PROPOSED: '收到无修改提案',
+    SCOPE_CHANGE_REQUEST: '收到范围变更请求', PROPOSAL_REJECTED: '提案未通过收集校验', UNKNOWN: '结果未知，待对账',
+  }[result?.status];
+  const effect = resultLabel || (view.possibly_dispatched ? '可能在途，待确认' : view.attempt?.state === 'BLOCKED_BEFORE_DISPATCH'
+    ? '派发前已阻止' : view.attempt?.state === 'RESERVED' ? '已占用额度，待派发' : '尚未占用额度');
   main.replaceChildren(pageHeading('', '限定修复审批', brief.finding.requirement_ref,
     el('a', { href: '#/repairs' }, '返回审批列表')),
   panel('审阅范围', '', factList([
@@ -370,7 +376,8 @@ function renderRepairReview(main, view) {
   panel('失败依据与复验要求', '', [technicalDetails('原 Finding 与观察', brief.finding),
     technicalDetails('独立复验绑定', brief.recheck)]),
   panel('人员决定', '', [factList([['历史决定', decision], ['撤销', revoked ? date(revoked.recorded_at) : '未撤销'],
-    ['执行', effect], ['到期', approval?.expires_at ? date(approval.expires_at) : '待批准']]), repairReviewControls(view)]));
+    ['执行', effect], ...(result?.candidate_commit ? [['新候选 C1', el('code', {}, result.candidate_commit)]] : []),
+    ['到期', approval?.expires_at ? date(approval.expires_at) : '待批准']]), repairReviewControls(view)]));
 }
 function renderTasks(main, tasks) {
   const pending = tasks.filter(t => !/ACKNOWLEDGED|REVIEWED/.test(t.obligation_status));
