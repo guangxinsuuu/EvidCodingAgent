@@ -28,6 +28,8 @@ function workerBuild(protocol:NativePhaseResultProtocol):string {
     "../../../services/verify-agent/src/verify_agent/runtime_port.py","../../../services/verify-agent/src/verify_agent/protocol.py",
     "phase-result-mcp.js","phase-result-task.js","phase-result-source.js"];
   if(protocol==="ml-lease-v1")paths.push("../../../tools/ml-inference/lease_result_handoff.py");
+  if(protocol==="saas-qa-approved-v1")paths.push("../../../tools/platform-boundary/qa_approved_phase.py",
+    "phase-plan-admission-cli.js","phase-plan-source.js","phase-plan-reviews.js");
   return digest(Object.fromEntries(paths.map(name=>[name,createHash("sha256").update(readFileSync(new URL(name,import.meta.url))).digest("hex")])));
 }
 
@@ -72,6 +74,7 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
       parent.candidate_sha===input.candidateSha,"PHASE_WORKER_PARENT_CHANGED");
     const protocol=input.nativeResultProtocol??"saas-phase-v1";
     requireThat((protocol==="ml-lease-v1")===Boolean(input.registeredProject),"PHASE_WORKER_RESULT_PROFILE_MISMATCH");
+    if(protocol==="saas-qa-approved-v1")requireThat(saved.state.status==="STOPPED","PHASE_WORKER_QA_APPROVED_PARENT_REQUIRED");
     const project=input.registeredProject?new ProjectReviewAdmission(input.registeredProject):undefined;
     const originalTask=project?.admit(parent,saved.state.review_task);
     requireThat(Boolean(originalTask)===Boolean(saved.state.review_task)&&

@@ -17,6 +17,7 @@ interface Receipt {
   at:string;decision:Decision|null;execution_authorized:false;release_authorized:false;
 }
 interface CommandRow {command_id:string;command_digest:string;receipt:Receipt}
+interface AdmissionRow {subject:ReviewIdentity;decision:Receipt|null;revocation:Receipt|null}
 function check(ok:unknown,code:string,status=409):asserts ok {if(!ok)throw new ReviewError(code,status);}
 function object(value:unknown):value is Json {return value!==null&&typeof value==="object"&&!Array.isArray(value);}
 
@@ -128,6 +129,49 @@ export class PhasePlanReviewStore {
       if(!(error instanceof ReviewError))throw error;
       return {...this.summary(target,history),draft:null,source_status:error.code};
     }
+  }
+  /**
+   * 受信准入进程读取，而非浏览器调用。两次读取当前批准包围来源重验，避免把历史回执
+   * 当作有效授权。返回仅能进入实验自身的准入流程，不占实验预算，也不建立执行许可。
+   */
+  async verifyApprovalForAdmission(source:LocalPhasePlanReviewSource,id:string,expectedBinding:string) {
+    return this.readApprovalBinding(source,id,expectedBinding,"ACTIVE");
+  }
+  /** 撤回阻止新的派发。已经完成的工具原件可凭当前资料读取权重新关联到原决定。 */
+  async readApprovalHistory(source:LocalPhasePlanReviewSource,id:string,expectedBinding:string) {
+    return this.readApprovalBinding(source,id,expectedBinding,"HISTORICAL");
+  }
+  private async readApprovalBinding(source:LocalPhasePlanReviewSource,id:string,expectedBinding:string,mode:"ACTIVE"|"HISTORICAL") {
+    check(sha256.test(id)&&sha256.test(expectedBinding),"PHASE_PLAN_ADMISSION_IDENTITIES_REQUIRED",400);
+    const current=async()=>{
+      const row=(await this.pool.query<AdmissionRow>(`
+        SELECT o.subject,d.receipt AS decision,r.receipt AS revocation
+          FROM egap_phase_plan_review.objects o
+          LEFT JOIN egap_phase_plan_review.commands d ON d.review_id=o.id AND d.kind='DECISION'
+          LEFT JOIN egap_phase_plan_review.commands r ON r.review_id=o.id AND r.kind='REVOCATION'
+         WHERE o.id=$1
+      `,[id])).rows[0];
+      check(row&&digest(row.subject)===id&&row.subject.installation_digest===source.installation_digest&&
+        row.subject.tenant_id===source.tenant_id&&row.subject.reviewer_actor_id===source.reviewer_actor_id&&
+        row.subject.binding_digest===expectedBinding,"PHASE_PLAN_ADMISSION_IDENTITY_MISMATCH");
+      const decision=row.decision;
+      check((mode==="HISTORICAL"||row.revocation===null)&&decision?.kind==="DECISION"&&decision.actor_ref===source.reviewer_actor_id&&
+        decision.review_id===id&&decision.binding_digest===expectedBinding&&decision.decision==="APPROVE_FOR_ADMISSION"&&
+        decision.execution_authorized===false&&decision.release_authorized===false,
+        "PHASE_PLAN_ADMISSION_APPROVAL_INACTIVE");
+      return {subject:row.subject,decision,revocation:row.revocation};
+    };
+    const before=await current();
+    const value=await this.fresh({id,identity:before.subject,source});
+    const after=await current();
+    check(digest(before)===digest(after),"PHASE_PLAN_ADMISSION_AUTHORITY_CHANGED");
+    const binding={schema_version:1,authority:"LOCAL_QA_REVIEWED_SCOPED_PHASE",review_id:id,
+      reviewer_actor_id:source.reviewer_actor_id,decision_command_id:after.decision.command_id,
+      draft_binding_digest:expectedBinding,draft:value.binding};
+    return {status:mode==="ACTIVE"?"SCOPED_PHASE_APPROVAL_REVALIDATED":"SCOPED_PHASE_APPROVAL_HISTORY_REVALIDATED",
+      binding,binding_digest:digest(binding),approval_current_status:after.revocation?"REVOKED":"APPROVED_FOR_ADMISSION",
+      handoff_scope:mode==="ACTIVE"?"EXECUTION_ADMISSION_ONLY":"HISTORICAL_OWNED_RESULTS_ONLY",
+      execution_authorized:false,release_authorized:false,current_candidate_coverage:[]};
   }
   async command(id:string,actor:Actor,value:unknown,kind:Kind):Promise<Receipt> {
     const target=this.target(id,actor),command=parseCommand(value,kind);

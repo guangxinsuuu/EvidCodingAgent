@@ -28,7 +28,9 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
   const common=["schema_version","phase_config_file","permit_id","model","limits"];
   const ml=record(config)&&config.schema_version===2&&config.native_result_protocol==="ml-lease-v1"&&
     exact(config,[...common,"native_result_protocol"]);
-  requireThat(ml||exact(config,common)&&(config as Json).schema_version===1,"PHASE_WORKER_CONFIG_INVALID");
+  const approved=record(config)&&config.schema_version===3&&config.native_result_protocol==="saas-qa-approved-v1"&&
+    exact(config,[...common,"native_result_protocol"]);
+  requireThat(ml||approved||exact(config,common)&&(config as Json).schema_version===1,"PHASE_WORKER_CONFIG_INVALID");
   const c=config as Json,model=c.model as RuntimeConfig["model"],limits=c.limits as Limits;
   requireThat(exact(model,["endpoint","name","digest","timeoutMs","maxOutputTokens",...(record(model)&&Object.hasOwn(model,"seed")?["seed"]:[])]),"PHASE_WORKER_MODEL_INVALID");
   validateModelConfig(model);
@@ -38,7 +40,18 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     Number.isInteger(limits.reads)&&limits.reads>=1&&limits.reads<=8&&Number.isInteger(limits.no_progress)&&limits.no_progress>=1&&limits.no_progress<=3&&
     Number.isInteger(limits.plan_repairs)&&limits.plan_repairs!>=0&&limits.plan_repairs!<=2&&limits.plan_repairs!<limits.model_calls-1,
     "PHASE_WORKER_BUDGET_INVALID");
-  const phaseFile=await read(c.phase_config_file,65536),phase:unknown=JSON.parse(phaseFile.bytes.toString("utf8"));
+  const phaseFile=await read(c.phase_config_file,65536);
+  let phase:unknown=JSON.parse(phaseFile.bytes.toString("utf8"));
+  if(approved) {
+    requireThat(exact(phase,["schema_version","phase_config_file","review_config_file","workbench_dsn_file","review_id","expected_draft_digest"])&&
+      (phase as Json).schema_version===1,"PHASE_WORKER_APPROVED_PHASE_CONFIG_INVALID");
+    const installation=phase as Json;
+    // 继承旧 Run/版本所在的直连配置。实际原件必须由带 QA 审核的原生控制器重验。
+    await read(installation.review_config_file,16384);
+    const workbench=await read(installation.workbench_dsn_file,16384);
+    assertLocalDatabase(workbench.bytes.toString("utf8").trim());
+    phase=JSON.parse((await read(installation.phase_config_file,65536)).bytes.toString("utf8"));
+  }
   requireThat(record(phase)&&phase.schema_version===1&&typeof phase.run_id==="string"&&typeof c.permit_id==="string"&&
     [phase.baseline_sha,phase.candidate_sha].every(v=>typeof v==="string"&&/^[a-f0-9]{40}$/.test(v))&&
     (ml?typeof phase.registered_project_file==="string"&&typeof phase.permit_dsn_file==="string":
@@ -62,6 +75,7 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
   return {databaseUrl,phaseConfigFile:phaseFile.absolute,parentRunId:String(p.run_id),permitId:String(c.permit_id),
     baselineSha:String(p.baseline_sha),candidateSha:String(p.candidate_sha),model,limits,installationDigest,
     ...(sourcePaths.length?{sourceReader:SourceReaderSet.fromFiles(sourcePaths)}:{}),
+    ...(approved?{nativeResultProtocol:"saas-qa-approved-v1" as const}:{}),
     ...(registeredProject?{registeredProject,nativeResultProtocol:"ml-lease-v1" as const}:{}),
     async assertInstallation(){
       for(const [name,meta] of frozen){

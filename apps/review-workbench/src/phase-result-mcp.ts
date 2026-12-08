@@ -66,7 +66,7 @@ export interface FreshPhaseResultPort {readFresh(grant:Readonly<PhaseResultGrant
 export type PhaseResultParent = Omit<PhaseResultGrant,"plan_binding_digest"|"permit_binding_digest"|"evidence_digest">;
 /** 仅供受信启动器发现已完成原件的摘要；MCP 不暴露此入口。 */
 export interface PhaseResultBootstrapPort extends FreshPhaseResultPort {bindCurrent(parent:PhaseResultParent):Promise<PhaseResultGrant>}
-export type NativePhaseResultProtocol="saas-phase-v1"|"ml-lease-v1";
+export type NativePhaseResultProtocol="saas-phase-v1"|"saas-qa-approved-v1"|"ml-lease-v1";
 export interface PhaseResultMaterial {material_ref:string;kind:"CURRENT_PHASE_RESULT";title:string;sha256:string;content:string;
   provenance:{parent_run_id:string;parent_bundle_digest:string;permit_id:string;permit_binding_digest:string;plan_binding_digest:string;
     baseline_sha:string;candidate_sha:string;evidence_digest:string}}
@@ -98,9 +98,11 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
     await readPhasePrivateFile(config,65536);
     // 协议仅由可信 Worker 的安装配置选择。模型、MCP 和候选均不能注入命令或环境变量。
     const ml=this.protocol==="ml-lease-v1";
+    const qaApproved=this.protocol==="saas-qa-approved-v1";
     const command=path.join(root,ml?"tools/product-boundary/.venv/bin/python":"services/genai-support-sut/.venv/bin/python");
     const args=ml ? [path.join(root,"tools/ml-inference/lease_result_handoff.py"),"--config",config,"--permit-id",grant.permit_id] :
-      [path.join(root,"tools/platform-boundary/phase_review.py"),"results","--config",config,"--permit-id",grant.permit_id];
+      [path.join(root,"tools/platform-boundary",qaApproved?"qa_approved_phase.py":"phase_review.py"),
+        "results","--config",config,"--permit-id",grant.permit_id];
     const limit=ml?512_000:16_384;
     const raw=await new Promise<string>((resolve,reject)=>{
       const child=spawn(command,args,{cwd:root,detached:true,stdio:["ignore","pipe","ignore"],env:{
@@ -134,6 +136,12 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
     requireThat(createHash("sha256").update(bytes).digest("hex")===summary.output_sha256,"PHASE_RESULT_ORIGINAL_BYTES_CHANGED");
     const value:unknown=JSON.parse(bytes.toString("utf8"));
     requireThat(record(value) && value.evidence_digest===summary.evidence_digest,"PHASE_RESULT_READER_BINDING_MISMATCH");
+    if(qaApproved) {
+      const doc=value as Json,body=doc.evidence;
+      requireThat(doc.plan_approval_authority==="LOCAL_QA_REVIEWED_SCOPED_PHASE"&&record(body)&&record(body.plan_approval)&&
+        body.plan_approval.authority===doc.plan_approval_authority&&hash(body.plan_approval.review_id)&&
+        uuid(body.plan_approval.decision_command_id)&&hash(body.plan_approval.draft_binding_digest),"PHASE_RESULT_QA_PLAN_APPROVAL_REQUIRED");
+    }
     return value as Json;
   }
 }
@@ -193,6 +201,7 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
     const controlComparison=phaseControlComparison(evidence.plan as Json,evidence.comparison as Json);
     const values:[string,string,unknown][]=[
       ["comparison","B/C 实际观察、业务断言与预测比较",{comparison:evidence.comparison,sides:evidence.sides,
+        ...(evidence.plan_approval?{plan_approval:evidence.plan_approval}:{}),
         ...(controlComparison?{versioned_control_comparisons:controlComparison}:{}),
         ...(evidence.result_profile==="ml-lease-v1"?{result_profile:evidence.result_profile}:{}),
         final_eligible:false,release_authorized:false,scope:"SCOPED_OBSERVATIONS_NOT_FULL_BUSINESS_PASS"}],

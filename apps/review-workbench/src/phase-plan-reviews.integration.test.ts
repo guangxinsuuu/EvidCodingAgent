@@ -59,6 +59,10 @@ test("QA 只决定当前绑定的阶段草案，原提交幂等且来源中断�
     const [accepted,retry]=await Promise.all([submit(body),submit(body)]);
     assert.equal(accepted.statusCode,200);assert.deepEqual(accepted.json(),retry.json());
     assert.equal(accepted.json().execution_authorized,false);assert.equal(accepted.json().release_authorized,false);
+    const acceptedOrigin=await plans.verifyApprovalForAdmission(source,id,String(first.binding_digest));
+    assert.equal(acceptedOrigin.status,"SCOPED_PHASE_APPROVAL_REVALIDATED");
+    assert.equal(acceptedOrigin.binding.decision_command_id,body.command_id);
+    assert.equal(acceptedOrigin.execution_authorized,false);
     assert.equal((await submit({...body,reason:"另一份内容"})).json().error_code,"PHASE_PLAN_REVIEW_COMMAND_CONFLICT");
     available=false;
     const restarted=new PhasePlanReviewStore(ledger.pool);
@@ -66,9 +70,19 @@ test("QA 只决定当前绑定的阶段草案，原提交幂等且来源中断�
     const stale=await restarted.view(id,qa);
     assert.equal(stale.draft,null);assert.equal(stale.source_status,"PHASE_PLAN_REVIEW_SOURCE_UNAVAILABLE");
     const revoke={command_id:randomUUID(),binding_digest:first.binding_digest,reason:"环境待重新登记"};
-    const reply=await app.inject({method:"POST",url:path+"/revoke",headers:mine,payload:revoke});
-    assert.equal(reply.statusCode,200);assert.equal(reply.json().kind,"REVOCATION");
+    await assert.rejects(restarted.verifyApprovalForAdmission({...source,async readCurrent(){
+      // 模拟已开始重新核对原件时 QA 撤回。末尾准入回读不能沿用前一条批准。
+      const reply=await app.inject({method:"POST",url:path+"/revoke",headers:mine,payload:revoke});
+      assert.equal(reply.statusCode,200);assert.equal(reply.json().kind,"REVOCATION");
+      return makeDraft();
+    }},id,String(first.binding_digest)),/PHASE_PLAN_ADMISSION_APPROVAL_INACTIVE/);
     const final=await restarted.view(id,qa);
     assert.equal(final.status,"REVOKED");assert.equal(final.execution_authorized,false);
+    await assert.rejects(restarted.readApprovalHistory(source,id,String(first.binding_digest)),/PHASE_PLAN_REVIEW_SOURCE_UNAVAILABLE/);
+    available=true;
+    const archived=await restarted.readApprovalHistory(source,id,String(first.binding_digest));
+    assert.equal(archived.handoff_scope,"HISTORICAL_OWNED_RESULTS_ONLY");
+    assert.equal(archived.approval_current_status,"REVOKED");
+    assert.equal(archived.binding_digest,acceptedOrigin.binding_digest,"撤回不改写已发生动作的原批准身份");
     assert.deepEqual((await submit(body)).json(),accepted.json());
   });
