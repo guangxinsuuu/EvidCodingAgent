@@ -11,7 +11,7 @@ import type {RepairAttemptResult,RepairReviewObject} from "./repair-approvals.js
 const execute=promisify(execFile);
 const sha=(bytes:Buffer)=>createHash("sha256").update(bytes).digest("hex");
 const gitId=/^[a-f0-9]{40}$/;
-const maxSource=512*1024,maxBundle=64*1024*1024;
+const maxSource=512*1024,maxBundle=64*1024*1024,maxComparisonFile=16*1024;
 const strictText=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true});
 const exportBranch="refs/heads/egap-repair-candidate";
 
@@ -43,6 +43,10 @@ const gitText=async(directory:string,args:string[],options?:Parameters<typeof gi
 interface ApprovedFile {path:string;sha256:string;source:string;mode:"100644"|"100755"}
 export interface RepairWorkspace {
   objects:string;directory:string;baseline:string;parent:string;parent_tree:string;files:ApprovedFile[];
+}
+export interface ApprovedComparisonDelta {
+  path:string;status:"COMPLETE"|"EXCEEDS_CONTEXT"|"UNREADABLE_ENCODING";
+  diff_sha256:string;unified_diff:string|null;
 }
 export interface RepairEdits {
   outcome:"PROPOSE_CHANGES"|"NO_CHANGE"|"SCOPE_CHANGE";
@@ -91,6 +95,25 @@ export async function prepareRepairWorkspace(directory:string,sourceCheckout:str
   requireThat(files.length>0&&files.reduce((sum,file)=>sum+Buffer.byteLength(file.source),0)<=maxSource,
     "REPAIR_SOURCE_INPUT_LIMIT");
   return {objects,directory,baseline:baseline.commit,parent:candidate.commit,parent_tree:candidate.tree,files};
+}
+
+/**
+ * 原候选及稳定基线均已导入受信 Git 对象库。只读取与写授权相同的文件路径，
+ * 标明比较方向，供编码器理解变更影响。过大或无法按 UTF-8 阅读的差异只传全量摘要和缺项。
+ */
+export async function readApprovedComparison(workspace:RepairWorkspace):Promise<ApprovedComparisonDelta[]> {
+  const deltas:ApprovedComparisonDelta[]=[];
+  for(const file of workspace.files) {
+    const beforeAfter=await git(workspace.objects,["diff","--no-color","--no-ext-diff","--no-textconv","--no-renames","--unified=3",
+      workspace.baseline,workspace.parent,"--",file.path]);
+    let unified_diff:string|null=null,status:ApprovedComparisonDelta["status"]="EXCEEDS_CONTEXT";
+    if(beforeAfter.length<=maxComparisonFile) {
+      try {unified_diff=strictText.decode(beforeAfter);status="COMPLETE";}
+      catch {status="UNREADABLE_ENCODING";}
+    }
+    deltas.push({path:file.path,status,diff_sha256:sha(beforeAfter),unified_diff});
+  }
+  return deltas;
 }
 
 /** 编码器的文本只是提案。路径必须恰好命中获批文件，不允许新文件、删除、重复或任意命令。 */

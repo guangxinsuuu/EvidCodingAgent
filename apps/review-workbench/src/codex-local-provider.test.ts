@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {expandLocalCodexEdits} from "./codex-local-provider.js";
+import {expandLocalCodexEdits,LocalCodexProposalPort} from "./codex-local-provider.js";
 
 const file={path:"src/lease.py",source:"def delay():\n    return base_ms * 12\n",sha256:"a".repeat(64)};
 
@@ -19,4 +19,13 @@ test("Code proposal 拒绝文件越界、重复文本位置和没有编辑的变
   assert.throws(()=>expandLocalCodexEdits(proposal(file.path,"e","j"),[file]),/REPAIR_CODEX_EDIT_NOT_UNIQUE/);
   assert.throws(()=>expandLocalCodexEdits(proposal(file.path,"base_ms","base_ms"),[file]),/REPAIR_CODEX_EDIT_INVALID/);
   assert.throws(()=>expandLocalCodexEdits({outcome:"PROPOSE_CHANGES",reason:"要求批准变更",edits:[]},[file]),/REPAIR_CODEX_SCHEMA_INVALID/);
+});
+
+test("增加可见的 B→C0 对照需要新通道身份，历史批准仍绑定原输入形状",()=>{
+  const config={docker_binary:"/usr/bin/docker",docker_socket:"/tmp/docker.sock",image_id:"sha256:"+"1".repeat(64),
+    model:{endpoint:"http://127.0.0.1:11434",name:"local",digest:"2".repeat(64),timeoutMs:10000,maxOutputTokens:500}};
+  const old=new LocalCodexProposalPort(config),versioned=new LocalCodexProposalPort({...config,source_context:"VERSIONED_DIFF_V1"});
+  assert.equal(old.identity.adapter,"codex-local-stdio.v1");
+  assert.equal(versioned.identity.adapter,"codex-local-stdio.v2");
+  assert.notEqual(old.identity.identity_digest,versioned.identity.identity_digest);
 });

@@ -236,9 +236,17 @@ pgTest("单次批准从准确 C0 封存完整 C1，数据库结算中断后只�
   const f=await localCandidate(t),calls={n:0};
   await f.store.decide(f.id,f.owner,f.approval());
   const provider:CodingProposalPort={identity:{adapter:"scripted-protocol",execution_mode:"scripted-fake",identity_digest:"7".repeat(64)},
+    sourceContext:"VERSIONED_DIFF_V1",
     async propose(input) {
       calls.n++; assert.deepEqual(input.files.map(file=>file.path),[sourcePath]);
       assert.match(input.files[0]!.source,/60/);
+      assert.equal(input.comparison?.baseline_commit,f.baseline.commit);
+      assert.equal(input.comparison?.repair_input_commit,f.candidate.commit);
+      const comparison=input.comparison?.files[0];
+      assert.equal(comparison?.path,sourcePath);
+      assert.equal(comparison?.status,"COMPLETE");
+      assert.match(comparison?.unified_diff??"",/-LEASE_MULTIPLIER = 1\n\+LEASE_MULTIPLIER = 60/);
+      assert.equal(comparison?.diff_sha256,createHash("sha256").update(comparison!.unified_diff!).digest("hex"));
       return {proposal:{outcome:"PROPOSE_CHANGES",reason:"校准单一租约条件。",edits:[
         {path:sourcePath,content:"LEASE_MULTIPLIER = 1\n"}]},usage:{input_tokens:null,output_tokens:null}};
     }};

@@ -35,7 +35,8 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
   const config:RepairConfig=JSON.parse(await read(filename));
   const fields=["schema_version","provider",...(argv[0]==="identify"?[]:[
     "phase_worker_config_file","workbench_dsn_file","source_checkout","attempt_root","policy","approval_id"])];
-  if(!exact(config,fields)||config.schema_version!==1||!exact(config.provider,["docker_binary","docker_socket","image_id","model"])||
+  if(!exact(config,fields)||config.schema_version!==1||!exact(config.provider,["docker_binary","docker_socket","image_id","model",
+    ...(config.provider?.source_context!==undefined?["source_context"]:[])])||
     !exact(config.provider.model,["endpoint","name","digest","timeoutMs","maxOutputTokens",...(config.provider.model?.seed!==undefined?["seed"]:[])]))
     throw new Error("REPAIR_CODEX_CONFIG_INVALID");
   const provider=new LocalCodexProposalPort(config.provider);

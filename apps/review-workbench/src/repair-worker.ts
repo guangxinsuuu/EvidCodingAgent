@@ -4,17 +4,21 @@ import {digest} from "@egap/verify-runtime/review-inputs";
 import {phasePrivateDirectory,publishPrivateOnce} from "./phase-result-launch-store.js";
 import {readPhasePrivateFile} from "./phase-result-mcp.js";
 import {assertRepairProvider,localRepairReservation,validateRepairDispatchReceipt,type RepairApprovalStore,type RepairAttemptResult,type RepairDispatchReceipt,type RepairReservation} from "./repair-approvals.js";
-import {freezeRepairCandidate,prepareRepairWorkspace,readSealedRepairCandidate,validateRepairEdits,type RepairWorkspace} from "./repair-candidate.js";
+import {freezeRepairCandidate,prepareRepairWorkspace,readApprovedComparison,readSealedRepairCandidate,validateRepairEdits,
+  type ApprovedComparisonDelta,type RepairWorkspace} from "./repair-candidate.js";
 
 export interface CodingInput {
   task:{requirement_ref:string;obligation_ref:string;observation_field:string;expected_value:unknown;observed:unknown};
   files:ReadonlyArray<{path:string;sha256:string;source:string}>;
   deadline:string;
   dispatch_id:string;
+  comparison?:{baseline_commit:string;repair_input_commit:string;files:ApprovedComparisonDelta[];
+    retained_assertion:unknown;original_evidence_digest:string};
   recordProviderEvidence(kind:"launch"|"model-request"|"model-response"|"cleanup",value:unknown):Promise<void>;
 }
 export interface CodingProposalPort {
   identity:RepairDispatchReceipt["provider"];
+  readonly sourceContext?:"VERSIONED_DIFF_V1";
   propose(input:CodingInput,signal:AbortSignal):Promise<{proposal:unknown;usage:RepairDispatchReceipt["usage"]}>;
 }
 /** 适配器可能已收取模型回执，但后续的提案格式或沙盒终态失败。原消耗独立结算。 */
@@ -94,6 +98,9 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
   const scratch=await mkdtemp(path.join(artifactRoot,".repair-input-"));
   try {
     const workspace=await prepareRepairWorkspace(scratch,sourceCheckout,reviewed);
+    const comparison=provider.sourceContext==="VERSIONED_DIFF_V1"?{baseline_commit:workspace.baseline,repair_input_commit:workspace.parent,
+      files:await readApprovedComparison(workspace),retained_assertion:reviewed.brief.recheck.acceptance_assertion,
+      original_evidence_digest:reviewed.brief.recheck.evidence_digest}:undefined;
     const dispatch=await store.beginDispatch(request,providerIdentity);
     if(!dispatch.dispatch_authorized)return {state:"POSSIBLY_IN_FLIGHT",attempt_id:request.attempt_id,dispatch_id:dispatch.dispatch_id} as const;
     if(!dispatch.dispatch_id||!dispatch.max_run_until)throw new Error("REPAIR_DISPATCH_RECEIPT_INVALID");
@@ -104,7 +111,7 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
       const brief=reviewed.brief;
       const replied=await requestProposal(provider,{task:{requirement_ref:brief.finding.requirement_ref,obligation_ref:brief.finding.obligation_ref,
         observation_field:brief.recheck.observation_field,expected_value:brief.recheck.expected_value,observed:brief.finding.observed},
-        files:sourceInput(workspace),deadline:dispatch.max_run_until,dispatch_id:dispatch.dispatch_id,
+        files:sourceInput(workspace),deadline:dispatch.max_run_until,dispatch_id:dispatch.dispatch_id,...(comparison?{comparison}:{}),
         recordProviderEvidence:async(kind,value)=>{
           // 仅可信适配器读取回调。候选源码和模型无法选择主机路径或覆盖既有原件。
           if(!["launch","model-request","model-response","cleanup"].includes(kind))throw new Error("REPAIR_PROVIDER_EVIDENCE_INVALID");
