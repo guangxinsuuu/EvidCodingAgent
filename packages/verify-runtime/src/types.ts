@@ -6,6 +6,7 @@ import { validateProductBinding, type ProductBinding } from "./product-authority
 import { validateSourceBindings, type SourceBinding, type SourceReader } from "./source-authority.js";
 import { validateSourceStructures } from "./source-investigation.js";
 import {validatePhaseResultBinding,type PhaseResultTaskBinding,type PhaseResultSourcePort} from "./phase-result-source.js";
+import {validateRepairRecheckSource,type RepairRecheckSourceBinding,type RepairRecheckSourcePort} from "./repair-recheck-source.js";
 import { parseReviewRequest, type ReviewRequest, type ReviewTask, type ReviewDecisionProposal,
   type DecisionProposal, type HypothesisUpdate, type EvidenceReviewInput, type EvidenceDecisionProposal } from "@egap/contracts";
 
@@ -32,6 +33,8 @@ export interface ReleaseBundle {
   external_sources?: SourceBinding[];
   /** 受信实验结果续查；独立身份/权限与 MCP 原件，不继承父 Run 的覆盖或预算。 */
   phase_result_source?:PhaseResultTaskBinding;
+  /** 新候选的独立复验原件。保留比较基线、修复输入和本次验证的不同身份。 */
+  repair_recheck_source?:RepairRecheckSourceBinding;
 }
 export type RuntimeBundle = ReleaseBundle | EvidenceReviewInput;
 export type RuntimeProposal = DecisionProposal | EvidenceDecisionProposal | ReviewDecisionProposal;
@@ -48,6 +51,7 @@ export interface RuntimeConfig {
   evidenceReadPort?: EvidenceReadPort;
   sourceReader?: SourceReader;
   phaseResultSource?:PhaseResultSourcePort;
+  repairRecheckSource?:RepairRecheckSourcePort;
   /** 仅受信启动器可提供；不从 bundle/HTTP/模型读取确认权限。 */
   planningConfirmation?: PlanningConfirmation;
   /** 受信启动配置选择；默认先选能力。DIRECT_DRAFT 仅保留历史接口的对比/兼容路径。 */
@@ -151,7 +155,7 @@ export function validateBundle(value: unknown): ReleaseBundle {
   for (const id of [b.baseline_sha, b.candidate_sha, b.catalog_commit, b.catalog_basis_commit])
     requireThat(typeof id === "string" && /^[0-9a-f]{40}$/.test(id), "INVALID_COMMIT_IDENTITY", 400);
   requireThat(typeof b.goal === "string" && b.goal.length > 0 && b.goal.length <= 4000 &&
-    Array.isArray(b.changes) && b.changes.length > 0 && b.changes.length <= 100 &&
+    Array.isArray(b.changes) && (b.changes.length > 0 || !!b.repair_recheck_source) && b.changes.length <= 100 &&
     Array.isArray(b.materials) && b.materials.length <= 200 &&
     Array.isArray(b.requirement_refs) && (b.schema_version === 2 || b.requirement_refs.length > 0) &&
     Array.isArray(b.current_candidate_coverage) && b.current_candidate_coverage.length === 0 &&
@@ -181,5 +185,6 @@ export function validateBundle(value: unknown): ReleaseBundle {
   }
   validateSourceStructures(b);
   validatePhaseResultBinding(b);
+  validateRepairRecheckSource(b);
   return structuredClone(b);
 }

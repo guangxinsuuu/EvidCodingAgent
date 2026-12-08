@@ -1,6 +1,7 @@
 import {assessReviewBasis} from "./review-planning.js";
 import {materialReadWindows,type ReadWindow} from "./read-windows.js";
 import {phaseResultReadStatus} from "./phase-result-source.js";
+import {repairRecheckReadStatus} from "./repair-recheck-source.js";
 import {directSelectionObservation,registeredContracts,selectableCapabilityDiffs,selectionOptions} from "./capability-selection.js";
 import {sourceInvestigation} from "./source-investigation.js";
 import {digest,type Json,type Material,type ReleaseBundle,type RunState} from "./types.js";
@@ -14,6 +15,11 @@ import {reviewWorkingEvidence} from "./working-evidence.js";
  */
 export function investigationReadingFocus(bundle:ReleaseBundle,state:RunState,grounded:readonly string[]):Json {
   if(state.review_planning_mode!=="CAPABILITY_FIRST")return {status:"OPEN_INVESTIGATION",restricted_material_refs:null};
+  if(bundle.repair_recheck_source) {
+    const recheck=repairRecheckReadStatus(bundle,state);
+    return {...recheck,restricted_material_refs:recheck.unread_material_refs,
+      next_question:"Read the exact C1 and baseline originals for the retained obligation."};
+  }
   const basis=assessReviewBasis(bundle,state.planning_confirmation);
   if(basis.eligible_requirement_refs.some(ref=>grounded.includes(ref))) {
     const result=phaseResultReadStatus(bundle,state);

@@ -43,6 +43,7 @@
     "review:cli": "node apps/review-workbench/dist/cli.js",
     "review:worker": "pnpm build && node apps/review-workbench/dist/evidence-worker.js",
     "review:phase-results": "pnpm build && node apps/review-workbench/dist/phase-result-cli.js",
+    "review:repair-recheck": "pnpm build && node apps/review-workbench/dist/repair-recheck-worker.js",
     "test:review": "pnpm build && node --test apps/review-workbench/dist/*.test.js",
     "test:github-app": "pnpm build && node --test --test-concurrency=1 apps/github-app/dist/*.test.js",
     "github:serve": "pnpm build && node apps/github-app/dist/main.js",

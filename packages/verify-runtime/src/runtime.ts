@@ -5,6 +5,7 @@ import {assessCapabilityGap} from "./capability-gap.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
 import {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} from "./phase-finding.js";
 import {validatePhaseResultParent,type PhaseResultReviewBundle} from "./phase-result-source.js";
+import {repairRecheckPrompt,repairRecheckReadStatus,type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { buildEvidenceResponse, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint } from "./evidence-profile.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
@@ -77,6 +78,7 @@ export class Runtime {
     modules["working-evidence.js"]=sha(readFileSync(new URL("working-evidence.js",import.meta.url),"utf8"));
     modules["decision-prompt.js"]=sha(readFileSync(new URL("decision-prompt.js",import.meta.url),"utf8"));
     modules["phase-finding.js"]=sha(readFileSync(new URL("phase-finding.js",import.meta.url),"utf8"));
+    modules["repair-recheck-source.js"]=sha(readFileSync(new URL("repair-recheck-source.js",import.meta.url),"utf8"));
     modules["model-action-names.js"]=sha(readFileSync(new URL("model-action-names.js",import.meta.url),"utf8"));
     modules["observation-definitions.js"]=sha(readFileSync(new URL("observation-definitions.js",import.meta.url),"utf8"));
     for (const path of ["planning-capability-registry.js", "profiled-phase-planning.js",
@@ -99,6 +101,8 @@ export class Runtime {
       evidence_dispatch_fence: Boolean(config.assertEvidenceDispatchAllowed),
       phase_result_source:config.phaseResultSource?.identity ?? null,
       phase_result_read_transport:config.phaseResultSource ? "MCP_PHASE_RESULT" : null,
+      ...(config.repairRecheckSource?{repair_recheck_source:config.repairRecheckSource.identity,
+        repair_recheck_read_transport:"MCP_REPAIR_RECHECK",repair_recheck_prompt_sha256:sha(repairRecheckPrompt)}:{}),
       capability_contract_sha256: capabilityContractDigest,
       phase_contract_sha256: digest(phaseContract),
       planning_registry_sha256: planningForProduct(productId).identity,
@@ -135,6 +139,10 @@ export class Runtime {
     if(bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.phase_result_source) {
       requireThat(bundle.phase_result_source.review_run_id===id,"PHASE_RESULT_RUN_IDENTITY_MISMATCH",400);
       requireThat(this.config.reviewPlanningMode!=="DIRECT_DRAFT","PHASE_RESULT_REVIEW_MODE_REQUIRED",400);
+    }
+    if(bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.repair_recheck_source) {
+      requireThat(bundle.repair_recheck_source.review_run_id===id&&this.project?.profile.repository.kind==="LOCAL_REGISTERED_GIT"&&
+        this.config.reviewPlanningMode!=="DIRECT_DRAFT","REPAIR_RECHECK_RUN_IDENTITY_MISMATCH",400);
     }
     if (bundle.task_mode === "RELEASE_VERIFICATION") {
       const declaredProduct = bundle.product_binding?.product_id;
@@ -189,10 +197,11 @@ export class Runtime {
           digest(r.review_task) === digest(task ?? null)), "REVIEW_REQUEST_REVISION_CONFLICT");
         if (request.predecessor_run_id) {
           const parent = await c.query<{ bundle:unknown;bundle_digest:string;review_task:unknown;status:string;stop_reason:string;
-            profile:string;request: { request_id: string; requester_ref: string; revision: number } }>(
+            profile:string;finding_ref:string;request: { request_id: string; requester_ref: string; revision: number } }>(
             `SELECT bundle,bundle_digest,bundle->'review_request' AS request,state->'review_task' AS review_task,
                     state->>'status' AS status,state->>'stop_reason' AS stop_reason,
-                    state->'identities'->>'registered_review_profile_sha256' AS profile
+                    state->'identities'->>'registered_review_profile_sha256' AS profile,
+                    state->'review_cycle'->>'registered_finding_ref' AS finding_ref
              FROM verify_runtime.runs WHERE id=$1 AND (state->>'project_scope_sha256') IS NOT DISTINCT FROM $2::text`,
             [request.predecessor_run_id, scope]);
           const original = parent.rows[0],old = original?.request;
@@ -210,6 +219,35 @@ export class Runtime {
               requireThat(digest(parentTask.source)===digest(task?.source),"REGISTERED_PHASE_RESULT_SOURCE_CHANGED",409);
               validatePhaseResultParent(parentBundle,bundle as PhaseResultReviewBundle);
             }
+          }
+          if(bundle.repair_recheck_source) {
+            const recheck=bundle.repair_recheck_source;
+            requireThat(original?.bundle_digest===recheck.original_bundle_digest&&original.finding_ref===recheck.finding_ref&&
+              original.status==="STOPPED"&&original.stop_reason==="SCOPED_FINDING_REGISTERED"&&original.profile===this.project?.profileDigest&&
+              request.revision===old.revision+1,"REPAIR_RECHECK_ORIGINAL_FINDING_MISMATCH",409);
+            const parentBundle=validateBundle(original.bundle);
+            const finding=(await c.query<{ref:string;requirement_ref:string;obligation_ref:string;
+              baseline_sha:string;candidate_sha:string}>(`SELECT result->'finding'->>'ref' AS ref,
+                     result->'finding'->'basis'->>'requirement_ref' AS requirement_ref,
+                     result->'finding'->'basis'->>'obligation_ref' AS obligation_ref,
+                     result->'finding'->'basis'->>'baseline_sha' AS baseline_sha,
+                     result->'finding'->'basis'->>'candidate_sha' AS candidate_sha
+                FROM verify_runtime.operations
+               WHERE run_id=$1 AND id=$2 AND status='COMPLETED' AND proposal->>'action_kind'='REPORT_FINDING'
+                 AND result->>'status'='SCOPED_FINDING_REGISTERED_FOR_REVIEW'`,
+              [recheck.original_finding_run_id,recheck.finding_ref.slice(8)])).rows[0];
+            // 任务声明和旧 Run 标记均不能替代原 Finding 动作中的冻结业务义务。
+            requireThat(finding?.ref===recheck.finding_ref&&finding.requirement_ref===recheck.requirement_ref&&
+              finding.obligation_ref===recheck.obligation_ref&&finding.baseline_sha===recheck.baseline.commit&&
+              finding.candidate_sha===recheck.repair_input.commit&&digest(parentBundle)===recheck.original_bundle_digest&&
+              digest(parentBundle.product_binding?.baseline??null)===digest(recheck.baseline)&&
+              digest(parentBundle.product_binding?.candidate??null)===digest(recheck.repair_input)&&
+              digest(parentBundle.review_request?.requirements??null)===digest(request.requirements)&&
+              digest(parentBundle.materials.filter(item=>item.kind==="REGISTERED_RULE_EXCERPT"))===
+                digest(bundle.materials.filter(item=>item.kind==="REGISTERED_RULE_EXCERPT"))&&
+              digest(parentBundle.catalog)===digest(bundle.catalog)&&
+              digest(parentBundle.planning_contracts??null)===digest(bundle.planning_contracts??null),
+              "REPAIR_RECHECK_ORIGINAL_SCOPE_CHANGED",409);
           }
         }
       }
@@ -259,6 +297,11 @@ export class Runtime {
       requireThat(this.config.phaseResultSource,"PHASE_RESULT_SOURCE_PORT_REQUIRED",403);
       receipts.push(await this.config.phaseResultSource.authorize(bundle as PhaseResultReviewBundle));
     }
+    if(bundle.repair_recheck_source) {
+      requireThat(this.config.repairRecheckSource,"REPAIR_RECHECK_SOURCE_PORT_REQUIRED",403);
+      try {receipts.push(await this.config.repairRecheckSource.authorize(bundle as RepairRecheckReviewBundle));}
+      catch {throw new RuntimeError("SOURCE_REPAIR_RECHECK_UNAVAILABLE",503);}
+    }
     return receipts;
   }
   private async sourceAccess(id: string): Promise<Json[]> {
@@ -301,6 +344,8 @@ export class Runtime {
           transport_observation:call.transport_observation })),
         operations: ops.rows.map(op => ({ operation_id: op.id, status: op.status, action_kind: op.proposal.action_kind, result: op.result })),
         current_candidate_coverage: [], final_eligibility: finalEligibility(),
+        ...(bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.repair_recheck_source?
+          {repair_recheck_read_status:repairRecheckReadStatus(bundle,state)}:{}),
       };
     });
   }
@@ -369,12 +414,13 @@ export class Runtime {
       // 收口池与动作仍由 Runtime 准入。这里只缩减发送给模型的导航，保留原裁决依据和恢复身份。
       const closeContext = closing && capabilityFirst(s) ? projectBoundPlanCloseContext(view) : null;
       const modelView = closeContext?.view ?? view;
-      const promptProjection=row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.schema_version===2&&capabilityFirst(s)
+      const recheck=row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.repair_recheck_source;
+      const promptProjection=!recheck&&row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.schema_version===2&&capabilityFirst(s)
         ? projectDecisionPrompt(capabilityFirstPrompt,modelView) : null;
       const request = { model: this.config.model.name, stream: false, format: modelBodySchema(row.bundle, s),
         options: { temperature: 0, seed: this.config.model.seed ?? 19, num_ctx: 16384, num_predict: this.config.model.maxOutputTokens },
         keep_alive: "5m", messages: [
-          { role: "system", content: (row.bundle.task_mode === "EVIDENCE_REVIEW" ? evidenceProfilePrompt + "\n" + evidenceShapeHint() : row.bundle.schema_version === 2 ? (promptProjection?.text??reviewPrompt) : this.config.plannerPrompt + "\n" + modelShapeHint()) },
+          { role: "system", content: recheck ? repairRecheckPrompt : (row.bundle.task_mode === "EVIDENCE_REVIEW" ? evidenceProfilePrompt + "\n" + evidenceShapeHint() : row.bundle.schema_version === 2 ? (promptProjection?.text??reviewPrompt) : this.config.plannerPrompt + "\n" + modelShapeHint()) },
           { role: "user", content: JSON.stringify({ context_view: modelView,
             execution_limits: { model_calls_remaining_after_this: s.limits.model_calls - s.model_calls_used,
               discovery_calls_remaining_after_this: pendingRepair || closing ? 0 : Math.max(0, discoveryLimit - discoveryUsed - 1),
@@ -527,11 +573,12 @@ export class Runtime {
     return this.getCall(registered.id);
   }
   private async evidenceAuthorizationValid(id: string): Promise<boolean> {
-    if (!this.config.assertEvidenceDispatchAllowed && !this.config.phaseResultSource) return true;
+    if (!this.config.assertEvidenceDispatchAllowed && !this.config.phaseResultSource && !this.config.repairRecheckSource) return true;
     const row = (await this.store.pool.query<{bundle:RunRow["bundle"]}>("SELECT bundle FROM verify_runtime.runs WHERE id=$1",[id])).rows[0];
     if(!row)return false;
     try {
-      if(row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.phase_result_source)await this.authorizeSources(row.bundle);
+      if(row.bundle.task_mode==="RELEASE_VERIFICATION"&&(row.bundle.phase_result_source||row.bundle.repair_recheck_source))
+        await this.authorizeSources(row.bundle);
       if(row.bundle.task_mode==="EVIDENCE_REVIEW"&&this.config.assertEvidenceDispatchAllowed)await this.config.assertEvidenceDispatchAllowed(id);
       return true;
     } catch {return false;}
@@ -930,7 +977,12 @@ export class Runtime {
           s.status = "PLANNED"; s.stop_reason = "PLANNING_SLICE_COMPLETE";
         }
       } else if (p.action_kind === "REQUEST_FINAL") { result = { status: "NOT_ELIGIBLE", ...finalEligibility() }; }
-      else if (p.action_kind === "STOP") { result = { status: "STOPPED", reason: p.payload.reason }; s.status = "STOPPED"; s.stop_reason = p.payload.reason; }
+      else if (p.action_kind === "STOP") {
+        const recheck=row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.repair_recheck_source;
+        result = {status:"STOPPED",reason:p.payload.reason,
+          ...(recheck?{repair_recheck_read_status:repairRecheckReadStatus(row.bundle as ReleaseBundle,s)}:{})};
+        s.status = "STOPPED"; s.stop_reason = p.payload.reason;
+      }
       else {
         result = { status: "PROPOSED_ONLY", action_kind: p.action_kind, proposal: p.payload,
           trusted_finding: false, external_message_sent: false, experiment_executed: false };
@@ -990,7 +1042,10 @@ export class Runtime {
         const content = m.content.split("\n").slice(p.payload.start_line - 1, p.payload.end_line).join("\n");
         requireThat(Buffer.byteLength(content) <= 16_384, "FRAGMENT_TOO_LARGE");
         const phaseRead=bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.phase_result_source&&m.kind==="CURRENT_PHASE_RESULT";
-        const readPort=phaseRead ? this.config.phaseResultSource : bundle.task_mode==="EVIDENCE_REVIEW" ? this.config.evidenceReadPort : undefined;
+        const recheckRead=bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.repair_recheck_source&&m.kind==="CURRENT_REPAIR_RECHECK";
+        const readPort=recheckRead ? this.config.repairRecheckSource : phaseRead ? this.config.phaseResultSource :
+          bundle.task_mode==="EVIDENCE_REVIEW" ? this.config.evidenceReadPort : undefined;
+        requireThat(!recheckRead||readPort,"REPAIR_RECHECK_SOURCE_PORT_REQUIRED",403);
         if (readPort) {
           let timeout: ReturnType<typeof setTimeout> | undefined;
           // Adapter 也可设更短超时；Runtime 自己仍给外部 Promise 加上硬上界。
@@ -1006,9 +1061,9 @@ export class Runtime {
         result = {status,receipt_ref:"read:"+op.id,material_ref:m.material_ref,candidate_epoch:epoch,
           ...(sourceAuthorization.length ? { source_authorization: sourceAuthorization } : {}),
           source_sha256:m.sha256,fragment_sha256:sha(content),start_line:p.payload.start_line,end_line:p.payload.end_line,content,
-          evidence_kind:phaseRead ? "CURRENT_PHASE_EXPERIMENT_OBSERVATION" : bundle.task_mode === "EVIDENCE_REVIEW" ? "PINNED_ARCHIVED_EVIDENCE" : "PINNED_MATERIAL_EXCERPT",
-          transport:phaseRead ? "MCP_PHASE_RESULT" : bundle.task_mode === "EVIDENCE_REVIEW" && this.config.evidenceReadPort ? "MCP_ARCHIVE" : bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.external_sources&&sourceAuthorization.length ? "SOURCE_HTTP_REAUTHORIZED_SNAPSHOT" : "PINNED_MEMORY",
-          ...(phaseRead ? {proves_scoped_execution_observations:true,proves_full_business_correctness:false} : {}),
+          evidence_kind:recheckRead ? "CURRENT_REPAIR_RECHECK_OBSERVATION" : phaseRead ? "CURRENT_PHASE_EXPERIMENT_OBSERVATION" : bundle.task_mode === "EVIDENCE_REVIEW" ? "PINNED_ARCHIVED_EVIDENCE" : "PINNED_MATERIAL_EXCERPT",
+          transport:recheckRead ? "MCP_REPAIR_RECHECK" : phaseRead ? "MCP_PHASE_RESULT" : bundle.task_mode === "EVIDENCE_REVIEW" && this.config.evidenceReadPort ? "MCP_ARCHIVE" : bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.external_sources&&sourceAuthorization.length ? "SOURCE_HTTP_REAUTHORIZED_SNAPSHOT" : "PINNED_MEMORY",
+          ...(recheckRead||phaseRead ? {proves_scoped_execution_observations:true,proves_full_business_correctness:false} : {}),
           ...( "provenance" in m ? {provenance:m.provenance} : {git_commit:m.git_commit}),proves_current_business_behavior:false};
         if (!(await this.evidenceAuthorizationValid(id))) {
           status="CANCELLED";result={status,error_code:"EVIDENCE_AUTHORIZATION_REVOKED",discarded_receipt:result};

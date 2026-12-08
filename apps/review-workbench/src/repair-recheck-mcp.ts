@@ -42,17 +42,22 @@ export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort
   constructor(private readonly ticketFile:string,private readonly runnerDigest:string) {
     requireThat(path.isAbsolute(ticketFile)&&hash.test(runnerDigest),"REPAIR_RECHECK_INSTALLATION_INVALID");
   }
-  async readFresh(binding:Readonly<RepairRecheckEvidenceBinding>):Promise<unknown> {
+  /** 启动时从独立 QA 账本发现确切范围。HTTP/MCP 调用者没有这个入口。 */
+  async loadOriginal(permitId:string):Promise<unknown> {
+    requireThat(uuid.test(permitId),"REPAIR_RECHECK_PERMIT_INVALID");
     const root=await realpath(rootPath);
     await readPhasePrivateFile(this.ticketFile,65_536);
     try {
       const {stdout}=await runNative(path.join(root,"tools/product-boundary/.venv/bin/python"),
-        [path.join(root,"tools/ml-inference/lease_recheck_result.py"),"--ticket",this.ticketFile,"--permit-id",binding.permit_id,
+        [path.join(root,"tools/ml-inference/lease_recheck_result.py"),"--ticket",this.ticketFile,"--permit-id",permitId,
           "--runner-sha256",this.runnerDigest],
         {cwd:root,encoding:"utf8",timeout:18_000,maxBuffer:256*1024,env:{PATH:process.env.PATH,
           LANG:"en_US.UTF-8",PYTHONNOUSERSITE:"1",PYTHONDONTWRITEBYTECODE:"1"}});
       return JSON.parse(stdout) as unknown;
     } catch {throw new Error("REPAIR_RECHECK_REVALIDATION_FAILED");}
+  }
+  async readFresh(binding:Readonly<RepairRecheckEvidenceBinding>):Promise<unknown> {
+    return this.loadOriginal(binding.permit_id);
   }
 }
 

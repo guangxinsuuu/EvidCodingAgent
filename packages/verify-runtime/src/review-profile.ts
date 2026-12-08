@@ -7,6 +7,7 @@ import { sourceInvestigation } from "./source-investigation.js";
 import { admissionControlForecast, admissionForecastFields, primaryAdmissionEffect, uniqueAdmissionContrast } from "./business-packs/saas-support-admission-effect.js";
 import { investigationReadingFocus, investigationReadCatalog } from "./investigation-reading.js";
 import {phaseResultReadStatus} from "./phase-result-source.js";
+import {repairRecheckReadStatus} from "./repair-recheck-source.js";
 import {assessPhaseFinding} from "./phase-finding.js";
 import {modelActionEncoding,modelActionName,expandModelActionNames,capabilityGapModelName,capabilityGapLedgerName} from "./model-action-names.js";
 import {canDeclareCapabilityGap,capabilityGapModelSchema} from "./capability-gap.js";
@@ -24,6 +25,7 @@ export function currentSelection(bundle: ReleaseBundle, state: RunState): NonNul
 }
 /** 主图阶段由权威回执导出，不由模型自由声明；当前反例可进入限定问题审查。 */
 export function reviewPlanningStage(bundle: ReleaseBundle, state: RunState): string {
+  if(bundle.repair_recheck_source)return "REVIEW_CURRENT_REPAIR_RECHECK";
   if (assessPhaseFinding(bundle,state).status === "SCOPED_FAILURE_SUPPORTED") return "REVIEW_SCOPED_FINDING";
   if (currentPlanReady(bundle,state)) return "REVIEW_BOUND_PLAN";
   if (state.review_repair?.status === "PENDING") return "REPAIR_REJECTED_PROPOSAL";
@@ -271,6 +273,10 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
   }
   return { repair_focus:repairFocus,...(forecast?{admission_forecast_basis:forecast}:{}),
     ...(phaseScope?{phase_plan_review_scope:phaseScope}:{}),...base,latest_feedback:feedback,
+    ...(bundle.repair_recheck_source?{repair_recheck_read_status:repairRecheckReadStatus(bundle,state),
+      candidate_recheck:{original_finding_ref:bundle.repair_recheck_source.finding_ref,
+        requirement_ref:bundle.repair_recheck_source.requirement_ref,obligation_ref:bundle.repair_recheck_source.obligation_ref,
+        baseline_sha:bundle.baseline_sha,repair_input_sha:bundle.repair_recheck_source.repair_input.commit,candidate_sha:bundle.candidate_sha}}:{}),
     // 未读材料先给准确引用和窗口；Git 版本在 task、原件摘要在完整 READ 回执。
     // 不重复每个源码路径的标题、仓库和整串提交摘要；原件和 READ 证明留在账本，
     // 当轮正文及精确回看目录由 working-evidence / investigationReadCatalog 投影。
@@ -361,6 +367,10 @@ export function reviewObservationBasis(bundle: ReleaseBundle, state: RunState): 
  * PENDING 修正分支独立于预留中的 attempts_used，保持同次模型调用的 context_ref 稳定。
  */
 export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, grounded: readonly string[] = []): string[] {
+  if(bundle.repair_recheck_source) {
+    const ready=repairRecheckReadStatus(bundle,state).status==="REPAIR_RECHECK_READ_COMPLETE";
+    return ready||state.reads_used>=state.limits.reads ? ["STOP"] : ["READ","STOP"];
+  }
   const cycle = state.review_cycle;
   const basis = assessReviewBasis(bundle, state.planning_confirmation);
   const planReady = currentPlanReady(bundle,state);

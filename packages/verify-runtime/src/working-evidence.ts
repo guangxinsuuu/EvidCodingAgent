@@ -37,8 +37,10 @@ export function verifiedReadReceipt(bundle:ReleaseBundle,state:RunState,receipt:
   // 兼容字段，实际 READ 保存的是父 Run/permit/配对版本等 provenance。
   // 只对已登记的此类材料采用完整来源绑定，不能因缺 Git 字段拒绝真实 MCP 回执，
   // 也不能让普通内存读取通过填一个 candidate_sha 冒充实际结果。
-  const sourceMatches=material?.kind==="CURRENT_PHASE_RESULT" ?
-    receipt.transport==="MCP_PHASE_RESULT"&&material.provenance!==undefined&&
+  const sourceTransport=material?.kind==="CURRENT_PHASE_RESULT" ? "MCP_PHASE_RESULT" :
+    material?.kind==="CURRENT_REPAIR_RECHECK" ? "MCP_REPAIR_RECHECK" : undefined;
+  const sourceMatches=sourceTransport ?
+    receipt.transport===sourceTransport&&material?.provenance!==undefined&&
       digest(receipt.provenance??null)===digest(material.provenance) : receipt.git_commit===material?.git_commit;
   if(!material || receipt.status!=="COMPLETED" || typeof receipt.receipt_ref!=="string" ||
     state.read_receipts.filter(r=>r.receipt_ref===receipt.receipt_ref).length!==1 ||

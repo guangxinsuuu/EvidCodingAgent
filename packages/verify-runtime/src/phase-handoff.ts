@@ -43,7 +43,7 @@ function revalidatePhaseHandoff(snapshot: PhaseReviewSnapshot, expected: Expecte
   const { run, operations, calls } = snapshot, state = run.state;
   const bundle = validateBundle(run.bundle);
   // 配对结果续查只能读原回执。即使模型在续查里形成新计划，也没有签出执行许可的资格。
-  requireThat(!bundle.phase_result_source, "PHASE_RESULT_REVIEW_NOT_EXECUTABLE");
+  requireThat(!bundle.phase_result_source&&!bundle.repair_recheck_source, "PHASE_RESULT_REVIEW_NOT_EXECUTABLE");
   requireThat(run.id === expected.run_id && state.run_id === run.id && bundle.schema_version === 2 &&
     bundle.baseline_sha === expected.baseline_sha && bundle.candidate_sha === expected.candidate_sha &&
     run.bundle_digest === digest(bundle), "PHASE_HANDOFF_TASK_MISMATCH");
