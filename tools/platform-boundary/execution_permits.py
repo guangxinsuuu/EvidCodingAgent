@@ -17,6 +17,8 @@ from psycopg.types.json import Jsonb
 from phase_evidence import digest
 
 POOLS = {"product_requests", "source_steps", "observations", "reconciliation", "qa_checks"}
+QA_READINESS = {"saas-phase-v1": ("late_usage.observe.old", "post_claim_usage.observe.old"),
+                "ml-lease-v1": ("ml.observe.pair",)}
 
 
 class PermitError(RuntimeError):
@@ -82,7 +84,10 @@ class ExecutionPermits:
         require(type(ttl_seconds) is int and 1 <= ttl_seconds <= 14400, "PERMIT_TTL_INVALID")
         require(set(limits) == POOLS and all(type(v) is int and 0 <= v <= 1000 for v in limits.values())
                 and limits["reconciliation"] > 0 and limits["qa_checks"] >= 2, "PERMIT_LIMITS_INVALID")
-        require(set(binding) == {"run_id", "plan_binding_digest", "baseline", "candidate", "qa_binding_digest", "executor_digest", "execution_config_digest"}, "PERMIT_BINDING_INVALID")
+        keys = {"run_id", "plan_binding_digest", "baseline", "candidate", "qa_binding_digest", "executor_digest", "execution_config_digest"}
+        require(set(binding) in (keys, keys | {"qa_profile"}), "PERMIT_BINDING_INVALID")
+        qa_profile = binding.get("qa_profile", "saas-phase-v1")
+        require(isinstance(qa_profile, str) and qa_profile in QA_READINESS, "PERMIT_QA_PROFILE_INVALID")
         try:
             UUID(binding["run_id"])
         except (ValueError, TypeError, AttributeError):
@@ -157,10 +162,11 @@ class ExecutionPermits:
                 # 只检查已经完成阶段的原件，不产生新的业务副作用；即使探索额度耗尽、
                 # 许可过期/撤销，单独预留的两次 QA 仍可有界结算，不能借给普通动作。
                 require(descriptor.get("qa_binding_digest") == permit["binding"]["qa_binding_digest"], "PERMIT_QA_IDENTITY_CHANGED")
+                keys = QA_READINESS[permit["binding"].get("qa_profile", "saas-phase-v1")]
                 ready = conn.execute(self.q("SELECT operation_key FROM {s}.actions WHERE permit_id=%s AND experiment_id=%s "
                     "AND purpose='EXECUTE' AND status='COMPLETED' AND pool='observations' AND operation_key=ANY(%s)"),
-                    (permit_id, experiment_id, ["late_usage.observe.old", "post_claim_usage.observe.old"])).fetchall()
-                require(len(ready) == 2, "PERMIT_QA_PHASES_INCOMPLETE")
+                    (permit_id, experiment_id, list(keys))).fetchall()
+                require(len(ready) == len(keys), "PERMIT_QA_PHASES_INCOMPLETE")
             existing = conn.execute(self.q("SELECT * FROM {s}.actions WHERE permit_id=%s AND experiment_id=%s AND operation_key=%s"),
                                     (permit_id, experiment_id, operation_key)).fetchone()
             if existing:
