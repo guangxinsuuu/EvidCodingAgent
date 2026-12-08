@@ -105,3 +105,5 @@ export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput) {
   const fingerprint=digest(body);
   return {...body,brief_ref:"repair-brief:"+fingerprint,brief_digest:fingerprint};
 }
+
+export type PhaseRepairBrief=Awaited<ReturnType<typeof exportPhaseRepairBrief>>;

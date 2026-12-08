@@ -50,6 +50,8 @@ const limitationLabels = {
 
 const PENDING_PREFIX = 'egap.review.pending.v1:';
 const WORKFLOW_PENDING_PREFIX = 'egap.review.pending.v2:';
+const REPAIR_PENDING_PREFIX = 'egap.repair.pending.v1:';
+function repairPendingOwner(actor) { return `${REPAIR_PENDING_PREFIX}${encodeURIComponent(actor.tenant_id)}:${encodeURIComponent(actor.id)}:`; }
 function pendingOwner(actor) { return `${PENDING_PREFIX}${encodeURIComponent(actor.tenant_id)}:${encodeURIComponent(actor.id)}:`; }
 function pendingKey(actor, caseId) { return pendingOwner(actor) + encodeURIComponent(caseId); }
 function journalFailure(message) { return Object.assign(new Error(message), { journal: true }); }
@@ -104,11 +106,11 @@ function clearPending(actor, caseId) {
 /** 登录仅保留同一身份的未决命令；明确退出清除本标签的全部命令日志，不清其他应用存储。 */
 function clearOtherPending(actor = null) {
   try {
-    const keep = actor ? [pendingOwner(actor), workflowPendingOwner(actor)] : [];
+    const keep = actor ? [pendingOwner(actor), workflowPendingOwner(actor), repairPendingOwner(actor)] : [];
     const remove = [];
     for (let i = 0; i < sessionStorage.length; i += 1) {
       const key = sessionStorage.key(i);
-      if ((key?.startsWith(PENDING_PREFIX) || key?.startsWith(WORKFLOW_PENDING_PREFIX)) && !keep.some(prefix => key.startsWith(prefix))) remove.push(key);
+      if ((key?.startsWith(PENDING_PREFIX) || key?.startsWith(WORKFLOW_PENDING_PREFIX) || key?.startsWith(REPAIR_PENDING_PREFIX)) && !keep.some(prefix => key.startsWith(prefix))) remove.push(key);
     }
     for (const key of remove) { sessionStorage.removeItem(key); if (sessionStorage.getItem(key) !== null) throw new Error('REMOVE_FAILED'); }
   } catch { throw journalFailure('浏览器会话存储暂不可用；只读查看仍可继续，提交前必须恢复存储。'); }
@@ -195,6 +197,7 @@ function pageHeading(eyebrow, title, description, action) { return el('div', { c
 function shell(active, pageTitle) {
   const actor = state.session.actor;
   const navItems = [['01', '我的任务', '#/tasks', 'tasks'], ['02', '任务处理', state.currentTask ? `#/tasks/${encodeURIComponent(state.currentTask.id)}` : null, 'task'], ['03', '历史材料', '#/history', 'history'], ['04', '证据详情', null, 'evidence']];
+  if (state.session.repair_reviews_enabled) navItems.push(['05', '修复审批', '#/repairs', 'repairs']);
   const sidebar = el('aside', { class: 'sidebar' }, brand(), el('div', { class: 'sidebar-caption' }, '审查工作流'), el('nav', { 'aria-label': '主导航' }, navItems.map(([number, text, href, key]) => href ? el('a', { class: `nav-link ${active === key ? 'active' : ''}`, href, 'aria-current': active === key ? 'page' : undefined }, el('span', { class: 'nav-index' }, number), text) : el('span', { class: `nav-link ${active === key ? 'active' : 'disabled'}`, 'aria-current': active === key ? 'page' : undefined }, el('span', { class: 'nav-index' }, number), text))), el('div', { class: 'sidebar-footer' }, el('strong', {}, el('span', { class: 'lab-dot' }), '本地实验 · 首版工作台'), el('p', {}, '候选、证据与决定逐项关联。'), el('p', {}, '材料确认不授予修复或发布权限。')));
   const main = el('main', { class: 'main', id: 'main-content', tabIndex: '-1' });
   const top = el('header', { class: 'topbar' }, el('div', { class: 'crumbs' }, el('span', {}, '工程审查'), el('span', { 'aria-hidden': 'true' }, '/'), el('b', {}, pageTitle)), el('div', { class: 'identity' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, actor.role === 'QA' ? 'QA' : actor.role === 'SOURCE' ? '源' : '业'), el('div', { class: 'identity-text' }, actor.display_name, el('small', {}, `${roles[actor.role] || actor.role} · 实验身份`)), button('退出', logout, 'subtle')));
@@ -242,11 +245,16 @@ async function renderRoute() {
   const version = ++state.routeVersion;
   const parts = location.hash.replace(/^#\/?/, '').split('/');
   const kind = parts[0] || 'tasks';
-  const active = kind === 'cases' || kind === 'history' ? 'history' : kind === 'tasks' && parts[1] ? 'task' : kind === 'evidence' ? 'evidence' : 'tasks';
-  const main = shell(active, kind === 'cases' ? '历史审查详情' : kind === 'history' ? '历史材料' : kind === 'evidence' ? '证据详情' : parts[1] ? '任务处理' : '我的任务');
+  const active = kind === 'repairs' ? 'repairs' : kind === 'cases' || kind === 'history' ? 'history' : kind === 'tasks' && parts[1] ? 'task' : kind === 'evidence' ? 'evidence' : 'tasks';
+  const main = shell(active, kind === 'repairs' ? '修复审批' : kind === 'cases' ? '历史审查详情' : kind === 'history' ? '历史材料' : kind === 'evidence' ? '证据详情' : parts[1] ? '任务处理' : '我的任务');
   loading(main);
   try {
-    if (kind === 'tasks' && parts[1]) {
+    if (kind === 'repairs' && state.session.repair_reviews_enabled) {
+      const route = parts[1] ? `/repair-approvals/${encodeURIComponent(parts[1])}` : '/repair-approvals';
+      const data = await api(route);
+      if (version !== state.routeVersion) return;
+      if (parts[1]) renderRepairReview(main, data); else renderRepairList(main, data.items);
+    } else if (kind === 'tasks' && parts[1]) {
       const data = await api(`/review-tasks/${encodeURIComponent(decodeURIComponent(parts[1]))}`, { version: 'v2' });
       if (version !== state.routeVersion) return; state.currentTask = data.task; renderWorkflowTask(main, data);
     } else if (kind === 'tasks') {
@@ -259,6 +267,110 @@ async function renderRoute() {
       const data = await api(`/evidence/${encodeURIComponent(decodeURIComponent(parts[1]))}`); if (version !== state.routeVersion) return; renderEvidence(main, data);
     } else { main.replaceChildren(notice('页面不存在，请从“我的任务”选择审查对象。', 'warn')); }
   } catch (error) { if (version === state.routeVersion) showError(main, error); }
+}
+
+function renderRepairList(main, items) {
+  const labels = { PENDING_REVIEW: '待审批', APPROVED: '已批准', REJECTED: '已拒绝' };
+  main.replaceChildren(pageHeading('', '修复审批', '核对当前候选、失败依据及拟授权的文件。'),
+    panel('分配给我的审批', '', items.length ? items.map(item => el('div', { class: 'evidence-item' },
+      el('a', { href: `#/repairs/${item.approval_id}` }, item.requirement_ref),
+      el('p', {}, el('code', {}, item.candidate_sha), ' · ', item.revoked ? '已撤销' : labels[item.decision] ?? item.decision)))
+      : el('p', {}, '当前没有分配给你的修复审批。')));
+}
+
+/** 与服务器回执对账前保留同一命令。重新加载仅展示待确认记录，由人决定何时重放。 */
+function repairReviewControls(view) {
+  const session = state.session;
+  const key = repairPendingOwner(session.actor) + view.approval_id;
+  const endpoint = `/repair-approvals/${view.approval_id}`;
+  const box = el('div', {});
+  const reason = el('textarea', { id: 'repair-reason', maxLength: 1500, required: true, rows: '3' });
+  const status = el('p', { class: 'form-status', role: 'status' });
+  let pending = null, sending = false, blocked = state.journalBlocked;
+  try {
+    const saved = sessionStorage.getItem(key);
+    if (saved) {
+      const entry = JSON.parse(saved), body = entry?.body;
+      if (!['decision', 'revoke'].includes(entry?.action) ||
+          body?.reviewed_object_digest !== view.reviewed_object_digest ||
+          !/^[a-f0-9-]{36}$/.test(body?.command_id ?? '') || typeof body?.reason !== 'string')
+        throw new Error('REPAIR_COMMAND_JOURNAL_INVALID');
+      pending = entry;
+    }
+  } catch { blocked = '无法核对原审批提交。请先读取当前审查记录。'; }
+  const controls = el('div', { class: 'form-actions' });
+  const retry = button('核对同一提交', () => void send(), 'primary');
+  const check = button('重新读取记录', () => void renderRoute());
+  function paint() {
+    controls.hidden = Boolean(pending || blocked);
+    reason.disabled = Boolean(pending || blocked || sending);
+    retry.hidden = !pending || Boolean(blocked);
+    retry.disabled = sending;
+  }
+  async function send() {
+    if (!pending || blocked || sending) return;
+    const original = pending;
+    sending = true; paint();
+    try {
+      const raw = JSON.stringify(original);
+      const old = sessionStorage.getItem(key);
+      if (old !== null && old !== raw) throw journalFailure('当前还有另一份原审批提交。');
+      sessionStorage.setItem(key, raw);
+      if (sessionStorage.getItem(key) !== raw) throw journalFailure('浏览器未能保留原审批提交。');
+      const receipt = await api(`${endpoint}/${original.action}`, { method: 'POST', body: original.body });
+      if (state.session !== session) return;
+      if (receipt.command_id !== original.body.command_id || receipt.approval_id !== view.approval_id)
+        throw Object.assign(new Error('REPAIR_RECEIPT_MISMATCH'), { network: true });
+      sessionStorage.removeItem(key); pending = null;
+      announce('修复审批操作已登记');
+      if (location.hash === `#/repairs/${view.approval_id}`) void renderRoute();
+    } catch (error) {
+      if (state.session !== session) return;
+      if (error.status === 401) { expireSession(); return; }
+      if (!error.network && !error.journal && error.status >= 400 && error.status < 500) {
+        try { sessionStorage.removeItem(key); pending = null; blocked = '请重新读取记录后再提交。'; }
+        catch { blocked = '浏览器无法清理原提交记录。'; }
+      }
+      status.textContent = error.journal ? error.message : apiErrorText(error);
+    } finally { sending = false; paint(); }
+  }
+  function submit(action, decision) {
+    if (pending || blocked || sending || !reason.reportValidity() || !reason.value.trim()) return;
+    pending = { action, body: { command_id: crypto.randomUUID(), reviewed_object_digest: view.reviewed_object_digest,
+      reason: reason.value.trim(), ...(action === 'decision' ? { decision, expected_version: view.version } : {}) } };
+    void send();
+  }
+  if (!view.decision_record) controls.append(button('批准限定修复', () => submit('decision', 'APPROVED'), 'primary'),
+    button('拒绝修复', () => submit('decision', 'REJECTED')));
+  else if (view.decision_record.decision === 'APPROVED' && !view.revocation_record)
+    controls.append(button('撤销修复授权', () => submit('revoke'), 'primary'));
+  if (controls.childElementCount || pending)
+    box.append(el('div', { class: 'form-field' }, el('label', { for: 'repair-reason' }, '决定或撤销理由'), reason), controls);
+  status.textContent = blocked || (pending ? '原提交的状态尚待确认。' : '');
+  box.append(status, el('div', { class: 'form-actions' }, retry, check)); paint();
+  return box;
+}
+
+function renderRepairReview(main, view) {
+  const reviewed = view.reviewed_object, brief = reviewed.brief;
+  const approval = view.decision_record, revoked = view.revocation_record;
+  const decision = approval?.decision === 'APPROVED' ? '已批准' : approval?.decision === 'REJECTED' ? '已拒绝' : '待审批';
+  const effect = view.possibly_dispatched ? '可能在途，待确认' : view.attempt?.state === 'BLOCKED_BEFORE_DISPATCH'
+    ? '派发前已阻止' : view.attempt?.state === 'RESERVED' ? '已占用额度，待派发' : '尚未占用额度';
+  main.replaceChildren(pageHeading('', '限定修复审批', brief.finding.requirement_ref,
+    el('a', { href: '#/repairs' }, '返回审批列表')),
+  panel('审阅范围', '', factList([
+    ['项目', brief.project.project_id], ['仓库', brief.source.repository],
+    ['当前候选 C0', el('code', {}, brief.source.candidate.commit)], ['C0 Git 树', el('code', {}, brief.source.candidate.tree)],
+    ['审阅对象摘要', el('code', {}, view.reviewed_object_digest)],
+    ['允许修改', listText(reviewed.allowed_paths)],
+    ['预算', `仅一次尝试，最长 ${reviewed.budget.max_run_seconds} 秒`],
+    ['授权有效期', `自批准起 ${reviewed.approval_ttl_seconds} 秒`],
+  ]), null),
+  panel('失败依据与复验要求', '', [technicalDetails('原 Finding 与观察', brief.finding),
+    technicalDetails('独立复验绑定', brief.recheck)]),
+  panel('人员决定', '', [factList([['历史决定', decision], ['撤销', revoked ? date(revoked.recorded_at) : '未撤销'],
+    ['执行', effect], ['到期', approval?.expires_at ? date(approval.expires_at) : '待批准']]), repairReviewControls(view)]));
 }
 function renderTasks(main, tasks) {
   const pending = tasks.filter(t => !/ACKNOWLEDGED|REVIEWED/.test(t.obligation_status));

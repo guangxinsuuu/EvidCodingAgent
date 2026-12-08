@@ -6,6 +6,8 @@ import { createReviewServer } from "./server.js";
 import { ReviewStore } from "./store.js";
 import { WorkflowStore } from "./workflow-store.js";
 import { loadEvidenceArchive } from "./evidence-archive.js";
+import {RepairApprovalStore} from "./repair-approvals.js";
+import {installLocalRepairReviews} from "./repair-review-installation.js";
 
 /**
  * 启动：私密配置 → v1/v2 审查 schema → 固定历史材料/原件登记 → 同源 HTTP。
@@ -15,8 +17,9 @@ export async function main(): Promise<void> {
   const config = await loadConfig(process.argv[2]);
   const store = new ReviewStore(config.database_url);
   const workflow = new WorkflowStore(store.pool);
+  const repairs = config.repair_reviews === undefined ? undefined : new RepairApprovalStore(store.pool);
   const origin = `http://127.0.0.1:${config.port}`;
-  const app = createReviewServer(store, { origin, identities: config.identities, workflow });
+  const app = createReviewServer(store,{origin,identities:config.identities,workflow,...(repairs?{repairs}:{})});
   try {
     await store.migrate();
     await workflow.migrate();
@@ -25,6 +28,10 @@ export async function main(): Promise<void> {
     const actors = config.identities.map(i => i.actor).filter(a => a.tenant_id === legacy.tenant_id);
     await workflow.seedCase({ legacy, archive: await loadEvidenceArchive(resolve(".")), actors,
       owner_id: actors.find(a => a.role === "BUSINESS")!.id, qa_assignee_id: actors.find(a => a.role === "QA")!.id });
+    if(repairs) {
+      await repairs.migrate();
+      await installLocalRepairReviews(repairs,config.repair_reviews,config.identities);
+    }
     await app.listen({ host: "127.0.0.1", port: config.port });
   } catch (error) { await app.close(); await store.close(); throw error; }
   let closing = false;

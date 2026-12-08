@@ -3,7 +3,7 @@ import { REVIEW_ROLES } from "./types.js";
 import type { LocalIdentity } from "./auth.js";
 
 export const DEFAULT_CONFIG = "artifacts/review-workbench/config.private.json";
-export interface ReviewConfig { database_url: string; port: number; identities: LocalIdentity[] }
+export interface ReviewConfig { database_url: string; port: number; identities: LocalIdentity[]; repair_reviews?:unknown }
 
 /** pg 的 query.host 会覆盖 URL hostname；本地版禁用参数/fragment，校验实际连接边界。 */
 export function assertLocalDatabase(value: string): void {

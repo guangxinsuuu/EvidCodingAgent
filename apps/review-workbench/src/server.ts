@@ -5,8 +5,10 @@ import { registerReviewRoutes } from "./routes.js";
 import type { ReviewStore } from "./store.js";
 import type { WorkflowStore } from "./workflow-store.js";
 import { registerWorkflowRoutes } from "./workflow-routes.js";
+import type {RepairApprovalStore} from "./repair-approvals.js";
+import {registerRepairReviewRoutes} from "./repair-review-routes.js";
 
-export interface WebOptions { origin: string; identities: LocalIdentity[]; assets?: URL; workflow?: WorkflowStore }
+export interface WebOptions { origin: string; identities: LocalIdentity[]; assets?: URL; workflow?: WorkflowStore; repairs?:RepairApprovalStore }
 
 /**
  * main → createReviewServer → 认证/CSRF → registerReviewRoutes → ReviewStore。
@@ -57,11 +59,13 @@ export function createReviewServer(store: ReviewStore, options: WebOptions): Fas
     if (!result) return reply.code(401).send({ error_code: "LOGIN_REJECTED" });
     sessions.logout(sessionCookie(request.headers.cookie));
     reply.header("set-cookie", `egap_review_session=${result.token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800`);
-    return { actor: result.session.actor, csrf_token: result.session.csrf_token, mode: "LOCAL_EXPERIMENTAL_IDENTITIES" };
+    return { actor: result.session.actor, csrf_token: result.session.csrf_token, mode: "LOCAL_EXPERIMENTAL_IDENTITIES",
+      ...(options.repairs?.hasReviews(result.session.actor)?{repair_reviews_enabled:true}:{}) };
   });
   app.get("/api/v1/session", async request => {
     const session = sessions.get(sessionCookie(request.headers.cookie))!;
-    return { actor: session.actor, csrf_token: session.csrf_token, mode: "LOCAL_EXPERIMENTAL_IDENTITIES" };
+    return { actor: session.actor, csrf_token: session.csrf_token, mode: "LOCAL_EXPERIMENTAL_IDENTITIES",
+      ...(options.repairs?.hasReviews(session.actor)?{repair_reviews_enabled:true}:{}) };
   });
   app.post("/api/v1/logout", async (request, reply) => {
     sessions.logout(sessionCookie(request.headers.cookie));
@@ -74,6 +78,7 @@ export function createReviewServer(store: ReviewStore, options: WebOptions): Fas
   }
   registerReviewRoutes(app, store);
   if (options.workflow) registerWorkflowRoutes(app, options.workflow);
+  if (options.repairs) registerRepairReviewRoutes(app,options.repairs);
   app.setErrorHandler((error, _request, reply) => {
     const status = typeof (error as { statusCode?: unknown }).statusCode === "number" ? (error as { statusCode: number }).statusCode : 500;
     void reply.code(status >= 400 && status < 500 ? status : 500).send({ error_code: status < 500 ? "INVALID_REQUEST" : "INTERNAL_ERROR" });

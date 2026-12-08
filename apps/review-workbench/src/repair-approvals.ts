@@ -1,0 +1,298 @@
+import {randomUUID} from "node:crypto";
+import type {Pool,PoolClient} from "pg";
+import {digest} from "@egap/verify-runtime/review-inputs";
+import {ReviewError,type Actor} from "./types.js";
+import type {PhaseRepairBrief} from "./repair-brief.js";
+
+export interface LocalRepairPolicy {
+  approver_actor_id:string;
+  allowed_paths:readonly string[];
+  approval_ttl_seconds:number;
+  max_run_seconds:number;
+}
+export interface RepairReviewObject {
+  schema_version:1;
+  action:"LOCAL_ISOLATED_CODE_REPAIR";
+  brief:PhaseRepairBrief;
+  approver_actor_id:string;
+  allowed_paths:readonly string[];
+  approval_ttl_seconds:number;
+  budget:{attempts:1;max_run_seconds:number};
+  release_authorized:false;
+}
+interface Installation {id:string;object:RepairReviewObject;readCurrent:()=>Promise<PhaseRepairBrief>}
+type Decision="APPROVED"|"REJECTED";
+interface DecisionRecord {
+  decision:Decision;actor_ref:string;reason:string;recorded_at:string;expires_at:string|null;
+}
+interface Revocation {actor_ref:string;reason:string;recorded_at:string}
+interface ApprovalRow {
+  id:string;reviewed_object:RepairReviewObject;version:number;
+  decision:DecisionRecord|null;revocation:Revocation|null;
+}
+type AttemptState="RESERVED"|"BLOCKED_BEFORE_DISPATCH"|"DISPATCH_ADMITTED";
+interface Attempt {
+  id:string;input_digest:string;state:AttemptState;reserved_at:Date;dispatch_id:string|null;dispatch_at:Date|null;
+}
+interface Command {
+  command_id:string;reviewed_object_digest:string;reason:string;expected_version?:number;decision?:Decision;
+}
+interface CommandReceipt {approval_id:string;command_id:string;recorded_version:number;decision:DecisionRecord|null;revocation:Revocation|null}
+export interface RepairReservation {approval_id:string;reviewed_object_digest:string;attempt_id:string;payload_digest:string}
+
+export const repairApprovalId=/^[a-f0-9]{64}$/;
+const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const personnelId=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+function requireThat(ok:unknown,code:string,status=409):asserts ok {if(!ok)throw new ReviewError(code,status);}
+function object(value:unknown):value is Record<string,unknown> {
+  return value!==null&&typeof value==="object"&&!Array.isArray(value);
+}
+function exact(value:Record<string,unknown>,keys:string[]):boolean {
+  return Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+}
+function positive(value:unknown,max:number):value is number {
+  return typeof value==="number"&&Number.isSafeInteger(value)&&value>=1&&value<=max;
+}
+
+/** 只接受安装者选择的明确源码路径。浏览器不能在批准时扩大写范围或追加预算。 */
+export function validateLocalRepairPolicy(value:unknown):LocalRepairPolicy {
+  requireThat(object(value)&&exact(value,["approver_actor_id","allowed_paths","approval_ttl_seconds","max_run_seconds"])&&
+    typeof value.approver_actor_id==="string"&&personnelId.test(value.approver_actor_id)&&
+    Array.isArray(value.allowed_paths)&&value.allowed_paths.length>=1&&value.allowed_paths.length<=32&&
+    new Set(value.allowed_paths).size===value.allowed_paths.length&&value.allowed_paths.every(path=>
+      typeof path==="string"&&path.length<=512&&/^[A-Za-z0-9_./-]+$/.test(path)&&
+      path.split("/").every(part=>part&&part!=="."&&part!==".."&&!part.startsWith(".")))&&
+    positive(value.approval_ttl_seconds,86_400)&&positive(value.max_run_seconds,3_600),"REPAIR_POLICY_INVALID",400);
+  return value as unknown as LocalRepairPolicy;
+}
+
+function makeReviewObject(brief:PhaseRepairBrief,policyInput:LocalRepairPolicy):RepairReviewObject {
+  const policy=validateLocalRepairPolicy(policyInput);
+  const {brief_ref,brief_digest,...basis}=brief;
+  requireThat(brief.kind==="PROPOSED_REPAIR_BRIEF"&&brief.authority==="LOCAL_SCOPED_VERIFICATION"&&
+    brief.authorization_status==="PENDING_REVIEW"&&brief.repair_authorized===false&&brief.release_authorized===false&&
+    brief_ref==="repair-brief:"+brief_digest&&brief_digest===digest(basis),"REPAIR_BRIEF_INVALID",400);
+  requireThat(policy.allowed_paths.every(path=>brief.proposed_source_paths.some(proposed=>proposed.path===path)),
+    "REPAIR_POLICY_EXCEEDS_BRIEF",400);
+  return {schema_version:1,action:"LOCAL_ISOLATED_CODE_REPAIR",brief:structuredClone(brief),
+    approver_actor_id:policy.approver_actor_id,allowed_paths:[...policy.allowed_paths].sort(),
+    approval_ttl_seconds:policy.approval_ttl_seconds,budget:{attempts:1,max_run_seconds:policy.max_run_seconds},
+    release_authorized:false};
+}
+/** 内部执行器的输入摘要来自已审对象和一次尝试，不能传入另一份补丁范围或执行预算。 */
+export function bindRepairReservation(reviewed:RepairReviewObject,attemptId:string):RepairReservation {
+  const approval=digest(reviewed);
+  return {approval_id:approval,reviewed_object_digest:approval,attempt_id:attemptId,
+    payload_digest:digest({kind:"LOCAL_ISOLATED_CODE_REPAIR_ATTEMPT",version:1,approved_object:reviewed,attempt_id:attemptId})};
+}
+function parseCommand(value:unknown,revoke:boolean):Command {
+  const keys=["command_id","reviewed_object_digest","reason",...(revoke?[]:["expected_version","decision"])];
+  requireThat(object(value)&&exact(value,keys)&&typeof value.command_id==="string"&&uuid.test(value.command_id)&&
+    typeof value.reviewed_object_digest==="string"&&repairApprovalId.test(value.reviewed_object_digest)&&
+    typeof value.reason==="string"&&value.reason.trim()&&value.reason.length<=1500&&
+    (revoke||positive(value.expected_version,2147483647)&&(value.decision==="APPROVED"||value.decision==="REJECTED")),
+    "REPAIR_COMMAND_INVALID",400);
+  return value as unknown as Command;
+}
+
+/**
+ * Workbench 会话 → 精确审阅对象 → PostgreSQL 决定与审计。专用安装配置划定负责人；
+ * SOURCE 角色本身不产生修复权。执行端须用同一受信对象先 reserve、再 beginDispatch。
+ * 撤销与准入按同一顺序锁批准行，再访问尝试。决策、占用和撤销分别可追溯。
+ */
+export class RepairApprovalStore {
+  private readonly installed=new Map<string,Installation>();
+  constructor(readonly pool:Pool) {}
+
+  private async tx<T>(fn:(c:PoolClient)=>Promise<T>):Promise<T> {
+    const c=await this.pool.connect();
+    try {await c.query("BEGIN");const value=await fn(c);await c.query("COMMIT");return value;}
+    catch(error){await c.query("ROLLBACK");throw error;}finally{c.release();}
+  }
+  async migrate():Promise<void> {
+    await this.tx(async c=>{
+      await c.query("SELECT pg_advisory_xact_lock(184321,8)");
+      await c.query(`CREATE SCHEMA IF NOT EXISTS egap_repair_reviews;
+        CREATE TABLE IF NOT EXISTS egap_repair_reviews.approvals (
+          id text PRIMARY KEY, review_run_id uuid NOT NULL UNIQUE, reviewed_object jsonb NOT NULL, version integer NOT NULL DEFAULT 1,
+          decision jsonb, revocation jsonb);
+        CREATE TABLE IF NOT EXISTS egap_repair_reviews.attempts (
+          id uuid PRIMARY KEY, approval_id text NOT NULL UNIQUE REFERENCES egap_repair_reviews.approvals(id),
+          input_digest text NOT NULL, state text NOT NULL CHECK(state IN ('RESERVED','BLOCKED_BEFORE_DISPATCH','DISPATCH_ADMITTED')),
+          reserved_at timestamptz NOT NULL DEFAULT clock_timestamp(), dispatch_id uuid, dispatch_at timestamptz);
+        CREATE TABLE IF NOT EXISTS egap_repair_reviews.commands (
+          approval_id text NOT NULL REFERENCES egap_repair_reviews.approvals(id),
+          command_id uuid NOT NULL, command_digest text NOT NULL, receipt jsonb NOT NULL, PRIMARY KEY(approval_id,command_id));
+        CREATE TABLE IF NOT EXISTS egap_repair_reviews.events (
+          seq bigserial PRIMARY KEY, approval_id text NOT NULL REFERENCES egap_repair_reviews.approvals(id),
+          kind text NOT NULL, payload jsonb NOT NULL, created_at timestamptz NOT NULL DEFAULT clock_timestamp());`);
+    });
+  }
+
+  /** 只供受信启动器安装。重复加载同一对象不创建新批准，也不改预算或恢复已撤销对象。 */
+  async install(readCurrent:()=>Promise<PhaseRepairBrief>,policy:LocalRepairPolicy):Promise<string> {
+    const reviewed=makeReviewObject(await readCurrent(),policy),id=digest(reviewed);
+    await this.tx(async c=>{
+      const inserted=await c.query(`INSERT INTO egap_repair_reviews.approvals(id,review_run_id,reviewed_object)
+        VALUES($1,$2,$3) ON CONFLICT DO NOTHING`,[id,reviewed.brief.review_run_id,reviewed]);
+      const active=(await c.query<{id:string}>("SELECT id FROM egap_repair_reviews.approvals WHERE review_run_id=$1",
+        [reviewed.brief.review_run_id])).rows[0];
+      // 进程重启、预算配置编辑和另一台 Worker 都不能为同一审查偷偷登记第二份批准。
+      requireThat(active?.id===id,"REPAIR_REVIEW_ALREADY_BOUND");
+      await this.lock(c,id);
+      if(inserted.rowCount)await this.event(c,id,"REPAIR_REVIEW_REGISTERED",{brief_digest:reviewed.brief.brief_digest});
+    });
+    this.installed.set(id,{id,object:reviewed,readCurrent});
+    return id;
+  }
+
+  private target(id:string,actor?:Actor):Installation {
+    const target=this.installed.get(id);
+    requireThat(target&&(!actor||this.visible(target,actor)),"REPAIR_REVIEW_NOT_FOUND",404);
+    return target;
+  }
+  private visible(target:Installation,actor:Actor):boolean {
+    return actor.role==="SOURCE"&&actor.id===target.object.approver_actor_id&&actor.tenant_id===target.object.brief.project.tenant_id;
+  }
+  hasReviews(actor:Actor):boolean {return [...this.installed.values()].some(target=>this.visible(target,actor));}
+  private async fresh(target:Installation):Promise<void> {
+    let verified:PhaseRepairBrief;
+    try {verified=await target.readCurrent();}
+    catch {throw new ReviewError("REPAIR_SOURCE_UNVERIFIED",409);}
+    requireThat(digest(verified)===digest(target.object.brief),"REPAIR_SOURCE_CHANGED");
+  }
+  private async lock(c:PoolClient,id:string):Promise<ApprovalRow> {
+    const row=(await c.query<ApprovalRow>("SELECT * FROM egap_repair_reviews.approvals WHERE id=$1 FOR UPDATE",[id])).rows[0];
+    requireThat(row&&digest(row.reviewed_object)===id,"REPAIR_REVIEW_OBJECT_CONFLICT");
+    return row;
+  }
+  private async event(c:PoolClient,id:string,kind:string,payload:object):Promise<void> {
+    await c.query("INSERT INTO egap_repair_reviews.events(approval_id,kind,payload) VALUES($1,$2,$3)",[id,kind,payload]);
+  }
+  private async replay(db:Pool|PoolClient,id:string,command:Command,commandDigest:string) {
+    const prior=(await db.query<{command_digest:string;receipt:CommandReceipt}>(
+      "SELECT command_digest,receipt FROM egap_repair_reviews.commands WHERE approval_id=$1 AND command_id=$2",[id,command.command_id])).rows[0];
+    requireThat(!prior||prior.command_digest===commandDigest,"REPAIR_COMMAND_ID_CONFLICT");
+    return prior?.receipt;
+  }
+
+  async list(actor:Actor) {
+    const ids=[...this.installed.values()].filter(target=>this.visible(target,actor)).map(entry=>entry.id);
+    if(!ids.length)return [];
+    const rows=(await this.pool.query<{id:string;version:number;decision:DecisionRecord|null;revocation:Revocation|null}>(
+      "SELECT id,version,decision,revocation FROM egap_repair_reviews.approvals WHERE id=ANY($1::text[]) ORDER BY id",[ids])).rows;
+    return rows.map(row=>{
+      const target=this.target(row.id,actor);
+      return {approval_id:row.id,version:row.version,decision:row.decision?.decision??"PENDING_REVIEW",
+        revoked:row.revocation!==null,candidate_sha:target.object.brief.source.candidate.commit,
+        requirement_ref:target.object.brief.finding.requirement_ref};
+    });
+  }
+  async view(id:string,actor:Actor) {
+    this.target(id,actor);
+    // 单条只读查询给人同一时点的批准与执行视图。历史决定独立于实时资格。
+    const row=(await this.pool.query<ApprovalRow & {now:Date;attempt:Attempt|null}>(`
+      SELECT a.*,clock_timestamp() AS now,to_jsonb(t) AS attempt
+      FROM egap_repair_reviews.approvals a LEFT JOIN egap_repair_reviews.attempts t ON t.approval_id=a.id WHERE a.id=$1`,[id])).rows[0];
+    requireThat(row&&digest(row.reviewed_object)===id,"REPAIR_REVIEW_OBJECT_CONFLICT");
+    const active=row.decision?.decision==="APPROVED"&&row.revocation===null&&
+      Date.parse(row.decision.expires_at??"")>row.now.getTime();
+    return {approval_id:id,version:row.version,reviewed_object_digest:id,reviewed_object:row.reviewed_object,
+      decision_record:row.decision,revocation_record:row.revocation,attempt:row.attempt,
+      eligible_for_fresh_dispatch_check:active&&(!row.attempt||row.attempt.state==="RESERVED"),
+      possibly_dispatched:row.attempt?.state==="DISPATCH_ADMITTED",release_authorized:false};
+  }
+
+  async decide(id:string,actor:Actor,value:unknown) {return this.command(id,actor,value,false);}
+  async revoke(id:string,actor:Actor,value:unknown) {return this.command(id,actor,value,true);}
+
+  private async command(id:string,actor:Actor,value:unknown,revoke:boolean):Promise<CommandReceipt> {
+    const target=this.target(id,actor),command=parseCommand(value,revoke);
+    requireThat(command.reviewed_object_digest===id,"REPAIR_REVIEW_OBJECT_CONFLICT");
+    const commandDigest=digest({kind:revoke?"REVOKE":"DECIDE",actor:actor.id,tenant:actor.tenant_id,command});
+    const cached=await this.replay(this.pool,id,command,commandDigest);
+    if(cached)return cached;
+    // 撤销与拒绝即使来源不可读也有效；批准和派发各自重新核对当前原件。
+    if(command.decision==="APPROVED")await this.fresh(target);
+    return this.tx(async c=>{
+      const row=await this.lock(c,id);
+      const prior=await this.replay(c,id,command,commandDigest);
+      if(prior)return prior;
+      const timestamp=(await c.query<{t:Date}>("SELECT clock_timestamp() AS t")).rows[0]!.t;
+      let payload:DecisionRecord|Revocation;
+      if(revoke) {
+        requireThat(row.decision?.decision==="APPROVED"&&!row.revocation,"REPAIR_APPROVAL_NOT_REVOCABLE");
+        payload={actor_ref:actor.id,reason:command.reason,recorded_at:timestamp.toISOString()};
+        row.revocation=payload;
+        await c.query("UPDATE egap_repair_reviews.attempts SET state='BLOCKED_BEFORE_DISPATCH' WHERE approval_id=$1 AND state='RESERVED'",[id]);
+      } else {
+        requireThat(row.version===command.expected_version&&!row.decision,"REPAIR_DECISION_STALE");
+        const decision=command.decision!;
+        payload={decision,actor_ref:actor.id,reason:command.reason,recorded_at:timestamp.toISOString(),
+          expires_at:decision==="APPROVED"?new Date(timestamp.getTime()+target.object.approval_ttl_seconds*1000).toISOString():null};
+        row.decision=payload;
+      }
+      const receipt={approval_id:id,command_id:command.command_id,recorded_version:row.version+1,
+        decision:row.decision,revocation:row.revocation};
+      await c.query("UPDATE egap_repair_reviews.approvals SET version=$2,decision=$3,revocation=$4 WHERE id=$1",
+        [id,receipt.recorded_version,row.decision,row.revocation]);
+      await c.query("INSERT INTO egap_repair_reviews.commands VALUES($1,$2,$3,$4)",[id,command.command_id,commandDigest,receipt]);
+      await this.event(c,id,revoke?"REPAIR_APPROVAL_REVOKED":"REPAIR_DECISION_RECORDED",payload);
+      return receipt;
+    });
+  }
+
+  private reservation(request:RepairReservation):Installation {
+    const target=this.target(request.approval_id);
+    requireThat(uuid.test(request.attempt_id)&&digest(request)===digest(bindRepairReservation(target.object,request.attempt_id)),
+      "REPAIR_RESERVATION_INVALID",400);
+    return target;
+  }
+  private async assertActive(c:PoolClient,row:ApprovalRow):Promise<void> {
+    const current=(await c.query<{t:Date}>("SELECT clock_timestamp() AS t")).rows[0]!.t;
+    requireThat(row.decision?.decision==="APPROVED"&&!row.revocation&&
+      Date.parse(row.decision.expires_at??"")>current.getTime(),"REPAIR_APPROVAL_INACTIVE");
+  }
+
+  /** 仅内部执行器使用。唯一记录占用一次修复预算，尚未给外部进程派发资格。 */
+  async reserve(request:RepairReservation):Promise<Attempt> {
+    const target=this.reservation(request);
+    return this.tx(async c=>{
+      const row=await this.lock(c,target.id);
+      const existing=(await c.query<Attempt>("SELECT * FROM egap_repair_reviews.attempts WHERE approval_id=$1",[row.id])).rows[0];
+      if(existing) {
+        requireThat(existing.id===request.attempt_id&&existing.input_digest===request.payload_digest,"REPAIR_ATTEMPT_ALREADY_BOUND");
+        return existing;
+      }
+      await this.assertActive(c,row);
+      const attempt=(await c.query<Attempt>(`INSERT INTO egap_repair_reviews.attempts(id,approval_id,input_digest,state)
+        VALUES($1,$2,$3,'RESERVED') RETURNING *`,[request.attempt_id,row.id,request.payload_digest])).rows[0]!;
+      await this.event(c,row.id,"REPAIR_ATTEMPT_RESERVED",{attempt_id:attempt.id,input_digest:attempt.input_digest});
+      return attempt;
+    });
+  }
+
+  /**
+   * 与撤销共享批准行锁。只有首次成功的本地调用得到一次允许信号；断线后的重查
+   * 只能显示原 dispatch_id 可能在途，不能凭重放再次启动 Codex。
+   */
+  async beginDispatch(request:RepairReservation) {
+    const target=this.reservation(request);
+    await this.fresh(target);
+    return this.tx(async c=>{
+      const row=await this.lock(c,target.id);
+      const attempt=(await c.query<Attempt>("SELECT * FROM egap_repair_reviews.attempts WHERE approval_id=$1",[row.id])).rows[0];
+      requireThat(attempt?.id===request.attempt_id&&attempt.input_digest===request.payload_digest,"REPAIR_ATTEMPT_BINDING_MISMATCH");
+      if(attempt.state==="DISPATCH_ADMITTED")return {dispatch_authorized:false,status:"POSSIBLY_IN_FLIGHT",dispatch_id:attempt.dispatch_id};
+      await this.assertActive(c,row);
+      requireThat(attempt.state==="RESERVED","REPAIR_ATTEMPT_BLOCKED");
+      const dispatch=(await c.query<Attempt>(`UPDATE egap_repair_reviews.attempts
+        SET state='DISPATCH_ADMITTED',dispatch_id=$2,dispatch_at=clock_timestamp() WHERE id=$1 RETURNING *`,
+        [attempt.id,randomUUID()])).rows[0]!;
+      await this.event(c,row.id,"REPAIR_DISPATCH_ADMITTED",{attempt_id:attempt.id,dispatch_id:dispatch.dispatch_id});
+      return {dispatch_authorized:true,status:"DISPATCH_ADMITTED",dispatch_id:dispatch.dispatch_id,
+        max_run_until:new Date(dispatch.dispatch_at!.getTime()+target.object.budget.max_run_seconds*1000).toISOString(),
+        reviewed_object:structuredClone(target.object)};
+    });
+  }
+}
