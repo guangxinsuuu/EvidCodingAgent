@@ -1,0 +1,13 @@
+{
+  "id": "ml-lease-recovery-assertions.v1",
+  "authority_scope": "LOCAL_CALIBRATION",
+  "contract_ref": "ml-lease-recovery-plan.v1",
+  "requirement_ref": "ML.JOB_RECOVERY",
+  "material_ref": "rule:ML.JOB_RECOVERY",
+  "observation_field": "accepted_job_completed_by_deadline",
+  "obligation_ref": "ML.JOB_RECOVERY:SAME_JOB_AND_QUEUE_SETTLEMENT",
+  "operator": "EQUALS",
+  "expected_value": "true",
+  "main_case": "abandoned_job_recovery",
+  "control_case": "fresh_job_with_healthy_worker"
+}

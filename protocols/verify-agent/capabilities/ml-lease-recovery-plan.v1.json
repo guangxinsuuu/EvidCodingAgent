@@ -1,0 +1,42 @@
+{
+  "id": "ml-lease-recovery-plan.v1",
+  "capability_ref": "experiment.ml_lease_recovery",
+  "execution_mode": "DECLARED_PHASE_SEQUENCE",
+  "dispatch_enabled": false,
+  "supported_requirements": ["ML.JOB_RECOVERY"],
+  "entrypoint": {
+    "path": "sut/ml-inference/src/inference_service/worker/queue.py",
+    "symbol": "Consumer.claim"
+  },
+  "change_paths": [
+    "sut/ml-inference/src/inference_service/worker/queue.py",
+    "sut/ml-inference/src/inference_service/worker/main.py",
+    "sut/ml-inference/src/inference_service/settings.py"
+  ],
+  "stages": ["prepare", "submit.original", "establish.worker_state", "observe.same_job", "observe.queue_settlement"],
+  "preconditions": [
+    "fresh independent Redis scope for each exact B/C deployment",
+    "fixed synthetic image, ONNX model and runtime dependency lock",
+    "original Job ID and stream entry observed before making a recovery claim",
+    "separate trusted execution permit and independent receipt verification"
+  ],
+  "inputs": [{"name": "case", "enum": ["abandoned_job_recovery", "fresh_job_with_healthy_worker"]}],
+  "outputs": [{
+    "field": "accepted_job_completed_by_deadline",
+    "type": "boolean",
+    "requirement_refs": ["ML.JOB_RECOVERY"],
+    "obligation_ref": "ML.JOB_RECOVERY:SAME_JOB_AND_QUEUE_SETTLEMENT",
+    "observation_meaning": "The original accepted Job reaches done within its registered observation window and its stream entry is settled.",
+    "operators": ["EQUALS"]
+  }],
+  "fixture": {
+    "worker_lease_ms": 750,
+    "observation_seconds": 15,
+    "model_sha256": "c0c3f76d93fa3fd6580652a45618618a220fced18babf65774ed169de0432ad5"
+  },
+  "cost": {"queue_submissions_per_side": 2, "simulated_worker_departures_per_side": 1},
+  "limitations": [
+    "One local paired recovery experiment. A new job completing is a control, not evidence of the old job's recovery.",
+    "Gateway does not report a per-Job model identity. The comparison pins the deployed model bytes."
+  ]
+}
