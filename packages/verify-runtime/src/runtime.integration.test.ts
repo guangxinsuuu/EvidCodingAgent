@@ -234,13 +234,27 @@ pgTest("PG：取消后的动作不派发；已在途模型回执不能恢复取�
   assert.equal(stub.requests.length, 0);
 
   const inFlightRun = await accept(instance);
-  const flight = instance.decide(inFlightRun, command(await instance.projection(inFlightRun)));
+  const inFlightCommand = command(await instance.projection(inFlightRun));
+  const flight = instance.decide(inFlightRun, inFlightCommand);
   await stub.entered.promise;
   await instance.cancel(inFlightRun);
   release.resolve(decision());
   const late=await flight;
   assert.equal((late.transport_observation as Json).outcome,"COMPLETED","取消任务仍保留迟到调用的传输事实");
-  assert.equal((await instance.projection(inFlightRun))["status"], "CANCELLED");
+  assert.equal(late.status, "COMPLETED");
+  assert.equal(late.run_status, "CANCELLED");
+  assert.equal(late.proposal, undefined, "已取消的 Run 不再向 Graph 提交可用提案");
+  assert.deepEqual(await instance.decide(inFlightRun, inFlightCommand), late);
+  assert.equal(stub.requests.length, 1, "重放只取得已有调用回执");
+  const projection = await instance.projection(inFlightRun);
+  assert.equal(projection.status, "CANCELLED");
+  assert.equal(projection.pending_decision, null);
+  const [call] = (await instance.store.pool.query(
+    "SELECT applied,raw_response,usage FROM verify_runtime.calls WHERE run_id=$1", [inFlightRun])).rows;
+  assert.equal(call.applied, false);
+  assert.equal(JSON.parse(call.raw_response).done, true);
+  assert.equal(call.usage.prompt_tokens, 120);
+  assert.equal(call.usage.output_tokens, 50);
   const rows = await instance.store.pool.query("SELECT count(*)::int AS n FROM verify_runtime.operations WHERE run_id=$1", [inFlightRun]);
   assert.equal(rows.rows[0].n, 0);
 });

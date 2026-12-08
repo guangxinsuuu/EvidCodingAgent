@@ -183,10 +183,10 @@ def check_run(policy, slot, ledger, config, evaluation):
 
 
 def evaluable_run(summary):
-    """driver 的 exit=2 也表示正常的 STOPPED/BLOCKED；不能把模型失败移出质量分母。
+    """driver 的 exit=2 也可以表示得到已确认的非规划终态。
 
-    终态、Graph 正常退出、完整账本与确认清理共同证明可以进入评价。连接失败、
-    缺原件或未确认清理仍是工程失败；模型 UNKNOWN 由原账本的 check_run 判定。
+    Graph、Runtime 与进程清理的一致终态允许结算。取消槽位单独保留，不能进入质量评分。
+    连接失败、缺原件或未确认清理仍是工程失败，但这些分类不影响已取得用量的记账。
     """
     cleanup = summary.get("cleanup", [])
     return summary.get("status") in ("PLANNED", "INCOMPLETE") and summary.get("exit_code") in (0, 2) \
@@ -212,6 +212,34 @@ def known_usage(ledger):
     return totals
 
 
+def accounted_ledger(run, summary, policy, claim, slot):
+    """核对驱动导出的同一次 Run 和调用身份。即使 Graph 异常退出也保留原调用用量。
+
+    用量阶段不调用评价器，也不以性能、结果或模型配置是否达标来筛掉成本。
+    缺导出返回 None，矛盾的原件拒绝结算，不能把另一 Run 的账本拿来抵扣。
+    """
+    if summary.get("ledger_export") != "EXPORTED_FULL_LOCAL_RUN":
+        return None
+    ledger = read(run / "full-evidence.json")
+    run_id = summary.get("run_id")
+    row, calls = ledger["run"], ledger["calls"]
+    state = row["state"]
+    if (ledger.get("schema_version") != 1 or not run_id
+            or ledger.get("run_id") != run_id or row.get("id") != run_id or state.get("run_id") != run_id
+            or row["bundle"].get("candidate_sha") != slot["candidate"]):
+        raise ValueError("COHORT_USAGE_RUN_BINDING_MISMATCH")
+    call_ids = [call.get("id") for call in calls]
+    if (not all(isinstance(call_id, str) and call_id for call_id in call_ids)
+            or len(set(call_ids)) != len(calls)
+            or any(call.get("run_id") != run_id for call in calls)
+            or type(state.get("model_calls_used")) is not int or state["model_calls_used"] != len(calls)):
+        raise ValueError("COHORT_CALL_ACCOUNTING_MISMATCH")
+    parse_time = datetime.fromisoformat
+    if not parse_time(policy["frozen_at"]) <= parse_time(claim["claimed_at"]) <= parse_time(row["created_at"]):
+        raise ValueError("COHORT_ORIGINAL_RUN_PREDATES_CLAIM")
+    return ledger
+
+
 def reconcile_slot(folder, policy, prepared, policy_hash, slot):
     """只结算原槽位，不启动模型。原执行没有完整终态/退出回执时继续 UNKNOWN。"""
     target = folder / slot["slot_id"]
@@ -235,22 +263,24 @@ def reconcile_slot(folder, policy, prepared, policy_hash, slot):
     summary = read(run / "summary.json") if (run / "summary.json").is_file() else {}
     if not summary.get("finished_at"):
         return {"slot_id": slot["slot_id"], "status": "UNKNOWN", "reason": "ORIGINAL_ATTEMPT_NOT_SETTLED"}
-    usage = None
-    if not evaluable_run(summary):
-        outcome, run_id, error = "ENGINEERING_FAILED", summary.get("run_id"), "DRIVER_DID_NOT_COMPLETE"
+    ledger = accounted_ledger(run, summary, policy, claim, slot)
+    usage = known_usage(ledger) if ledger is not None else None
+    run_id = summary.get("run_id")
+    if ledger is None or not evaluable_run(summary):
+        outcome, error = "ENGINEERING_FAILED", "DRIVER_DID_NOT_COMPLETE"
+    elif ledger["run"]["state"]["status"] != summary["runtime_status"]:
+        raise ValueError("COHORT_RUNTIME_STATUS_MISMATCH")
+    elif summary["runtime_status"] == "CANCELLED":
+        outcome, error = "CANCELLED", "RUN_CANCELLED_BEFORE_QUALITY_EVALUATION"
     else:
         evaluation_path = run / "independent-evaluation.private.json"
         EVAL.evaluate(prepared, slot["case_id"], run, evaluation_path, verify_existing=evaluation_path.exists())
         evaluation = read(evaluation_path)
-        ledger, config = read(run / "full-evidence.json"), read(run / "runtime-config.json")
-        parse_time = lambda value: datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if not parse_time(policy["frozen_at"]) <= parse_time(claim["claimed_at"]) <= parse_time(ledger["run"]["created_at"]):
-            raise ValueError("COHORT_ORIGINAL_RUN_PREDATES_CLAIM")
+        config = read(run / "runtime-config.json")
         outcome = check_run(policy, slot, ledger, config, evaluation)
-        usage = known_usage(ledger)
-        run_id, error = evaluation["run_id"], None
+        error = None
     names = ["claim.private.json", *[str(p.relative_to(target)) for p in run.iterdir() if p.is_file()]]
-    result = {"slot_id": slot["slot_id"], "policy_sha256": policy_hash, "status": outcome, "run_id": run_id,
+    result = {"schema_version": 2, "slot_id": slot["slot_id"], "policy_sha256": policy_hash, "status": outcome, "run_id": run_id,
               "finished_at": now(), "error_code": error, "known_usage": usage, "inputs_sha256": {name: hashed(target / name) for name in names},
               "business_executed": False, "current_candidate_coverage": [], "final_eligible": False}
     if existing is not None:
@@ -281,7 +311,8 @@ def summarize(policy, results):
             raise ValueError("COHORT_OUTCOME_SCOPE_INVALID")
     fail = any(row["status"] not in ("SUPPORTED_PLAN", "GAP_REVIEW_REQUIRED", "NOT_STARTED") for row in rows)
     complete = all(row["status"] in ("SUPPORTED_PLAN", "GAP_REVIEW_REQUIRED") for row in rows)
-    return {"status": "CLOSED_FAILED_OR_UNKNOWN" if fail else "AUTOMATED_CRITERIA_MET_REVIEW_REQUIRED" if complete else "INCOMPLETE",
+    return {"usage_accounting_version": 2,
+            "status": "CLOSED_FAILED_OR_UNKNOWN" if fail else "AUTOMATED_CRITERIA_MET_REVIEW_REQUIRED" if complete else "INCOMPLETE",
             "slots": rows, "required_slots": 8, "supported_positive_runs": sum(r["status"] == "SUPPORTED_PLAN" for r in rows),
             "structural_negative_runs": sum(r["status"] == "GAP_REVIEW_REQUIRED" for r in rows),
             "planning_quality_gate": "CLOSED", "negative_semantic_review": "NOT_ESTABLISHED",

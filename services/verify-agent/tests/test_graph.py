@@ -238,6 +238,42 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(report["outcome"], "CANCELLED")
         self.assertEqual(runtime.submissions, [])
 
+    def test_late_model_receipt_after_cancellation_is_not_submitted(self):
+        runtime = FakeRuntime()
+
+        def complete_after_cancel(*args):
+            runtime.projection["status"] = "CANCELLED"
+            return {"status": "COMPLETED", "run_status": "CANCELLED", "model_call_id": "call:settled"}
+
+        runtime.decide = complete_after_cancel
+        report = run_agent(runtime, RUN_ID)
+        self.assertEqual(report["outcome"], "CANCELLED")
+        self.assertEqual(runtime.submissions, [])
+
+    def test_cancel_between_decision_response_and_submit_rechecks_original_run_once(self):
+        # 收到响应时仍可用，提交时已取消。只在精确拒绝且回读证实取消时改变退出分类。
+        for terminal, inactive, expected, gets in (
+            ("CANCELLED", True, "CANCELLED", 2),
+            ("CANCELLED", False, "RUNTIME_HTTP_409", 1),
+            ("BLOCKED", True, "RUNTIME_HTTP_409", 2),
+        ):
+            with self.subTest(terminal=terminal, inactive=inactive):
+                runtime = FakeRuntime()
+                attempts = []
+
+                def rejected(_run_id, submitted):
+                    attempts.append(submitted["proposal_id"])
+                    runtime.projection["status"] = terminal
+                    raise RuntimeTransportError("RUNTIME_HTTP_409", inactive_run=inactive)
+
+                runtime.submit_proposal = rejected
+                report = run_agent(runtime, RUN_ID)
+                self.assertEqual(report["outcome"], expected)
+                self.assertEqual(runtime.gets, gets)
+                self.assertEqual(len(attempts), 1)
+                self.assertEqual(len(runtime.decisions), 1)
+                self.assertEqual(runtime.submissions, [])
+
     def test_invalid_response_can_use_new_authorized_correction_command(self):
         runtime = FakeRuntime()
         original_decide = runtime.decide

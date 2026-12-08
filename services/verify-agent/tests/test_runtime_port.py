@@ -37,6 +37,22 @@ class RuntimePortTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeTransportError, "^RUNTIME_HTTP_403$"):
             port.get_run_projection(RUN_ID)
 
+    def test_only_known_post_rejection_requests_cancellation_reconciliation(self):
+        port = HttpRuntimePort("http://127.0.0.1:51234", TOKEN)
+        port._opener = Mock()
+        for body, expected in (
+            (b'{"error_code":"RUN_NOT_ACTIVE"}', True),
+            (b'{"error_code":"STALE_DECISION"}', False),
+            (b'{"error_code":"RUN_NOT_ACTIVE"}' + b' ' * 256, False),
+        ):
+            with self.subTest(expected=expected):
+                port._opener.reset_mock()
+                port._opener.open.side_effect = HTTPError("url", 409, "", {}, io.BytesIO(body))
+                with self.assertRaisesRegex(RuntimeTransportError, "^RUNTIME_HTTP_409$") as caught:
+                    port.decide(RUN_ID, "decision:0:0", 0)
+                self.assertIs(caught.exception.inactive_run, expected)
+                port._opener.open.assert_called_once()
+
     def test_decision_request_has_exact_protocol_fields(self):
         port = HttpRuntimePort("http://127.0.0.1:51234", TOKEN)
         port._opener = MagicMock()

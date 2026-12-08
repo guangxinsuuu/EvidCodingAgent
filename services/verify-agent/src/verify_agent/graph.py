@@ -80,6 +80,20 @@ max_iterations 只是进程保护，不增加模型/读取预算，也不把暂�
     def trace(state: AgentState, node: str, **detail) -> list[dict]:
         return [*state.get("trace", []), {"node": node, **detail}]
 
+    def action_error(state: AgentState, node: str, error: Exception) -> dict:
+        """变更请求遇到已终止拒绝后只查一次原 Run。确认取消才结束，不重发原命令。"""
+        if isinstance(error, RuntimeTransportError) and error.inactive_run:
+            run_id = state["run_id"]
+            try:
+                projection = _validate_projection(runtime.get_run_projection(run_id), run_id)
+            except (RuntimeTransportError, ProtocolError):
+                pass
+            else:
+                if projection["status"] == "CANCELLED":
+                    return {"projection": projection, "proposal": None, "outcome": "CANCELLED",
+                            "trace": trace(state, node, status="CANCELLED", reconciled_from=error.code)}
+        return {"outcome": str(error), "trace": trace(state, node, error_code=str(error))}
+
     def load_and_reconcile(state: AgentState) -> dict:
         try:
             projection = _validate_projection(runtime.get_run_projection(state["run_id"]), state["run_id"])
@@ -98,15 +112,17 @@ max_iterations 只是进程保护，不增加模型/读取预算，也不把暂�
             # FAILED 是已收到 Provider 拒绝；回读 Runtime 的 BLOCKED，不让模型自修服务故障。
             if status not in {"COMPLETED", "INVALID", "UNKNOWN", "BLOCKED", "DISPATCHED", "CANCELLED", "FAILED"}:
                 raise ProtocolError("INVALID_MODEL_CALL_STATE")
-            proposal = _bound_proposal(response.get("proposal"), projection) if status == "COMPLETED" else None
+            # Runtime 可能已记账完成请求，但取消使该提案失去消费资格。回读权威终态。
+            proposal = None
+            if status == "COMPLETED" and response.get("run_status") != "CANCELLED":
+                proposal = _bound_proposal(response.get("proposal"), projection)
             return {"proposal": proposal, "last_command_id": command_id,
                     "iterations": state.get("iterations", 0) + 1,
                     "trace": trace(state, "decide_next_action", status=status,
                                    model_call_id=response.get("model_call_id"),
                                    action_kind=proposal["action_kind"] if proposal else None)}
         except (RuntimeTransportError, ProtocolError) as error:
-            # 不知道服务是否已接受本次请求时立刻交回操作者；再次启动会先 reconcile。
-            return {"outcome": str(error), "trace": trace(state, "decide_next_action", error_code=str(error))}
+            return action_error(state, "decide_next_action", error)
 
     def register_action(state: AgentState) -> dict:
         try:
@@ -121,7 +137,7 @@ max_iterations 只是进程保护，不增加模型/读取预算，也不把暂�
                                    action_kind=proposal["action_kind"], status=admission["status"],
                                    operation_id=admission.get("operation_id"))}
         except (RuntimeTransportError, ProtocolError) as error:
-            return {"outcome": str(error), "trace": trace(state, "register_action", error_code=str(error))}
+            return action_error(state, "register_action", error)
 
     def ingest_and_update(state: AgentState) -> dict:
         try:

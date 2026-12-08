@@ -8,7 +8,7 @@ from pathlib import Path
 import stat
 import sys
 
-from .graph import run_agent
+from .graph import RUN_STATUSES, run_agent
 from .protocol import ROOT
 from .runtime_port import HttpRuntimePort
 
@@ -78,7 +78,10 @@ def main(argv: list[str] | None = None) -> int:
             output.write("\n")
         print(json.dumps({"run_id": report["run_id"], "outcome": report["outcome"],
                           "business_verdict": report["business_verdict"], "report": str(destination)}, ensure_ascii=False))
-        return 0 if report["outcome"] in {"PLANNED", "STOPPED"} else 2
+        # 进程退出码表示是否拿到 Runtime 的终态。验收和质量结果由原账本另行判断。
+        outcome = report["outcome"]
+        confirmed = outcome in RUN_STATUSES - {"ACTIVE"} and report["projection"].get("status") == outcome
+        return 0 if confirmed else 2
     except (OSError, ValueError) as error:
         # 只暴露类别，避免路径/请求/凭据混入 traceback；详细业务失败已在 report。
         print(json.dumps({"status": "AGENT_START_FAILED", "error_type": type(error).__name__}), file=sys.stderr)

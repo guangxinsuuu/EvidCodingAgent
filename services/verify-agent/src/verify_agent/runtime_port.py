@@ -6,6 +6,7 @@ HTTP 失败不重试 POST。请求可能已被 Runtime 接收，重启后应先 
 from __future__ import annotations
 
 import json
+from http.client import HTTPException
 from typing import Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
@@ -21,9 +22,10 @@ MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 class RuntimeTransportError(RuntimeError):
     """网络或 Runtime 拒绝；code 可报告，HTTP 正文/凭据不进入异常。"""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, *, inactive_run: bool = False):
         super().__init__(code)
         self.code = code
+        self.inactive_run = inactive_run
 
 
 class RuntimePort(Protocol):
@@ -76,8 +78,17 @@ class HttpRuntimePort:
                 if len(raw) > MAX_RESPONSE_BYTES:
                     raise RuntimeTransportError("RUNTIME_RESPONSE_TOO_LARGE")
         except HTTPError as error:
-            # 不返回服务错误正文，它可能包含调试信息或请求原文。
-            raise RuntimeTransportError("RUNTIME_HTTP_" + str(error.code)) from None
+            # 只识别 Runtime 的固定终止拒绝。保留 HTTP 错误码，拒绝输出任意错误正文。
+            inactive_run = False
+            try:
+                if method == "POST" and error.code == 409:
+                    raw = error.read(257)
+                    inactive_run = len(raw) <= 256 and parse_json(raw) == {"error_code": "RUN_NOT_ACTIVE"}
+            except (OSError, HTTPException, ProtocolError):
+                pass
+            finally:
+                error.close()
+            raise RuntimeTransportError("RUNTIME_HTTP_" + str(error.code), inactive_run=inactive_run) from None
         except (URLError, TimeoutError, OSError):
             raise RuntimeTransportError("RUNTIME_TRANSPORT_UNCONFIRMED") from None
         try:

@@ -30,6 +30,7 @@ interface CallRow {
   request: Json; request_text: string | null; proposal: RuntimeProposal | null; applied: boolean; deadline: Date | null;
   transport_observation: ModelTransportObservation | null;
 }
+type CallSnapshot = CallRow & { run_status: RunState["status"] };
 interface OperationRow { id: string; proposal: RuntimeProposal; status: string; result: Json | null }
 
 /** 权限失效不抹掉 Provider 已报告的消耗；非法或缺失计数保留 null，不能记成零。 */
@@ -223,9 +224,12 @@ export class Runtime {
   }
   /** Worker 对 UNKNOWN/待入库结果只对账，不触发任何新模型或 MCP 调用。 */
   async reconcileProjection(id: string): Promise<Json> { return this.projection(id, { dispatchReads: false }); }
-  private callProjection(call: CallRow): Json {
-    return { status: call.status, model_call_id: call.id, transport_observation:call.transport_observation,
-      ...(call.proposal ? { proposal: call.proposal } : {}) };
+  private callProjection(call: CallSnapshot): Json {
+    const receipt = { status: call.status, model_call_id: call.id, transport_observation: call.transport_observation };
+    // 取消后仍记录调用的真实完成状态和成本。只从决策响应撤下旧提案，
+    // 免得 Graph 把迟到回执当成待执行动作。后续提交仍由行锁处理并发取消。
+    if (call.run_status === "CANCELLED") return { ...receipt, run_status: "CANCELLED" };
+    return { ...receipt, ...(call.proposal ? { proposal: call.proposal } : {}) };
   }
   /**
    * 先原子预留预算/调用/outbox，再提交 DISPATCHED，最后发送请求。
@@ -242,7 +246,8 @@ export class Runtime {
       const existing = await c.query<CallRow>("SELECT * FROM verify_runtime.calls WHERE run_id=$1 AND command_id=$2", [id, command.command_id]);
       if (existing.rows[0]) {
         requireThat(existing.rows[0].basis === command.based_on_decision_revision, "COMMAND_ID_CONFLICT");
-        return existing.rows[0];
+        // 重放返回行锁内的原快照，避免在第二次查询时混入并发调用的新结果。
+        return { ...existing.rows[0], run_status: s.status };
       }
       this.active(row);
       requireThat(command.based_on_decision_revision === s.decision_basis_revision && command.command_id === this.nextCommand(s), "STALE_DECISION");
@@ -311,7 +316,7 @@ export class Runtime {
         repair_root_proposal_id: pendingRepair?.root_proposal_id ?? null, repair_attempt: pendingRepair?.attempts_used ?? null,
         // 同一事务保存政策选择回执和真实 wire 摘要；恢复只能重放这份请求，不能按新状态重选提示。
         prompt_projection:promptProjection?.receipt??null,request_bytes_sha256: sha(requestText) });
-      await this.store.save(c, s); return result.rows[0]!;
+      await this.store.save(c, s); return { ...result.rows[0]!, run_status: s.status };
     });
     if (!registered) {
       const state = (await this.projection(id));
@@ -455,7 +460,10 @@ export class Runtime {
     });
   }
   private async getCall(id: string): Promise<Json> {
-    const row = (await this.store.pool.query<CallRow>("SELECT * FROM verify_runtime.calls WHERE id=$1", [id])).rows[0]!;
+    const row = (await this.store.pool.query<CallSnapshot>(`
+      SELECT c.*, r.state->>'status' AS run_status
+      FROM verify_runtime.calls c JOIN verify_runtime.runs r ON r.id=c.run_id WHERE c.id=$1
+    `, [id])).rows[0]!;
     return this.callProjection(row);
   }
   private feedback(state: RunState, result: Json, progress: boolean): void {

@@ -40,7 +40,7 @@ export async function launchGraph(launch: GraphLaunch): Promise<void> {
     child.once("error", () => { cleanup(); reject(new Error("GRAPH_PROCESS_START_FAILED")); });
     child.once("exit", (code) => {
       cleanup();
-      // exit=2 也可能是正常 BLOCKED；事实由 Runtime projection 决定，不能按进程码伪造结果。
+      // 兼容旧 CLI 的 exit=2。无论进程码如何，调用者继续核对 Runtime 投影和原回执。
       if (!stopping && (code === 0 || code === 2)) done(); else reject(new Error("GRAPH_PROCESS_INTERRUPTED"));
     });
   });

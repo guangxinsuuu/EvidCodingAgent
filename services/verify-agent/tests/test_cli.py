@@ -13,7 +13,8 @@ from verify_agent import __main__ as cli
 
 RUN_ID = "54f5c728-7fc1-4439-aeaf-f7360ef35401"
 TOKEN = "synthetic-cli-token-no-real-permission"
-REPORT = {"run_id": RUN_ID, "outcome": "PLANNED", "business_verdict": "NOT_EVALUATED"}
+REPORT = {"run_id": RUN_ID, "outcome": "PLANNED", "business_verdict": "NOT_EVALUATED",
+          "projection": {"status": "PLANNED"}}
 
 
 class CliBoundaryTests(unittest.TestCase):
@@ -29,8 +30,8 @@ class CliBoundaryTests(unittest.TestCase):
         self.root_patch.start()
         self.addCleanup(self.root_patch.stop)
 
-    def invoke(self, output: Path, *, token: Path | None = None) -> tuple[int, object]:
-        with patch.object(cli, "run_agent", return_value=REPORT) as agent:
+    def invoke(self, output: Path, *, token: Path | None = None, report: dict = REPORT) -> tuple[int, object]:
+        with patch.object(cli, "run_agent", return_value=report) as agent:
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
                 result = cli.main(["--runtime", "http://127.0.0.1:51234", "--run-id", RUN_ID,
                                    "--token-file", str(token or self.token), "--output", str(output)])
@@ -46,6 +47,18 @@ class CliBoundaryTests(unittest.TestCase):
                 self.assertEqual(json.loads(output.read_text()), REPORT)
                 self.assertEqual(output.stat().st_mode & 0o777, 0o600)
                 self.assertEqual(output.parent.stat().st_mode & 0o777, 0o700)
+
+    def test_confirmed_terminal_outcomes_are_distinct_from_graph_errors(self):
+        for outcome, status, expected in (
+            ("BLOCKED", "BLOCKED", 0), ("CANCELLED", "CANCELLED", 0),
+            ("CANCELLED", "ACTIVE", 2), ("RUNTIME_HTTP_409", "ACTIVE", 2),
+        ):
+            with self.subTest(outcome=outcome, status=status):
+                output = self.root / "artifacts" / f"{outcome}-{status}.json"
+                report = {**REPORT, "outcome": outcome, "projection": {"status": status}}
+                result, _ = self.invoke(output, report=report)
+                self.assertEqual(result, expected)
+                self.assertEqual(json.loads(output.read_text()), report)
 
     def test_docs_readme_and_outside_report_paths_are_rejected(self):
         for output in (self.root / "docs/new.json", self.root / "README.md", self.root.parent / "outside.json",

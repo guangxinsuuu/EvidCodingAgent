@@ -36,9 +36,10 @@ class CohortTests(unittest.TestCase):
         self.manifest = {"runtime_build_provenance_required":True,"server_profile_provenance_required":True,
                          "sample_exposure":"TEST_PROTOCOL_ONLY","implementation_sha256":{},"cases":[]}
         for index, case_id in enumerate(("a","b","c","d")):
-            self.manifest["cases"].append({"case_id":case_id,"candidate":str(index)*40,"bundle_sha256":module.EVAL.sha256(b'{}').hexdigest()})
-            for suffix in ("bundle","planning-confirmation"):
-                (self.prepared/f"{case_id}-{suffix}.private.json").write_text('{}')
+            bundle_path = self.prepared / f"{case_id}-bundle.private.json"
+            bundle_path.write_text(json.dumps({"candidate_sha": str(index)*40}))
+            self.manifest["cases"].append({"case_id":case_id,"candidate":str(index)*40,"bundle_sha256":module.hashed(bundle_path)})
+            (self.prepared/f"{case_id}-planning-confirmation.private.json").write_text('{}')
             (self.prepared/f"{case_id}-rubric.private.json").write_text(json.dumps({
                 "expected_outcome":"TARGETED_PHASE_PLAN" if index<3 else "GROUNDED_CAPABILITY_GAP",
                 "relation":"BROKEN","witnesses":{},"qualification":{"discriminating":True}}))
@@ -133,6 +134,46 @@ class CohortTests(unittest.TestCase):
         (result.parent/'run/summary.json').write_text('{}')
         with self.assertRaisesRegex(ValueError,'RESULT_INPUT_DRIFT'):module.inspect(self.folder)
 
+    def test_cancellation_and_failed_driver_keep_usage_without_invoking_quality_evaluator(self):
+        for agent_exit_code, expected in ((2, "ENGINEERING_FAILED"), (0, "CANCELLED")):
+            with self.subTest(agent_exit_code=agent_exit_code):
+                self.folder = self.root / "artifacts" / f"cohort-{agent_exit_code}"
+                policy = self.freeze()
+                target = self.claim(policy)
+                run = target / "run"
+                run.mkdir()
+                run_id = "original-run"
+                summary = {
+                    "run_id": run_id, "finished_at": module.now(), "status": "INCOMPLETE",
+                    "exit_code": 2, "agent_exit_code": agent_exit_code, "runtime_status": "CANCELLED",
+                    "agent_outcome": "CANCELLED" if agent_exit_code == 0 else "RUNTIME_HTTP_409",
+                    "ledger_export": "EXPORTED_FULL_LOCAL_RUN",
+                    "cleanup": [{"name": name, "owned": True, "status": "ALREADY_EXITED"}
+                                for name in ("graph", "runtime", "ollama")],
+                }
+                ledger = {
+                    "schema_version": 1, "run_id": run_id,
+                    "run": {"id": run_id, "created_at": module.now(),
+                            "bundle": {"candidate_sha": policy["slots"][0]["candidate"]},
+                            "state": {"run_id": run_id, "status": "CANCELLED", "model_calls_used": 2}},
+                    "calls": [
+                        {"id": "call-1", "run_id": run_id, "usage": {"prompt_tokens": 10, "output_tokens": 4}},
+                        {"id": "call-2", "run_id": run_id, "usage": {"prompt_tokens": 11}},
+                    ],
+                }
+                module.private(run / "summary.json", summary)
+                module.private(run / "full-evidence.json", ledger)
+                with patch.object(module.EVAL, "evaluate") as evaluate, patch.object(module.subprocess, "run") as spawn:
+                    result = module.run_next(self.folder, self.root / "unused")
+                    evaluate.assert_not_called()
+                    spawn.assert_not_called()
+                self.assertEqual(result["slots"][0]["status"], expected)
+                self.assertEqual(result["known_usage"], {
+                    "model_calls": 2, "known_prompt_tokens": 21, "known_output_tokens": 4,
+                    "calls_with_incomplete_usage": 1})
+                self.assertEqual(result["attempts_without_usage_export"], 0)
+                self.assertEqual(result["planning_quality_gate"], "CLOSED")
+
     def test_actual_model_request_budget_and_digest_bound_independently_of_summary(self):
         policy=self.freeze();slot=policy['slots'][0]
         evaluation={'evaluation_version':6,'run_id':'run','candidate':slot['candidate'],'case_id':slot['case_id'],
@@ -160,8 +201,9 @@ class CohortTests(unittest.TestCase):
                     'model_server_profile_sha256':policy['server_profile_digest']}
         state={'run_id':'original-run','limits':policy['limits'],'identities':identities,'status':'STOPPED',
                'review_cycle':{},'model_calls_used':1,'reads_used':0,'review_planning_mode':'CAPABILITY_FIRST'}
-        ledger={'run_id':'original-run','run':{'bundle':{},'bundle_digest':module.EVAL.digest({}),
-                'state':state,'created_at':module.now()},'calls':[{'status':'COMPLETED','request':{'model':policy['model'],'options':options}}],
+        bundle = {"candidate_sha": slot["candidate"]}
+        ledger={'schema_version':1,'run_id':'original-run','run':{'id':'original-run','bundle':bundle,'bundle_digest':module.EVAL.digest(bundle),
+                'state':state,'created_at':module.now()},'calls':[{'id':'call-1','run_id':'original-run','status':'COMPLETED','request':{'model':policy['model'],'options':options}}],
                 'operations':[]}
         observation={'profile_digest':policy['server_profile_digest'],'status':'NOT_OBSERVED',
                      'observed':{'flash_attention':[],'kv_cache_k':[],'kv_cache_v':[],'parallelism':[]}}
@@ -171,7 +213,7 @@ class CohortTests(unittest.TestCase):
                               'ledger_export':'EXPORTED_FULL_LOCAL_RUN','cleanup':[{'name':name,'owned':True,'status':'STOPPED_OWNED_PROCESS'} for name in ('graph','runtime','ollama')],
                               'finished_at':module.now(),'run_id':'original-run',
                               'model':{'server_profile_digest':policy['server_profile_digest']},'server_profile_observation':observation},
-               'release-bundle.json':{},'final-projection.json':state,'full-evidence.json':ledger,'runtime-config.json':config,
+               'release-bundle.json':bundle,'final-projection.json':state,'full-evidence.json':ledger,'runtime-config.json':config,
                'server-profile.private.json':self.profile,'server-profile-observation.private.json':observation,
                'build-provenance.private.json':{'schema_version':1,'status':'BUILT_FROM_CURRENT_INPUTS',
                    'inputs_sha256':{'tools/verify-agent-cohort.py':module.hashed(self.script)},
