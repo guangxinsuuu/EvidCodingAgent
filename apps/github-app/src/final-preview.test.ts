@@ -77,6 +77,58 @@ test("队列预检拒绝普通 PR、其他仓库、不同候选和错 Git 树",a
   assert.deepEqual(f.counts,{reads:2,tokens:1});
 });
 
+test("普通受保护 PR 核对 GitHub 测试合并提交和两个父版本，单独的 PR head 不适用",async()=>{
+  const f=fixture(),{head_ref:_queueRef,...identity}=f.target;
+  const target={...identity,kind:"GITHUB_PULL_REQUEST_TEST_MERGE",pull_request:7,pull_request_head_sha:"7".repeat(40)} as const;
+  const scope={...f.scope,github_target:target},request={...f.request,expected_scope:scope};
+  const payload={number:target.pull_request,state:"open",draft:false,base:{sha:scope.baseline_commit,ref:"main",repo:{id:33}},
+    head:{sha:target.pull_request_head_sha,repo:{id:33}}};
+  let mergeable:boolean|null=true,liveBase=payload.base.sha,mergeSha=scope.candidate_commit;
+  let parents=[{sha:payload.base.sha},{sha:payload.head.sha}];
+  let receiptReads=0;
+  const github=new GitHubClient(target.app_id,pem,registration,async(url,init)=>{
+    const path=new URL(String(url)).pathname;
+    if(path==="/app/installations/11/access_tokens"){
+      const body=JSON.parse(String(init?.body));
+      assert.deepEqual(body,{repository_ids:[33],permissions:{contents:"read",pull_requests:"read"}});
+      return Response.json({permissions:body.permissions,token:"preview_only_installation_token",
+        expires_at:new Date(Date.now()+300_000).toISOString()});
+    }
+    assert.equal(init?.method,"GET");
+    if(path==="/app/hook/config")return Response.json({url:request.webhook_url,content_type:"json",insecure_ssl:0});
+    if(path==="/app/hook/deliveries/1234")return Response.json({id:1234,guid:target.delivery_id,url:request.webhook_url,
+      event:"pull_request",action:"synchronize",status_code:202,installation_id:11,repository_id:33,
+      request:{headers:{"X-GitHub-Delivery":target.delivery_id,"X-GitHub-Event":"pull_request","X-Hub-Signature-256":"sha256="+"9".repeat(64)},
+        payload:{action:"synchronize",number:target.pull_request,pull_request:payload,installation:{id:11},repository:{id:33}}}});
+    if(path==="/repos/example/support/pulls/7")return Response.json({...payload,base:{...payload.base,sha:liveBase},
+      mergeable,merge_commit_sha:mergeSha});
+    assert.equal(path,`/repos/example/support/git/commits/${scope.candidate_commit}`);
+    return Response.json({sha:scope.candidate_commit,tree:{sha:scope.candidate_tree},parents});
+  });
+  const final={async receiptFreshness(s:FinalCandidateScope,ref:string){
+    assert.deepEqual(s,scope);assert.equal(ref,request.decision_ref);receiptReads++;
+    return {status:"REGISTRY_RECEIPT_CURRENT",recorded_status:"ELIGIBLE",release_authorized:false,
+      decision_ref:ref,expected_scope_sha256:digest(scope),recorded_scope_sha256:digest(scope),
+      recorded_at:"2026-12-09T00:00:00.000Z",checked_at:"2026-12-09T00:01:00.000Z",recorded_revision:"1",current_revision:"1"};
+  }};
+  const result=await previewGitHubFinal(request,f.project,github,final);
+  assert.equal(result.status,"GITHUB_FINAL_SHADOW_MATCHED");
+  assert.equal(result.candidate_sha,scope.candidate_commit);
+  assert.equal(result.target_kind,"GITHUB_PULL_REQUEST_TEST_MERGE");
+  assert.equal(result.check_published,false);
+  await assert.rejects(previewGitHubFinal({...request,expected_scope:{...scope,candidate_commit:target.pull_request_head_sha}},
+    f.project,github,final),/GITHUB_FINAL_PREVIEW_SCOPE_INVALID/);
+  parents=[...parents].reverse();
+  await assert.rejects(previewGitHubFinal(request,f.project,github,final),/GITHUB_PR_TEST_MERGE_PARENT_MISMATCH/);
+  mergeSha="8".repeat(40);
+  await assert.rejects(previewGitHubFinal(request,f.project,github,final),/GITHUB_PR_TEST_MERGE_SHA_MOVED/);
+  mergeable=null;
+  await assert.rejects(previewGitHubFinal(request,f.project,github,final),/GITHUB_PR_TEST_MERGE_NOT_AVAILABLE/);
+  liveBase="9".repeat(40);
+  await assert.rejects(previewGitHubFinal(request,f.project,github,final),/GITHUB_PR_TEST_MERGE_INPUT_MOVED/);
+  assert.equal(receiptReads,2,"候选发生变化时必须在 Final 收据读取前失败");
+});
+
 const database=process.env.EGAP_GITHUB_TEST_DATABASE_URL;
 test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销",{skip:!database,timeout:20_000},async t=>{
   const f=fixture(),db=new pg.Pool({connectionString:database,max:2,connectionTimeoutMillis:3000});

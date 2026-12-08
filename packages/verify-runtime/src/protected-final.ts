@@ -5,13 +5,16 @@ export interface FinalCandidateScope {
   tenant_id:string;project_id:string;run_id:string;candidate_epoch:number;
   baseline_commit:string;candidate_commit:string;candidate_tree:string;
   release_manifest_sha256:string;contract_bundle_sha256:string;acceptance_profile_sha256:string;
-  /** 队列检查签名还覆盖实际投递和 App/仓库。普通本地裁决没有外部目标。 */
-  github_target?:FinalGitHubMergeGroup;
+  /** GitHub 检查签名还覆盖实际投递和 App/仓库。本地裁决没有外部目标。 */
+  github_target?:FinalGitHubTarget;
 }
-export interface FinalGitHubMergeGroup {
-  kind:"GITHUB_MERGE_GROUP";app_id:string;installation_id:string;repository_id:string;
-  delivery_id:string;target_ref:string;head_ref:string;
+interface FinalGitHubIdentity {
+  app_id:string;installation_id:string;repository_id:string;delivery_id:string;target_ref:string;
 }
+export type FinalGitHubTarget=FinalGitHubIdentity & (
+  {kind:"GITHUB_MERGE_GROUP";head_ref:string} |
+  {kind:"GITHUB_PULL_REQUEST_TEST_MERGE";pull_request:number;pull_request_head_sha:string}
+);
 export interface FinalAssertionRequirement {
   obligation_ref:string;assertion_ref:string;oracle_sha256:string;runner_sha256:string;
   slots:readonly {slot_ref:string;seed_ref:string}[];
@@ -86,10 +89,15 @@ export function validateFinalCandidateScope(value:unknown):asserts value is Fina
     Number.isSafeInteger(scope.candidate_epoch)&&scope.candidate_epoch>0,"FINAL_SCOPE_INVALID",400);
   if(!Object.hasOwn(scope,"github_target"))return;
   const target=scope.github_target;
-  requireThat(target&&exact(target,["kind","app_id","installation_id","repository_id","delivery_id","target_ref","head_ref"])&&
-    target.kind==="GITHUB_MERGE_GROUP"&&[target.app_id,target.installation_id,target.repository_id]
-      .every(id=>typeof id==="string"&&githubId.test(id))&&typeof target.delivery_id==="string"&&deliveryId.test(target.delivery_id)&&
-    isFinalMergeQueueRef(target.target_ref,target.head_ref),"FINAL_GITHUB_TARGET_INVALID",400);
+  requireThat(target&&[target.app_id,target.installation_id,target.repository_id].every(id=>typeof id==="string"&&githubId.test(id))&&
+    typeof target.delivery_id==="string"&&deliveryId.test(target.delivery_id)&&branch(target.target_ref),"FINAL_GITHUB_TARGET_INVALID",400);
+  const identity=["kind","app_id","installation_id","repository_id","delivery_id","target_ref"];
+  const scoped=target.kind==="GITHUB_MERGE_GROUP" ? exact(target,[...identity,"head_ref"])&&isFinalMergeQueueRef(target.target_ref,target.head_ref) :
+    target.kind==="GITHUB_PULL_REQUEST_TEST_MERGE"&&exact(target,[...identity,"pull_request","pull_request_head_sha"])&&
+    Number.isSafeInteger(target.pull_request)&&target.pull_request>0&&typeof target.pull_request_head_sha==="string"&&
+    git.test(target.pull_request_head_sha)&&scope.candidate_commit!==target.pull_request_head_sha&&
+    scope.candidate_commit!==scope.baseline_commit;
+  requireThat(scoped,"FINAL_GITHUB_TARGET_INVALID",400);
 }
 function instant(value:unknown):number {
   if(typeof value!=="string")return NaN;

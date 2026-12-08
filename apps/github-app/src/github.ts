@@ -68,6 +68,9 @@ export interface GitHubMergeGroupProof {
   readonly app_id:string;readonly installation_id:string;readonly repository_id:string;
   readonly target_ref:string;readonly base_sha:string;readonly head_ref:string;readonly head_sha:string;
 }
+export type GitHubPullRequestMergeProof=GitHubDeliveryProof & {
+  readonly app_id:string;readonly snapshot:GitHubPullRequestSnapshot;
+};
 
 export const advisoryCheckName = "EvidCodingAgent / Review advisory";
 type InstallationToken = { token: string; expiry: number };
@@ -250,6 +253,16 @@ export class GitHubClient implements ProductGitSource {
       head_ref:group.head_ref,head_sha:checkedCommit(group.head_sha)};
   }
 
+  /** 普通受保护 PR 的原投递也绑定 head 与 base；正式候选树来自随后回读的测试合并提交。 */
+  async readPullRequestMergeDeliveryProof(deliveryNumber:string,webhookUrl:string):Promise<GitHubPullRequestMergeProof> {
+    const {proof,action,body}=await this.readOriginalDelivery(deliveryNumber,webhookUrl,"pull_request");
+    if(!Number.isSafeInteger(body.number)||Number(body.number)<1)throw new GitHubAppError("GITHUB_DELIVERY_PROOF_MISMATCH",502);
+    const number=Number(body.number),snapshot=parsePullRequestSnapshot(body.pull_request,this.#registration,number);
+    if(snapshot.state!=="open"||snapshot.draft||snapshot.source_repository_id!==snapshot.repository_id)
+      throw new GitHubAppError("GITHUB_PR_TEST_MERGE_SCOPE_DENIED",403);
+    return {...proof,app_id:this.#appId,pull_request:number,action,snapshot};
+  }
+
   private async readOriginalDelivery(deliveryNumber:string,webhookUrl:string,event:"pull_request"|"merge_group") {
     const id=githubNumericId(deliveryNumber),expected=publicWebhookUrl(webhookUrl).href;
     const value=await this.requestJson("/app/hook/deliveries/"+id,this.jwt(),"GET");
@@ -283,9 +296,37 @@ export class GitHubClient implements ProductGitSource {
     if(!object(value)||value.ref!==group.head_ref||!object(value.object)||value.object.type!=="commit")
       throw new GitHubAppError("GITHUB_MERGE_GROUP_REF_INVALID",502);
     if(checkedCommit(value.object.sha)!==head)throw new GitHubAppError("GITHUB_MERGE_GROUP_HEAD_MOVED",409);
+    return (await this.protectedCommit(head,token)).tree;
+  }
+
+  /**
+   * GET 当前 PR → mergeable/test merge SHA → Git 对象的两个父提交和树。
+   * GitHub 仍在计算 mergeability 或已经改变任意父提交时，本次证据不能用于原候选。
+   */
+  async readPullRequestTestMergeTree(proof:GitHubPullRequestMergeProof,candidate:string):Promise<string> {
+    if(proof.app_id!==this.#appId||proof.installation_id!==this.#registration.installation_id||
+      proof.repository_id!==this.#registration.repository_id||!Number.isSafeInteger(proof.pull_request)||proof.pull_request<1)
+      throw new GitHubAppError("GITHUB_PR_TEST_MERGE_SCOPE_DENIED",403);
+    const token=await this.token("source"),expected=checkedCommit(candidate);
+    const value=await this.requestJson(`${this.#repositoryPath}/pulls/${proof.pull_request}`,token,"GET");
+    const live=parsePullRequestSnapshot(value,this.#registration,proof.pull_request),old=proof.snapshot;
+    if(live.state!=="open"||live.draft||live.source_repository_id!==old.repository_id||
+      live.candidate_sha!==old.candidate_sha||live.target_sha!==old.target_sha||live.target_ref!==old.target_ref)
+      throw new GitHubAppError("GITHUB_PR_TEST_MERGE_INPUT_MOVED",409);
+    if(!object(value)||value.mergeable!==true)throw new GitHubAppError("GITHUB_PR_TEST_MERGE_NOT_AVAILABLE",409);
+    if(checkedCommit(value.merge_commit_sha)!==expected)throw new GitHubAppError("GITHUB_PR_TEST_MERGE_SHA_MOVED",409);
+    const commit=await this.protectedCommit(expected,token);
+    if(!Array.isArray(commit.parents)||commit.parents.length!==2||
+      !commit.parents.every((parent,index)=>object(parent)&&parent.sha===[old.target_sha,old.candidate_sha][index]))
+      throw new GitHubAppError("GITHUB_PR_TEST_MERGE_PARENT_MISMATCH",409);
+    return commit.tree;
+  }
+
+  /** 受信来源端固定回读一个 Git 提交。只返回树和供测试合并核对的父提交字段。 */
+  private async protectedCommit(head:string,token:string) {
     const commit=await this.requestJson(`${this.#repositoryPath}/git/commits/${head}`,token,"GET");
-    if(!object(commit)||commit.sha!==head||!object(commit.tree))throw new GitHubAppError("GITHUB_MERGE_GROUP_COMMIT_INVALID",502);
-    return checkedCommit(commit.tree.sha);
+    if(!object(commit)||commit.sha!==head||!object(commit.tree))throw new GitHubAppError("GITHUB_PROTECTED_COMMIT_INVALID",502);
+    return {tree:checkedCommit(commit.tree.sha),parents:commit.parents};
   }
 
   /** 只读取本项目的精确提交对象；装配器、模型和实验均拿不到安装令牌。 */

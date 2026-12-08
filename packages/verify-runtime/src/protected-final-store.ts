@@ -4,7 +4,7 @@ import {Store} from "./store.js";
 import {evaluateProtectedFinal,validateFinalCandidateScope,type FinalReadSnapshot,type FinalEvidenceKey,type FinalCandidateScope} from "./protected-final.js";
 import {digest,requireThat} from "./types.js";
 export {isFinalMergeQueueRef,validateFinalCandidateScope,finalAssertionSigningBytes,type FinalCandidateScope,
-  type FinalGitHubMergeGroup,type FinalAssertionReceipt,type ProtectedAcceptanceProfile} from "./protected-final.js";
+  type FinalGitHubTarget,type FinalAssertionReceipt,type ProtectedAcceptanceProfile} from "./protected-final.js";
 
 interface FinalSubjectKey {tenant_id:string;project_id:string;run_id:string}
 interface AuthoritySnapshot {
