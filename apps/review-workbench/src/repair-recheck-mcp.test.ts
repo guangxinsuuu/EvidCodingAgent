@@ -4,14 +4,18 @@ import test from "node:test";
 import {createRepairRecheckMcpServer,McpRepairRecheckReader,RegisteredRepairRecheckEvidence,type RepairRecheckEvidenceBinding} from "./repair-recheck-mcp.js";
 
 /** 这里只校准工具授权和精确引用。ML 行为另由原生 Runner、独立 QA 和实际工具链验证。 */
-test("C1 MCP 只读取绑定后的独立 QA，撤权和换原件拒绝回发",async t=>{
+for(const protocol of [1,3] as const)test("C1 MCP 只读取绑定后的独立 QA，撤权和换原件拒绝回发: v"+protocol,async t=>{
   const base={commit:"a".repeat(40),tree:"1".repeat(40)};
   const binding:RepairRecheckEvidenceBinding={review_run_id:randomUUID(),experiment_run_id:randomUUID(),permit_id:randomUUID(),
-    subject_digest:"d".repeat(64),evidence_digest:"e".repeat(64),baseline:base,
-    repair_input:{commit:"b".repeat(40),tree:"2".repeat(40)},candidate:{commit:"c".repeat(40),tree:base.tree}};
+    protocol,subject_digest:"d".repeat(64),evidence_digest:"e".repeat(64),baseline:base,
+    repair_input:{commit:"b".repeat(40),tree:"2".repeat(40)},candidate:{commit:"c".repeat(40),tree:protocol===1?base.tree:"3".repeat(40)}};
   const qa=()=>({action_id:randomUUID(),observation:{facts:{fresh_done:true,recovered_same_job:true}},source_operations:{}});
+  const scripted="ORIGINAL_COMPLETIONS_FROM_LOCAL_SCRIPTED_REPAIR_CALIBRATION";
+  const deltas={baseline:"-original\n+candidate\n",repair_input:"-previous\n+candidate\n"};
   const original={status:"LOCAL_RECHECK_RESULT_ORIGINALS_READY",evidence_digest:binding.evidence_digest,evidence:{
-    schema_version:1,kind:"ML_LOCAL_REPAIR_RECHECK_OBSERVATIONS",authority:"ORIGINAL_COMPLETIONS_FROM_LOCAL_SCRIPTED_REPAIR_CALIBRATION",
+    schema_version:protocol===1?1:2,kind:"ML_LOCAL_REPAIR_RECHECK_OBSERVATIONS",
+    authority:protocol===1?scripted:"ORIGINAL_COMPLETIONS_FROM_LOCAL_CODEX_REPAIR_CALIBRATION",
+    ...(protocol===3?{file:"src/inference_service/worker/queue.py",deltas}:{}),
     run_id:binding.experiment_run_id,permit_id:binding.permit_id,recheck_subject_digest:binding.subject_digest,
     candidate:binding.candidate,repair_input:binding.repair_input,comparison_baseline:binding.baseline,
     original_obligation:{requirement_ref:"ML.JOB_RECOVERY"},verdict:"SCOPED_RECOVERY_PRESERVED",
@@ -33,6 +37,17 @@ test("C1 MCP 只读取绑定后的独立 QA，撤权和换原件拒绝回发",as
   const reader=new McpRepairRecheckReader(`http://127.0.0.1:${address.port}/mcp`,token);
   const items=await registry.list(binding.review_run_id);
   assert.equal(items.length,4);
+  if(protocol===3){
+    const snapshot=await registry.snapshot(binding.review_run_id);
+    assert.deepEqual(JSON.parse(snapshot[0]!.content).deltas,deltas);
+    const authority=original.evidence.authority;
+    original.evidence.authority=scripted;
+    await assert.rejects(registry.list(binding.review_run_id),/REPAIR_RECHECK_ORIGINAL_SCOPE_MISMATCH/);
+    original.evidence.authority=authority;
+    original.evidence.deltas={...deltas,baseline:""};
+    await assert.rejects(registry.list(binding.review_run_id),/REPAIR_RECHECK_GIT_DIFF_SCOPE_INVALID/);
+    original.evidence.deltas=deltas;
+  }
   const selected=items.find(item=>item.material_ref.endsWith(":candidate-qa"))!;
   assert.equal(selected.provenance.candidate_sha,binding.candidate.commit);
   assert.equal("content" in selected,false);
@@ -50,7 +65,7 @@ test("C1 MCP 只读取绑定后的独立 QA，撤权和换原件拒绝回发",as
 
 test("C1 状态诊断通过 MCP 返回原 UNKNOWN 动作引用，拒绝把缺失 QA 转成裁决",async t=>{
   const binding:RepairRecheckEvidenceBinding={review_run_id:randomUUID(),experiment_run_id:randomUUID(),permit_id:randomUUID(),
-    diagnostic:true,subject_digest:"d".repeat(64),evidence_digest:"e".repeat(64),
+    protocol:2,subject_digest:"d".repeat(64),evidence_digest:"e".repeat(64),
     baseline:{commit:"a".repeat(40),tree:"1".repeat(40)},repair_input:{commit:"b".repeat(40),tree:"2".repeat(40)},
     candidate:{commit:"c".repeat(40),tree:"3".repeat(40)}};
   const actionId=randomUUID(),candidateStatus={candidate_sha:binding.candidate.commit,

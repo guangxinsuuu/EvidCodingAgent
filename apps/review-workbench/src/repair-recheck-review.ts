@@ -18,20 +18,21 @@ export function repairRecheckReviewRunId(originalRun:string,permitId:string,diag
 }
 
 /**
- * 从原 Finding 建立当前 C1 任务。脚本校准读取已完成 QA；真实 C1 诊断读取
- * 受信工具导出的 B→C1 / C0→C1 差异和原动作。旧 C0 读回执与覆盖不进入新 Run。
+ * 从原 Finding 建立当前 C1 任务。真实 C1 带 B→C1 / C0→C1 差异，以及独立 QA
+ * 或尚未结算的原动作。新 Run 从空覆盖和自己的原件回执开始。
  */
 export async function assembleRepairRecheckReview(parentOriginal:unknown,brief:PhaseRepairBrief,
   binding:RepairRecheckEvidenceBinding,registry:RegisteredRepairRecheckEvidence):Promise<RepairRecheckReviewBundle> {
   const original=validateBundle(parentOriginal);
   const parent=original.review_request,product=original.product_binding;
+  const diagnostic=binding.protocol===2,hasNativeDiff=binding.protocol!==1;
   requireThat(parent&&product&&original.phase_result_source&&!original.external_sources&&
     digest(original)===brief.review_bundle_digest&&original.phase_result_source.review_run_id===brief.review_run_id&&
-    binding.review_run_id===repairRecheckReviewRunId(brief.review_run_id,binding.permit_id,binding.diagnostic)&&
+    binding.review_run_id===repairRecheckReviewRunId(brief.review_run_id,binding.permit_id,diagnostic)&&
     digest(product.baseline)===digest(binding.baseline)&&digest(product.candidate)===digest(binding.repair_input)&&
-    (binding.diagnostic||binding.candidate.tree===binding.baseline.tree),"REPAIR_RECHECK_ASSEMBLY_SOURCE_CONFLICT");
+    (hasNativeDiff||binding.candidate.tree===binding.baseline.tree),"REPAIR_RECHECK_ASSEMBLY_SOURCE_CONFLICT");
   const originals=await registry.snapshot(binding.review_run_id);
-  requireThat(originals.length===(binding.diagnostic?3:4)&&originals.every(item=>item.provenance.candidate_sha===binding.candidate.commit&&
+  requireThat(originals.length===(diagnostic?3:4)&&originals.every(item=>item.provenance.candidate_sha===binding.candidate.commit&&
     item.provenance.experiment_run_id===binding.experiment_run_id&&item.provenance.permit_id===binding.permit_id&&
     item.provenance.evidence_digest===binding.evidence_digest),"REPAIR_RECHECK_ASSEMBLY_ORIGINAL_CONFLICT");
   const scope=JSON.parse(originals[0]!.content);
@@ -41,10 +42,10 @@ export async function assembleRepairRecheckReview(parentOriginal:unknown,brief:P
     scope.obligation?.original_evidence_digest===brief.recheck.evidence_digest,
     "REPAIR_RECHECK_ASSEMBLY_OBLIGATION_CONFLICT");
   const {phase_result_source:_parentSource,...retained}=original;
-  const goal=binding.diagnostic?"定位当前 C1 复验待对账的动作及原件缺口。":
+  const goal=diagnostic?"定位当前 C1 复验待对账的动作及原件缺口。":
     "读取当前 C1 的独立复验原件，核对原失败义务与仍未解决的范围。";
-  const deltas=binding.diagnostic?scope.deltas:undefined;
-  if(binding.diagnostic)requireThat(typeof scope.source_path==="string"&&typeof deltas?.baseline==="string"&&
+  const deltas=hasNativeDiff?scope.deltas:undefined;
+  if(hasNativeDiff)requireThat(typeof scope.source_path==="string"&&typeof deltas?.baseline==="string"&&
     Boolean(deltas.baseline)===(binding.candidate.tree!==binding.baseline.tree),"REPAIR_RECHECK_ASSEMBLY_DIFF_CONFLICT");
   const diffSha=deltas?.baseline?createHash("sha256").update(deltas.baseline).digest("hex"):undefined;
   const diff=diffSha?{
@@ -56,14 +57,14 @@ export async function assembleRepairRecheckReview(parentOriginal:unknown,brief:P
     changes:diff?[{path:diff.path,source_path:diff.source_path,status:"M",diff_material_ref:diff.material_ref}]:[],
     product_binding:{...product,candidate:binding.candidate},
     review_request:{...parent,revision:parent.revision+1,predecessor_run_id:brief.review_run_id,goal,
-      ...(binding.diagnostic?{request_id:repairRecheckDiagnosticRequestId(parent.request_id,binding.permit_id)}:{}),
+      ...(diagnostic?{request_id:repairRecheckDiagnosticRequestId(parent.request_id,binding.permit_id)}:{}),
       candidate:{...parent.candidate,commit:binding.candidate.commit}},
     materials:[...original.materials.filter(item=>item.kind==="REGISTERED_RULE_EXCERPT"),
       ...(diff?[diff]:[]),
       ...originals.map(item=>({...item,kind:"CURRENT_REPAIR_RECHECK",git_commit:binding.candidate.commit,
         path:`repair-evidence/${binding.evidence_digest}/${item.material_ref.split(":").at(-1)}.json`}))],
-    repair_recheck_source:{schema_version:binding.diagnostic?2:1,
-      kind:binding.diagnostic?"LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC":"LOCAL_CURRENT_REPAIR_RECHECK",review_run_id:binding.review_run_id,
+    repair_recheck_source:{schema_version:binding.protocol,
+      kind:diagnostic?"LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC":"LOCAL_CURRENT_REPAIR_RECHECK",review_run_id:binding.review_run_id,
       original_finding_run_id:brief.review_run_id,original_bundle_digest:brief.review_bundle_digest,finding_ref:brief.finding.ref,
       experiment_run_id:binding.experiment_run_id,permit_id:binding.permit_id,subject_digest:binding.subject_digest,
       evidence_digest:binding.evidence_digest,baseline:binding.baseline,repair_input:binding.repair_input,candidate:binding.candidate,

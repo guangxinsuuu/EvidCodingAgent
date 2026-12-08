@@ -3,7 +3,7 @@ import {verifiedReadReceipt} from "./working-evidence.js";
 
 interface CommitIdentity {commit:string;tree:string}
 export interface RepairRecheckSourceBinding {
-  schema_version:1|2;kind:"LOCAL_CURRENT_REPAIR_RECHECK"|"LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC";
+  schema_version:1|2|3;kind:"LOCAL_CURRENT_REPAIR_RECHECK"|"LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC";
   review_run_id:string;original_finding_run_id:string;original_bundle_digest:string;finding_ref:string;
   experiment_run_id:string;permit_id:string;subject_digest:string;evidence_digest:string;
   baseline:CommitIdentity;repair_input:CommitIdentity;candidate:CommitIdentity;
@@ -53,7 +53,7 @@ export function validateRepairRecheckSource(bundle:ReleaseBundle):void {
   const diagnostic=source?.schema_version===2&&source.kind==="LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC";
   const suffixes=diagnostic?["scope","baseline-status","candidate-status"]:["scope","verdict","baseline-qa","candidate-qa"];
   requireThat(record(source)&&Object.keys(source).length===fields.length&&fields.every(field=>Object.hasOwn(source,field))&&
-    (diagnostic||source.schema_version===1&&source.kind==="LOCAL_CURRENT_REPAIR_RECHECK")&&
+    (diagnostic||[1,3].includes(source.schema_version)&&source.kind==="LOCAL_CURRENT_REPAIR_RECHECK")&&
     bundle.schema_version===2&&!bundle.phase_result_source&&
     !bundle.external_sources&&
     stringsMatch(uuid,[source.review_run_id,source.original_finding_run_id,source.experiment_run_id,source.permit_id])&&
@@ -99,5 +99,22 @@ export function repairRecheckReadStatus(bundle:ReleaseBundle,state:RunState):Jso
   }).map(entry=>entry.material_ref);
   return {status:unread.length?"REPAIR_RECHECK_READ_REQUIRED":"REPAIR_RECHECK_READ_COMPLETE",unread_material_refs:unread,
     ...(source.schema_version===2?{purpose:"EXECUTION_DIAGNOSTIC",business_verdict:"NOT_EVALUATED"}:{}),
+    ...(source.schema_version===3?{purpose:"CURRENT_CANDIDATE_RECHECK",
+      ...(!unread.length?liveRepairQaVerdict(bundle,source):{business_verdict:"NOT_EVALUATED"})}:{}),
     current_candidate_coverage:[],final_eligible:false};
+}
+
+/** 四份当前原件读齐后，显示原 QA 的范围性结论。模型 STOP 只提供调查意见。 */
+function liveRepairQaVerdict(bundle:ReleaseBundle,source:RepairRecheckSourceBinding):Json {
+  const reference=source.materials.find(entry=>entry.material_ref.endsWith(":verdict"));
+  const material=reference&&bundle.materials.find(row=>row.material_ref===reference.material_ref&&row.sha256===reference.sha256);
+  if(!material)return {business_verdict:"NOT_EVALUATED"};
+  try {
+    const value:unknown=JSON.parse(material.content);
+    if(record(value)&&value.authority==="ORIGINAL_COMPLETIONS_FROM_LOCAL_CODEX_REPAIR_CALIBRATION"&&
+      ["SCOPED_RECOVERY_PRESERVED","SCOPED_RECOVERY_REGRESSION","INCONCLUSIVE"].includes(String(value.verdict))&&
+      Array.isArray(value.coverage)&&!value.coverage.length&&value.final_eligible===false&&value.release_authorized===false)
+      return {business_verdict:value.verdict,verdict_material_ref:material.material_ref};
+  } catch { /* 受信来源的结构发生变化时，保留待判断。 */ }
+  return {business_verdict:"NOT_EVALUATED"};
 }

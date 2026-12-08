@@ -19,6 +19,7 @@ function record(value:unknown):value is Json {return value!==null&&typeof value=
 function requireThat(ok:unknown,code:string):asserts ok {if(!ok)throw new Error(code);}
 
 interface CommitIdentity {readonly commit:string;readonly tree:string}
+export type RepairRecheckProtocol=1|2|3;
 /** 受信启动器按已核验的 C1、实验许可和独立 QA 原件登记一个读取对象。 */
 export interface RepairRecheckEvidenceBinding {
   review_run_id:string;
@@ -26,7 +27,8 @@ export interface RepairRecheckEvidenceBinding {
   permit_id:string;
   subject_digest:string;
   evidence_digest:string;
-  diagnostic?:true;
+  /** v1 为脚本校准 QA，v2 为真实复验状态，v3 为真实 Codex 候选的完整 QA。 */
+  protocol:RepairRecheckProtocol;
   baseline:CommitIdentity;
   repair_input:CommitIdentity;
   candidate:CommitIdentity;
@@ -40,9 +42,9 @@ export interface RepairRecheckOriginalPort {
  * 不继承数据库变量或模型凭据。超时和不完整原件由调用方记账，没有派发业务的入口。
  */
 export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort {
-  // runnerDigest 存在时读取原脚本校准的 QA；真实 Codex 的未结算流程由其原许可信任边界核对。
-  constructor(private readonly ticketFile:string,private readonly runnerDigest?:string) {
-    requireThat(path.isAbsolute(ticketFile)&&(runnerDigest===undefined||hash.test(runnerDigest)),
+  constructor(private readonly ticketFile:string,private readonly protocol:RepairRecheckProtocol,private readonly runnerDigest?:string) {
+    requireThat(path.isAbsolute(ticketFile)&&[1,2,3].includes(protocol)&&
+      (protocol===1?typeof runnerDigest==="string"&&hash.test(runnerDigest):runnerDigest===undefined),
       "REPAIR_RECHECK_INSTALLATION_INVALID");
   }
   /** 启动时从独立 QA 账本发现确切范围。HTTP/MCP 调用者没有这个入口。 */
@@ -51,8 +53,8 @@ export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort
     const root=await realpath(rootPath);
     await readPhasePrivateFile(this.ticketFile,65_536);
     try {
-      const command=this.runnerDigest===undefined ? ["lease_codex_recheck_status.py","--review-originals"] :
-        ["lease_recheck_result.py","--runner-sha256",this.runnerDigest];
+      const command=this.protocol===1 ? ["lease_recheck_result.py","--runner-sha256",this.runnerDigest!] :
+        ["lease_codex_recheck_status.py",this.protocol===2?"--review-originals":"--completed-originals"];
       const {stdout}=await runNative(path.join(root,"tools/product-boundary/.venv/bin/python"),
         [path.join(root,"tools/ml-inference",command[0]!),...command.slice(1),"--ticket",this.ticketFile,"--permit-id",permitId],
         {cwd:root,encoding:"utf8",timeout:18_000,maxBuffer:256*1024,env:{PATH:process.env.PATH,
@@ -61,6 +63,7 @@ export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort
     } catch {throw new Error("REPAIR_RECHECK_REVALIDATION_FAILED");}
   }
   async readFresh(binding:Readonly<RepairRecheckEvidenceBinding>):Promise<unknown> {
+    requireThat(binding.protocol===this.protocol,"REPAIR_RECHECK_PROTOCOL_MISMATCH");
     return this.loadOriginal(binding.permit_id);
   }
 }
@@ -77,13 +80,21 @@ function matchesCommit(value:unknown,expected:CommitIdentity) {
 }
 type MaterialPart=[key:string,title:string,value:unknown];
 
+/** 真实 C1 即使与 B 树一致，也必须保留修复输入到 C1 的原始差异。 */
+function diffScope(evidence:Json,binding:Readonly<RepairRecheckEvidenceBinding>) {
+  const deltas=evidence.deltas;
+  requireThat(evidence.file==="src/inference_service/worker/queue.py"&&record(deltas)&&Object.keys(deltas).length===2&&
+    typeof deltas.baseline==="string"&&Boolean(deltas.baseline)===(binding.baseline.tree!==binding.candidate.tree)&&
+    typeof deltas.repair_input==="string"&&deltas.repair_input.length>0&&[deltas.baseline,deltas.repair_input]
+      .every(text=>Buffer.byteLength(text)<=16_384&&!text.includes("\0")),"REPAIR_RECHECK_GIT_DIFF_SCOPE_INVALID");
+  return {source_path:evidence.file,deltas};
+}
+
 /** QA 缺失或动作未知时，只出执行状态。原 QA 的格式与此诊断输出分别验证。 */
 function diagnosticParts(evidence:Json,binding:Readonly<RepairRecheckEvidenceBinding>):MaterialPart[] {
-  const execution=evidence.execution,deltas=evidence.deltas;
+  const execution=evidence.execution;
   requireThat(evidence.kind==="ML_LOCAL_REPAIR_RECHECK_DIAGNOSTIC"&&
     evidence.authority==="ORIGINAL_EXECUTION_LEDGER_FROM_LOCAL_CODEX_RECHECK"&&
-    evidence.file==="src/inference_service/worker/queue.py"&&record(deltas)&&
-    typeof deltas.baseline==="string"&&typeof deltas.repair_input==="string"&&deltas.repair_input.length>0&&
     record(execution)&&execution.status==="RECHECK_EXECUTION_SNAPSHOT"&&
     execution.recheck_subject_digest===binding.subject_digest&&execution.run_id===binding.experiment_run_id&&
     execution.permit_id===binding.permit_id&&execution.business_verdict==="NOT_EVALUATED_IN_STATUS"&&
@@ -96,7 +107,7 @@ function diagnosticParts(evidence:Json,binding:Readonly<RepairRecheckEvidenceBin
     candidate.candidate_sha===binding.candidate.commit,"REPAIR_RECHECK_DIAGNOSTIC_SIDE_MISMATCH");
   return [
     ["scope","当前 C1 复验诊断范围及实际差异",{baseline:binding.baseline,repair_input:binding.repair_input,candidate:binding.candidate,
-      subject_digest:binding.subject_digest,obligation:evidence.original_obligation,source_path:evidence.file,deltas,
+      subject_digest:binding.subject_digest,obligation:evidence.original_obligation,...diffScope(evidence,binding),
       permit_state:execution.permit_state,unsettled_actions:execution.unsettled_actions,
       business_verdict:"NOT_EVALUATED",final_eligible:false,release_authorized:false}],
     ["baseline-status","基线复验动作和 QA 确认状态",baseline],
@@ -113,6 +124,7 @@ export class RegisteredRepairRecheckEvidence implements BoundedReadRegistry {
   constructor(binding:RepairRecheckEvidenceBinding,private readonly port:RepairRecheckOriginalPort,
     private readonly assertReadAllowed:(binding:Readonly<RepairRecheckEvidenceBinding>)=>Promise<void>) {
     requireThat([binding.review_run_id,binding.experiment_run_id,binding.permit_id].every(id=>uuid.test(id))&&
+      [1,2,3].includes(binding.protocol)&&
       binding.review_run_id!==binding.experiment_run_id&&[binding.subject_digest,binding.evidence_digest].every(value=>hash.test(value))&&
       [binding.baseline,binding.repair_input,binding.candidate].every(commit=>gitId.test(commit.commit)&&gitId.test(commit.tree))&&
       new Set([binding.baseline.commit,binding.repair_input.commit,binding.candidate.commit]).size===3,"REPAIR_RECHECK_BINDING_INVALID");
@@ -126,11 +138,11 @@ export class RegisteredRepairRecheckEvidence implements BoundedReadRegistry {
     const original=await this.port.readFresh(binding);
     // 原生重验可能耗时。期间撤权也必须有效，不能把刚读完的回执交给失权会话。
     await this.assertReadAllowed(binding);
-    const expectedStatus=binding.diagnostic?"LOCAL_RECHECK_DIAGNOSTIC_ORIGINALS_READY":"LOCAL_RECHECK_RESULT_ORIGINALS_READY";
+    const expectedStatus=binding.protocol===2?"LOCAL_RECHECK_DIAGNOSTIC_ORIGINALS_READY":"LOCAL_RECHECK_RESULT_ORIGINALS_READY";
     requireThat(record(original)&&original.status===expectedStatus&&
       original.evidence_digest===binding.evidence_digest&&record(original.evidence),"REPAIR_RECHECK_ORIGINAL_REQUIRED");
     const evidence=original.evidence;
-    requireThat(evidence.schema_version===1&&
+    requireThat(evidence.schema_version===(binding.protocol===3?2:1)&&
       evidence.run_id===binding.experiment_run_id&&evidence.permit_id===binding.permit_id&&
       evidence.recheck_subject_digest===binding.subject_digest&&matchesCommit(evidence.candidate,binding.candidate)&&
       matchesCommit(evidence.repair_input,binding.repair_input)&&matchesCommit(evidence.comparison_baseline,binding.baseline)&&
@@ -140,7 +152,7 @@ export class RegisteredRepairRecheckEvidence implements BoundedReadRegistry {
       "REPAIR_RECHECK_ORIGINAL_SCOPE_MISMATCH");
     const provenance={candidate_sha:binding.candidate.commit,experiment_run_id:binding.experiment_run_id,
       permit_id:binding.permit_id,evidence_digest:binding.evidence_digest};
-    const parts=binding.diagnostic?diagnosticParts(evidence,binding):completedQaParts(evidence,binding);
+    const parts=binding.protocol===2?diagnosticParts(evidence,binding):completedQaParts(evidence,binding);
     return parts.map(([key,title,value])=>{
       const content=JSON.stringify(value,null,2);
       requireThat(Buffer.byteLength(content)<=131_072,"REPAIR_RECHECK_MATERIAL_LIMIT");
@@ -169,8 +181,10 @@ export class RegisteredRepairRecheckEvidence implements BoundedReadRegistry {
 }
 
 function completedQaParts(evidence:Json,binding:Readonly<RepairRecheckEvidenceBinding>):MaterialPart[] {
+  const live=binding.protocol===3;
   requireThat(evidence.kind==="ML_LOCAL_REPAIR_RECHECK_OBSERVATIONS"&&
-    evidence.authority==="ORIGINAL_COMPLETIONS_FROM_LOCAL_SCRIPTED_REPAIR_CALIBRATION"&&record(evidence.independent_qa)&&
+    evidence.authority===(live?"ORIGINAL_COMPLETIONS_FROM_LOCAL_CODEX_REPAIR_CALIBRATION":"ORIGINAL_COMPLETIONS_FROM_LOCAL_SCRIPTED_REPAIR_CALIBRATION")&&
+    record(evidence.independent_qa)&&
     ["SCOPED_RECOVERY_PRESERVED","SCOPED_RECOVERY_REGRESSION","INCONCLUSIVE"].includes(String(evidence.verdict)),
     "REPAIR_RECHECK_ORIGINAL_SCOPE_MISMATCH");
   for(const side of sides){
@@ -180,7 +194,7 @@ function completedQaParts(evidence:Json,binding:Readonly<RepairRecheckEvidenceBi
   }
   return [
     ["scope","修复前后候选和待复验义务",{baseline:binding.baseline,repair_input:binding.repair_input,candidate:binding.candidate,
-      subject_digest:binding.subject_digest,obligation:evidence.original_obligation}],
+      subject_digest:binding.subject_digest,obligation:evidence.original_obligation,...(live?diffScope(evidence,binding):{})}],
     ["verdict","独立 QA 的限定结论",{verdict:evidence.verdict,authority:evidence.authority,coverage:[],
       final_eligible:false,release_authorized:false}],
     ["baseline-qa","基线原始观察与 QA",evidence.independent_qa.baseline],

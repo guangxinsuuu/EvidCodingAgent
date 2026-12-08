@@ -97,6 +97,24 @@ test("复验读完要求当前 Run 的无断点真回执，始终保留覆盖与
   assert.equal(repairRecheckReadStatus(bundle,{...state,candidate_epoch:2}).status,"REPAIR_RECHECK_READ_REQUIRED");
 });
 
+test("真实 C1 的独立 QA 判定只来自同一候选四份已读取原件",()=>{
+  const {bundle,state}=scope();bundle.repair_recheck_source.schema_version=3;
+  const verdict=bundle.materials.find(m=>m.material_ref.endsWith(":verdict"))!;
+  verdict.content=JSON.stringify({verdict:"SCOPED_RECOVERY_PRESERVED",authority:"ORIGINAL_COMPLETIONS_FROM_LOCAL_CODEX_REPAIR_CALIBRATION",
+    coverage:[],final_eligible:false,release_authorized:false});
+  verdict.sha256=sha(verdict.content);
+  bundle.repair_recheck_source.materials.find(m=>m.material_ref===verdict.material_ref)!.sha256=verdict.sha256;
+  validateBundle(bundle);
+  state.read_receipts=bundle.materials.slice(0,3).map(m=>receipt(m,1,m.content.split("\n").length));
+  assert.equal(repairRecheckReadStatus(bundle,state).business_verdict,"NOT_EVALUATED");
+  const last=bundle.materials[3]!;
+  state.read_receipts.push(receipt(last,1,last.content.split("\n").length));
+  assert.deepEqual(repairRecheckReadStatus(bundle,state),{status:"REPAIR_RECHECK_READ_COMPLETE",unread_material_refs:[],
+    purpose:"CURRENT_CANDIDATE_RECHECK",business_verdict:"SCOPED_RECOVERY_PRESERVED",verdict_material_ref:verdict.material_ref,
+    current_candidate_coverage:[],final_eligible:false});
+  assert.equal(repairRecheckReadStatus(bundle,{...state,candidate_epoch:2}).business_verdict,"NOT_EVALUATED");
+});
+
 test("C1 结算上下文保留完整原件、差异和失败回执，仍有调查动作时使用原视图",()=>{
   const {bundle,state}=scope();
   const view={allowed_actions:["READ","STOP"],candidate_recheck:{candidate_sha:bundle.candidate_sha},

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""重建一次已登记 C1 复验的动作状态，供复验调查及人工对账。"""
+"""重建已登记 C1 的执行状态或结算后的独立 QA 原件，供只读审查。"""
 from __future__ import annotations
 
 import argparse
@@ -98,10 +98,8 @@ def recheck_status(scope, permit_id):
     return {**body, "snapshot_digest": digest(body)}
 
 
-def diagnostic_originals(scope, permit_id):
-    """冻结三版本的实际差异及该许可的一份状态投影，供同一审查 Graph 读取。"""
-    status = recheck_status(scope, permit_id)
-    require(not status["independent_pair_qa_available"], "ML_CODEX_RECHECK_DIAGNOSTIC_REQUIRES_OPEN_EVIDENCE")
+def bounded_deltas(scope):
+    """为状态和 QA 两种原件读取同一来源的 B→C1 与 C0→C1 差异。"""
     candidate = scope.candidate["commit"]
     deltas = {}
     for label, base in (("baseline", scope.baseline["commit"]), ("repair_input", scope.repair_input["commit"])):
@@ -114,24 +112,41 @@ def diagnostic_originals(scope, permit_id):
                          base, candidate, "--", REPAIR_PATH)
         require(len(body) <= 16_384 and b"\0" not in body, "ML_CODEX_RECHECK_DIAGNOSTIC_DIFF_LIMIT")
         deltas[label] = body.decode("utf-8")
+    return deltas
+
+
+def diagnostic_originals(scope, permit_id):
+    """冻结三版本的实际差异及该许可的一份状态投影，供同一审查 Graph 读取。"""
+    status = recheck_status(scope, permit_id)
+    require(not status["independent_pair_qa_available"], "ML_CODEX_RECHECK_DIAGNOSTIC_REQUIRES_OPEN_EVIDENCE")
     evidence = {"schema_version": 1, "kind": "ML_LOCAL_REPAIR_RECHECK_DIAGNOSTIC",
                 "authority": "ORIGINAL_EXECUTION_LEDGER_FROM_LOCAL_CODEX_RECHECK",
                 "recheck_subject_digest": scope.subject_digest, "repair_input": scope.repair_input,
                 "candidate": scope.candidate, "comparison_baseline": scope.baseline, "original_obligation": scope.retained,
                 "run_id": str(scope.run_id), "permit_id": str(permit_id), "file": REPAIR_PATH,
-                "deltas": deltas, "execution": status, "current_candidate_coverage": [],
+                "deltas": bounded_deltas(scope), "execution": status, "current_candidate_coverage": [],
                 "business_execution_authorized": False, "final_eligible": False, "release_authorized": False}
     return {"status": "LOCAL_RECHECK_DIAGNOSTIC_ORIGINALS_READY", "evidence": evidence, "evidence_digest": digest(evidence)}
+
+
+def completed_originals(scope, permit_id):
+    """原执行器核对 C1 的真实 QA 和各步骤回执，随后为复验审查附上 Git 比较。"""
+    original = scope.results(permit_id)
+    evidence = {**original["evidence"], "schema_version": 2, "file": REPAIR_PATH, "deltas": bounded_deltas(scope)}
+    return {"status": original["status"], "evidence": evidence, "evidence_digest": digest(evidence)}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ticket", type=Path, required=True)
     parser.add_argument("--permit-id", type=UUID, required=True)
-    parser.add_argument("--review-originals", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--review-originals", action="store_true")
+    mode.add_argument("--completed-originals", action="store_true")
     args = parser.parse_args()
     scope = CodexC1Scope(args.ticket)
-    result = diagnostic_originals(scope, args.permit_id) if args.review_originals else recheck_status(scope, args.permit_id)
+    load = completed_originals if args.completed_originals else diagnostic_originals if args.review_originals else recheck_status
+    result = load(scope, args.permit_id)
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))
 
 
