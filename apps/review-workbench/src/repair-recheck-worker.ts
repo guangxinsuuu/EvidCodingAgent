@@ -14,7 +14,7 @@ import {PHASE_WORKER_ROOT,phaseWorkerSummary} from "./phase-result-worker.js";
 import {exportPhaseRepairBrief} from "./repair-brief.js";
 import {createRepairRecheckMcpServer,LocalRepairRecheckOriginalPort,McpRepairRecheckReader,
   RegisteredRepairRecheckEvidence,type RepairRecheckEvidenceBinding} from "./repair-recheck-mcp.js";
-import {assembleNoDiffRepairRecheckReview,McpRepairRecheckSource,repairRecheckReviewRunId} from "./repair-recheck-review.js";
+import {assembleRepairRecheckReview,McpRepairRecheckSource,repairRecheckReviewRunId} from "./repair-recheck-review.js";
 
 const hash=/^[a-f0-9]{64}$/;
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -26,17 +26,19 @@ async function loadInstallation(filename:string) {
   const configPath=path.resolve(PHASE_WORKER_ROOT,filename);
   const config=await readPhasePrivateFile(configPath,16384);
   const c:unknown=JSON.parse(config.toString("utf8"));
-  const keys=["schema_version","phase_result_config_file","ticket_file","permit_id","runner_sha256"];
+  const diagnostic=object(c)&&c.schema_version===2;
+  const keys=["schema_version","phase_result_config_file","ticket_file","permit_id",...(diagnostic?[]:["runner_sha256"])];
   requireThat(object(c)&&Object.keys(c).length===keys.length&&keys.every(key=>Object.hasOwn(c,key))&&
-    c.schema_version===1&&typeof c.phase_result_config_file==="string"&&c.phase_result_config_file.length>0&&
+    (diagnostic||c.schema_version===1)&&typeof c.phase_result_config_file==="string"&&c.phase_result_config_file.length>0&&
     typeof c.ticket_file==="string"&&c.ticket_file.length>0&&typeof c.permit_id==="string"&&uuid.test(c.permit_id)&&
-    typeof c.runner_sha256==="string"&&hash.test(c.runner_sha256),"REPAIR_RECHECK_WORKER_CONFIG_INVALID");
+    (diagnostic||typeof c.runner_sha256==="string"&&hash.test(c.runner_sha256)),"REPAIR_RECHECK_WORKER_CONFIG_INVALID");
   const prior=await loadPhaseResultWorker(c.phase_result_config_file);
   requireThat(prior.registeredProject&&prior.nativeResultProtocol==="ml-lease-v1"&&prior.permitId!==c.permit_id,
     "REPAIR_RECHECK_WORKER_PRIOR_PHASE_INVALID");
   const ticketFile=path.resolve(PHASE_WORKER_ROOT,c.ticket_file),ticket=await readPhasePrivateFile(ticketFile,65536);
   const installationDigest=digest({prior:prior.installationDigest,config_sha256:sha(config),ticket_sha256:sha(ticket)});
-  return {prior,permitId:c.permit_id,installationDigest,port:new LocalRepairRecheckOriginalPort(ticketFile,c.runner_sha256),
+  return {prior,permitId:c.permit_id,installationDigest,diagnostic,
+    port:new LocalRepairRecheckOriginalPort(ticketFile,diagnostic?undefined:c.runner_sha256 as string),
     async assertCurrent() {
       await prior.assertInstallation();
       requireThat(sha(await readPhasePrivateFile(configPath,16384))===sha(config)&&
@@ -46,18 +48,20 @@ async function loadInstallation(filename:string) {
 
 function sha(bytes:Buffer) {return createHash("sha256").update(bytes).digest("hex");}
 
-function workerBuild() {
+function workerBuild(diagnostic:boolean) {
   const names=["repair-recheck-worker.js","repair-recheck-review.js","repair-recheck-mcp.js","repair-brief.js",
     "phase-result-config.js","phase-result-task.js","phase-result-mcp.js","phase-result-launch-store.js",
-    "evidence-mcp.js","evidence-worker.js","../../../tools/ml-inference/lease_recheck_result.py",
+    "evidence-mcp.js","evidence-worker.js",...(diagnostic?["../../../tools/ml-inference/lease_codex_recheck_status.py",
+      "../../../tools/ml-inference/lease_codex_recheck.py"]:["../../../tools/ml-inference/lease_recheck_result.py"]),
     "../../../services/verify-agent/src/verify_agent/__main__.py","../../../services/verify-agent/src/verify_agent/graph.py",
     "../../../services/verify-agent/src/verify_agent/runtime_port.py","../../../services/verify-agent/src/verify_agent/protocol.py"];
   return digest(Object.fromEntries(names.map(name=>[name,sha(readFileSync(new URL(name,import.meta.url)))])));
 }
 
 /** 启动材料的三版本由原生只读工具从 Git 与独立 QA 动作重建。随后 registry 重新核对原件。 */
-function bindOriginal(original:unknown,runId:string,permitId:string):RepairRecheckEvidenceBinding {
-  requireThat(object(original)&&original.status==="LOCAL_RECHECK_RESULT_ORIGINALS_READY"&&object(original.evidence)&&
+function bindOriginal(original:unknown,runId:string,permitId:string,diagnostic:boolean):RepairRecheckEvidenceBinding {
+  const expected=diagnostic?"LOCAL_RECHECK_DIAGNOSTIC_ORIGINALS_READY":"LOCAL_RECHECK_RESULT_ORIGINALS_READY";
+  requireThat(object(original)&&original.status===expected&&object(original.evidence)&&
     typeof original.evidence_digest==="string"&&hash.test(original.evidence_digest),"REPAIR_RECHECK_WORKER_ORIGINAL_REQUIRED");
   const e=original.evidence;
   requireThat(e.permit_id===permitId&&typeof e.run_id==="string"&&uuid.test(e.run_id)&&
@@ -68,7 +72,8 @@ function bindOriginal(original:unknown,runId:string,permitId:string):RepairReche
     return {commit:value.commit,tree:value.tree};
   };
   return {review_run_id:runId,experiment_run_id:e.run_id,permit_id:permitId,subject_digest:e.recheck_subject_digest,
-    evidence_digest:original.evidence_digest,baseline:commit(e.comparison_baseline),repair_input:commit(e.repair_input),candidate:commit(e.candidate)};
+    evidence_digest:original.evidence_digest,baseline:commit(e.comparison_baseline),repair_input:commit(e.repair_input),candidate:commit(e.candidate),
+    ...(diagnostic?{diagnostic:true as const}:{})};
 }
 
 /**
@@ -77,9 +82,9 @@ function bindOriginal(original:unknown,runId:string,permitId:string):RepairReche
  */
 export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"status",abort:AbortSignal):Promise<Json> {
   const installation=await loadInstallation(filename);
-  const {prior,permitId,port}=installation;
+  const {prior,permitId,port,diagnostic}=installation;
   const findingRun=phaseResultRunId(prior.parentRunId,prior.permitId);
-  const runId=repairRecheckReviewRunId(findingRun,permitId);
+  const runId=repairRecheckReviewRunId(findingRun,permitId,diagnostic);
   const lease=await PhaseResultLease.acquire(prior.databaseUrl,runId);
   const signal=AbortSignal.any([abort,lease.signal]);
   const fence=async()=>{
@@ -98,9 +103,9 @@ export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"st
       saved.bundle_digest===brief.review_bundle_digest,"REPAIR_RECHECK_WORKER_ORIGINAL_FINDING_CHANGED");
     const project=new ProjectReviewAdmission(prior.registeredProject!);
     const originalTask=project.admit(parent,saved.state.review_task);
-    const binding=bindOriginal(await port.loadOriginal(permitId),runId,permitId);
+    const binding=bindOriginal(await port.loadOriginal(permitId),runId,permitId,diagnostic);
     const registry=new RegisteredRepairRecheckEvidence(binding,port,fence);
-    const task=await assembleNoDiffRepairRecheckReview(parent,brief,binding,registry);
+    const task=await assembleRepairRecheckReview(parent,brief,binding,registry);
     const registeredTask=project.freezeTask(task,originalTask.source);
     const mcpToken=randomBytes(32).toString("hex");
     mcp=createRepairRecheckMcpServer(registry,mcpToken);
@@ -109,7 +114,7 @@ export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"st
     requireThat(address&&typeof address!=="string","REPAIR_RECHECK_WORKER_MCP_UNAVAILABLE");
     const source=new McpRepairRecheckSource(registry,new McpRepairRecheckReader(
       `http://127.0.0.1:${address.port}/mcp`,mcpToken),task);
-    const build=workerBuild();
+    const build=workerBuild(diagnostic);
     runtime=new Runtime({databaseUrl:prior.databaseUrl,model:prior.model,plannerPrompt:"REPAIR_RECHECK_REVIEW_V1",
       registeredProject:project.profile,repairRecheckSource:{identity:{...source.identity,worker_build:build,fence:"PG_SESSION_V1"},
         authorize:bundle=>source.authorize(bundle),read:request=>source.read(request)}});
@@ -137,6 +142,7 @@ export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"st
     await publishPrivateOnce(path.join(directory,`projection.${digest(projection)}.private.json`),Buffer.from(JSON.stringify(projection)));
     return {...phaseWorkerSummary(runId,projection,graphStarted,graphInterrupted),status:"REPAIR_RECHECK_REVIEW_SNAPSHOT",
       candidate_sha:binding.candidate.commit,experiment_run_id:binding.experiment_run_id,read_status:proof.status,
+      ...(diagnostic?{purpose:"EXECUTION_DIAGNOSTIC",business_verdict:"NOT_EVALUATED"}:{}),
       remaining_materials:(proof.unread_material_refs as unknown[]).length,current_candidate_coverage:[],final_eligible:false};
   } finally {
     clearInterval(monitor);

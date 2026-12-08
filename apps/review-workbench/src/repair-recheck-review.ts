@@ -1,5 +1,6 @@
 import {createHash} from "node:crypto";
-import {digest,validateBundle,type RepairRecheckReviewBundle,type RepairRecheckSourcePort} from "@egap/verify-runtime/review-inputs";
+import {digest,validateBundle,repairRecheckDiagnosticRequestId,
+  type RepairRecheckReviewBundle,type RepairRecheckSourcePort} from "@egap/verify-runtime/review-inputs";
 import type {ArchiveRead} from "./evidence-mcp.js";
 import type {PhaseRepairBrief} from "./repair-brief.js";
 import {McpRepairRecheckReader,RegisteredRepairRecheckEvidence,type RepairRecheckEvidenceBinding} from "./repair-recheck-mcp.js";
@@ -7,9 +8,9 @@ import {McpRepairRecheckReader,RegisteredRepairRecheckEvidence,type RepairRechec
 function requireThat(ok:unknown,code:string):asserts ok {if(!ok)throw new Error(code);}
 
 /** 相同 C0 Finding 和 C1 许可只对应一次结果审查，预算或模型变化不会生成第二个身份。 */
-export function repairRecheckReviewRunId(originalRun:string,permitId:string) {
+export function repairRecheckReviewRunId(originalRun:string,permitId:string,diagnostic=false) {
   const bytes=createHash("sha1").update(Buffer.from("a2179fb1b9c949dca2187e99a20bf503","hex"))
-    .update(`repair-recheck-review/v1/${originalRun}/${permitId}`).digest().subarray(0,16);
+    .update(`repair-recheck-${diagnostic?"diagnostic":"review"}/v1/${originalRun}/${permitId}`).digest().subarray(0,16);
   bytes[6]=(bytes[6]!&0x0f)|0x50;
   bytes[8]=(bytes[8]!&0x3f)|0x80;
   const hex=bytes.toString("hex");
@@ -17,20 +18,20 @@ export function repairRecheckReviewRunId(originalRun:string,permitId:string) {
 }
 
 /**
- * 装配 B→C1 源码树相等的当前候选复验。原 C0 证据包仍供历史审查，新包只带
- * 同版本规则和 C1 的物理 QA。旧源码、旧读回执、旧通过结论均不会进入新 Run。
+ * 从原 Finding 建立当前 C1 任务。脚本校准读取已完成 QA；真实 C1 诊断读取
+ * 受信工具导出的 B→C1 / C0→C1 差异和原动作。旧 C0 读回执与覆盖不进入新 Run。
  */
-export async function assembleNoDiffRepairRecheckReview(parentOriginal:unknown,brief:PhaseRepairBrief,
+export async function assembleRepairRecheckReview(parentOriginal:unknown,brief:PhaseRepairBrief,
   binding:RepairRecheckEvidenceBinding,registry:RegisteredRepairRecheckEvidence):Promise<RepairRecheckReviewBundle> {
   const original=validateBundle(parentOriginal);
   const parent=original.review_request,product=original.product_binding;
   requireThat(parent&&product&&original.phase_result_source&&!original.external_sources&&
     digest(original)===brief.review_bundle_digest&&original.phase_result_source.review_run_id===brief.review_run_id&&
-    binding.review_run_id===repairRecheckReviewRunId(brief.review_run_id,binding.permit_id)&&
+    binding.review_run_id===repairRecheckReviewRunId(brief.review_run_id,binding.permit_id,binding.diagnostic)&&
     digest(product.baseline)===digest(binding.baseline)&&digest(product.candidate)===digest(binding.repair_input)&&
-    binding.candidate.tree===binding.baseline.tree,"REPAIR_RECHECK_ASSEMBLY_SOURCE_CONFLICT");
+    (binding.diagnostic||binding.candidate.tree===binding.baseline.tree),"REPAIR_RECHECK_ASSEMBLY_SOURCE_CONFLICT");
   const originals=await registry.snapshot(binding.review_run_id);
-  requireThat(originals.length===4&&originals.every(item=>item.provenance.candidate_sha===binding.candidate.commit&&
+  requireThat(originals.length===(binding.diagnostic?3:4)&&originals.every(item=>item.provenance.candidate_sha===binding.candidate.commit&&
     item.provenance.experiment_run_id===binding.experiment_run_id&&item.provenance.permit_id===binding.permit_id&&
     item.provenance.evidence_digest===binding.evidence_digest),"REPAIR_RECHECK_ASSEMBLY_ORIGINAL_CONFLICT");
   const scope=JSON.parse(originals[0]!.content);
@@ -40,15 +41,29 @@ export async function assembleNoDiffRepairRecheckReview(parentOriginal:unknown,b
     scope.obligation?.original_evidence_digest===brief.recheck.evidence_digest,
     "REPAIR_RECHECK_ASSEMBLY_OBLIGATION_CONFLICT");
   const {phase_result_source:_parentSource,...retained}=original;
-  const goal="读取当前 C1 的独立复验原件，核对原失败义务与仍未解决的范围。";
-  const next:RepairRecheckReviewBundle={...retained,goal,candidate_sha:binding.candidate.commit,changes:[],
+  const goal=binding.diagnostic?"定位当前 C1 复验待对账的动作及原件缺口。":
+    "读取当前 C1 的独立复验原件，核对原失败义务与仍未解决的范围。";
+  const deltas=binding.diagnostic?scope.deltas:undefined;
+  if(binding.diagnostic)requireThat(typeof scope.source_path==="string"&&typeof deltas?.baseline==="string"&&
+    Boolean(deltas.baseline)===(binding.candidate.tree!==binding.baseline.tree),"REPAIR_RECHECK_ASSEMBLY_DIFF_CONFLICT");
+  const diffSha=deltas?.baseline?createHash("sha256").update(deltas.baseline).digest("hex"):undefined;
+  const diff=diffSha?{
+    material_ref:"diff:recheck:"+diffSha,kind:"UNTRUSTED_DIFF",title:"比较基线到当前 C1 的差异",
+    content:String(deltas.baseline),sha256:diffSha,git_commit:binding.candidate.commit,
+    repository_id:product.product_id,source_path:String(scope.source_path),path:product.logical_prefix+scope.source_path,
+  }:undefined;
+  const next:RepairRecheckReviewBundle={...retained,goal,candidate_sha:binding.candidate.commit,
+    changes:diff?[{path:diff.path,source_path:diff.source_path,status:"M",diff_material_ref:diff.material_ref}]:[],
     product_binding:{...product,candidate:binding.candidate},
     review_request:{...parent,revision:parent.revision+1,predecessor_run_id:brief.review_run_id,goal,
+      ...(binding.diagnostic?{request_id:repairRecheckDiagnosticRequestId(parent.request_id,binding.permit_id)}:{}),
       candidate:{...parent.candidate,commit:binding.candidate.commit}},
     materials:[...original.materials.filter(item=>item.kind==="REGISTERED_RULE_EXCERPT"),
+      ...(diff?[diff]:[]),
       ...originals.map(item=>({...item,kind:"CURRENT_REPAIR_RECHECK",git_commit:binding.candidate.commit,
         path:`repair-evidence/${binding.evidence_digest}/${item.material_ref.split(":").at(-1)}.json`}))],
-    repair_recheck_source:{schema_version:1,kind:"LOCAL_CURRENT_REPAIR_RECHECK",review_run_id:binding.review_run_id,
+    repair_recheck_source:{schema_version:binding.diagnostic?2:1,
+      kind:binding.diagnostic?"LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC":"LOCAL_CURRENT_REPAIR_RECHECK",review_run_id:binding.review_run_id,
       original_finding_run_id:brief.review_run_id,original_bundle_digest:brief.review_bundle_digest,finding_ref:brief.finding.ref,
       experiment_run_id:binding.experiment_run_id,permit_id:binding.permit_id,subject_digest:binding.subject_digest,
       evidence_digest:binding.evidence_digest,baseline:binding.baseline,repair_input:binding.repair_input,candidate:binding.candidate,

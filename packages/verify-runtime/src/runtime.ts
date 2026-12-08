@@ -5,7 +5,8 @@ import {assessCapabilityGap} from "./capability-gap.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
 import {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} from "./phase-finding.js";
 import {validatePhaseResultParent,type PhaseResultReviewBundle} from "./phase-result-source.js";
-import {repairRecheckPrompt,repairRecheckReadStatus,type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
+import {repairRecheckPrompt,repairRecheckDiagnosticPrompt,repairRecheckReadStatus,repairRecheckDiagnosticRequestId,
+  type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { buildEvidenceResponse, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint } from "./evidence-profile.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
@@ -111,7 +112,8 @@ export class Runtime {
       phase_result_read_transport:config.phaseResultSource ? "MCP_PHASE_RESULT" : null,
       ...(config.phaseResultIntake?{phase_result_intake:config.phaseResultIntake,phase_result_context:phaseResultContextVersion}:{}),
       ...(config.repairRecheckSource?{repair_recheck_source:config.repairRecheckSource.identity,
-        repair_recheck_read_transport:"MCP_REPAIR_RECHECK",repair_recheck_prompt_sha256:sha(repairRecheckPrompt)}:{}),
+        repair_recheck_read_transport:"MCP_REPAIR_RECHECK",repair_recheck_prompt_sha256:sha(repairRecheckPrompt),
+        repair_recheck_diagnostic_prompt_sha256:sha(repairRecheckDiagnosticPrompt)}:{}),
       capability_contract_sha256: capabilityContractDigest,
       phase_contract_sha256: digest(phaseContract),
       planning_registry_sha256: planningForProduct(productId).identity,
@@ -214,7 +216,9 @@ export class Runtime {
              FROM verify_runtime.runs WHERE id=$1 AND (state->>'project_scope_sha256') IS NOT DISTINCT FROM $2::text`,
             [request.predecessor_run_id, scope]);
           const original = parent.rows[0],old = original?.request;
-          requireThat(old?.request_id === request.request_id && old.requester_ref === request.requester_ref && old.revision < request.revision,
+          const diagnostic=bundle.repair_recheck_source?.schema_version===2?bundle.repair_recheck_source:undefined;
+          const predecessorRequestId=old&&diagnostic?repairRecheckDiagnosticRequestId(old.request_id,diagnostic.permit_id):old?.request_id;
+          requireThat(predecessorRequestId === request.request_id && old?.requester_ref === request.requester_ref && old.revision < request.revision,
             "REVIEW_PREDECESSOR_MISMATCH");
           if(bundle.phase_result_source) {
             requireThat(original?.bundle_digest===bundle.phase_result_source.parent_bundle_digest&&request.revision===old.revision+1,
@@ -487,7 +491,9 @@ export class Runtime {
       const request = { model: this.config.model.name, stream: false, format: modelBodySchema(row.bundle, s),
         options: { temperature: 0, seed: this.config.model.seed ?? 19, num_ctx: 16384, num_predict: this.config.model.maxOutputTokens },
         keep_alive: "5m", messages: [
-          { role: "system", content: recheck ? repairRecheckPrompt : (row.bundle.task_mode === "EVIDENCE_REVIEW" ? evidenceProfilePrompt + "\n" + evidenceShapeHint() : row.bundle.schema_version === 2 ? (promptProjection?.text??reviewPrompt) : this.config.plannerPrompt + "\n" + modelShapeHint()) },
+          { role: "system", content: recheck ? (recheck.schema_version===2 ? repairRecheckDiagnosticPrompt : repairRecheckPrompt) :
+            (row.bundle.task_mode === "EVIDENCE_REVIEW" ? evidenceProfilePrompt + "\n" + evidenceShapeHint() :
+              row.bundle.schema_version === 2 ? (promptProjection?.text??reviewPrompt) : this.config.plannerPrompt + "\n" + modelShapeHint()) },
           { role: "user", content: JSON.stringify({ context_view: modelView,
             execution_limits: { model_calls_remaining_after_this: s.limits.model_calls - s.model_calls_used,
               discovery_calls_remaining_after_this: pendingRepair || closing ? 0 : Math.max(0, discoveryLimit - discoveryUsed - 1),

@@ -47,3 +47,37 @@ test("C1 MCP 只读取绑定后的独立 QA，撤权和换原件拒绝回发",as
   original.evidence.candidate={...binding.candidate,commit:binding.repair_input.commit};
   await assert.rejects(reader.read(request),/MCP_READ_REJECTED/);
 });
+
+test("C1 状态诊断通过 MCP 返回原 UNKNOWN 动作引用，拒绝把缺失 QA 转成裁决",async t=>{
+  const binding:RepairRecheckEvidenceBinding={review_run_id:randomUUID(),experiment_run_id:randomUUID(),permit_id:randomUUID(),
+    diagnostic:true,subject_digest:"d".repeat(64),evidence_digest:"e".repeat(64),
+    baseline:{commit:"a".repeat(40),tree:"1".repeat(40)},repair_input:{commit:"b".repeat(40),tree:"2".repeat(40)},
+    candidate:{commit:"c".repeat(40),tree:"3".repeat(40)}};
+  const actionId=randomUUID(),candidateStatus={candidate_sha:binding.candidate.commit,
+    stages:[{operation:"ml.abandon",action_id:actionId,status:"UNKNOWN",original:"UNAVAILABLE"}],qa:{status:"NOT_STARTED"}};
+  const original={status:"LOCAL_RECHECK_DIAGNOSTIC_ORIGINALS_READY",evidence_digest:binding.evidence_digest,evidence:{
+    schema_version:1,kind:"ML_LOCAL_REPAIR_RECHECK_DIAGNOSTIC",authority:"ORIGINAL_EXECUTION_LEDGER_FROM_LOCAL_CODEX_RECHECK",
+    run_id:binding.experiment_run_id,permit_id:binding.permit_id,recheck_subject_digest:binding.subject_digest,
+    candidate:binding.candidate,repair_input:binding.repair_input,comparison_baseline:binding.baseline,
+    original_obligation:{requirement_ref:"ML.JOB_RECOVERY"},file:"src/inference_service/worker/queue.py",
+    deltas:{baseline:"-original\n+candidate\n",repair_input:"-previous\n+candidate\n"},
+    execution:{status:"RECHECK_EXECUTION_SNAPSHOT",recheck_subject_digest:binding.subject_digest,run_id:binding.experiment_run_id,
+      permit_id:binding.permit_id,permit_state:"REVOKED",unsettled_actions:[actionId],business_verdict:"NOT_EVALUATED_IN_STATUS",
+      independent_pair_qa_available:false,final_eligible:false,release_authorized:false,
+      sides:{baseline:{candidate_sha:binding.baseline.commit,qa:{status:"NOT_STARTED"}},candidate:candidateStatus}},
+    current_candidate_coverage:[],business_execution_authorized:false,final_eligible:false,release_authorized:false}};
+  const registry=new RegisteredRepairRecheckEvidence(binding,{async readFresh(){return original;}},async()=>{});
+  const token=randomUUID()+randomUUID(),app=createRepairRecheckMcpServer(registry,token);
+  t.after(()=>app.close());
+  await app.listen({host:"127.0.0.1",port:0});
+  const address=app.server.address();
+  assert.ok(address&&typeof address!=="string");
+  const reader=new McpRepairRecheckReader(`http://127.0.0.1:${address.port}/mcp`,token);
+  const items=await registry.list(binding.review_run_id);
+  assert.deepEqual(items.map(item=>item.material_ref.split(":").at(-1)),["scope","baseline-status","candidate-status"]);
+  const selected=items[2]!,request={run_id:binding.review_run_id,operation_id:randomUUID(),
+    material_ref:selected.material_ref,sha256:selected.sha256,start_line:1,end_line:selected.line_count};
+  assert.deepEqual(JSON.parse((await reader.read(request)).content),candidateStatus);
+  original.evidence.execution.independent_pair_qa_available=true;
+  await assert.rejects(reader.read(request),/MCP_READ_REJECTED/);
+});

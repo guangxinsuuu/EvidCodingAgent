@@ -8,8 +8,8 @@ from pathlib import Path
 import sys
 from uuid import UUID
 
-from lease_codex_recheck import ACTOR, CodexC1Scope
-from lease_lab_assets import digest, require, within_assets
+from lease_codex_recheck import ACTOR, REPAIR_PATH, CodexC1Scope
+from lease_lab_assets import digest, git_bytes, require, within_assets
 from lease_lab_qa import side_evidence
 from lease_lab_receipts import STAGES, read_step
 from lease_result_handoff import completed_qa, read_completed_operations
@@ -98,12 +98,41 @@ def recheck_status(scope, permit_id):
     return {**body, "snapshot_digest": digest(body)}
 
 
+def diagnostic_originals(scope, permit_id):
+    """冻结三版本的实际差异及该许可的一份状态投影，供同一审查 Graph 读取。"""
+    status = recheck_status(scope, permit_id)
+    require(not status["independent_pair_qa_available"], "ML_CODEX_RECHECK_DIAGNOSTIC_REQUIRES_OPEN_EVIDENCE")
+    candidate = scope.candidate["commit"]
+    deltas = {}
+    for label, base in (("baseline", scope.baseline["commit"]), ("repair_input", scope.repair_input["commit"])):
+        # 当前注册的 ML 修复片段只允许一个源文件。比较有其他变化时保留原状态入口供调查，
+        # 不用一份局部 diff 假称完整候选差异。
+        paths = git_bytes(scope.repo, "diff", "--name-only", "-z", "--no-renames", base, candidate)
+        require(paths in (b"", (REPAIR_PATH + "\0").encode()) and (label != "repair_input" or paths),
+                "ML_CODEX_RECHECK_DIAGNOSTIC_DIFF_SCOPE")
+        body = git_bytes(scope.repo, "diff", "--no-ext-diff", "--no-textconv", "--no-renames",
+                         base, candidate, "--", REPAIR_PATH)
+        require(len(body) <= 16_384 and b"\0" not in body, "ML_CODEX_RECHECK_DIAGNOSTIC_DIFF_LIMIT")
+        deltas[label] = body.decode("utf-8")
+    evidence = {"schema_version": 1, "kind": "ML_LOCAL_REPAIR_RECHECK_DIAGNOSTIC",
+                "authority": "ORIGINAL_EXECUTION_LEDGER_FROM_LOCAL_CODEX_RECHECK",
+                "recheck_subject_digest": scope.subject_digest, "repair_input": scope.repair_input,
+                "candidate": scope.candidate, "comparison_baseline": scope.baseline, "original_obligation": scope.retained,
+                "run_id": str(scope.run_id), "permit_id": str(permit_id), "file": REPAIR_PATH,
+                "deltas": deltas, "execution": status, "current_candidate_coverage": [],
+                "business_execution_authorized": False, "final_eligible": False, "release_authorized": False}
+    return {"status": "LOCAL_RECHECK_DIAGNOSTIC_ORIGINALS_READY", "evidence": evidence, "evidence_digest": digest(evidence)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ticket", type=Path, required=True)
     parser.add_argument("--permit-id", type=UUID, required=True)
+    parser.add_argument("--review-originals", action="store_true")
     args = parser.parse_args()
-    print(json.dumps(recheck_status(CodexC1Scope(args.ticket), args.permit_id), ensure_ascii=False, allow_nan=False))
+    scope = CodexC1Scope(args.ticket)
+    result = diagnostic_originals(scope, args.permit_id) if args.review_originals else recheck_status(scope, args.permit_id)
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
 
 
 if __name__ == "__main__":
