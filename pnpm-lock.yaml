@@ -24,6 +24,25 @@ importers:
         specifier: 5.12.7
         version: 5.12.7
 
+  apps/github-app:
+    dependencies:
+      '@egap/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+      '@egap/verify-runtime':
+        specifier: workspace:*
+        version: link:../../packages/verify-runtime
+      fastify:
+        specifier: 5.12.7
+        version: 5.12.7
+      pg:
+        specifier: 8.16.3
+        version: 8.16.3
+    devDependencies:
+      '@types/pg':
+        specifier: 8.15.6
+        version: 8.15.6
+
   apps/review-workbench:
     dependencies:
       '@egap/contracts':

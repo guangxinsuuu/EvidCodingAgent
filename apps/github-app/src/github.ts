@@ -1,0 +1,203 @@
+import { createPrivateKey, sign, type KeyObject } from "node:crypto";
+import { GitHubAppError } from "./errors.js";
+import { githubNumericId } from "./webhook.js";
+
+const api = "https://api.github.com";
+const apiVersion = "2026-03-10";
+const maxResponse = 2 * 1024 * 1024;
+const sha = /^[0-9a-f]{40}$/;
+const object = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+export interface GitHubRepositoryRegistration {
+  readonly installation_id: string;
+  readonly repository_id: string;
+  readonly owner: string;
+  readonly name: string;
+}
+
+export interface GitHubPullRequestSnapshot {
+  readonly installation_id: string;
+  readonly repository_id: string;
+  readonly pull_request: number;
+  readonly state: "open" | "closed";
+  readonly draft: boolean;
+  readonly candidate_sha: string;
+  readonly target_sha: string;
+  readonly target_ref: string;
+  readonly source_repository_id: string | null;
+}
+
+function checkedCommit(value: unknown): string {
+  if (typeof value !== "string" || !sha.test(value)) throw new GitHubAppError("GITHUB_COMMIT_IDENTITY_INVALID", 502);
+  return value;
+}
+
+/** 从带安装权限的 GET 响应取版本。Webhook 内的字段只用于寻找原 PR。 */
+export function parsePullRequestSnapshot(
+  value: unknown, registration: GitHubRepositoryRegistration, number: number,
+): GitHubPullRequestSnapshot {
+  if (!object(value) || value.number !== number || (value.state !== "open" && value.state !== "closed") ||
+      typeof value.draft !== "boolean" || !object(value.base) || !object(value.head) ||
+      !object(value.base.repo) || githubNumericId(value.base.repo.id) !== registration.repository_id ||
+      typeof value.base.ref !== "string" || !/^[^\s\x00-\x1f]{1,244}$/.test(value.base.ref))
+    throw new GitHubAppError("GITHUB_PULL_REQUEST_IDENTITY_MISMATCH", 502);
+  const headRepository = object(value.head.repo) ? githubNumericId(value.head.repo.id) : null;
+  return {
+    installation_id: registration.installation_id, repository_id: registration.repository_id,
+    pull_request: number, state: value.state, draft: value.draft,
+    candidate_sha: checkedCommit(value.head.sha), target_sha: checkedCommit(value.base.sha),
+    target_ref: "refs/heads/" + value.base.ref, source_repository_id: headRepository,
+  };
+}
+
+export interface AdvisoryCheck {
+  readonly external_id: string;
+  readonly candidate_sha: string;
+  readonly title: string;
+  readonly summary: string;
+}
+
+export const advisoryCheckName = "EvidCodingAgent / Review advisory";
+type TokenPurpose = "source" | "checks";
+type InstallationToken = { token: string; expiry: number };
+const permissions = {
+  source: { contents: "read", pull_requests: "read" },
+  checks: { checks: "write" },
+} as const;
+
+/**
+ * 受信 GitHub 适配器。按项目缩小安装令牌及读/写用途，App 私钥从不离开这一层。
+ * readPullRequest / createAdvisoryCheck 都走固定 GitHub API。没有任意 URL、评论、提交或合并能力。
+ */
+export class GitHubClient {
+  readonly #appId: string;
+  readonly #signer: KeyObject;
+  readonly #repositoryPath: string;
+  readonly #tokens = new Map<TokenPurpose, InstallationToken>();
+  readonly #registration: GitHubRepositoryRegistration;
+
+  constructor(appId: string, pem: string, registration: GitHubRepositoryRegistration,
+    private readonly request: typeof fetch = fetch) {
+    this.#appId = githubNumericId(appId);
+    const ids = [registration.installation_id, registration.repository_id];
+    if (ids.some(value => githubNumericId(value) !== value || !Number.isSafeInteger(Number(value))) ||
+        !/^[A-Za-z0-9-]{1,39}$/.test(registration.owner) ||
+        !/^[A-Za-z0-9_.-]{1,100}$/.test(registration.name) || [".", ".."].includes(registration.name))
+      throw new GitHubAppError("GITHUB_REPOSITORY_REGISTRATION_INVALID");
+    try { this.#signer = createPrivateKey(pem); }
+    catch { throw new GitHubAppError("GITHUB_APP_PRIVATE_KEY_INVALID"); }
+    if (this.#signer.asymmetricKeyType !== "rsa" || (this.#signer.asymmetricKeyDetails?.modulusLength ?? 0) < 2048)
+      throw new GitHubAppError("GITHUB_APP_PRIVATE_KEY_INVALID");
+    this.#registration = Object.freeze({ ...registration });
+    this.#repositoryPath = `/repos/${registration.owner}/${registration.name}`;
+  }
+
+  private jwt(): string {
+    const now = Math.floor(Date.now() / 1000);
+    const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
+    const content = encode({ alg: "RS256", typ: "JWT" }) + "." + encode({ iat: now - 30, exp: now + 300, iss: this.#appId });
+    return content + "." + sign("RSA-SHA256", Buffer.from(content), this.#signer).toString("base64url");
+  }
+
+  /** 无隐式重试和重定向。调用方用持久化的操作身份处理写入结果未知。 */
+  private async requestJson(path: string, token: string, method: "GET" | "POST", body?: object): Promise<unknown> {
+    let response: Response;
+    try {
+      response = await this.request(api + path, {
+        method, redirect: "error", signal: AbortSignal.timeout(12_000),
+        headers: { authorization: "Bearer " + token, accept: "application/vnd.github+json",
+          "x-github-api-version": apiVersion, "content-type": "application/json" },
+        ...(body ? { body: JSON.stringify(body) } : {}),
+      });
+    } catch { throw new GitHubAppError("GITHUB_REQUEST_UNCONFIRMED", 502); }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new GitHubAppError(response.status === 401 || response.status === 403 || response.status === 404
+        ? "GITHUB_SOURCE_UNAVAILABLE" : "GITHUB_API_REJECTED", 502);
+    }
+    const reader = response.body?.getReader();
+    if (!reader) throw new GitHubAppError("GITHUB_RESPONSE_MISSING", 502);
+    const slices: Buffer[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > maxResponse) throw new GitHubAppError("GITHUB_RESPONSE_TOO_LARGE", 502);
+        slices.push(Buffer.from(value));
+      }
+      return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(slices, size)));
+    } catch (error) {
+      if (error instanceof GitHubAppError) throw error;
+      throw new GitHubAppError("GITHUB_RESPONSE_UNCONFIRMED", 502);
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  }
+
+  private async token(purpose: TokenPurpose): Promise<string> {
+    const cached = this.#tokens.get(purpose);
+    if (cached && cached.expiry > Date.now() + 60_000) return cached.token;
+    const wanted = permissions[purpose];
+    const value = await this.requestJson(`/app/installations/${this.#registration.installation_id}/access_tokens`, this.jwt(), "POST",
+      { repository_ids: [Number(this.#registration.repository_id)], permissions: wanted });
+    if (!object(value) || typeof value.token !== "string" || !/^[A-Za-z0-9_.-]{20,1024}$/.test(value.token) ||
+        typeof value.expires_at !== "string" || !object(value.permissions))
+      throw new GitHubAppError("GITHUB_INSTALLATION_TOKEN_INVALID", 502);
+    const effective = Object.entries(value.permissions);
+    if (Object.entries(wanted).some(([key, grant]) => !effective.some(([name, level]) => name === key && level === grant)) ||
+        effective.some(([name, level]) => name === "metadata" ? level !== "read" : !Object.hasOwn(wanted, name)))
+      throw new GitHubAppError("GITHUB_INSTALLATION_PERMISSION_MISMATCH", 502);
+    if (value.repositories !== undefined && (!Array.isArray(value.repositories) || value.repositories.length !== 1 ||
+        !object(value.repositories[0]) || githubNumericId(value.repositories[0].id) !== this.#registration.repository_id))
+      throw new GitHubAppError("GITHUB_INSTALLATION_REPOSITORY_MISMATCH", 502);
+    const expiry = Date.parse(value.expires_at);
+    if (!Number.isFinite(expiry) || expiry <= Date.now() + 60_000) throw new GitHubAppError("GITHUB_INSTALLATION_TOKEN_EXPIRED", 502);
+    this.#tokens.set(purpose, { token: value.token, expiry });
+    return value.token;
+  }
+
+  async readPullRequest(number: number): Promise<GitHubPullRequestSnapshot> {
+    if (!Number.isSafeInteger(number) || number < 1) throw new GitHubAppError("INVALID_PULL_REQUEST_NUMBER", 400);
+    const value = await this.requestJson(`${this.#repositoryPath}/pulls/${number}`, await this.token("source"), "GET");
+    return parsePullRequestSnapshot(value, this.#registration, number);
+  }
+
+  /** 仅发布咨询检查。固定名称与资格检查分开；尚未验证的项目永不会写 success。 */
+  async createAdvisoryCheck(check: AdvisoryCheck): Promise<string> {
+    if (!/^egap-advisory:[0-9a-f]{64}$/.test(check.external_id) || !sha.test(check.candidate_sha) ||
+        check.title.length < 1 || check.title.length > 180 || Buffer.byteLength(check.summary) > 8192)
+      throw new GitHubAppError("ADVISORY_CHECK_INVALID");
+    const value = await this.requestJson(`${this.#repositoryPath}/check-runs`, await this.token("checks"), "POST", {
+      name: advisoryCheckName, head_sha: check.candidate_sha, external_id: check.external_id,
+      status: "completed", conclusion: "neutral", output: { title: check.title, summary: check.summary },
+    });
+    return this.checkReceipt(value, check);
+  }
+
+  /** UNKNOWN 只查原 App、提交、检查名与外部操作身份。找不到记录可继续对账，不能盲发 POST。 */
+  async findAdvisoryCheck(check: AdvisoryCheck): Promise<string | null> {
+    checkedCommit(check.candidate_sha);
+    const query = new URLSearchParams({ app_id: this.#appId, check_name: advisoryCheckName, filter: "all", per_page: "100" });
+    const value = await this.requestJson(`${this.#repositoryPath}/commits/${check.candidate_sha}/check-runs?${query}`,
+      await this.token("checks"), "GET");
+    if (!object(value) || !Array.isArray(value.check_runs) || !Number.isSafeInteger(value.total_count) ||
+        Number(value.total_count) !== value.check_runs.length)
+      throw new GitHubAppError("GITHUB_CHECK_LOOKUP_INCOMPLETE", 502);
+    const matching = value.check_runs.filter(row => object(row) && row.external_id === check.external_id);
+    if (matching.length > 1) throw new GitHubAppError("GITHUB_CHECK_LOOKUP_AMBIGUOUS", 502);
+    return matching.length === 0 ? null : this.checkReceipt(matching[0], check);
+  }
+
+  private checkReceipt(value: unknown, expected: AdvisoryCheck): string {
+    if (!object(value) || !object(value.app) || !object(value.output) ||
+        githubNumericId(value.app.id) !== this.#appId || value.name !== advisoryCheckName ||
+        value.head_sha !== expected.candidate_sha || value.external_id !== expected.external_id ||
+        value.conclusion !== "neutral" || value.status !== "completed" ||
+        value.output.title !== expected.title || value.output.summary !== expected.summary)
+      throw new GitHubAppError("GITHUB_CHECK_RECEIPT_MISMATCH", 502);
+    return githubNumericId(value.id);
+  }
+}
