@@ -1,4 +1,4 @@
-import {randomUUID} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import type {Pool,PoolClient} from "pg";
 import {digest} from "@egap/verify-runtime/review-inputs";
 import {ReviewError,type Actor} from "./types.js";
@@ -124,6 +124,15 @@ export function bindRepairReservation(reviewed:RepairReviewObject,attemptId:stri
   return {approval_id:approval,reviewed_object_digest:approval,attempt_id:attemptId,
     payload_digest:digest({kind:"LOCAL_ISOLATED_CODE_REPAIR_ATTEMPT",version:1,approved_object:reviewed,attempt_id:attemptId})};
 }
+/** 执行、恢复和复验使用同一批准的稳定尝试身份。换进程不能形成新的预算项。 */
+export function localRepairReservation(reviewed:RepairReviewObject):RepairReservation {
+  const bytes=createHash("sha256").update("egap-approved-repair-attempt.v1/"+digest(reviewed)).digest().subarray(0,16);
+  bytes[6]=(bytes[6]!&0x0f)|0x50;
+  bytes[8]=(bytes[8]!&0x3f)|0x80;
+  const hex=bytes.toString("hex");
+  const id=[hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join("-");
+  return bindRepairReservation(reviewed,id);
+}
 function parseCommand(value:unknown,revoke:boolean):Command {
   const keys=["command_id","reviewed_object_digest","reason",...(revoke?[]:["expected_version","decision"])];
   requireThat(object(value)&&exact(value,keys)&&typeof value.command_id==="string"&&uuid.test(value.command_id)&&
@@ -233,13 +242,17 @@ export class RepairApprovalStore {
   async view(id:string,actor:Actor) {
     this.target(id,actor);
     // 单条只读查询给人同一时点的批准与执行视图。历史决定独立于实时资格。
-    const row=(await this.pool.query<ApprovalRow & {now:Date;attempt:Attempt|null;outcome:RepairDispatchReceipt|null;outcome_digest:string|null}>(`
-      SELECT a.*,clock_timestamp() AS now,to_jsonb(t) AS attempt,o.receipt AS outcome,o.receipt_digest AS outcome_digest
+    const row=(await this.pool.query<ApprovalRow & {now:Date;attempt:Attempt|null;outcome:RepairDispatchReceipt|null;
+      outcome_digest:string|null;outcome_dispatch_id:string|null}>(`
+      SELECT a.*,clock_timestamp() AS now,to_jsonb(t) AS attempt,o.receipt AS outcome,
+        o.receipt_digest AS outcome_digest,o.dispatch_id AS outcome_dispatch_id
       FROM egap_repair_reviews.approvals a LEFT JOIN egap_repair_reviews.attempts t ON t.approval_id=a.id
       LEFT JOIN egap_repair_reviews.outcomes o ON o.attempt_id=t.id WHERE a.id=$1`,[id])).rows[0];
     requireThat(row&&digest(row.reviewed_object)===id,"REPAIR_REVIEW_OBJECT_CONFLICT");
     if(row.outcome) {
       validateRepairDispatchReceipt(row.outcome);
+      requireThat(row.attempt?.state==="DISPATCH_ADMITTED"&&row.attempt.dispatch_id===row.outcome_dispatch_id,
+        "REPAIR_OUTCOME_DISPATCH_CONFLICT");
       requireThat(row.outcome_digest===digest(row.outcome),"REPAIR_OUTCOME_DIGEST_CONFLICT");
     }
     const active=row.decision?.decision==="APPROVED"&&row.revocation===null&&
@@ -299,15 +312,21 @@ export class RepairApprovalStore {
   executionObject(id:string):RepairReviewObject {return structuredClone(this.target(id).object);}
 
   async outcome(request:RepairReservation):Promise<RepairDispatchReceipt|undefined> {
+    return (await this.settledDispatch(request))?.receipt;
+  }
+
+  /** 验证端需要原 dispatch_id 来核对 C1，不从文件或模型接受一个自报派发。 */
+  async settledDispatch(request:RepairReservation):Promise<{dispatch_id:string;receipt:RepairDispatchReceipt}|undefined> {
     this.reservation(request);
-    const row=(await this.pool.query<{receipt:RepairDispatchReceipt;receipt_digest:string}>(`
-      SELECT o.receipt,o.receipt_digest FROM egap_repair_reviews.outcomes o
+    const row=(await this.pool.query<{receipt:RepairDispatchReceipt;receipt_digest:string;dispatch_id:string}>(`
+      SELECT o.receipt,o.receipt_digest,o.dispatch_id FROM egap_repair_reviews.outcomes o
       JOIN egap_repair_reviews.attempts t ON t.id=o.attempt_id
-      WHERE t.approval_id=$1 AND t.id=$2 AND t.input_digest=$3`,[
+      WHERE t.approval_id=$1 AND t.id=$2 AND t.input_digest=$3
+        AND t.state='DISPATCH_ADMITTED' AND t.dispatch_id=o.dispatch_id`,[
       request.approval_id,request.attempt_id,request.payload_digest])).rows[0];
     requireThat(!row||row.receipt_digest===digest(row.receipt),"REPAIR_OUTCOME_DIGEST_CONFLICT");
     if(row)validateRepairDispatchReceipt(row.receipt);
-    return row?.receipt;
+    return row ? {dispatch_id:row.dispatch_id,receipt:row.receipt} : undefined;
   }
 
   /** 结算真实原尝试。撤销已在途的授权后仍保留事实；相同结算幂等，不开放再派发。 */
@@ -321,9 +340,12 @@ export class RepairApprovalStore {
       const attempt=(await c.query<Attempt>("SELECT * FROM egap_repair_reviews.attempts WHERE approval_id=$1",[row.id])).rows[0];
       requireThat(attempt?.id===request.attempt_id&&attempt.input_digest===request.payload_digest&&
         attempt.state==="DISPATCH_ADMITTED"&&attempt.dispatch_id===dispatchId,"REPAIR_OUTCOME_DISPATCH_CONFLICT");
-      const prior=(await c.query<{receipt_digest:string}>("SELECT receipt_digest FROM egap_repair_reviews.outcomes WHERE attempt_id=$1",
+      const prior=(await c.query<{receipt_digest:string;dispatch_id:string}>("SELECT receipt_digest,dispatch_id FROM egap_repair_reviews.outcomes WHERE attempt_id=$1",
         [attempt.id])).rows[0];
-      if(prior) {requireThat(prior.receipt_digest===fingerprint,"REPAIR_OUTCOME_IMMUTABLE");return;}
+      if(prior) {
+        requireThat(prior.dispatch_id===dispatchId&&prior.receipt_digest===fingerprint,"REPAIR_OUTCOME_IMMUTABLE");
+        return;
+      }
       await c.query("INSERT INTO egap_repair_reviews.outcomes VALUES($1,$2,$3,$4)",[attempt.id,dispatchId,fingerprint,receipt]);
       await this.event(c,row.id,"REPAIR_DISPATCH_SETTLED",{attempt_id:attempt.id,dispatch_id:dispatchId,status:receipt.result.status,
         receipt_digest:fingerprint});

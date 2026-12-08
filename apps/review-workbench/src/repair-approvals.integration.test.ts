@@ -11,6 +11,7 @@ import {ReviewStore} from "./store.js";
 import {ReviewError,type Actor} from "./types.js";
 import type {PhaseRepairBrief} from "./repair-brief.js";
 import {runLocalRepair,type CodingProposalPort} from "./repair-worker.js";
+import {prepareLocalRepairRecheck} from "./repair-recheck.js";
 
 const databaseUrl=process.env["EGAP_REVIEW_TEST_DATABASE_URL"];
 const pgTest=(name:string,fn:(t:TestContext)=>Promise<void>)=>test(name,{skip:!databaseUrl,timeout:20_000},fn);
@@ -215,6 +216,8 @@ pgTest("单次批准从准确 C0 封存完整 C1，数据库结算中断后只�
   const settle=f.store.settleDispatch.bind(f.store);
   f.store.settleDispatch=async()=>{throw new Error("LOCAL_FIXTURE_RESULT_CONNECTION_LOST");};
   await assert.rejects(runLocalRepair(f.store,f.id,f.source,f.artifacts,provider),/LOCAL_FIXTURE_RESULT_CONNECTION_LOST/);
+  const recheckRoot=path.join(path.dirname(f.artifacts),"rechecks");
+  await assert.rejects(prepareLocalRepairRecheck(f.store,f.id,f.artifacts,recheckRoot),/REPAIR_RECHECK_CANDIDATE_REQUIRED/);
   const afterRestart=new RepairApprovalStore(f.webStore.pool);
   await afterRestart.install(f.read,f.policy);
   // 阻断重复派发借由 durable original receipt，第二个 Store 实例不调用 provider。
@@ -241,8 +244,23 @@ pgTest("单次批准从准确 C0 封存完整 C1，数据库结算中断后只�
     result.candidate_commit+" "+f.candidate.commit);
   assert.equal(f.git("--git-dir="+independent,"diff-tree","--no-commit-id","--name-only","-r",f.candidate.commit,result.candidate_commit),sourcePath);
   assert.equal(f.git("rev-parse","HEAD"),f.candidate.commit);
+  // B→C1 空源码差异仍携带原失败义务及新的复验身份，且不继承 C0 覆盖。
+  const recheck=await prepareLocalRepairRecheck(afterRestart,f.id,f.artifacts,recheckRoot);
+  assert.equal(recheck.subject.source.source_tree_matches_baseline,true);
+  assert.deepEqual(recheck.subject.source.changed_paths,[sourcePath]);
+  assert.equal(recheck.subject.source.candidate.commit,result.candidate_commit);
+  assert.equal(recheck.subject.retained_obligation.finding_ref,f.brief.finding.ref);
+  assert.equal(recheck.subject.retained_obligation.original_plan_binding_digest,f.brief.recheck.original_plan_binding_digest);
+  assert.equal(recheck.subject_digest,digest(recheck.subject));
+  assert.equal(recheck.subject.execution_authorized,false);
+  assert.deepEqual(recheck.subject.current_candidate_coverage,[]);
+  assert.equal(f.git("--git-dir="+recheck.repository,"rev-parse","HEAD"),result.candidate_commit);
+  const repeated=await prepareLocalRepairRecheck(afterRestart,f.id,f.artifacts,recheckRoot);
+  assert.equal(repeated.subject_digest,recheck.subject_digest);
   assert.deepEqual(await runLocalRepair(afterRestart,f.id,f.source,f.artifacts,provider),recovered);
   f.store.settleDispatch=settle;
+  await writeFile(bundle,Buffer.concat([await readFile(bundle),Buffer.from("corrupted artifact")]));
+  await assert.rejects(prepareLocalRepairRecheck(afterRestart,f.id,f.artifacts,recheckRoot),/REPAIR_SEALED_CANDIDATE_CONFLICT/);
 });
 
 pgTest("越界提案不会封存 C1，无修改结论保留真实修复输入",async t=>{
@@ -262,6 +280,8 @@ pgTest("越界提案不会封存 C1，无修改结论保留真实修复输入",a
       {status:"PROPOSAL_REJECTED",code:"REPAIR_PROPOSAL_SCOPE_EXCEEDED"}:{status:"NO_CHANGE_PROPOSED"});
     const [attempt]=await readdir(f.artifacts);
     assert.deepEqual((await readdir(path.join(f.artifacts,attempt!))).sort(),["outcome.private.json","provider-proposal.private.json"]);
+    await assert.rejects(prepareLocalRepairRecheck(f.store,f.id,f.artifacts,path.join(f.artifacts,"recheck")),
+      /REPAIR_RECHECK_CANDIDATE_REQUIRED/);
     assert.equal(f.git("rev-parse","HEAD"),f.candidate.commit);
   }
 });

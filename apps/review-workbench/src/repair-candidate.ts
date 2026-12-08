@@ -1,12 +1,12 @@
 import {execFile} from "node:child_process";
 import {createHash} from "node:crypto";
-import {chmod,mkdir,realpath} from "node:fs/promises";
+import {chmod,mkdir,mkdtemp,realpath,rm} from "node:fs/promises";
 import {promisify} from "node:util";
 import path from "node:path";
 import {digest} from "@egap/verify-runtime/review-inputs";
 import {phasePrivateDirectory,publishPrivateOnce} from "./phase-result-launch-store.js";
 import {readPhasePrivateFile} from "./phase-result-mcp.js";
-import type {RepairReviewObject} from "./repair-approvals.js";
+import type {RepairAttemptResult,RepairReviewObject} from "./repair-approvals.js";
 
 const execute=promisify(execFile);
 const sha=(bytes:Buffer)=>createHash("sha256").update(bytes).digest("hex");
@@ -49,6 +49,8 @@ export interface RepairEdits {
   reason:string;
   edits:{path:string;content:string}[];
 }
+type CandidateProposal=Extract<RepairAttemptResult,{status:"CANDIDATE_PROPOSED"}>;
+interface CandidateBinding {attempt_id:string;dispatch_id:string;reviewed_object_digest:string}
 /**
  * 修复从批准的 C0 开始。在受信临时区只导入 B/C0 的本地 Git 对象，永不 checkout
  * 候选代码或运行 Git hooks。编码器收的是逐文件已核验的内容，看不到对象区和历史。
@@ -141,8 +143,7 @@ export async function freezeRepairCandidate(workspace:RepairWorkspace,input:unkn
     "-m","EGAP scoped repair candidate"],{date});
   requireThat(gitId.test(commit)&&await gitText(workspace.objects,["rev-list","--parents","-n","1",commit])===commit+" "+workspace.parent,
     "REPAIR_CANDIDATE_PARENT_INVALID");
-  const names=(await git(workspace.objects,["diff-tree","-r","--no-commit-id","--no-renames","--name-status","-z",workspace.parent,commit]))
-    .toString("utf8").split("\0").slice(0,-1);
+  const names=await delta(workspace.objects,workspace.parent,commit);
   requireThat(names.length===changed.length*2,"REPAIR_CANDIDATE_DIFF_SIZE_CONFLICT");
   for(let i=0;i<names.length;i+=2) {
     const item=changed.find(file=>file.path===names[i+1]);
@@ -169,4 +170,89 @@ export async function freezeRepairCandidate(workspace:RepairWorkspace,input:unkn
   requireThat((await readPhasePrivateFile(objectFile,maxBundle)).equals(bundle)&&
     (await readPhasePrivateFile(manifest,512*1024)).equals(bytes),"REPAIR_FROZEN_ARTIFACT_CONFLICT");
   return {status:"CANDIDATE_PROPOSED",candidate_digest:fingerprint,candidate_commit:commit,candidate_tree:tree} as const;
+}
+
+/** 原子封存文件用于故障恢复及独立复验。账本身份和实际字节缺一不可。 */
+export async function readSealedRepairCandidate(attemptFolder:string,result:CandidateProposal,binding:CandidateBinding) {
+  const fingerprint=result.candidate_digest;
+  requireThat(/^[a-f0-9]{64}$/.test(fingerprint),"REPAIR_SEALED_CANDIDATE_CONFLICT");
+  const directory=path.join(attemptFolder,fingerprint);
+  const value:unknown=JSON.parse(strictText.decode(await readPhasePrivateFile(path.join(directory,"candidate.private.json"),maxSource)));
+  requireThat(record(value),"REPAIR_SEALED_CANDIDATE_CONFLICT");
+  const {candidate_digest,...manifest}=value;
+  const bundle=await readPhasePrivateFile(path.join(directory,"candidate.bundle"),maxBundle);
+  requireThat(candidate_digest===fingerprint&&digest(manifest)===candidate_digest&&manifest.schema_version===1&&
+    manifest.kind==="SEALED_REPAIR_CANDIDATE"&&manifest.attempt_id===binding.attempt_id&&manifest.dispatch_id===binding.dispatch_id&&
+    manifest.reviewed_object_digest===binding.reviewed_object_digest&&manifest.candidate_commit===result.candidate_commit&&
+    manifest.candidate_tree===result.candidate_tree&&manifest.candidate_ref===exportBranch&&manifest.bundle_sha256===sha(bundle)&&
+    manifest.independent_reverification_required===true&&manifest.business_verified===false&&manifest.release_authorized===false,
+    "REPAIR_SEALED_CANDIDATE_CONFLICT");
+  return {manifest,bundle};
+}
+
+async function delta(repository:string,from:string,to:string) {
+  return strictText.decode(await git(repository,["diff-tree","-r","--no-commit-id","--no-renames","--name-status","-z",from,to]))
+    .split("\0").slice(0,-1);
+}
+
+/**
+ * 独立复验从实际封存 Bundle 构建只含 Git 对象的临时库，重核 B、C0、C1 和批准改动。
+ * 回退到原 Git 树时，B→C1 可以没有源码差异，C0→C1 仍保留本次修复线索。
+ * 返回的库仅供可信复验装配读取，调用方负责清理该临时目录。
+ */
+export async function importRepairCandidate(recheckRoot:string,artifactFolder:string,review:RepairReviewObject,
+  result:CandidateProposal,binding:CandidateBinding) {
+  const {manifest,bundle}=await readSealedRepairCandidate(artifactFolder,result,binding);
+  const {baseline,candidate:parent}=review.brief.source;
+  const commit=result.candidate_commit;
+  requireThat(manifest.comparison_baseline===baseline.commit&&manifest.repair_input===parent.commit&&
+    manifest.repair_input_tree===parent.tree&&Array.isArray(manifest.changed)&&manifest.changed.length>=1&&
+    manifest.changed.length<=review.allowed_paths.length,"REPAIR_RECHECK_SOURCE_BINDING_CONFLICT");
+  await phasePrivateDirectory(recheckRoot);
+  const directory=await mkdtemp(path.join(recheckRoot,".recheck-candidate-"));
+  try {
+    const objects=path.join(directory,"objects");
+    const file=path.join(directory,"sealed.bundle");
+    await mkdir(objects,{mode:0o700});
+    await publishPrivateOnce(file,bundle);
+    await git(objects,["init","--bare","--quiet","--template=","--object-format=sha1"]);
+    const refs=(await gitText(objects,["bundle","list-heads",file])).split("\n").sort();
+    requireThat(refs.length===2&&refs[0]===commit+" HEAD"&&refs[1]===commit+" "+exportBranch,
+      "REPAIR_RECHECK_BUNDLE_REFS_CONFLICT");
+    await git(objects,["-c","protocol.file.allow=always","fetch","--quiet","--no-tags","--no-auto-maintenance",
+      "--no-recurse-submodules","--no-write-fetch-head","--",file,exportBranch+":"+exportBranch]);
+    await git(objects,["symbolic-ref","HEAD",exportBranch]);
+    requireThat(await gitText(objects,["rev-list","--parents","-n","1","HEAD"])===commit+" "+parent.commit,
+      "REPAIR_RECHECK_PARENT_CONFLICT");
+    for(const identity of [baseline,parent,{commit,tree:result.candidate_tree}])
+      requireThat(gitId.test(identity.commit)&&gitId.test(identity.tree)&&
+        await gitText(objects,["rev-parse",identity.commit+"^{tree}"])===identity.tree,"REPAIR_RECHECK_TREE_CONFLICT");
+    await git(objects,["merge-base","--is-ancestor",baseline.commit,parent.commit]);
+    const repairDelta=await delta(objects,parent.commit,commit);
+    const changedPaths:string[]=[];
+    for (const change of manifest.changed) {
+      requireThat(record(change)&&typeof change.path==="string"&&review.allowed_paths.includes(change.path)&&
+        !changedPaths.includes(change.path)&&typeof change.blob==="string"&&gitId.test(change.blob)&&
+        (change.mode==="100644"||change.mode==="100755"),"REPAIR_RECHECK_FILE_SCOPE_CONFLICT");
+      const name=change.path;
+      const entry=await gitText(objects,["ls-tree",commit,"--",name]);
+      const previous=await gitText(objects,["ls-tree",parent.commit,"--",name]);
+      const original=review.brief.proposed_source_paths.find(source=>source.path===name);
+      requireThat(entry===`${change.mode} blob ${change.blob}\t${name}`&&
+        previous.startsWith(change.mode+" blob ")&&original?.candidate_sha256===change.before_sha256&&
+        sha(await git(objects,["cat-file","blob",parent.commit+":"+name]))===change.before_sha256&&
+        sha(await git(objects,["cat-file","blob",change.blob]))===change.after_sha256,"REPAIR_RECHECK_BLOB_CONFLICT");
+      requireThat(repairDelta.some((value,index)=>index%2===0&&value==="M"&&repairDelta[index+1]===name),
+        "REPAIR_RECHECK_DELTA_CONFLICT");
+      changedPaths.push(name);
+    }
+    requireThat(repairDelta.length===changedPaths.length*2,"REPAIR_RECHECK_DELTA_CONFLICT");
+    const source={comparison_baseline:baseline,repair_input:parent,candidate:{commit,tree:result.candidate_tree},
+      candidate_digest:result.candidate_digest,changed_paths:changedPaths.sort(),
+      source_tree_matches_baseline:baseline.tree===result.candidate_tree};
+    return {directory,repository:objects,source};
+  } catch(error) {
+    await rm(directory,{force:true,recursive:true});
+    throw error;
+  }
 }

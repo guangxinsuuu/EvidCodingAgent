@@ -1,11 +1,10 @@
-import {createHash} from "node:crypto";
 import {lstat,mkdtemp,rm} from "node:fs/promises";
 import path from "node:path";
 import {digest} from "@egap/verify-runtime/review-inputs";
 import {phasePrivateDirectory,publishPrivateOnce} from "./phase-result-launch-store.js";
 import {readPhasePrivateFile} from "./phase-result-mcp.js";
-import {bindRepairReservation,validateRepairDispatchReceipt,type RepairApprovalStore,type RepairAttemptResult,type RepairDispatchReceipt,type RepairReservation} from "./repair-approvals.js";
-import {freezeRepairCandidate,prepareRepairWorkspace,validateRepairEdits,type RepairWorkspace} from "./repair-candidate.js";
+import {localRepairReservation,validateRepairDispatchReceipt,type RepairApprovalStore,type RepairAttemptResult,type RepairDispatchReceipt,type RepairReservation} from "./repair-approvals.js";
+import {freezeRepairCandidate,prepareRepairWorkspace,readSealedRepairCandidate,validateRepairEdits,type RepairWorkspace} from "./repair-candidate.js";
 
 export interface CodingInput {
   task:{requirement_ref:string;obligation_ref:string;observation_field:string;expected_value:unknown;observed:unknown};
@@ -15,12 +14,6 @@ export interface CodingInput {
 export interface CodingProposalPort {
   identity:RepairDispatchReceipt["provider"];
   propose(input:CodingInput,signal:AbortSignal):Promise<{proposal:unknown;usage:RepairDispatchReceipt["usage"]}>;
-}
-function attemptIdentity(id:string):string {
-  const data=createHash("sha256").update("egap-approved-repair-attempt.v1/"+id).digest().subarray(0,16);
-  data[6]=(data[6]!&0x0f)|0x50;data[8]=(data[8]!&0x3f)|0x80;
-  const value=data.toString("hex");
-  return value.slice(0,8)+"-"+value.slice(8,12)+"-"+value.slice(12,16)+"-"+value.slice(16,20)+"-"+value.slice(20);
 }
 function failure(error:unknown,fallback:string):string {
   // 只将 Worker 自己的稳定错误码写入回执。stdout、源码、DSN 与外部异常原文留在原域。
@@ -60,15 +53,8 @@ async function recoverReceipt(store:RepairApprovalStore,request:RepairReservatio
   const receipt:unknown=original.receipt;
   validateRepairDispatchReceipt(receipt);
   if(receipt.result.status==="CANDIDATE_PROPOSED") {
-    const fingerprint=receipt.result.candidate_digest;
-    if(!/^[a-f0-9]{64}$/.test(fingerprint))throw new Error("REPAIR_RECOVERY_CANDIDATE_CONFLICT");
-    const directory=path.join(folder,fingerprint);
-    const {candidate_digest,...manifest}=JSON.parse((await readPhasePrivateFile(path.join(directory,"candidate.private.json"),512*1024)).toString("utf8"));
-    const bundle=await readPhasePrivateFile(path.join(directory,"candidate.bundle"),64*1024*1024);
-    if(candidate_digest!==fingerprint||digest(manifest)!==candidate_digest||manifest.attempt_id!==request.attempt_id||
-       manifest.dispatch_id!==dispatchId||manifest.reviewed_object_digest!==request.reviewed_object_digest||
-       manifest.candidate_commit!==receipt.result.candidate_commit||manifest.candidate_tree!==receipt.result.candidate_tree||
-       manifest.bundle_sha256!==createHash("sha256").update(bundle).digest("hex"))throw new Error("REPAIR_RECOVERY_CANDIDATE_CONFLICT");
+    await readSealedRepairCandidate(folder,receipt.result,{attempt_id:request.attempt_id,dispatch_id:dispatchId,
+      reviewed_object_digest:request.reviewed_object_digest});
   }
   await store.settleDispatch(request,dispatchId,receipt);
   return receipt;
@@ -84,7 +70,7 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
   validateRepairDispatchReceipt({provider:providerIdentity,result:{status:"NO_CHANGE_PROPOSED"},
     usage:{input_tokens:null,output_tokens:null},business_verified:false,release_authorized:false});
   const reviewed=store.executionObject(approvalId);
-  const request=bindRepairReservation(reviewed,attemptIdentity(approvalId));
+  const request=localRepairReservation(reviewed);
   const attemptFolder=path.join(artifactRoot,request.attempt_id);
   const settled=await store.outcome(request);
   if(settled)return {state:"SETTLED",receipt:settled} as const;
