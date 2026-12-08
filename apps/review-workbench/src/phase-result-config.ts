@@ -26,12 +26,13 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
   };
   const file=await read(filename,16384),config:unknown=JSON.parse(file.bytes.toString("utf8"));
   const common=["schema_version","phase_config_file","permit_id","model","limits"];
-  const ml=record(config)&&config.schema_version===2&&config.native_result_protocol==="ml-lease-v1"&&
-    exact(config,[...common,"native_result_protocol"]);
-  const intake=record(config)&&config.schema_version===4&&config.native_result_protocol==="saas-qa-approved-v1"&&
+  // 当前完整原件的自动接收在两种注册来源间复用；旧格式仍由模型自行挑选读取。
+  const intake=record(config)&&config.schema_version===4&&
+    (config.native_result_protocol==="ml-lease-v1"||config.native_result_protocol==="saas-qa-approved-v1")&&
     config.intake_policy==="BOUND_ORIGINALS_V1"&&exact(config,[...common,"native_result_protocol","intake_policy"]);
-  const approved=intake||record(config)&&config.schema_version===3&&config.native_result_protocol==="saas-qa-approved-v1"&&
-    exact(config,[...common,"native_result_protocol"]);
+  const legacyNative=record(config)&&exact(config,[...common,"native_result_protocol"]);
+  const ml=record(config)&&config.native_result_protocol==="ml-lease-v1"&&(intake||legacyNative&&config.schema_version===2);
+  const approved=record(config)&&config.native_result_protocol==="saas-qa-approved-v1"&&(intake||legacyNative&&config.schema_version===3);
   requireThat(ml||approved||exact(config,common)&&(config as Json).schema_version===1,"PHASE_WORKER_CONFIG_INVALID");
   const c=config as Json,model=c.model as RuntimeConfig["model"],limits=c.limits as Limits;
   requireThat(exact(model,["endpoint","name","digest","timeoutMs","maxOutputTokens",...(record(model)&&Object.hasOwn(model,"seed")?["seed"]:[])]),"PHASE_WORKER_MODEL_INVALID");
