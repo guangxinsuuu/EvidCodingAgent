@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:egap:review-task:2",
+  "$comment": "登记项目的审查任务身份。结构校验不授予任何业务执行、修复或发布权限。",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "mode", "tenant_id", "project_id", "source", "request", "comparison", "business_pack", "bundle_sha256"],
+  "properties": {
+    "schema_version": { "const": 2 },
+    "mode": { "const": "ADVISORY_PLANNING" },
+    "tenant_id": { "$ref": "#/$defs/ref" },
+    "project_id": { "$ref": "#/$defs/ref" },
+    "source": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "repository_ref"],
+          "properties": {
+            "kind": { "const": "LOCAL_REGISTERED_GIT" },
+            "repository_ref": { "$ref": "#/$defs/ref" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "installation_id", "repository_id", "pull_request", "target_ref", "target_commit"],
+          "properties": {
+            "kind": { "const": "GITHUB_PULL_REQUEST" },
+            "installation_id": { "$ref": "#/$defs/github_id" },
+            "repository_id": { "$ref": "#/$defs/github_id" },
+            "pull_request": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+            "target_ref": { "type": "string", "pattern": "^refs/heads/[^\\s\\x00-\\x1f]+$", "maxLength": 256 },
+            "target_commit": { "$ref": "#/$defs/git_sha" }
+          }
+        }
+      ]
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "revision", "sha256"],
+      "properties": {
+        "id": { "$ref": "#/$defs/ref" },
+        "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "comparison": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["basis", "baseline", "candidate"],
+      "properties": {
+        "basis": { "enum": ["REGISTERED_BASELINE", "PULL_REQUEST_MERGE_BASE"] },
+        "baseline": { "$ref": "#/$defs/git_revision" },
+        "candidate": { "$ref": "#/$defs/git_revision" }
+      }
+    },
+    "business_pack": { "$ref": "#/$defs/business_pack" },
+    "bundle_sha256": { "$ref": "#/$defs/sha256" }
+  },
+  "$defs": {
+    "ref": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]*$" },
+    "git_sha": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "github_id": { "type": "string", "pattern": "^[1-9][0-9]{0,19}$" },
+    "git_revision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["commit", "tree"],
+      "properties": {
+        "commit": { "$ref": "#/$defs/git_sha" },
+        "tree": { "$ref": "#/$defs/git_sha" }
+      }
+    },
+    "asset_revision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["asset_id", "revision", "publisher_ref", "sha256"],
+      "properties": {
+        "asset_id": { "$ref": "#/$defs/ref" },
+        "revision": { "$ref": "#/$defs/ref" },
+        "publisher_ref": { "$ref": "#/$defs/ref" },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "business_pack": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["pack_id", "revision", "knowledge", "execution", "acceptance"],
+      "properties": {
+        "pack_id": { "$ref": "#/$defs/ref" },
+        "revision": { "$ref": "#/$defs/ref" },
+        "knowledge": { "$ref": "#/$defs/asset_revision" },
+        "execution": { "$ref": "#/$defs/asset_revision" },
+        "acceptance": { "$ref": "#/$defs/asset_revision" }
+      }
+    }
+  }
+}

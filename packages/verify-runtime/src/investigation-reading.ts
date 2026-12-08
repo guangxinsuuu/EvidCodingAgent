@@ -34,7 +34,8 @@ export function investigationReadingFocus(bundle:ReleaseBundle,state:RunState,gr
     return {status:"RULE_GROUNDED",restricted_material_refs:null,
       next_question:"Which remaining unknown actually prevents selecting a useful experiment? Reading all source files is not required."};
   }
-  const refs=[...new Set((bundle.catalog.requirements as Json[]).filter(row=>basis.eligible_requirement_refs.includes(String(row.id)))
+  const requirements = (bundle.catalog.requirements ?? []) as Json[];
+  const refs=[...new Set(requirements.filter(row=>basis.eligible_requirement_refs.includes(String(row.id)))
     .flatMap(row=>bundle.materials.some(m=>m.material_ref===row.material_ref) ? [String(row.material_ref)] : []))];
   if(!refs.length)return {status:"RULE_SOURCE_GAP",restricted_material_refs:null,
     next_question:"No eligible rule material is available; investigate the authority gap or clarify. Do not invent acceptance criteria."};

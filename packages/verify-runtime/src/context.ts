@@ -116,7 +116,9 @@ export function finalEligibility(): Json {
 }
 /** 被引用的合同片段必须确实读完；只看规则名称或第一行不能据此设计业务断言。 */
 export function groundedRequirements(bundle: ReleaseBundle, state: RunState): string[] {
-  return (bundle.catalog.requirements as Json[]).flatMap(requirement => {
+  // 仓库可先接入作调查，尚未登记任何规则时保留空覆盖和澄清出口。
+  const requirements = bundle.catalog.requirements as Json[] | undefined;
+  return (requirements ?? []).flatMap(requirement => {
     if (!bundle.requirement_refs.includes(String(requirement.id))) return [];
     const material = bundle.materials.find(m => m.material_ref === requirement.material_ref);
     if (!material) return [];
@@ -226,8 +228,8 @@ export function modelBodySchema(bundle?: RuntimeBundle, state?: RunState): Json 
       }
       if ((props.action_kind as { const: string }).const === "CHECK_INTENT") {
         const payload = props.payload as { properties: Json };
-        const capabilities = contract ? [contract.capability_ref] : (bundle.catalog.capabilities as Json[]).map(c => c.id);
-        const scenarios = contract ? [contract.scenario_ref] : (bundle.catalog.scenarios as Json[]).map(c => c.id);
+        const capabilities = contract ? [contract.capability_ref] : ((bundle.catalog.capabilities ?? []) as Json[]).map(c => c.id);
+        const scenarios = contract ? [contract.scenario_ref] : ((bundle.catalog.scenarios ?? []) as Json[]).map(c => c.id);
         const grounded = groundedRequirements(bundle, state).filter(ref => !contract ||
           (contract.supported_requirements as string[]).includes(ref));
         if (!capabilities.length || !scenarios.length || !grounded.length) (branch as Json).disabled = true;

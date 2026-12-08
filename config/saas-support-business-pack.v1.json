@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "authority_scope": "LOCAL_CALIBRATION",
+  "binding": {
+    "pack_id": "saas-support",
+    "revision": "local-advisory.v1",
+    "knowledge": {
+      "asset_id": "saas-support.knowledge",
+      "revision": "6b1d4815b4178c070f4442edfc2b5606069a3f11",
+      "publisher_ref": "lab:business-publisher",
+      "sha256": "871804561b747591f6d39b7cb4bd95e371d2aceea05eb0dfad98edf585271228"
+    },
+    "execution": {
+      "asset_id": "saas-support.execution",
+      "revision": "advisory.v1",
+      "publisher_ref": "lab:service-owner-publisher",
+      "sha256": "c38263db7d39056083de4312d252767200fa2dee4f9ea7f511d4db651f913586"
+    },
+    "acceptance": {
+      "asset_id": "saas-support.acceptance",
+      "revision": "advisory.v1",
+      "publisher_ref": "lab:qa-publisher",
+      "sha256": "0396748ae093097b7b2483674d3a178fb6ab4b005c59cd06550103f86f175ab7"
+    }
+  },
+  "files": {
+    "knowledge": {
+      "registry/packs/saas-support/ownership.yaml": "b50f3718e97d81ede6586677accdb52f4930fd96346ff6587dd9d2095f94655b",
+      "registry/packs/saas-support/sources.yaml": "6648e3ba71ff966799129cc796ce31e470f86b941d77b98cb983af4160a03a64",
+      "registry/packs/saas-support/data-flows.yaml": "9a722add21d97ccb9864e3c555a4b2dd703f82e9a800820048a2d97ae7744301",
+      "registry/packs/saas-support/cross-team-scenarios.yaml": "cfc0890f0d784c18e33af71511662a85834f4c44139e37603271c1a527aed6f8",
+      "registry/packs/saas-support/test-catalog.yaml": "9c6a2fdb4eac2a44460617e605a3cfce2b0864f4177604628fe0240e8c663655",
+      "registry/packs/saas-support/provenance.yaml": "d9014dc764a55ed3cee05485d3ef567230434c21f85179c1933183991381e8e3",
+      "business-source-pack/v1/policies/rules.md": "409799ea7f462f13dde5ddaad566db1d842a64f133bf4a4b6c23e3bc8829b07c",
+      "config/source-publications.v1.json": "c67d4639810bf225456f2f283e163802f0d2a54c0d5dfe22bff6f3d2c07d0b15"
+    },
+    "execution": {
+      "protocols/verify-agent/capabilities/commercial-decision.v1.json": "9f0b97746eb128a9cd9d4b63dd3fd92faa825aa864a46a33752cd12e6da85ae3",
+      "protocols/verify-agent/capabilities/phase-review-plan.v2.json": "7892773199ca443eb397d43f484a2b7ae0a4b9539f807738861cebd2c8ee14cb",
+      "protocols/verify-agent/capabilities/phase-invocation-profiles.v1.json": "f1ebb6b12f00abb1bd6335087f34924312f54999ba4e8ba76a09526ac699e667",
+      "protocols/verify-agent/capabilities/phase-observation-definitions.v1.json": "318f75d843a4122af218112a2f3020544a4913909f68569adc261030dcee17b2"
+    },
+    "acceptance": {
+      "protocols/verify-agent/assertions/phase-r6.v1.json": "990a610178b138b3d4e735ac740593300a790a476c7695ac4bd9a32e9522a4f1",
+      "protocols/verify-agent/assertions/phase-r6-finding.v1.json": "b85528890e47b7f9d12b8ebdc1a8e5dc21e821c38941dd6a5b6d5d1d944121c7",
+      "config/acceptance-assets.v1.json": "0cea9dccd57f11ecb1045809dc836608a48b3a5f0c989606d1a824737830fdbb",
+      "config/phase-acceptance-publications.v1.json": "be120ef85187e8c1fae99c262783a2c63fa9779cda040526f5b4cb4e5f4dfe7c"
+    }
+  }
+}

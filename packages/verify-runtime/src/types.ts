@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
+import type { RegisteredReviewProject } from "./registered-review.js";
 import { validateProductBinding, type ProductBinding } from "./product-authority.js";
 import { validateSourceBindings, type SourceBinding, type SourceReader } from "./source-authority.js";
 import { validateSourceStructures } from "./source-investigation.js";
 import {validatePhaseResultBinding,type PhaseResultTaskBinding,type PhaseResultSourcePort} from "./phase-result-source.js";
-import { parseReviewRequest, type ReviewRequest, type ReviewDecisionProposal,
+import { parseReviewRequest, type ReviewRequest, type ReviewTask, type ReviewDecisionProposal,
   type DecisionProposal, type HypothesisUpdate, type EvidenceReviewInput, type EvidenceDecisionProposal } from "@egap/contracts";
 
 export type Json = Record<string, unknown>;
@@ -52,6 +53,8 @@ export interface RuntimeConfig {
   reviewPlanningMode?: "CAPABILITY_FIRST" | "DIRECT_DRAFT";
   /** Workbench 撤回/租约 fence 检查；在数据库事务外调用，失败不释放已预留额度。 */
   assertEvidenceDispatchAllowed?: (runId: string) => Promise<void>;
+  /** 仅受信 App/Worker 启动参数提供。旧本地任务沿用未登记的本地校准命名空间。 */
+  registeredProject?: RegisteredReviewProject;
 }
 /** plan_repairs 从 model_calls 总额内预留，不能作为额外、未计费调用。 */
 export interface Limits { model_calls: number; reads: number; no_progress: number; plan_repairs?: number }
@@ -71,6 +74,8 @@ export interface RunState {
   /** Runtime 已完成 READ/缓存回看的当前正文焦点；只改变工作视图，不改变观察或计划依据。 */
   working_evidence_focus?:string;
   latest_feedback: Json | null; stop_reason: string | null;
+  review_task?: ReviewTask;
+  project_scope_sha256?: string;
   identities?: Json;
   planning_confirmation?: PlanningConfirmation;
   review_planning_mode?: "CAPABILITY_FIRST" | "DIRECT_DRAFT";
@@ -143,6 +148,11 @@ export function validateBundle(value: unknown): ReleaseBundle {
     Array.isArray(b.current_candidate_coverage) && b.current_candidate_coverage.length === 0 &&
     b.evaluation_status === "NOT_RUN", "INVALID_RELEASE_BUNDLE", 400);
   requireThat(b.catalog?.status === "DRAFT" && b.catalog.dispatch_authorized === false, "CATALOG_AUTHORITY_INVALID", 400);
+  for (const key of ["requirements", "capabilities", "scenarios", "sources"]) {
+    const rows = b.catalog[key];
+    requireThat(rows === undefined || Array.isArray(rows) && rows.every(row => row && typeof row === "object" && !Array.isArray(row)),
+      "CATALOG_ENTRIES_INVALID", 400);
+  }
   if (b.schema_version === 2) {
     const r = parseReviewRequest(b.review_request);
     requireThat(r.baseline.commit === b.baseline_sha && r.candidate.commit === b.candidate_sha && r.goal === b.goal,

@@ -10,13 +10,14 @@ import { buildEvidenceResponse, evidenceProposalError, evidenceProfilePrompt, ev
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { PoolClient } from "pg";
-import { parseReviewDecisionProposal, reviewDecisionProposalSchema, reviewRequestSchema, DecisionProposalError, decisionProposalSchema, parseDecisionProposal, type DecisionProposal, parseEvidenceReviewInput, parseEvidenceDecisionProposal, evidenceDecisionProposalSchema } from "@egap/contracts";
+import { parseReviewDecisionProposal, reviewDecisionProposalSchema, reviewRequestSchema, reviewTaskSchema, DecisionProposalError, decisionProposalSchema, parseDecisionProposal, type DecisionProposal, parseEvidenceReviewInput, parseEvidenceDecisionProposal, evidenceDecisionProposalSchema } from "@egap/contracts";
 import { Store, type RunRow } from "./store.js";
 import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequirements, modelBodySchema, modelShapeHint } from "./context.js";
 import {verifiedReadReceipt} from "./working-evidence.js";
 import {projectDecisionPrompt} from "./decision-prompt.js";
 import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
 import {observationDefinitionDigest} from "./observation-definitions.js";
+import { ProjectReviewAdmission } from "./registered-review.js";
 import { invokeLocalModel, validateModelConfig, ModelInvocationError, type ModelTransportObservation } from "./model.js";
 import { assessCheckQuality } from "./check-quality.js";
 import { assessCheckBinding } from "./check-binding.js";
@@ -51,6 +52,7 @@ export class Runtime {
   readonly store: Store;
   readonly configDigest: string;
   readonly identities: Json;
+  private readonly project: ProjectReviewAdmission | undefined;
   constructor(readonly config: RuntimeConfig) {
     validateModelConfig(config.model);
     verifyCapabilitySource();
@@ -58,6 +60,7 @@ export class Runtime {
     validatePhaseFindingPolicy();
     requireThat(config.reviewPlanningMode === undefined || ["CAPABILITY_FIRST","DIRECT_DRAFT"].includes(config.reviewPlanningMode),"INVALID_REVIEW_PLANNING_MODE",400);
     requireThat(config.model.seed === undefined || Number.isSafeInteger(config.model.seed) && config.model.seed >= 0 && config.model.seed <= 2147483647, "INVALID_MODEL_SEED", 400);
+    this.project = config.registeredProject ? new ProjectReviewAdmission(config.registeredProject) : undefined;
     this.store = new Store(config.databaseUrl);
     const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
       "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "phase-assertions.js", "plan-semantics.js", "capability-selection.js", "source-investigation.js", "read-windows.js", "investigation-reading.js", "phase-result-source.js", "paired-inputs.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
@@ -70,7 +73,8 @@ export class Runtime {
     modules["model-action-names.js"]=sha(readFileSync(new URL("model-action-names.js",import.meta.url),"utf8"));
     modules["observation-definitions.js"]=sha(readFileSync(new URL("observation-definitions.js",import.meta.url),"utf8"));
     for (const path of ["planning-capability-registry.js", "profiled-phase-planning.js",
-      "business-packs/saas-support-contracts.js", "business-packs/saas-support-planning.js"]) {
+      "business-packs/saas-support-contracts.js", "business-packs/saas-support-planning.js",
+      "registered-review.js", "business-pack-installation.js", "../../contracts/dist/review-task.js"]) {
       modules[path] = sha(readFileSync(new URL(path, import.meta.url), "utf8"));
     }
     this.identities = { runtime_build_sha256: digest(modules), module_sha256: modules,
@@ -87,6 +91,8 @@ export class Runtime {
       capability_contract_sha256: capabilityContractDigest,
       phase_contract_sha256: digest(phaseContract),
       planning_registry_sha256: installedPlanning.identity,
+      ...(this.project ? { registered_review_profile_sha256: this.project.profileDigest,
+        review_task_schema_sha256: digest(reviewTaskSchema) } : {}),
       // 测量说明虽无裁决权，也会影响 Agent 的选择；恢复必须绑定同一登记件，
       // 不能保持 JS 不变而悄悄切换源码摘录，再把不同上下文算成同一次实验。
       observation_definition_sha256:observationDefinitionDigest,
@@ -103,9 +109,14 @@ export class Runtime {
       wire_encoding: "PERSISTED_JSON_TEXT_V1_ACTION_BEFORE_PAYLOAD" });
   }
   async close(): Promise<void> { await this.store.close(); }
-  /** 可信 operator / Workbench Worker 调用；HTTP 没有导入或扩大材料权限的入口。 */
-  async acceptRun(input: unknown, token: string, limits: Limits = { model_calls: 6, reads: 4, no_progress: 2 }, id: string = randomUUID()): Promise<string> {
+  /** 可信装配器 → Runtime 准入 → 同一 PostgreSQL 事务绑定输入、项目身份和配额。 */
+  async acceptRun(input: unknown, token: string, limits: Limits = { model_calls: 6, reads: 4, no_progress: 2 },
+    id: string = randomUUID(), registeredTask?: unknown): Promise<string> {
     const bundle = (input as {task_mode?:string})?.task_mode === "EVIDENCE_REVIEW" ? parseEvidenceReviewInput(input) : validateBundle(input);
+    requireThat(Boolean(this.project) === (registeredTask !== undefined) &&
+      (!this.project || bundle.task_mode === "RELEASE_VERIFICATION"), "REGISTERED_REVIEW_TASK_REQUIRED", 400);
+    const task = this.project?.admit(bundle as ReleaseBundle, registeredTask);
+    const scope = this.project?.scopeDigest ?? null;
     if(bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.phase_result_source) {
       requireThat(bundle.phase_result_source.review_run_id===id,"PHASE_RESULT_RUN_IDENTITY_MISMATCH",400);
       requireThat(this.config.reviewPlanningMode!=="DIRECT_DRAFT","PHASE_RESULT_REVIEW_MODE_REQUIRED",400);
@@ -124,6 +135,10 @@ export class Runtime {
     const state: RunState = { run_id: id, status: "ACTIVE", candidate_epoch: 1, decision_basis_revision: 1,
       event_seq: 0, config_digest: this.configDigest, limits, model_calls_used: 0, reads_used: 0,
       no_progress: 0, hypotheses: [], read_receipts: [], latest_feedback: null, stop_reason: null, identities: this.identities };
+    if (task && scope) {
+      state.review_task = task;
+      state.project_scope_sha256 = scope;
+    }
     if (this.config.planningConfirmation) {
       requireThat(bundle.task_mode === "RELEASE_VERIFICATION", "PLANNING_CONFIRMATION_PROFILE_INVALID");
       state.planning_confirmation = validateConfirmation(bundle, this.config.planningConfirmation);
@@ -135,14 +150,22 @@ export class Runtime {
     await this.store.transaction(async c => {
       if (bundle.task_mode === "RELEASE_VERIFICATION" && bundle.review_request) {
         const request = bundle.review_request;
-        // 同一操作员命名空间下串行登记 revision，防止并发插入两个互相矛盾的任务依据。
-        // 不增加第二执行账本，原包及其摘要仍由 runs 持久化。
-        await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 726))", [request.requester_ref + ":" + request.request_id]);
-        const previous = await c.query<{ request: unknown; bundle_digest: string }>("SELECT bundle->'review_request' AS request, bundle_digest FROM verify_runtime.runs WHERE bundle->'review_request'->>'request_id'=$1 AND bundle->'review_request'->>'requester_ref'=$2 AND bundle->'review_request'->>'revision'=$3",
-          [request.request_id, request.requester_ref, String(request.revision)]);
-        requireThat(previous.rows.every(r => digest(r.request) === digest(request) && r.bundle_digest === digest(bundle)), "REVIEW_REQUEST_REVISION_CONFLICT");
+        // 项目范围进入锁和查重键，两个租户可使用相同的审查编号。历史本地任务保留原锁身份。
+        const requestKey = scope ? digest({ scope, requester: request.requester_ref, request: request.request_id })
+          : request.requester_ref + ":" + request.request_id;
+        await c.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 726))", [requestKey]);
+        const previous = await c.query<{ request: unknown; bundle_digest: string; review_task: unknown }>(`
+          SELECT bundle->'review_request' AS request, bundle_digest, state->'review_task' AS review_task
+          FROM verify_runtime.runs WHERE bundle->'review_request'->>'request_id'=$1
+            AND bundle->'review_request'->>'requester_ref'=$2 AND bundle->'review_request'->>'revision'=$3
+            AND (state->>'project_scope_sha256') IS NOT DISTINCT FROM $4::text
+        `, [request.request_id, request.requester_ref, String(request.revision), scope]);
+        requireThat(previous.rows.every(r => digest(r.request) === digest(request) && r.bundle_digest === digest(bundle) &&
+          digest(r.review_task) === digest(task ?? null)), "REVIEW_REQUEST_REVISION_CONFLICT");
         if (request.predecessor_run_id) {
-          const parent = await c.query<{ bundle_digest:string;request: { request_id: string; requester_ref: string; revision: number } }>("SELECT bundle_digest,bundle->'review_request' AS request FROM verify_runtime.runs WHERE id=$1", [request.predecessor_run_id]);
+          const parent = await c.query<{ bundle_digest:string;request: { request_id: string; requester_ref: string; revision: number } }>(
+            "SELECT bundle_digest,bundle->'review_request' AS request FROM verify_runtime.runs WHERE id=$1 AND (state->>'project_scope_sha256') IS NOT DISTINCT FROM $2::text",
+            [request.predecessor_run_id, scope]);
           const old = parent.rows[0]?.request;
           requireThat(old?.request_id === request.request_id && old.requester_ref === request.requester_ref && old.revision < request.revision,
             "REVIEW_PREDECESSOR_MISMATCH");
@@ -154,15 +177,22 @@ export class Runtime {
         [id, bundle, digest(bundle), state, sha(token)]);
       const row = await this.store.lock(c, id);
       requireThat(digest(row.bundle) === digest(bundle) && row.token_hash === sha(token) && row.state.config_digest === this.configDigest &&
-        canonical(row.state.limits) === canonical(limits), "RUN_IDENTITY_CONFLICT");
+        canonical(row.state.limits) === canonical(limits) && digest(row.state.review_task ?? null) === digest(task ?? null) &&
+        (row.state.project_scope_sha256 ?? null) === scope, "RUN_IDENTITY_CONFLICT");
     });
     return id;
   }
   async authorize(runId: string, token: string): Promise<void> {
     requireThat(/^[0-9a-f-]{36}$/.test(runId), "RUN_NOT_FOUND", 404);
-    const rows = await this.store.pool.query<{ token_hash: string }>("SELECT token_hash FROM verify_runtime.runs WHERE id=$1", [runId]);
-    const expected = rows.rows[0]?.token_hash;
+    const rows = await this.store.pool.query<{ token_hash: string; scope: string | null }>(
+      "SELECT token_hash,state->>'project_scope_sha256' AS scope FROM verify_runtime.runs WHERE id=$1", [runId]);
+    const row = rows.rows[0];
+    this.assertProjectAccess(row?.scope);
+    const expected = row?.token_hash;
     requireThat(expected && timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(sha(token), "hex")), "ACCESS_DENIED", 403);
+  }
+  private assertProjectAccess(scope: string | null | undefined): void {
+    requireThat((scope ?? null) === (this.project?.scopeDigest ?? null), "ACCESS_DENIED", 403);
   }
   private active(row: RunRow): void {
     requireThat(row.state.status === "ACTIVE", "RUN_NOT_ACTIVE");
@@ -187,8 +217,10 @@ export class Runtime {
     return receipts;
   }
   private async sourceAccess(id: string): Promise<Json[]> {
-    const row = (await this.store.pool.query<{bundle:RunRow["bundle"]}>("SELECT bundle FROM verify_runtime.runs WHERE id=$1", [id])).rows[0];
+    const row = (await this.store.pool.query<{bundle:RunRow["bundle"]; scope:string|null}>(
+      "SELECT bundle,state->>'project_scope_sha256' AS scope FROM verify_runtime.runs WHERE id=$1", [id])).rows[0];
     requireThat(row, "RUN_NOT_FOUND", 404);
+    this.assertProjectAccess(row.scope);
     return this.authorizeSources(row.bundle);
   }
   /** UNKNOWN 无自动补发。只恢复还未派发的 READ；GET 查询不产生新模型调用。 */
@@ -211,6 +243,7 @@ export class Runtime {
           scope: bundle.scope, input_provenance: bundle.input_provenance,
           ...(bundle.product_binding ? { product_binding: bundle.product_binding } : {}),
           ...(bundle.external_sources ? { external_sources: bundle.external_sources } : {}),
+          ...(state.review_task ? { registered_review_task: state.review_task, registered_review_task_sha256: digest(state.review_task) } : {}),
           ...(bundle.review_request ? { request_id: bundle.review_request.request_id, request_revision: bundle.review_request.revision,
             review_request_sha256: digest(bundle.review_request), predecessor_run_id: bundle.review_request.predecessor_run_id } : {}) },
         budgets: { model_calls: { limit: state.limits.model_calls, used: state.model_calls_used }, reads: { limit: state.limits.reads, used: state.reads_used },
@@ -556,7 +589,7 @@ export class Runtime {
     if (p.action_kind === "CHECK_INTENT") {
       if (s.read_receipts.length === 0 || p.requirement_refs.length === 0 || p.evidence_refs.length === 0) return "CHECK_GROUNDING_REQUIRED";
       if (p.requirement_refs.some(ref => !groundedRequirements(b, s).includes(ref))) return "APPLICABLE_RULE_READ_REQUIRED";
-      const caps = b.catalog.capabilities as Json[], scenarios = b.catalog.scenarios as Json[];
+      const caps = (b.catalog.capabilities ?? []) as Json[], scenarios = (b.catalog.scenarios ?? []) as Json[];
       if (!caps.some(c => c.id === p.payload.capability_ref) || !scenarios.some(c => c.id === p.payload.scenario_ref)) return "CAPABILITY_REFERENCE_INVALID";
     }
     if (p.schema_version === 3) return reviewProposalError(b, s, p, evidence, groundedRequirements(b, s));
@@ -947,6 +980,7 @@ export class Runtime {
   async cancel(id: string): Promise<Json> {
     await this.store.transaction(async c => {
       const { state } = await this.store.lock(c, id);
+      this.assertProjectAccess(state.project_scope_sha256);
       if (state.status === "ACTIVE") { state.status = "CANCELLED"; state.stop_reason = "OPERATOR_CANCELLED"; state.decision_basis_revision += 1;
         await this.store.event(c, state, "RUN_CANCELLED", {}); await this.store.save(c, state); }
     });

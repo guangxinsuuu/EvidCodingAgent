@@ -22,6 +22,8 @@ export interface PhaseReviewSnapshot {
 export function buildAcceptedPhaseHandoff(snapshot: PhaseReviewSnapshot,
   expected: { run_id: string; baseline_sha: string; candidate_sha: string }): Json {
   const { run, operations, calls } = snapshot, state = run.state;
+  // App 首版是方案评审。真正业务准入必须另用显式验证协议，不能消费旧本地执行入口。
+  requireThat(state.review_task === undefined, "REGISTERED_ADVISORY_RUN_NOT_EXECUTABLE");
   const bundle = validateBundle(run.bundle);
   requireThat(run.id === expected.run_id && state.run_id === run.id && bundle.schema_version === 2 &&
     bundle.baseline_sha === expected.baseline_sha && bundle.candidate_sha === expected.candidate_sha &&

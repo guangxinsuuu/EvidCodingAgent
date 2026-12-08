@@ -11,6 +11,8 @@ export { decisionProposalSchema, parseDecisionProposal, DecisionProposalError } 
 export type { DecisionProposal, HypothesisUpdate, CheckSpec } from "./verify.js";
 export { reviewRequestSchema, parseReviewRequest, ReviewRequestError } from "./review-request.js";
 export type { ReviewRequest, ReviewRequirement } from "./review-request.js";
+export { reviewTaskSchema, parseReviewTask, parseBusinessPackBinding, ReviewTaskError } from "./review-task.js";
+export type { ReviewTask, ReviewTaskSource, BusinessPackBinding, BusinessAssetRevision, GitRevision } from "./review-task.js";
 export { reviewDecisionProposalSchema, parseReviewDecisionProposal } from "./review-decision.js";
 export type { ReviewDecisionProposal, ReviewAction, DecisionFrame, PlanDraft, CapabilitySelection, CapabilityGapSpec } from "./review-decision.js";
 export { parseEvidenceReviewInput, parseEvidenceDecisionProposal, evidenceReviewDigest, evidenceDecisionProposalSchema } from "./evidence-review.js";
