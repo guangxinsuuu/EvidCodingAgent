@@ -57,7 +57,7 @@ export function verifiedReadReceipt(bundle:ReleaseBundle,state:RunState,receipt:
 function recallWindow(bundle:ReleaseBundle,state:RunState,receipt:Json,material:Material):RecallWindow {
   const start=Number(receipt.start_line),end=Number(receipt.end_line);
   const side=material.kind==="BASELINE_SOURCE" ? "B" : material.kind==="CANDIDATE_SOURCE" ? "C"
-    : material.kind==="STATIC_SOURCE_STRUCTURE" ? "STRUCTURE" : "DIFF";
+    : material.kind==="STATIC_SOURCE_STRUCTURE" ? "STRUCTURE" : material.kind==="CURRENT_PHASE_RESULT" ? "OBSERVATION" : "DIFF";
   return {purpose:"RECALL_RECEIPT",material_ref:material.material_ref,start_line:start,end_line:end,
     receipt_ref:String(receipt.receipt_ref),window_ref:`RECALL:${side}@${start}-${end}#${digest({
       encoding:"REVIEW_RECEIPT_RECALL_V1",run_id:state.run_id,candidate_epoch:state.candidate_epoch,
@@ -67,21 +67,82 @@ function recallWindow(bundle:ReleaseBundle,state:RunState,receipt:Json,material:
     }).slice(0,32)}`};
 }
 
+const record=(value:unknown):value is Json=>!!value&&typeof value==="object"&&!Array.isArray(value);
+const stableName=(value:unknown):value is string=>typeof value==="string"&&/^[A-Za-z0-9_.:-]{1,150}$/.test(value);
+const boolPair=(value:unknown):value is {main:boolean;control:boolean}=>record(value)&&
+  Object.keys(value).length===2&&typeof value.main==="boolean"&&typeof value.control==="boolean";
+
 /**
- * 主图工作记忆：规则、当前业务观察和无法安全回放的记录始终保留；
- * 其余正文优先保留最近明确阅读/回看的材料，再按新到旧填充软预算。
- * 只有可精确回放的源码/结构正文可移出当轮上下文；留存身份、行号和回看入口，
- * 不生成模型摘要，不把“已观察但本轮未展示”改写成事实否定或新观察。
+ * 对本次已逐页核验的四份结果原件抽取模型需要的比较事实。只支持完整、绑定的布尔
+ * 对照；不完整或未知形状沿用原件投影。此摘要不能新增覆盖、归因或 Finding。
+ */
+function observedPhaseSummary(bundle:ReleaseBundle,state:RunState):Json|undefined {
+  const source=bundle.phase_result_source;
+  if(!source||source.review_run_id!==state.run_id||state.candidate_epoch!==1)return;
+  const materials=source.materials.map(entry=>bundle.materials.find(m=>m.material_ref===entry.material_ref&&m.sha256===entry.sha256));
+  const originals=materials.map(material=>{
+    if(!material)return;
+    const rows=state.read_receipts.filter(row=>row.material_ref===material.material_ref&&
+      row.read_origin==="PHASE_RESULT_INTAKE"&&verifiedReadReceipt(bundle,state,row))
+      .sort((left,right)=>Number(left.start_line)-Number(right.start_line));
+    let through=0;
+    for(const row of rows){
+      if(Number(row.start_line)>through+1)return;
+      through=Math.max(through,Number(row.end_line));
+    }
+    if(through===material.content.split("\n").length)return {material,receipts:rows.map(row=>row.receipt_ref)};
+  });
+  if(originals.some(row=>!row))return;
+  const ready=originals as NonNullable<(typeof originals)[number]>[];
+  try {
+    const [envelope,plan,baselineQa,candidateQa]=ready.map(row=>JSON.parse(row.material.content) as unknown);
+    if(!record(envelope)||!record(plan)||
+      !record(envelope.comparison)||!record(envelope.sides))return;
+    const comparison=envelope.comparison,sides=envelope.sides;
+    if(comparison.status!=="OBSERVED_PAIR"||!record(comparison.actual)||
+      !boolPair(comparison.actual.baseline)||!boolPair(comparison.actual.candidate)||
+      !stableName(plan.requirement_ref)||!stableName(plan.obligation_ref)||!stableName(plan.observation_field)||
+      !stableName(plan.main_case)||!stableName(plan.control_case)||!["true","false"].includes(String(plan.expected_value)))return;
+    const originalFailures=[];
+    for(const [side,sha,qa] of [["baseline",bundle.baseline_sha,baselineQa],["candidate",bundle.candidate_sha,candidateQa]] as const){
+      const result=sides[side];
+      if(!record(result)||result.candidate_sha!==sha||!record(result.qa_receipt)||!record(result.plan_observations)||
+        result.plan_observations.status!=="OBSERVED"||result.plan_observations.observation_field!==plan.observation_field||
+        digest(result.plan_observations.actual??null)!==digest(comparison.actual[side])||!record(qa)||
+        qa.original_ref!=="qa:"+String(result.qa_receipt.attempt_id)||qa.output_sha256!==result.qa_receipt.output_sha256||
+        !Array.isArray(qa.failed_checks)||qa.failed_checks.length>32||!Array.isArray(qa.findings)||
+        !Array.isArray(qa.incomplete_cases)||qa.incomplete_cases.length>0)return;
+      const checks=qa.failed_checks as unknown[];
+      if(checks.some(check=>!record(check)||check.status!=="FAIL"||![check.label,check.stage,check.name].every(stableName)))return;
+      originalFailures.push({side,checks:(checks as Json[]).map(({label,stage,name})=>({label,stage,name})),
+        semantic_review_count:qa.findings.length});
+    }
+    return {status:"CURRENT_PAIRED_OBSERVATIONS",expected_in_retained_plan:String(plan.expected_value),
+      requirement_ref:plan.requirement_ref,obligation_ref:plan.obligation_ref,observation_field:plan.observation_field,
+      main_case:plan.main_case,control_case:plan.control_case,
+      actual:{baseline:comparison.actual.baseline,candidate:comparison.actual.candidate},original_qa:originalFailures,
+      baseline_sha:bundle.baseline_sha,candidate_sha:bundle.candidate_sha,
+      originals:ready.map(row=>({material_ref:row.material.material_ref,receipt_refs:row.receipts})),
+      full_coverage:false,attribution:"REQUIRES_SEPARATE_DIAGNOSIS"};
+  } catch {return;}
+}
+
+/**
+ * 主图工作记忆保留规则和无法安全回放的记录。正文优先展示最近明确阅读/回看材料。
+ * 已完整验收的配对传入可用确定性字段投影，并保留原件与精确回看入口。其余可分页
+ * 源码按新到旧填充软预算。省略正文不改变观测，不生成模型摘要或新事实。
  * 焦点只影响模型视图/context_ref，不属于 reviewPlanBasis；回看不使计划失效。
  */
 export function reviewWorkingEvidence(bundle:ReleaseBundle,state:RunState):{
-  receipts:Json[]; recall_windows:RecallWindow[]; memory:Json|null;
+  receipts:Json[]; recall_windows:RecallWindow[]; memory:Json|null; phase_summary?:Json;
 } {
+  const phase=observedPhaseSummary(bundle,state);
+  const compactOriginals=new Set((phase?.originals as Json[]|undefined)?.map(row=>row.material_ref)??[]);
   const entries=state.read_receipts.map(receipt=>{
     const material=bundle.materials.find(m=>m.material_ref===receipt.material_ref);
     const valid=verifiedReadReceipt(bundle,state,receipt);
     return {receipt,material,valid,view:planningReceiptContext(receipt,material),
-      pageable:Boolean(valid&&pageableKinds.has(valid.kind))};
+      pageable:Boolean(valid&&(pageableKinds.has(valid.kind)||compactOriginals.has(valid.material_ref)))};
   });
   if(bundle.schema_version!==2 || state.review_planning_mode!=="CAPABILITY_FIRST")
     return {receipts:entries.map(e=>e.view),recall_windows:[],memory:null};
@@ -94,8 +155,9 @@ export function reviewWorkingEvidence(bundle:ReleaseBundle,state:RunState):{
     ? (state.latest_feedback.result as Json | undefined)?.receipt_ref : undefined;
   // 只有已读结构同时支持唯一主组和等价对照时，才用已投影的分支证明替代重复结构正文。
   // 当前 diff、适用规则、分支证明和原回执引用继续给模型。明确回看时仍返回逐字原件。
-  const alreadyProjected = (entry: typeof entries[number]): boolean => Boolean(contrast && entry.pageable &&
-    entry.material?.material_ref === investigated?.material_ref && entry.receipt.receipt_ref !== explicitlyRecalled);
+  const alreadyProjected = (entry: typeof entries[number]): boolean => Boolean(entry.pageable&&
+    entry.receipt.receipt_ref!==explicitlyRecalled&&(compactOriginals.has(entry.material?.material_ref)||
+      contrast&&entry.material?.material_ref===investigated?.material_ref));
   const focus=entries.find(e=>e.pageable&&e.receipt.receipt_ref===state.working_evidence_focus)
     ?? [...entries].reverse().find(e=>e.pageable);
   const retained=new Set(entries.filter(e=>!e.pageable||e===focus&&!alreadyProjected(e)));
@@ -112,7 +174,7 @@ export function reviewWorkingEvidence(bundle:ReleaseBundle,state:RunState):{
     return {...identity,body_status:"OMITTED_RECALL_AVAILABLE",recall_window_ref:window.window_ref,
       original_content_ref:String(entry.receipt.receipt_ref)+".content"};
   });
-  return {receipts,recall_windows:windows,memory:{version:1,policy:"PIN_RULES_AND_OBSERVATIONS_RECENCY_WITH_EXACT_RECALL",
+  return {receipts,recall_windows:windows,...(phase?{phase_summary:phase}:{}),memory:{version:1,policy:"PIN_RULES_AND_OBSERVATIONS_RECENCY_WITH_EXACT_RECALL",
     limit_kind:"SOFT_RECEIPT_VIEW_BYTES_NOT_TOKEN_CONTEXT_LIMIT",soft_bytes_limit:workingEvidenceBytes,
     retained_body_receipt_bytes:used,projected_receipt_bytes:bytes(receipts),
     status:used>workingEvidenceBytes ? "PINNED_BODIES_EXCEED_SOFT_LIMIT" : "WITHIN_SOFT_LIMIT",

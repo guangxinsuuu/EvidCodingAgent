@@ -83,6 +83,7 @@ export function contextView(bundle: RuntimeBundle, state: RunState): Json {
         read_window:materialReadWindows(bundle,state,{content,...m})[0] ?? null}
         : {read_window: { start_line: 1, end_line: Math.min(200, content.split("\n").length) }}) })),
     hypotheses: state.hypotheses, read_receipts: working.receipts,
+    ...(working.phase_summary?{current_paired_observations:working.phase_summary}:{}),
     ...(working.memory ? {working_evidence:working.memory} : {}),
     known_gaps: bundle.gaps,
     // 任意过去场景通过数都不属于本候选。此切片不执行实验，也不签发 PASS。

@@ -15,6 +15,7 @@ import { parseReviewDecisionProposal, reviewDecisionProposalSchema, reviewReques
 import { Store, type RunRow } from "./store.js";
 import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequirements, modelBodySchema, modelShapeHint } from "./context.js";
 import {verifiedReadReceipt} from "./working-evidence.js";
+import {materialReadWindows,readWindowGaps} from "./read-windows.js";
 import { boundPlanCloseContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt } from "./decision-prompt.js";
 import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
 import {observationDefinitionDigest} from "./observation-definitions.js";
@@ -36,7 +37,11 @@ interface CallRow {
   transport_observation: ModelTransportObservation | null;
 }
 type CallSnapshot = CallRow & { run_status: RunState["status"] };
-interface OperationRow { id: string; proposal: RuntimeProposal; status: string; result: Json | null }
+interface IntakeRead {
+  origin:"PHASE_RESULT_INTAKE";proposal_id:string;candidate_epoch:number;action_kind:"READ";
+  payload:{material_ref:string;start_line:number;end_line:number};
+}
+interface OperationRow { id: string; proposal: RuntimeProposal|IntakeRead; status: string; result: Json | null }
 
 /** 权限失效不抹掉 Provider 已报告的消耗；非法或缺失计数保留 null，不能记成零。 */
 function observedLocalUsage(raw:string):Json|null {
@@ -69,6 +74,8 @@ export class Runtime {
     requireThat(config.reviewPlanningMode === undefined || ["CAPABILITY_FIRST","DIRECT_DRAFT"].includes(config.reviewPlanningMode),"INVALID_REVIEW_PLANNING_MODE",400);
     requireThat(config.model.seed === undefined || Number.isSafeInteger(config.model.seed) && config.model.seed >= 0 && config.model.seed <= 2147483647, "INVALID_MODEL_SEED", 400);
     requireThat(!config.registeredRunFence || this.project, "REGISTERED_RUN_FENCE_REQUIRES_PROJECT", 400);
+    requireThat(config.phaseResultIntake===undefined||config.phaseResultIntake==="BOUND_ORIGINALS_V1"&&config.phaseResultSource,
+      "PHASE_INTAKE_REQUIRES_CURRENT_RESULT_SOURCE",400);
     this.store = new Store(config.databaseUrl);
     const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
       "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "phase-assertions.js", "plan-semantics.js", "capability-selection.js", "source-investigation.js", "read-windows.js", "investigation-reading.js", "phase-result-source.js", "paired-inputs.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
@@ -101,6 +108,7 @@ export class Runtime {
       evidence_dispatch_fence: Boolean(config.assertEvidenceDispatchAllowed),
       phase_result_source:config.phaseResultSource?.identity ?? null,
       phase_result_read_transport:config.phaseResultSource ? "MCP_PHASE_RESULT" : null,
+      ...(config.phaseResultIntake?{phase_result_intake:config.phaseResultIntake}:{}),
       ...(config.repairRecheckSource?{repair_recheck_source:config.repairRecheckSource.identity,
         repair_recheck_read_transport:"MCP_REPAIR_RECHECK",repair_recheck_prompt_sha256:sha(repairRecheckPrompt)}:{}),
       capability_contract_sha256: capabilityContractDigest,
@@ -351,6 +359,62 @@ export class Runtime {
   }
   /** Worker 对 UNKNOWN/待入库结果只对账，不触发任何新模型或 MCP 调用。 */
   async reconcileProjection(id: string): Promise<Json> { return this.projection(id, { dispatchReads: false }); }
+
+  /**
+   * 已结算实验 → 当前 Run 的四份绑定原件 → 正常 READ 预算、出箱和回执 → 同一 Graph。
+   * 这是受信 Worker 的入口，不接收模型提案、原件内容或任意材料 ID。每次只预留
+   * 一个读取并当场结算，避免将多个串行 MCP 请求塞入同一个派发截止期。
+   */
+  async intakePhaseResultOriginals(id:string):Promise<Json> {
+    requireThat(this.config.phaseResultIntake==="BOUND_ORIGINALS_V1","PHASE_INTAKE_NOT_INSTALLED",403);
+    await this.sourceAccess(id);
+    const beforeModel=await this.store.transaction(async client=>{
+      const row=await this.store.lock(client,id);
+      requireThat(row.state.config_digest===this.configDigest&&row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.phase_result_source,
+        "PHASE_INTAKE_RUN_NOT_BOUND",403);
+      return row.state.status==="ACTIVE"&&row.state.model_calls_used===0;
+    });
+    if(!beforeModel)return {status:"INTAKE_NOT_ADMITTED"};
+    await this.reconcile(id);
+    await this.drainReads(id);
+    for(;;){
+      const next=await this.store.transaction(async client=>{
+        const allowed=await this.registeredReviewCurrent(client,id);
+        const row=await this.store.lock(client,id),state=row.state,bundle=row.bundle;
+        if(!allowed)await this.cancelActiveRun(client,state,"REGISTERED_REVIEW_SUPERSEDED");
+        if(state.status!=="ACTIVE"||state.model_calls_used>0)
+          return {status:"INTAKE_NOT_ADMITTED"} as const;
+        this.active(row);
+        requireThat(bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.phase_result_source,
+          "PHASE_INTAKE_REQUIRES_CURRENT_RESULT_SOURCE",403);
+        const originals=bundle.phase_result_source.materials.map(entry=>bundle.materials.find(m=>m.material_ref===entry.material_ref)!);
+        const receipts=state.read_receipts.filter(receipt=>verifiedReadReceipt(bundle,state,receipt));
+        const remaining=originals.flatMap(material=>materialReadWindows(bundle,{read_receipts:receipts},material)
+          .map(({start_line,end_line})=>({material_ref:material.material_ref,start_line,end_line})));
+        if(originals.some(m=>readWindowGaps(m).length)||remaining.length>state.limits.reads-state.reads_used)
+          return {status:"INTAKE_SCOPE_REQUIRES_TARGETED_READ"} as const;
+        const payload=remaining[0];
+        if(!payload)return {status:"INTAKE_ORIGINALS_COMPLETE"} as const;
+        const key=digest({epoch:state.candidate_epoch,action:"READ",payload});
+        // 崩溃后只从原出箱恢复未派发的动作。拒绝、在途或未知动作不能换 ID 重读。
+        const existing=await client.query("SELECT id FROM verify_runtime.operations WHERE run_id=$1 AND operation_key=$2",[id,key]);
+        if(existing.rowCount)return {status:"INTAKE_ORIGINAL_NOT_CONFIRMED"} as const;
+        const operationId=randomUUID(),proposal:IntakeRead={origin:"PHASE_RESULT_INTAKE",proposal_id:randomUUID(),
+          candidate_epoch:state.candidate_epoch,action_kind:"READ",payload};
+        await client.query(`INSERT INTO verify_runtime.operations(id,run_id,proposal_id,operation_key,proposal,status)
+          VALUES($1,$2,$3,$4,$5,'QUEUED')`,[operationId,id,proposal.proposal_id,key,proposal]);
+        await client.query("INSERT INTO verify_runtime.outbox(id,run_id,kind,status) VALUES($1,$2,'READ','PENDING')",[operationId,id]);
+        state.reads_used++;
+        await this.store.event(client,state,"PHASE_RESULT_ORIGINAL_RESERVED",{operation_id:operationId,...payload});
+        await this.store.save(client,state);
+        return {status:"INTAKE_READ_QUEUED",operationId} as const;
+      });
+      if(next.status!=="INTAKE_READ_QUEUED")return next;
+      await this.drainReads(id);
+      const operation=await this.operation(id,next.operationId);
+      if(operation.status!=="COMPLETED")return {status:"INTAKE_ORIGINAL_NOT_CONFIRMED",operation_id:next.operationId};
+    }
+  }
   private callProjection(call: CallSnapshot): Json {
     const receipt = { status: call.status, model_call_id: call.id, transport_observation: call.transport_observation };
     // 取消后仍记录调用的真实完成状态和成本。只从决策响应撤下旧提案，
@@ -1059,6 +1123,7 @@ export class Runtime {
             receipt.end_line === p.payload.end_line && receipt.content === content && receipt.segment_sha256 === sha(content), "MCP_READ_BINDING_INVALID");
         }
         result = {status,receipt_ref:"read:"+op.id,material_ref:m.material_ref,candidate_epoch:epoch,
+          ...("origin" in p?{read_origin:p.origin}:{}),
           ...(sourceAuthorization.length ? { source_authorization: sourceAuthorization } : {}),
           source_sha256:m.sha256,fragment_sha256:sha(content),start_line:p.payload.start_line,end_line:p.payload.end_line,content,
           evidence_kind:recheckRead ? "CURRENT_REPAIR_RECHECK_OBSERVATION" : phaseRead ? "CURRENT_PHASE_EXPERIMENT_OBSERVATION" : bundle.task_mode === "EVIDENCE_REVIEW" ? "PINNED_ARCHIVED_EVIDENCE" : "PINNED_MATERIAL_EXCERPT",
@@ -1088,7 +1153,11 @@ export class Runtime {
         else if (status === "UNKNOWN") {state.status="BLOCKED";state.stop_reason="MCP_READ_UNCERTAIN";}
         await c.query("UPDATE verify_runtime.operations SET status=$2,result=$3 WHERE id=$1",[op.id,status,result]);
         await c.query("UPDATE verify_runtime.outbox SET status=$2 WHERE id=$1",[op.id,status === "UNKNOWN" ? "UNKNOWN" : "DONE"]);
-        this.feedback(state,result,status === "COMPLETED");
+        if("origin" in p) {
+          // 收到外部动作的原件会更新判断依据。系统操作不经过模型，因而不消耗
+          // 发现/修正/收口轮次，也不参与基于模型选择的停滞计数。
+          state.latest_feedback=result;state.decision_basis_revision++;
+        } else this.feedback(state,result,status === "COMPLETED");
         await this.store.event(c,state,"READ_RECEIPT",{operation_id:op.id,status}); await this.store.save(c,state);
       });
     }

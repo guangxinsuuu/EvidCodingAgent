@@ -17,6 +17,7 @@ export interface PhaseResultWorkerInput {
   databaseUrl:string;phaseConfigFile:string;parentRunId:string;permitId:string;baselineSha:string;candidateSha:string;
   installationDigest:string;assertInstallation:()=>Promise<void>;
   nativeResultProtocol?:NativePhaseResultProtocol;registeredProject?:RegisteredReviewProject;
+  intakePolicy?:"BOUND_ORIGINALS_V1";
   sourceReader?:SourceReader;model:RuntimeConfig["model"];limits:Limits;
 }
 const requireThat=(ok:unknown,code:string):void=>{if(!ok)throw new Error(code);};
@@ -75,6 +76,7 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     const protocol=input.nativeResultProtocol??"saas-phase-v1";
     requireThat((protocol==="ml-lease-v1")===Boolean(input.registeredProject),"PHASE_WORKER_RESULT_PROFILE_MISMATCH");
     if(protocol==="saas-qa-approved-v1")requireThat(saved.state.status==="STOPPED","PHASE_WORKER_QA_APPROVED_PARENT_REQUIRED");
+    requireThat(input.intakePolicy===undefined||protocol==="saas-qa-approved-v1","PHASE_WORKER_INTAKE_PROFILE_MISMATCH");
     const project=input.registeredProject?new ProjectReviewAdmission(input.registeredProject):undefined;
     const originalTask=project?.admit(parent,saved.state.review_task);
     requireThat(Boolean(originalTask)===Boolean(saved.state.review_task)&&
@@ -103,6 +105,7 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
       async read(request){await fence();const result=await source.read(request);await fence();return result;}};
     runtime=new Runtime({databaseUrl:input.databaseUrl,model:input.model,plannerPrompt:"PHASE_RESULT_REVIEW_V1",
       reviewPlanningMode:"CAPABILITY_FIRST",phaseResultSource:fenced,
+      ...(input.intakePolicy?{phaseResultIntake:input.intakePolicy}:{}),
       ...(project?{registeredProject:project.profile}:{}),
       ...(input.sourceReader?{sourceReader:input.sourceReader}:{}),...(confirmation?{planningConfirmation:confirmation}:{})});
     // build/config 发生变化须显式迁移，不能拿新实现继续解释旧 Run 的预算和结果。
@@ -114,9 +117,14 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     // status 只允许检查已存在的 Run；acceptRun 在相同身份上是无预算重置的幂等核对。
     await runtime.acceptRun(task,credential.identity.token,input.limits,runId,registeredTask);
     let projection=await runtime.reconcileProjection(runId),graphStarted=false,graphInterrupted=false;
-    const uncertain=(projection.model_calls as Json[]).some(call=>["UNKNOWN","DISPATCHED","RESERVED"].includes(String(call.status)))||
-      (projection.operations as Json[]).some(op=>["UNKNOWN","DISPATCHED"].includes(String(op.status)));
-    if(mode==="run"&&projection.status==="ACTIVE"&&!uncertain) {
+    let intake:Json|undefined;
+    const runnable=()=>projection.status==="ACTIVE"&&!phaseWorkerSummary(runId,projection,false,false).pending_reconciliation;
+    if(mode==="run"&&input.intakePolicy&&runnable()&&projection.model_calls_used===0){
+      await fence();
+      intake=await runtime.intakePhaseResultOriginals(runId);
+      projection=await runtime.reconcileProjection(runId);
+    }
+    if(mode==="run"&&runnable()) {
       await fence();api=createVerifyServer(runtime);await api.listen({host:"127.0.0.1",port:0});
       const runtimeAddress=api.server.address();requireThat(runtimeAddress&&typeof runtimeAddress!=="string","PHASE_WORKER_RUNTIME_UNAVAILABLE");
       graphStarted=true;
@@ -128,7 +136,7 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
       await fence();projection=await runtime.reconcileProjection(runId);
     }
     await publishPrivateOnce(path.join(directory,`projection.${digest(projection)}.private.json`),Buffer.from(JSON.stringify(projection)));
-    return phaseWorkerSummary(runId,projection,graphStarted,graphInterrupted);
+    return {...phaseWorkerSummary(runId,projection,graphStarted,graphInterrupted),...(intake?{original_intake_status:intake.status}:{})};
   } finally {
     clearInterval(monitor);
     // 先关 HTTP/等待 Runtime 结算，再释放 session 锁，避免新启动器与旧 handler 并行消费。

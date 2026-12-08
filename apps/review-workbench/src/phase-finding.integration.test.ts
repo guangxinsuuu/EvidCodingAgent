@@ -13,13 +13,14 @@ import {McpPhaseResultSource} from "./phase-result-source.js";
 import {createPhaseResultMcpServer,McpPhaseResultReader} from "./phase-result-mcp.js";
 import {findingFixture} from "./phase-finding-test-fixtures.js";
 
-const faults={none:null,wrong_basis:"FINDING_BASIS_STALE",closing_rejection:"FINDING_BASIS_STALE",missing_original:"FINDING_ORIGINAL_REFERENCES_REQUIRED",
+const faults={none:null,automatic_intake:null,intake_unknown:null,wrong_basis:"FINDING_BASIS_STALE",closing_rejection:"FINDING_BASIS_STALE",missing_original:"FINDING_ORIGINAL_REFERENCES_REQUIRED",
   scope:"FINDING_REQUIREMENT_SCOPE_INVALID",hypothesis_update:"FINDING_HYPOTHESIS_UPDATE_NOT_ALLOWED",revoked:null};
 
 for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP + Graph 限定 Finding、有限纠正与恢复: "+fault,
   {skip:!process.env.EGAP_REVIEW_TEST_DATABASE_URL,timeout:40_000},async t=>{
   // 真实基础设施 + 合成 Provider/QA。此测试证明协议与事务，不声称模型发现缺陷。
   const f=findingFixture(),task=await f.assemble(),id=f.grant.review_run_id,token=randomUUID()+randomUUID();
+  const automaticIntake=fault==="automatic_intake"||fault==="intake_unknown";
   const contexts:Json[]=[],bodies:Json[]=[];let reportAttempts=0;
   const model=createServer(async(req,res)=>{
     res.setHeader("content-type","application/json");
@@ -61,7 +62,12 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
   const source=new McpPhaseResultSource(f.registry,new McpPhaseResultReader(`http://127.0.0.1:${(mcp.server.address() as AddressInfo).port}/mcp`,token),task);
   const base:RuntimeConfig={databaseUrl:process.env.EGAP_REVIEW_TEST_DATABASE_URL!,plannerPrompt:"unused-v1-prompt",
     model:{endpoint:`http://127.0.0.1:${(model.address() as AddressInfo).port}`,name:"finding-protocol-stub",digest:"f".repeat(64),timeoutMs:5000,maxOutputTokens:2000}};
-  const parentRuntime=new Runtime(base),config={...base,phaseResultSource:source},runtime=new Runtime(config);
+  let lostReadRequests=0;
+  const port=fault==="intake_unknown"?{identity:source.identity,authorize:source.authorize.bind(source),async read(){
+    lostReadRequests++;throw new Error("FIXTURE_LOST_READ_RECEIPT");
+  }}:source;
+  const parentRuntime=new Runtime(base),config={...base,phaseResultSource:port,
+    ...(automaticIntake?{phaseResultIntake:"BOUND_ORIGINALS_V1" as const}:{})},runtime=new Runtime(config);
   await runtime.store.migrate();
   const api=createVerifyServer(runtime);await api.listen({host:"127.0.0.1",port:0});
   const folder=join(process.cwd(),"artifacts/phase-finding-tests",id);await mkdir(folder,{recursive:true,mode:0o700});
@@ -78,8 +84,28 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
   const reads=task.materials.filter(m=>m.kind==="CURRENT_PHASE_RESULT"||m.kind==="REGISTERED_RULE_EXCERPT")
     .reduce((n,m)=>n+Math.ceil(m.content.split("\n").length/200),0);
   const repairs=faults[fault]?2:0,closes=repairs===0||fault==="closing_rejection";
-  const limits={model_calls:reads+2+repairs+(closes?0:1),reads,no_progress:3,plan_repairs:repairs};
+  const limits={model_calls:automaticIntake?3:reads+2+repairs+(closes?0:1),reads,no_progress:3,plan_repairs:repairs};
   await runtime.acceptRun(task,token,limits,id);
+  if(fault==="intake_unknown"){
+    assert.equal((await runtime.intakePhaseResultOriginals(id)).status,"INTAKE_ORIGINAL_NOT_CONFIRMED");
+    assert.equal((await runtime.intakePhaseResultOriginals(id)).status,"INTAKE_NOT_ADMITTED");
+    const blocked=await runtime.reconcileProjection(id);
+    assert.equal(blocked.stop_reason,"MCP_READ_UNCERTAIN");
+    assert.equal(blocked.model_calls_used,0);
+    assert.equal(blocked.reads_used,1);
+    assert.equal(lostReadRequests,1);
+    assert.deepEqual(blocked.read_receipts,[]);
+    return;
+  }
+  if(automaticIntake){
+    assert.equal((await runtime.intakePhaseResultOriginals(id)).status,"INTAKE_ORIGINALS_COMPLETE");
+    assert.equal((await runtime.intakePhaseResultOriginals(id)).status,"INTAKE_ORIGINALS_COMPLETE");
+    const staged=await runtime.reconcileProjection(id);
+    assert.equal(staged.model_calls_used,0);
+    assert.equal((staged.review_cycle as Json).decisions_completed,0);
+    assert.equal(staged.reads_used,reads-1);
+    assert.equal((staged.read_receipts as Json[]).filter(read=>read.read_origin==="PHASE_RESULT_INTAKE").length,reads-1);
+  }
   const tokenFile=join(folder,"token.private"),output=join(folder,"graph.private.json");await writeFile(tokenFile,token,{mode:0o600});
   const launch={runtime_origin:`http://127.0.0.1:${(api.server.address() as AddressInfo).port}`,run_id:id,token_file:tokenFile,output_file:output};
   await launchGraph(launch);
@@ -99,7 +125,9 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
     assert.equal((saved.review_repair as Json).attempts_used,0,"结束池不能借用未消费修正额度重复结束");return;
   }
   assert.equal(report.outcome,"STOPPED",JSON.stringify({outcome:report.outcome,stop:saved.stop_reason,last:saved.latest_feedback}));
-  assert.equal(saved.stop_reason,"SCOPED_FINDING_REGISTERED");assert.equal(findings.length,1);
+  assert.equal(saved.stop_reason,"SCOPED_FINDING_REGISTERED",JSON.stringify({actions:bodies.map(b=>b.action_kind),
+    operations:operations.map(o=>[o.proposal.action_kind,o.status,o.result?.error_code]),
+    last:saved.latest_feedback}));assert.equal(findings.length,1);
   assert.equal(report.scoped_finding_registered,true);assert.equal(report.business_verdict,"NOT_EVALUATED");
   assert.ok((report.trace as Json[]).some(row=>row.node==="propose_scoped_finding"));
   const finding=findings[0]!.result.finding as Json,basis=finding.basis as Json;
@@ -107,6 +135,15 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
   assert.equal((finding.model_note as Json).authority,"UNVERIFIED_MODEL_ANNOTATION");
   assert.deepEqual((report.projection as Json).current_candidate_coverage,[]);assert.equal(((report.projection as Json).final_eligibility as Json).eligible,false);
   assert.equal(saved.review_close_calls_reserved??0,closes?1:0);assert.equal(saved.reads_used,reads);
+  if(automaticIntake){
+    assert.equal(contexts.length,3);
+    const first=contexts[0]!,summary=first.current_paired_observations as Json;
+    assert.deepEqual(summary.actual,{baseline:{main:true,control:true},candidate:{main:false,control:true}});
+    assert.equal(summary.full_coverage,false);
+    const modelReceipts=first.read_receipts as Json[];
+    assert.ok(modelReceipts.every(row=>row.body_status==="OMITTED_RECALL_AVAILABLE"&&!Object.hasOwn(row,"content")));
+    assert.ok((saved.read_receipts as Json[]).every(row=>typeof row.content==="string"));
+  }
   if(faults[fault]){
     assert.equal(reportAttempts,2);assert.equal((saved.review_repair as Json).attempts_used,1);assert.equal((saved.review_repair as Json).status,"SATISFIED");
     assert.ok(operations.some(o=>o.status==="REJECTED"&&o.result.error_code===faults[fault]));

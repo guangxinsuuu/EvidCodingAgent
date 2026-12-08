@@ -28,7 +28,9 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
   const common=["schema_version","phase_config_file","permit_id","model","limits"];
   const ml=record(config)&&config.schema_version===2&&config.native_result_protocol==="ml-lease-v1"&&
     exact(config,[...common,"native_result_protocol"]);
-  const approved=record(config)&&config.schema_version===3&&config.native_result_protocol==="saas-qa-approved-v1"&&
+  const intake=record(config)&&config.schema_version===4&&config.native_result_protocol==="saas-qa-approved-v1"&&
+    config.intake_policy==="BOUND_ORIGINALS_V1"&&exact(config,[...common,"native_result_protocol","intake_policy"]);
+  const approved=intake||record(config)&&config.schema_version===3&&config.native_result_protocol==="saas-qa-approved-v1"&&
     exact(config,[...common,"native_result_protocol"]);
   requireThat(ml||approved||exact(config,common)&&(config as Json).schema_version===1,"PHASE_WORKER_CONFIG_INVALID");
   const c=config as Json,model=c.model as RuntimeConfig["model"],limits=c.limits as Limits;
@@ -76,6 +78,7 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     baselineSha:String(p.baseline_sha),candidateSha:String(p.candidate_sha),model,limits,installationDigest,
     ...(sourcePaths.length?{sourceReader:SourceReaderSet.fromFiles(sourcePaths)}:{}),
     ...(approved?{nativeResultProtocol:"saas-qa-approved-v1" as const}:{}),
+    ...(intake?{intakePolicy:"BOUND_ORIGINALS_V1" as const}:{}),
     ...(registeredProject?{registeredProject,nativeResultProtocol:"ml-lease-v1" as const}:{}),
     async assertInstallation(){
       for(const [name,meta] of frozen){

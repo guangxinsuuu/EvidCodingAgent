@@ -51,6 +51,8 @@ export interface RuntimeConfig {
   evidenceReadPort?: EvidenceReadPort;
   sourceReader?: SourceReader;
   phaseResultSource?:PhaseResultSourcePort;
+  /** 仅结果 Worker 可开启。先从 MCP 核对本轮必需原件，再让 Graph 选择新调查。 */
+  phaseResultIntake?:"BOUND_ORIGINALS_V1";
   repairRecheckSource?:RepairRecheckSourcePort;
   /** 仅受信启动器可提供；不从 bundle/HTTP/模型读取确认权限。 */
   planningConfirmation?: PlanningConfirmation;
