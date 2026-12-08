@@ -409,7 +409,9 @@ def assemble_review_request(root: Path, request: object, *, candidate_root: Path
         if structure:
             if policy and len(bundle["changes"]) == 1:
                 from .invocation_relevance import attach_invocation_relevance
+                from .fresh_submit_relevance import attach_fresh_submit_relevance
                 attach_invocation_relevance(structure, change, bundle["materials"], policy, policy_sha)
+                attach_fresh_submit_relevance(structure, change, bundle["materials"], policy)
             bundle["materials"].append(structure)
             change["source_structure_material_ref"] = structure["material_ref"]
     if phase_planning:

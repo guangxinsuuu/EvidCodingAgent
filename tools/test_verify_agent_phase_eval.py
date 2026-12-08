@@ -24,18 +24,22 @@ class PhaseEvaluatorTests(unittest.TestCase):
             return {"commercial_source": {"coverage": {"units": units, "native_expected_units": "1",
                                                        "expected_events": [{"occurred_at": event}],
                                                        "reconciliation": {"matched": True} if sealed else None,
+                                                       "sealed_at": "2026-01-04T00:00:00+00:00" if sealed else None,
                                                        "pending_count": 0 if sealed else 1, "status": status},
                                          "claim": {"claimed_at": "2026-01-03T00:00:00+00:00"}}}
         archive = {"cases": [{"label": label, "before": {"context": snapshot(units, event, "OPEN")},
                              "after": {"context": snapshot(units, event, "SEALED")}} for label, units, event in [
                                  ("late_usage", "1", "2026-01-02T00:00:00+00:00"),
                                  ("post_claim_usage", "0", "2026-01-04T00:00:00+00:00")]]}
-        earlier = {case["candidate_source"] for case in module.definitions(SOURCE, "release_gate")}
+        release_changes = {case["candidate_source"] for case in module.definitions(SOURCE, "release_gate")}
+        fixture_changes = {case["candidate_source"] for case in module.definitions(SOURCE, "fixture_gate")}
         for suite in module.MAIN_ARM_SUITES:
             with self.subTest(suite=suite):
                 cases = list(module.definitions(SOURCE, suite))
                 if suite == "fixture_gate":
-                    self.assertTrue(earlier.isdisjoint(case["candidate_source"] for case in cases))
+                    self.assertTrue(release_changes.isdisjoint(case["candidate_source"] for case in cases))
+                if suite == "fresh_submit_gate":
+                    self.assertTrue((release_changes | fixture_changes).isdisjoint(case["candidate_source"] for case in cases))
                 self.assertEqual([c["relation"] for c in cases], ["BROKEN", "BROKEN", "PRESERVED", "CAPABILITY_GAP"])
                 for case, expected in zip(cases[:3], [{"post_claim_usage"}, {"late_usage"}, set()]):
                     rows = {row["label"]: module.admission(case["candidate_source"], row["before"]["context"],

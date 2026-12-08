@@ -18,6 +18,7 @@ import { boundPlanCloseContextVersion, projectBoundPlanCloseContext, projectDeci
 import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
 import {observationDefinitionDigest} from "./observation-definitions.js";
 import { phaseUsageFixtureDigest } from "./business-packs/saas-support-phase-fixtures.js";
+import { freshSubmitPolicyDigest } from "./invocation-relevance.js";
 import { ProjectReviewAdmission } from "./registered-review.js";
 import { invokeLocalModel, validateModelConfig, ModelInvocationError, type ModelTransportObservation } from "./model.js";
 import { assessCheckQuality } from "./check-quality.js";
@@ -102,6 +103,7 @@ export class Runtime {
       // 不能保持 JS 不变而悄悄切换源码摘录，再把不同上下文算成同一次实验。
       observation_definition_sha256:observationDefinitionDigest,
       phase_usage_fixture_sha256: phaseUsageFixtureDigest,
+      phase_fresh_submit_sha256: freshSubmitPolicyDigest,
       phase_assertion_policy_sha256: phaseAssertionPolicyDigest,
       phase_finding_policy_sha256:phaseFindingPolicyDigest,
       product_registry_sha256: sha(readFileSync(new URL("../../../config/external-products.v1.json", import.meta.url), "utf8")),

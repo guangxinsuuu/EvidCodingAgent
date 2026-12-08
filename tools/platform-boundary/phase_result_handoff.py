@@ -62,7 +62,8 @@ def completed_side(config, snapshot, permit_id, side, plan, qa):
     require(descriptor["kind"] == "INDEPENDENT_PHASE_QA" and descriptor["method"] == "READ_ONLY_CHECKER" and
             descriptor["qa_binding_digest"] == binding["qa_binding_digest"] == digest(qa) and
             re.fullmatch(r"[a-f0-9]{32}", descriptor["attempt_id"] or ""), "PHASE_RESULT_QA_DESCRIPTOR_MISMATCH")
-    request, _, _ = load_live(Path(config[side]["directory"]), Path(config["experiment_dsn_file"]), expected["candidate_sha"])
+    request, _, _ = load_live(Path(config[side]["directory"]), Path(config["experiment_dsn_file"]), expected["candidate_sha"],
+                              first_submit_policy=plan.get("first_submit_policy_digest"))
     require(request["basis"]["experiment_id"] == expected["experiment_id"] and
             digest(request["basis"]) == expected["deployment_binding_digest"] and digest(request) == descriptor["input_digest"],
             "PHASE_RESULT_ORIGINAL_INPUT_MISMATCH")

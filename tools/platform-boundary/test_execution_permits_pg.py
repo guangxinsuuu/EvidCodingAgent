@@ -191,6 +191,7 @@ class PermitPostgresTests(unittest.TestCase):
         execution.permit_binding, execution.basis = binding, basis
         execution.fresh_authority = Mock(return_value=binding["plan_binding_digest"])
         execution.args, execution.experiment, execution.ledger, execution.replayed = object(), "guard_candidate", ledger, []
+        execution.observe_first_submit = Mock(return_value={"snapshot_present": False})
         return execution
 
     def test_guarded_callback_revocation_between_reserve_and_dispatch_is_known_not_sent(self):
@@ -225,8 +226,23 @@ class PermitPostgresTests(unittest.TestCase):
             result = execution.step("late_usage.submit", "PRODUCT_REQUEST", "WRITE", {"id": "fixed"}, callback)
         self.assertEqual(result, {"accepted": "same-job"})
         self.assertEqual(callback.call_count, 1)
+        execution.observe_first_submit.assert_called_once()
         self.assertEqual(self.store.snapshot(execution.permit_id)["actions"][0]["status"], "COMPLETED")
         self.assertEqual(execution.ledger.get_operation(execution.experiment, "late_usage.submit")["dispatch_count"], 1)
+
+    def test_existing_first_submit_snapshot_records_no_product_dispatch(self):
+        from experiment_ledger import LedgerError
+        execution = self.guarded()
+        execution.observe_first_submit.return_value = {"snapshot_present": True}
+        callback = Mock()
+        with patch("phase_runtime.bind_candidate"):
+            with self.assertRaisesRegex(LedgerError, "FAILED_NOT_SENT"):
+                execution.step("late_usage.submit", "PRODUCT_REQUEST", "WRITE", {"case": "late_usage"}, callback)
+        callback.assert_not_called()
+        operation = execution.ledger.get_operation(execution.experiment, "late_usage.submit")
+        self.assertEqual(operation["last_error"]["code"], "GUARDED_PHASE_FIRST_SUBMIT_SNAPSHOT_EXISTS")
+        self.assertTrue(any(ref["label"] == "first_submit_prerequisite" for ref in operation["evidence_refs"]))
+        self.assertEqual(self.store.snapshot(execution.permit_id)["actions"], [])
 
     def test_guarded_unknown_and_changed_basis_never_resend_business(self):
         from experiment_ledger import OperationUnknown
@@ -267,6 +283,7 @@ e=GuardedPhaseExecution.__new__(GuardedPhaseExecution)
 e.permits=ExecutionPermits(c['dsn'],schema=c['permit_schema']);e.permit_id=c['permit_id'];e.side='candidate'
 e.permit_binding=c['binding'];e.basis=c['basis'];e.fresh_authority=lambda:c['binding']['plan_binding_digest']
 e.args=object();e.experiment='guard_candidate';e.replayed=[]
+e.observe_first_submit=lambda *args:{'snapshot_present':False}
 e.ledger=ExperimentLedger(c['dsn'],Path(c['evidence_dir']),schema=c['ledger_schema'])
 def effect(dispatch):
     with e.ledger._connect() as conn:

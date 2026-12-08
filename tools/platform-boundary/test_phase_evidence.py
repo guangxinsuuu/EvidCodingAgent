@@ -14,10 +14,10 @@ def fixture(root):
     directory=root/"artifacts/phase-experiments/new-case"
     (directory/"execution-evidence").mkdir(parents=True)
     seed={"scenario_specs":{"late_usage":{},"post_claim_usage":{}},"bindings":{"cases":[
-        {"label":label,"tenant_id":label,"conversation_id":"1","invoice_id":"1"}
+        {"label":label,"tenant_id":label,"account_id":1,"conversation_id":1,"invoice_id":"1"}
         for label in ("late_usage","post_claim_usage")]}}
     raw=json.dumps(seed).encode();seed_sha=hashlib.sha256(raw).hexdigest()
-    basis={"experiment_id":directory.name,"candidate":{"sut_commit":"a"*40},"native_seed_sha256":seed_sha}
+    basis={"experiment_id":directory.name,"candidate":{"sut_commit":"a"*40,"deployment_id":"fixed-sut"},"native_seed_sha256":seed_sha}
     experiment={"experiment_id":directory.name,"candidate":basis["candidate"],"configuration":basis,
                 "inputs":{"scenario_specs":seed["scenario_specs"],"plan_version":"KNOWN_PHASE_SEQUENCE_V1"}}
     for key in ("candidate","configuration","inputs"):experiment[key+"_sha256"]=evidence.digest(experiment[key])
@@ -68,6 +68,30 @@ class LiveEvidenceTests(unittest.TestCase):
         self.assertFalse(provenance["current_deployment_freshness_established"])
         self.assertNotIn("verdict",request)
         self.assertEqual(snapshot,before)
+
+    def test_protected_plan_requires_original_first_submit_evidence_before_http_or_result(self):
+        from pristine_submit import POLICY_DIGEST, _identity
+
+        with self.assertRaisesRegex(evidence.EvidenceError, "FIRST_SUBMIT_ORIGINAL_MISSING"):
+            evidence.assemble_request(*self.args, first_submit_policy=POLICY_DIGEST)
+        snapshot, seed, _, binding, directory, _ = self.args
+        for case in seed["bindings"]["cases"]:
+            submit = next(op for op in snapshot["operations"] if op["operation_key"] == case["label"] + ".submit")
+            identity, _ = _identity(binding["basis"], case)
+            payload = {**identity, "snapshot_present": False, "observed_at": "2026-12-04T00:00:00+00:00"}
+            envelope = {field: submit[field] for field in ("operation_id", "operation_key", "experiment_id",
+                        "candidate_sha256", "configuration_sha256", "inputs_sha256", "request_sha256")}
+            content = evidence.canonical({**envelope, "label": "first_submit_prerequisite", "payload": payload})
+            path = directory / "execution-evidence" / (case["label"] + "-first-submit.json")
+            path.write_bytes(content)
+            path.chmod(0o600)
+            submit["evidence_refs"].insert(0, {"path": str(path), "label": "first_submit_prerequisite",
+                "bytes": len(content), "sha256": hashlib.sha256(content).hexdigest()})
+        request, _ = evidence.assemble_request(*self.args, first_submit_policy=POLICY_DIGEST)
+        self.assertEqual(len(request["cases"]), 2)
+        submit["evidence_refs"].reverse()
+        with self.assertRaisesRegex(evidence.EvidenceError, "FIRST_SUBMIT_PROOF_ORDER"):
+            evidence.assemble_request(*self.args, first_submit_policy=POLICY_DIGEST)
 
     def test_candidate_or_seed_substitution_is_rejected(self):
         for index,value in ((2,"b"*64),(5,"b"*40)):

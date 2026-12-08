@@ -1,6 +1,7 @@
 import type { ReviewDecisionProposal } from "@egap/contracts";
 import { phaseContract } from "./business-packs/saas-support-contracts.js";
 import { phaseUsageFixtureDigest } from "./business-packs/saas-support-phase-fixtures.js";
+import { freshSubmitPolicyDigest, invocationRelevance } from "./invocation-relevance.js";
 import { bindPhaseAssertion } from "./phase-assertions.js";
 import { compileProfiledPhasePlan } from "./profiled-phase-planning.js";
 import type { PlanDraftCompilation } from "./review-planning.js";
@@ -11,7 +12,22 @@ import type { ReleaseBundle } from "./types.js";
 export function compilePhasePlan(bundle: ReleaseBundle,
   proposal: Extract<ReviewDecisionProposal, { action_kind: "PLAN_DRAFT" }>, confirmation?: PlanningConfirmation): PlanDraftCompilation {
   const result = compileProfiledPhasePlan(bundle, proposal, phaseContract, bindPhaseAssertion, confirmation);
+  const draft = proposal.payload.draft;
+  // 直接起草与交接重编译也执行同一屏障。这两个入口未必先经过 SELECT_CAPABILITY。
+  if (result.phase_plan && draft.diff_ref && draft.observation_field) {
+    const relevance = invocationRelevance(bundle, draft.diff_ref);
+    if ((relevance.excluded_observations as string[]).includes(draft.observation_field)) {
+      const { phase_plan: _masked, ...rest } = result;
+      return { ...rest, status: "NEEDS_REVISION", issues: [{
+        code: "PHASE_OBSERVATION_MASKED_BY_INVOCATION", path: "/payload/draft/observation_field",
+        message: "调用阶段的已登记前提会绕过这处源码变化。按 invocation_relevance 选择能够观察该变化的阶段。",
+      }] };
+    }
+  }
   // 只在编译产物绑定已安装输入身份。实际执行两侧的 seed 由许可入口独立核对。
-  if (result.phase_plan) result.phase_plan.fixture_digest = phaseUsageFixtureDigest;
+  if (result.phase_plan) {
+    result.phase_plan.fixture_digest = phaseUsageFixtureDigest;
+    result.phase_plan.first_submit_policy_digest = freshSubmitPolicyDigest;
+  }
   return result;
 }

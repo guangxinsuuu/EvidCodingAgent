@@ -122,7 +122,7 @@ class PhaseResultHandoffTests(unittest.TestCase):
                 with patch.object(review, "ROOT", root), patch.object(review, "experiment_locks", return_value=nullcontext()), \
                      patch.object(review, "attempt_directory", return_value=directory), patch.object(review, "current_plan", return_value=current), \
                      patch.object(review, "qa_identity", side_effect=PermitError("SOURCE_ACCESS_DENIED") if denied else None, return_value=qa), \
-                     patch.object(handoff, "load_live", side_effect=lambda path, *_: (requests[path.name], {}, {})) as read:
+                     patch.object(handoff, "load_live", side_effect=lambda path, *_, **__: (requests[path.name], {}, {})) as read:
                     if denied:
                         with self.assertRaisesRegex(PermitError, "SOURCE_ACCESS_DENIED"): handoff.result_handoff(config, store, identifier)
                         read.assert_not_called()

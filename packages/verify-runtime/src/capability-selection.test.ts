@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import type { ReviewDecisionProposal } from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
@@ -195,6 +196,31 @@ test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；�
     const wrong=structuredClone(contextual);mutate(wrong.profiles[0]!.edits[0]! as Json);
     assert.throws(()=>validate(wrong),/INVOCATION_(CONTEXT_PROOF|ANALYSIS)_INVALID/);
   }
+
+  // 初次无快照的前提可以排除初次观察，对同键重试和显式重评的调用假设无影响。
+  const policy = JSON.parse(readFileSync(new URL(
+    "../../../protocols/verify-agent/capabilities/phase-fresh-submit.v1.json", import.meta.url), "utf8")) as Json;
+  const pristine = { kind: "FRESH_SUBMIT_RELEVANCE", schema_version: 1, policy_ref: policy.id,
+    precondition: policy.precondition, lookup_prefix_sha256: policy.lookup_prefix_sha256,
+    sources: originals.map(({ material_ref, sha256, git_commit }) => ({ material_ref, sha256, git_commit })),
+    masked_spans: [{ baseline_span: { start_line: 2, end_line: 3 }, candidate_span: { start_line: 3, end_line: 3 } }],
+  };
+  const unknown = { ...row, profiles: row.profiles.map(profile => ({ ...profile, status: "NOT_ESTABLISHED",
+    edits: profile.edits.map(({ equal_expression_value: _value, ...edit }) => ({ ...edit, status: "NOT_ESTABLISHED" })) })) };
+  const originalProof = [header, unknown, pristine].map(value => JSON.stringify(value)).join("\n");
+  Object.assign(structure, { content: originalProof, sha256: sha(originalProof) });
+  validateSourceStructures(f.bundle);
+  assert.deepEqual(invocationRelevance(f.bundle, "diff:changed").excluded_observations, ["initial_eligibility"]);
+  assert.equal(sourceInvestigation(f.bundle, f.state, "diff:changed").status, "READ_REQUIRED");
+  f.state.read_receipts.push({ status: "COMPLETED", material_ref: structure.material_ref, source_sha256: structure.sha256,
+    git_commit: structure.git_commit, start_line: 1, end_line: 3, receipt_ref: "read:fresh-submit" });
+  Object.assign(f.proposal.payload.selection, { observation_field: "initial_eligibility" });
+  assert.ok(codes(f).includes("SELECTION_CHANGE_MASKED_BY_INVOCATION"));
+  Object.assign(f.proposal.payload.selection, { observation_field: "new_job_created" });
+  assert.equal(assess(f).status, "BOUND_CAPABILITY");
+  const foreign = { ...pristine, sources: [pristine.sources[1], pristine.sources[0]] };
+  assert.throws(() => validateInvocationAnalysis(f.bundle, change, { ...structure,
+    content: [header, unknown, foreign].map(value => JSON.stringify(value)).join("\n") }), /FRESH_SUBMIT_ANALYSIS_BINDING_MISMATCH/);
 });
 
 test("新任务须完整读取两侧来源绑定的函数结构；失败、跨候选和有缺页的回执不能解锁选择",()=>{

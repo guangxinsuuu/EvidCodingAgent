@@ -13,6 +13,7 @@ import re
 from execution_permits import ExecutionPermits, PermitError, require
 from phase_evidence import digest
 from phase_runtime import PhaseExecution
+from pristine_submit import observe_snapshot
 from experiment_ledger import NotSentError
 
 
@@ -22,13 +23,13 @@ def executor_digest():
     groups = {
         "tools/platform-boundary": ("guarded_phase.py", "execution_permits.py", "phase_review.py", "phase_verification.py", "phase_result_handoff.py",
             "review_handoff.py", "phase_qa.py", "phase_runtime.py", "phase_experiment.py", "phase_observe.py", "phase_plan.py",
-            "phase_evidence.py", "bind_platform.py", "prepare_commercial.py"),
+            "phase_evidence.py", "bind_platform.py", "prepare_commercial.py", "pristine_submit.py"),
         "tools/multi-system": ("experiment_ledger.py", "release_seed.py", "business_source.py", "seed.py", "late_usage_observer.py", "release_oracle.py"),
         "tools/product-boundary": ("product.py", "deployment.py", "observe_native.py", "observe_product.py", "model_attachment.py",
             "commercial_attachment.py", "platform_attachment.py"),
         "tools/source-platform": ("client.py", "host.py"),
         "tools/registry": ("product_repository.py", "reference_resolver.py"),
-        "protocols/verify-agent/capabilities": ("phase-usage-fixtures.v1.json",),
+        "protocols/verify-agent/capabilities": ("phase-usage-fixtures.v1.json", "phase-fresh-submit.v1.json"),
     }
     # 不只绑定最外层 wrapper：实际派发、凭据装配、账本和来源客户端也属于受信代码。
     return digest({folder + "/" + name: hashlib.sha256((root / folder / name).read_bytes()).hexdigest()
@@ -80,6 +81,15 @@ class GuardedPhaseExecution(PhaseExecution):
                 expected["model_call_cap"] == self.basis["model"]["max_calls"], "GUARDED_PHASE_BASIS_CHANGED")
         require(self.fresh_authority() == self.permit_binding["plan_binding_digest"], "GUARDED_PHASE_PLAN_CHANGED")
 
+    def observe_first_submit(self, key, body):
+        """只对首次提交查本次 seed 的实际工单。"""
+        label = key.split(".", 1)[0]
+        case = next(row for row in self.seed["bindings"]["cases"] if row["label"] == label)
+        require(body.get("path") == "/integrations/disputes" and isinstance(body.get("body"), dict) and
+                all(body["body"].get(field) == case[field] for field in ("tenant_id", "conversation_id", "invoice_id")),
+                "GUARDED_PHASE_FIRST_SUBMIT_SCOPE_MISMATCH")
+        return observe_snapshot(self.observer, case)
+
     def step(self, key, kind, effect, body, callback):
         """复用原操作幂等键；许可检查位于原 callback 内，未派发即可确定拒绝。
 
@@ -94,6 +104,15 @@ class GuardedPhaseExecution(PhaseExecution):
             nonlocal action
             try:
                 self.check_basis()
+                if key.endswith(".submit"):
+                    # 原账本只在真实派发 callback 内查空态。完成直接回放，
+                    # UNKNOWN 转对账。观察失败时此处仍可确定产品请求未发送。
+                    try:
+                        observation = self.observe_first_submit(key, body)
+                    except Exception:
+                        raise NotSentError("GUARDED_PHASE_FIRST_SUBMIT_UNOBSERVED") from None
+                    dispatch.record_evidence("first_submit_prerequisite", observation)
+                    require(observation["snapshot_present"] is False, "GUARDED_PHASE_FIRST_SUBMIT_SNAPSHOT_EXISTS")
                 action = self.permits.reserve(self.permit_id, self.experiment, key,
                     descriptor={"kind": kind, "effect": effect, "request_digest": digest(body), "basis_digest": digest(self.basis)}, pool=pool)
                 self.permits.begin_dispatch(self.permit_id, action["id"])

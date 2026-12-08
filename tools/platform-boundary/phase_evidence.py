@@ -91,7 +91,7 @@ def read_snapshot(dsn, experiment_id):
     return _json_time({"experiment": experiment, "operations": operations, "ledger_cut": cut, "observed_at": observed_at})
 
 
-def assemble_request(snapshot, seed, seed_sha256, binding, directory, expected_candidate):
+def assemble_request(snapshot, seed, seed_sha256, binding, directory, expected_candidate, *, first_submit_policy=None):
     """从已读的权威快照装配业务原件；函数不接受 execution-result 或 verdict。
 
     每个原件重验摘要及完整操作身份，结果还必须有 result/reconciliation 原件见证。
@@ -174,6 +174,9 @@ def assemble_request(snapshot, seed, seed_sha256, binding, directory, expected_c
     require(len(native_cases) == 2 and {row["label"] for row in native_cases} == {"late_usage", "post_claim_usage"},
             "QA_LIVE_CASE_SET_INVALID")
     cases = []
+    if first_submit_policy is not None:
+        from pristine_submit import POLICY_DIGEST, validate_empty_observation
+        require(first_submit_policy == POLICY_DIGEST, "QA_LIVE_FIRST_SUBMIT_POLICY_MISMATCH")
     for native in native_cases:
         label = native["label"]
         initial = operation(label + ".initial", "OBSERVE_INITIAL", "READ")
@@ -185,6 +188,15 @@ def assemble_request(snapshot, seed, seed_sha256, binding, directory, expected_c
                     and op["effect"] == "READ" and op["result"].get("status") == "AGGREGATE_VISIBLE"
                     for key, op in by_key.items()), "QA_LIVE_AGGREGATE_UNOBSERVED")
         submitted = operation(label + ".submit", "PRODUCT_REQUEST", "WRITE")
+        if first_submit_policy is not None:
+            own = [envelopes[str(Path(ref["path"]).absolute())][1] for ref in submitted["evidence_refs"]]
+            proofs = [(index, item) for index, item in enumerate(own) if item["label"] == "first_submit_prerequisite"]
+            require(len(proofs) == 1 and proofs[0][1]["operation_id"] == submitted["operation_id"],
+                    "QA_LIVE_FIRST_SUBMIT_ORIGINAL_MISSING")
+            index, proof = proofs[0]
+            require(not any(item["label"] in {"http_receipt", "result", "reconciliation"} for item in own[:index]),
+                    "QA_LIVE_FIRST_SUBMIT_PROOF_ORDER")
+            validate_empty_observation(proof["payload"], basis, native)
         retry = operation(label + ".retry", "PRODUCT_REQUEST", "WRITE")
         refreshed = operation(label + ".reevaluate", "PRODUCT_REQUEST", "WRITE")
         require(submitted["result"].get("status") == refreshed["result"].get("status") == 202
@@ -206,7 +218,7 @@ def assemble_request(snapshot, seed, seed_sha256, binding, directory, expected_c
     return request, provenance
 
 
-def load_live(directory, dsn_file, expected_candidate):
+def load_live(directory, dsn_file, expected_candidate, *, first_submit_policy=None):
     """操作员只传本地私有连接文件；DSN 不进快照、QA 输入、模型上下文或报告。"""
     directory = Path(directory).absolute()
     require(directory.parent == ROOT / "artifacts/phase-experiments" and directory.resolve() == directory,
@@ -215,5 +227,5 @@ def load_live(directory, dsn_file, expected_candidate):
     binding = json.loads(read_private(directory / "candidate-binding.json"))
     snapshot = read_snapshot(read_private(dsn_file, limit=16384).decode().strip(), directory.name)
     request, provenance = assemble_request(snapshot, json.loads(seed_raw), hashlib.sha256(seed_raw).hexdigest(),
-                                           binding, directory, expected_candidate)
+                                           binding, directory, expected_candidate, first_submit_policy=first_submit_policy)
     return request, provenance, snapshot

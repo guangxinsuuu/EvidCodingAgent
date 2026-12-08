@@ -19,7 +19,8 @@ def fixture():
     handoff = {"status": "ACCEPTED_PHASE_PLAN_REVALIDATED", "binding_digest": "c" * 64,
         "binding": {k: config[k] for k in ("run_id", "baseline_sha", "candidate_sha")}}
     handoff["binding"]["plan"] = {"main_case": "late_usage", "control_case": "post_claim_usage", "contract_ref": "phase-review-plan.v2",
-                                   "fixture_digest": review.digest(review.phase_usage_recipe())}
+                                   "fixture_digest": review.digest(review.phase_usage_recipe()),
+                                   "first_submit_policy_digest": review.POLICY_DIGEST}
     sides = {}
     for side in review.SIDES:
         sides[side] = {"basis": {"experiment_id": side + "_fresh", "candidate": {"deployment_id": side + "_deployment"},

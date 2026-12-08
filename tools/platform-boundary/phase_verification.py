@@ -103,7 +103,8 @@ def check_side(config, store, permit_id, side):
     with experiment_locks(config):
         handoff = current_plan(config)
         require(handoff["binding_digest"] == binding["plan_binding_digest"], "PHASE_QA_PLAN_CHANGED")
-        request, provenance, snapshot = load_live(Path(config[side]["directory"]), Path(config["experiment_dsn_file"]), binding[side]["candidate_sha"])
+        request, provenance, snapshot = load_live(Path(config[side]["directory"]), Path(config["experiment_dsn_file"]),
+            binding[side]["candidate_sha"], first_submit_policy=handoff["binding"]["plan"].get("first_submit_policy_digest"))
         require(request["basis"]["experiment_id"] == experiment and digest(request["basis"]) == binding[side]["deployment_binding_digest"],
                 "PHASE_QA_DEPLOYMENT_MISMATCH")
         # 每次命令都重做来源授权；完成记录可复用，但过期/撤销的源码访问不可复用。

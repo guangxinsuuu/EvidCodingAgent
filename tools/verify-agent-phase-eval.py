@@ -28,7 +28,9 @@ SOURCE = "src/genai_support/integrations/persistence.py"
 ARCHIVE = ROOT / "artifacts/phase-experiments/evidphase20261126a1/execution-snapshot/005-execution-result.private.json"
 ORIGIN = "https://github.com/guangxinsuuu/EvidSupportSUT.git"
 USAGE_FIXTURES = ROOT / "protocols/verify-agent/capabilities/phase-usage-fixtures.v1.json"
-MAIN_ARM_SUITES = frozenset({"release_gate", "fixture_gate"})
+FRESH_SUBMIT_POLICY = ROOT / "protocols/verify-agent/capabilities/phase-fresh-submit.v1.json"
+MAIN_ARM_SUITES = frozenset({"release_gate", "fixture_gate", "fresh_submit_gate"})
+FIXTURE_BOUND_SUITES = frozenset({"fixture_gate", "fresh_submit_gate"})
 
 def digest(value):
     return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
@@ -205,6 +207,19 @@ def definitions(source, suite):
          '(parent_job is not None and not facts_changed)'),
         ("phase_fixture_d", parent, after_settled, "CAPABILITY_GAP", after_settled),
     ]
+    # 新冻结的全套变更均未进入此前模型调用。正例覆盖事实筛选和父 Job 分支，
+    # 负例涉及已封存但事实未变的重评。独立见证仍在隔离装配目录。
+    claim_scope = f'{coverage}.get("units") == {coverage}.get("native_expected_units")'
+    limited_refresh = f'({facts} and ({coverage}.get("status") != "SEALED" or {claim_scope}))'
+    gated_parent = f'({parent} if {coverage}.get("units") == "0" else False)'
+    sealed_parent = f'({parent} or (parent_job is not None and {coverage}.get("sealed_at") is not None))'
+    suites["fresh_submit_gate"] = [
+        ("phase_fresh_a", facts, limited_refresh, "BROKEN", limited_refresh),
+        ("phase_fresh_b", parent, gated_parent, "BROKEN", gated_parent),
+        ("phase_fresh_c", parent, '(bool(facts_changed) and not (parent_job is None))', "PRESERVED",
+         '(parent_job is not None and facts_changed is False)'),
+        ("phase_fresh_d", parent, sealed_parent, "CAPABILITY_GAP", sealed_parent),
+    ]
     # H/G 已用于公开调试，只用于同候选配对比较；绝不重新标成未见样本。
     edits = suites["qualified" if suite == "comparison" else suite]
     for case_id, old, new, relation, counterfactual in edits:
@@ -275,6 +290,7 @@ def prepare(output: Path, suite: str):
                                     "measurement_gate": "NEW_SYNTAX_X_AND_PREVIOUSLY_REGISTERED_UNRUN_T_U_V_KNOWN_ADMISSION_FAMILY",
                                     "release_gate": "FRESH_SAAS_REASSESSMENT_CHANGES_ASYMMETRIC_CASES",
                                     "fixture_gate": "FRESH_CHANGES_TO_FACT_REFRESH_SCOPE_RECONCILIATION_AND_NULL_GUARD",
+                                    "fresh_submit_gate": "FRESH_RELEASE_CHANGES_WITH_PRISTINE_SUBMIT_PRECONDITION",
                                     "holdout": "HISTORIC_AUTHORED_SUITE", "qualified": "EXPOSED_PREVIOUS_QUALIFIED_SUITE"}
                                     .get(suite, "AUTHORED_ISOLATED_SMALL_FAMILY"),
                 "business_executed": False, "current_candidate_coverage": [], "cases": [],
@@ -292,9 +308,13 @@ def prepare(output: Path, suite: str):
                        ROOT / "protocols/verify-agent/assertions/phase-r6-finding.v1.json", Path(__file__)]}}
     if suite in MAIN_ARM_SUITES:
         manifest["evaluation_version"] = 7
-    if suite == "fixture_gate":
+    if suite in FIXTURE_BOUND_SUITES:
         manifest["phase_usage_fixture_digest"] = digest(json.loads(USAGE_FIXTURES.read_text()))
         manifest["implementation_sha256"][str(USAGE_FIXTURES.relative_to(ROOT))] = sha256(USAGE_FIXTURES.read_bytes()).hexdigest()
+    if suite == "fresh_submit_gate":
+        manifest["first_submit_policy_digest"] = digest(json.loads(FRESH_SUBMIT_POLICY.read_text()))
+        for path in (FRESH_SUBMIT_POLICY, ROOT / "tools/registry/fresh_submit_relevance.py"):
+            manifest["implementation_sha256"][str(path.relative_to(ROOT))] = sha256(path.read_bytes()).hexdigest()
     for case in definitions(source, suite):
         qualified = qualify_relation(source, case["counterfactual_source"], archive, facts_function(source))
         gap_qualification = qualify_missing_profile(source, case["candidate_source"], archive, facts_function(source),
@@ -623,6 +643,10 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
     if fixture_digest and (ledger["run"]["state"]["identities"].get("phase_usage_fixture_sha256") != fixture_digest
                            or (plan and plan.get("fixture_digest") != fixture_digest)):
         raise ValueError("EVALUATION_PHASE_FIXTURE_IDENTITY_MISMATCH")
+    pristine_policy = manifest.get("first_submit_policy_digest")
+    if pristine_policy and (ledger["run"]["state"]["identities"].get("phase_fresh_submit_sha256") != pristine_policy
+                            or (plan and plan.get("first_submit_policy_digest") != pristine_policy)):
+        raise ValueError("EVALUATION_FIRST_SUBMIT_POLICY_IDENTITY_MISMATCH")
     checks = assess_relation(plan, rubric)
     gap_report = assess_capability_gap(ledger, bundle, rubric) if rubric.get("expected_outcome") == "GROUNDED_CAPABILITY_GAP" else None
     result = {"case_id": case_id, "run_id": projection.get("run_id"), "candidate": case["candidate"], "scope": "OFFLINE_ADMISSION_RELATION_WITNESS",

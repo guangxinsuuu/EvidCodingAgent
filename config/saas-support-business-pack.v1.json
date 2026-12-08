@@ -3,7 +3,7 @@
   "authority_scope": "LOCAL_CALIBRATION",
   "binding": {
     "pack_id": "saas-support",
-    "revision": "local-advisory.v2",
+    "revision": "local-advisory.v3",
     "knowledge": {
       "asset_id": "saas-support.knowledge",
       "revision": "6b1d4815b4178c070f4442edfc2b5606069a3f11",
@@ -12,9 +12,9 @@
     },
     "execution": {
       "asset_id": "saas-support.execution",
-      "revision": "advisory.v2",
+      "revision": "advisory.v3",
       "publisher_ref": "lab:service-owner-publisher",
-      "sha256": "3a88b668d013bf20b3c4884e0617166ae229a3e54a1a522c3ff59c167f7ad109"
+      "sha256": "64d86f128204248cfcc36040cc9d06807e88bbef747f2183ad9bd4ff0750ada6"
     },
     "acceptance": {
       "asset_id": "saas-support.acceptance",
@@ -40,7 +40,9 @@
       "protocols/verify-agent/capabilities/phase-invocation-profiles.v1.json": "f1ebb6b12f00abb1bd6335087f34924312f54999ba4e8ba76a09526ac699e667",
       "protocols/verify-agent/capabilities/phase-observation-definitions.v1.json": "318f75d843a4122af218112a2f3020544a4913909f68569adc261030dcee17b2",
       "protocols/verify-agent/capabilities/phase-usage-fixtures.v1.json": "e20b3e2f8ab9f5923e71f691a4366a20bf6d6c260d2999f90f6570d3c1ea3043",
-      "tools/multi-system/release_seed.py": "d706d986118c30681a9dca98d63aa774a7f940314cf215a1356a5f7278d0a4bf"
+      "tools/multi-system/release_seed.py": "d706d986118c30681a9dca98d63aa774a7f940314cf215a1356a5f7278d0a4bf",
+      "protocols/verify-agent/capabilities/phase-fresh-submit.v1.json": "aa9d9c6132ddcf350c251852b560c0e5da08888b2e4b9a7628bf12b835ec572e",
+      "tools/registry/fresh_submit_relevance.py": "ae6699020cc2bc1de7d478596ffc48aec184b91d9b231e834c07afaa46d82f7f"
     },
     "acceptance": {
       "protocols/verify-agent/assertions/phase-r6.v1.json": "990a610178b138b3d4e735ac740593300a790a476c7695ac4bd9a32e9522a4f1",

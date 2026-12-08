@@ -21,6 +21,7 @@ from phase_evidence import digest, read_private
 from phase_experiment import PhaseSource, bind_candidate, experiment_directory, private, product
 from phase_observe import PhaseObserver
 from phase_qa import fetch_bundle, reuse_checker
+from pristine_submit import POLICY_DIGEST, observe_snapshot
 from release_seed import fresh_usage_specs, phase_usage_recipe
 from review_handoff import ROOT, load_handoff
 from seed import save_private
@@ -108,11 +109,15 @@ def inspect_side(config, side, *, fresh):
             {c["label"] for c in seed["bindings"]["cases"]} == {"late_usage", "post_claim_usage"} and
             len(seed["bindings"]["cases"]) == 2, "PHASE_REVIEW_FRESH_PROFILE_REQUIRED")
     observation = None
+    snapshots = None
     if fresh:
         observer = PhaseObserver(args.directory, product.registered_directory(args.deployment), args.platform_repo, basis)
         counts = observer.counts()
         require(set(counts) == {"jobs", "deliveries", "model_calls"} and all(isinstance(v, list) for v in counts.values())
                 and not any(counts.values()), "PHASE_REVIEW_PRODUCT_ALREADY_USED")
+        # Job、交付和模型计数是另一个初态条件。快照通过工单范围的只读查询确认。
+        snapshots = {case["label"]: observe_snapshot(observer, case) for case in seed["bindings"]["cases"]}
+        require(all(row["snapshot_present"] is False for row in snapshots.values()), "PHASE_REVIEW_FIRST_SUBMIT_SNAPSHOT_EXISTS")
         source = PhaseSource(args)
         require(not source.state.get("usage_dispatches") and not source.state.get("usage_completions"),
                 "PHASE_REVIEW_SOURCE_ALREADY_ADVANCED")
@@ -120,7 +125,7 @@ def inspect_side(config, side, *, fresh):
         observation = {label: source.observe_initial_state(label, observation_id="admission-" + uuid4().hex)
                        for label in ("late_usage", "post_claim_usage")}
         require(all(row["status"] == "READY" for row in observation.values()), "PHASE_REVIEW_INITIAL_STATE_CHANGED")
-    return {"basis": basis, "seed": seed, "initial_observations": observation}
+    return {"basis": basis, "seed": seed, "initial_observations": observation, "first_submit_observations": snapshots}
 
 
 def pair_binding(config, handoff, sides, qa):
@@ -138,6 +143,7 @@ def pair_binding(config, handoff, sides, qa):
             plan["contract_ref"] == "phase-review-plan.v2", "PHASE_REVIEW_PLAN_NOT_IMPLEMENTED")
     recipe = phase_usage_recipe()
     require(plan.get("fixture_digest") == digest(recipe), "PHASE_REVIEW_FIXTURE_IDENTITY_MISMATCH")
+    require(plan.get("first_submit_policy_digest") == POLICY_DIGEST, "PHASE_REVIEW_FIRST_SUBMIT_POLICY_MISMATCH")
     b, c = (sides[s]["basis"] for s in SIDES)
     specs = sides["baseline"]["seed"]["scenario_specs"]
     require(b["platform"] == c["platform"] and digest(specs) == digest(sides["candidate"]["seed"]["scenario_specs"]),
