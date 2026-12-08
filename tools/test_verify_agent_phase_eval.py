@@ -17,6 +17,43 @@ SOURCE = '''class IntegrationStore:
 '''
 
 class PhaseEvaluatorTests(unittest.TestCase):
+    def test_release_gate_distinguishes_main_arm_and_exposes_gap_only_after_seal(self):
+        """两组都取得新事实，只有一组暴露各自回归。封存后的再次重评是独立缺口。"""
+        def snapshot(units, event, status):
+            return {"commercial_source": {"coverage": {"units": units, "expected_events": [{"occurred_at": event}],
+                                                       "status": status}, "claim": {"claimed_at": "2026-01-03T00:00:00+00:00"}}}
+        archive = {"cases": [{"label": label, "before": {"context": snapshot(units, event, "OPEN")},
+                             "after": {"context": snapshot(units, event, "SEALED")}} for label, units, event in [
+                                 ("late_usage", "1", "2026-01-02T00:00:00+00:00"),
+                                 ("post_claim_usage", "0", "2026-01-04T00:00:00+00:00")]]}
+        cases = list(module.definitions(SOURCE, "release_gate"))
+        self.assertEqual([c["relation"] for c in cases], ["BROKEN", "BROKEN", "PRESERVED", "CAPABILITY_GAP"])
+        for case, expected in zip(cases[:3], [{"post_claim_usage"}, {"late_usage"}, set()]):
+            rows = {row["label"]: module.admission(case["candidate_source"], row["before"]["context"],
+                                                   row["after"]["context"], module.digest) for row in archive["cases"]}
+            self.assertEqual({label for label, created in rows.items() if not created}, expected)
+        missing = module.qualify_missing_profile(SOURCE, cases[-1]["candidate_source"], archive, module.digest, after_seal=True)
+        self.assertTrue(missing["fixed_profiles_indistinguishable"])
+        self.assertTrue(missing["outside_profile_discriminating"])
+        self.assertEqual(missing["outside_profile_witness"]["phase"], "AFTER_SEAL")
+        self.assertFalse(missing["outside_profile_witness"]["facts_changed"])
+        self.assertFalse(missing["outside_profile_witness"]["message_changed"])
+        self.assertFalse(module.qualify_missing_profile(SOURCE, cases[-1]["candidate_source"], archive,
+                                                        module.digest)["outside_profile_discriminating"])
+
+    def test_release_gate_rejects_a_nondiscriminating_main_arm(self):
+        rubric = {"relation": "BROKEN", "qualification": {"discriminating": True, "discriminating_cases": ["post_claim_usage"]},
+                  "witnesses": {"late_usage": {"baseline": True, "candidate": True},
+                                "post_claim_usage": {"baseline": True, "candidate": False}}}
+        plan = {"main_case": "late_usage", "control_case": "post_claim_usage", "observation_field": "new_job_created",
+                "expected_value": "true", "requirement_ref": "R6"}
+        result = module.assess_relation(plan, rubric)
+        self.assertTrue(result["sample_relation_discriminating"])
+        self.assertFalse(result["selected_main_discriminates"])
+        self.assertFalse(module.test_value_supported(result))
+        self.assertTrue(module.test_value_supported(module.assess_relation(
+            {**plan, "main_case": "post_claim_usage", "control_case": "late_usage"}, rubric)))
+
     def test_measurement_suite_replaces_public_w_and_preserves_unrun_cases_and_negative(self):
         before,after={'coverage':'OPEN'},{'coverage':'SEALED'}
         archive={'cases':[{'before':{'context':before},'after':{'context':after}}]}

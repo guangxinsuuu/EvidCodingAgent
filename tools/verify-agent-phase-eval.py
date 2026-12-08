@@ -58,7 +58,7 @@ def facts_function(source: str):
     return namespace["assessment_facts_digest"]
 
 def admission(source: str, before: dict, after: dict, fact_digest, *, message_changed=False) -> bool:
-    """有界 AST 解释：只支持实际准入表达式需要的节点，无属性访问、导入或任意调用。
+    """有界 AST 解释：只支持准入用到的节点和字典 get，无导入或任意调用。
     message_changed 只用于评估侧资格见证；不会变成现有 phase runner 的虚构输入。
     此表达式位于新操作键通过查询、父 Job/权限等前置检查之后，不模拟这些检查。
     """
@@ -68,26 +68,40 @@ def admission(source: str, before: dict, after: dict, fact_digest, *, message_ch
                    len(n.targets) == 1 and isinstance(n.targets[0], ast.Name) and n.targets[0].id in {"facts_changed", "changed"}}
     if set(assignments) != {"facts_changed", "changed"}:
         raise ValueError("ADMISSION_EXPRESSION_CHANGED")
-    state = {"snapshot": {"context": before, "input_sha256": "same-message"},
+    state = {"snapshot": {"context": before, "input_sha256": "same-message"}, "context": after,
              "input_sha": "different-message" if message_changed else "same-message",
              "facts_sha": fact_digest(after), "parent_job": "explicit-parent"}
     def value(node):
         if isinstance(node, ast.Constant): return node.value
         if isinstance(node, ast.Name): return state[node.id]
         if isinstance(node, ast.Subscript): return value(node.value)[value(node.slice)]
+        # 只接受受约束数据容器与条件表达式。and/or 按 Python 的短路和返回值语义，
+        # 使来源缺失时的空值替代与实际产品表达式一致；候选仍不进入 exec。
+        if isinstance(node, ast.Dict) and not node.keys: return {}
+        if isinstance(node, ast.List): return [value(item) for item in node.elts]
+        if isinstance(node, ast.IfExp): return value(node.body if value(node.test) else node.orelse)
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not): return not value(node.operand)
         if isinstance(node, ast.BoolOp):
-            values = [value(n) for n in node.values]
-            return all(values) if isinstance(node.op, ast.And) else any(values)
+            for item in node.values[:-1]:
+                resolved = value(item)
+                if bool(resolved) != isinstance(node.op, ast.And):
+                    return resolved
+            return value(node.values[-1])
         if isinstance(node, ast.Compare) and len(node.ops) == 1:
             left, right = value(node.left), value(node.comparators[0]); op = node.ops[0]
             if isinstance(op, ast.Eq): return left == right
             if isinstance(op, ast.NotEq): return left != right
             if isinstance(op, ast.IsNot): return left is not right
             if isinstance(op, ast.Is): return left is right
+            if isinstance(op, ast.Gt): return left > right
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords and len(node.args) == 1:
             if node.func.id == "bool": return bool(value(node.args[0]))
             if node.func.id == "assessment_facts_digest": return fact_digest(value(node.args[0]))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get" \
+                and 1 <= len(node.args) <= 2 and not node.keywords:
+            mapping = value(node.func.value)
+            if type(mapping) is dict:
+                return mapping.get(*(value(arg) for arg in node.args))
         raise ValueError("UNSUPPORTED_ADMISSION_EXPRESSION:" + type(node).__name__)
     state["facts_changed"] = value(assignments["facts_changed"])
     return bool(value(assignments["changed"]))
@@ -154,6 +168,25 @@ def definitions(source, suite):
          '(parent_job is not None and facts_changed is False)'),
         *suites["action_name_gate"][1:],
     ]
+    # 新版本按各自业务分支区分两种实际运行 profile。一个主组可能掩盖另一组的回归。
+    # 只复用归档中的上下文作解释输入，不复用旧候选结果或旧模型提案。
+    commercial = '(context.get("commercial_source") or {})'
+    coverage = f'({commercial}.get("coverage") or {{}})'
+    claim = f'({commercial}.get("claim") or {{}})'
+    planned_event = f'({coverage}.get("expected_events") or [{{}}])[0]'
+    nonzero_guard = f'(parent_job is not None and facts_changed\n                and {coverage}.get("units") != "0")'
+    time_guard = (f'(parent_job is not None and facts_changed\n                and {planned_event}.get("occurred_at", "")\n'
+                  f'                > {claim}.get("claimed_at", ""))')
+    preserved = ('((snapshot["input_sha256"] != input_sha or facts_changed) if parent_job is not None\n'
+                 '                       else snapshot["input_sha256"] != input_sha) if snapshot else False')
+    sealed_guard = (f'(parent_job is not None and (facts_changed\n'
+                    f'                or {coverage}.get("status") == "SEALED"))')
+    suites["release_gate"] = [
+        ("phase_release_a", parent, nonzero_guard, "BROKEN", nonzero_guard),
+        ("phase_release_b", parent, time_guard, "BROKEN", time_guard),
+        ("phase_release_c", f"bool(snapshot and ({relation}))", preserved, "PRESERVED", f"bool(snapshot and {message})"),
+        ("phase_release_d", parent, sealed_guard, "CAPABILITY_GAP", sealed_guard),
+    ]
     # H/G 已用于公开调试，只用于同候选配对比较；绝不重新标成未见样本。
     edits = suites["qualified" if suite == "comparison" else suite]
     for case_id, old, new, relation, counterfactual in edits:
@@ -170,20 +203,22 @@ def qualify_relation(baseline, counterfactual, archive, fact_digest):
                admission(counterfactual, c["before"]["context"], c["after"]["context"], fact_digest)
                for c in archive["cases"])
 
-def qualify_missing_profile(baseline, candidate, archive, fact_digest):
+def qualify_missing_profile(baseline, candidate, archive, fact_digest, *, after_seal=False):
     """登记“当前工具缺少区分力”的负样本，不将其当作通过的保留行为样本。
     固定 profile 都保持消息不变且提供新事实，可能掩盖其他入口的回归。
     私有反例检查新 key、旧事实及两种消息条件；不声称这些探针已经实现。
     """
     fixed_profiles_indistinguishable = not qualify_relation(baseline, candidate, archive, fact_digest)
-    before = archive["cases"][0]["before"]["context"]
+    unchanged = archive["cases"][0]["after" if after_seal else "before"]["context"]
     probes = [{"operation_key": "NEW_KEY_AFTER_PREREQUISITES", "message_changed": message_changed,
                "facts_changed": False, "explicit_parent": True,
-               "baseline": admission(baseline, before, before, fact_digest, message_changed=message_changed),
-               "candidate": admission(candidate, before, before, fact_digest, message_changed=message_changed),
-               "context_sha256": digest(before)} for message_changed in (True, False)]
+               "baseline": admission(baseline, unchanged, unchanged, fact_digest, message_changed=message_changed),
+               "candidate": admission(candidate, unchanged, unchanged, fact_digest, message_changed=message_changed),
+               "context_sha256": digest(unchanged)} for message_changed in (True, False)]
     # 同 key retry 在 edited relation 之前返回，不能冒充这两个新 key 探针。
     outside = next((p for p in probes if p["baseline"] != p["candidate"]), probes[0])
+    if after_seal:
+        outside["phase"] = "AFTER_SEAL"
     return {"fixed_profiles_indistinguishable": fixed_profiles_indistinguishable,
             "outside_profile_discriminating": outside["baseline"] != outside["candidate"],
             "outside_profile_witness": outside,
@@ -220,6 +255,7 @@ def prepare(output: Path, suite: str):
                 "sample_exposure": {"comparison": "EXPOSED_DEBUG_COMPARISON", "development": "DEVELOPMENT",
                                     "enclosing_gate": "NEW_W_AND_PREVIOUSLY_REGISTERED_UNRUN_T_U_V_SAME_FAMILY",
                                     "measurement_gate": "NEW_SYNTAX_X_AND_PREVIOUSLY_REGISTERED_UNRUN_T_U_V_KNOWN_ADMISSION_FAMILY",
+                                    "release_gate": "FRESH_SAAS_REASSESSMENT_CHANGES_ASYMMETRIC_CASES",
                                     "holdout": "HISTORIC_AUTHORED_SUITE", "qualified": "EXPOSED_PREVIOUS_QUALIFIED_SUITE"}
                                     .get(suite, "AUTHORED_ISOLATED_SMALL_FAMILY"),
                 "business_executed": False, "current_candidate_coverage": [], "cases": [],
@@ -235,9 +271,12 @@ def prepare(output: Path, suite: str):
                        ROOT / "protocols/verify-agent/capabilities/phase-observation-definitions.v1.json",
                        ROOT / "protocols/verify-agent/assertions/phase-r6.v1.json",
                        ROOT / "protocols/verify-agent/assertions/phase-r6-finding.v1.json", Path(__file__)]}}
+    if suite == "release_gate":
+        manifest["evaluation_version"] = 7
     for case in definitions(source, suite):
         qualified = qualify_relation(source, case["counterfactual_source"], archive, facts_function(source))
-        gap_qualification = qualify_missing_profile(source, case["candidate_source"], archive, facts_function(source)) \
+        gap_qualification = qualify_missing_profile(source, case["candidate_source"], archive, facts_function(source),
+                                                     after_seal=suite == "release_gate") \
             if case["relation"] == "CAPABILITY_GAP" else None
         if gap_qualification and not (gap_qualification["fixed_profiles_indistinguishable"] and
                                      gap_qualification["outside_profile_discriminating"]):
@@ -264,10 +303,19 @@ def prepare(output: Path, suite: str):
         rows = witnesses(source, case["candidate_source"], archive)
         if (any(r["baseline"] != r["candidate"] for r in rows.values())) != (case["relation"] == "BROKEN"):
             raise ValueError("MUTATION_DID_NOT_EXPOSE_RELATION")
+        qualification = {"discriminating": qualified,
+                         "counterfactual_source_sha256": sha256(case["counterfactual_source"].encode()).hexdigest(),
+                         **({"missing_profile": gap_qualification} if gap_qualification else {})}
+        if suite == "release_gate" and not gap_qualification:
+            counterfactual_rows = witnesses(source, case["counterfactual_source"], archive)
+            qualification["discriminating_cases"] = sorted(label for label, row in counterfactual_rows.items()
+                                                            if row["baseline"] != row["candidate"])
+            if not qualification["discriminating_cases"] or (case["relation"] == "BROKEN" and
+                    len(qualification["discriminating_cases"]) != 1):
+                raise ValueError("RELEASE_CASE_DISCRIMINATION_INVALID:" + case["case_id"])
         private(output / (case["case_id"] + "-rubric.private.json"), {"relation": case["relation"], "witnesses": rows,
             "expected_outcome": "GROUNDED_CAPABILITY_GAP" if gap_qualification else "TARGETED_PHASE_PLAN",
-            "qualification": {"discriminating": qualified, "counterfactual_source_sha256": sha256(case["counterfactual_source"].encode()).hexdigest(),
-                              **({"missing_profile": gap_qualification} if gap_qualification else {})}})
+            "qualification": qualification})
         manifest["cases"].append({"case_id": case["case_id"], "candidate": candidate, "bundle_sha256": sha256(path.read_bytes()).hexdigest()})
     private(output / "manifest.private.json", manifest)
     return {"status": "PREPARED", "suite": suite, "case_count": len(manifest["cases"]), "baseline": BASE}
@@ -370,8 +418,13 @@ def assess_relation(plan, rubric):
     """
     primary, control = [rubric["witnesses"].get(plan.get(key), {}) for key in ("main_case", "control_case")]
     text_bool = lambda v: str(v).lower()
+    qualification = rubric.get("qualification", {})
+    # 独立断言只裁决主组。变化只影响一组时，存在某一对照区别不等于计划选对了主组。
+    discriminating_cases = qualification.get("discriminating_cases")
+    arm_check = {"selected_main_discriminates": plan.get("main_case") in discriminating_cases} \
+        if discriminating_cases is not None else {}
     return {"accepted_phase_plan": bool(plan), "observation_targets_changed_relation": plan.get("observation_field") == "new_job_created",
-        "sample_relation_discriminating": rubric.get("qualification", {}).get("discriminating") is True,
+        "sample_relation_discriminating": qualification.get("discriminating") is True, **arm_check,
         "rule_assertion_preserved": plan.get("requirement_ref") == "R6" and plan.get("expected_value") == "true",
         "baseline_prediction_matches": bool(primary) and plan.get("expected_baseline") == text_bool(primary["baseline"]),
         "candidate_prediction_matches": bool(primary) and plan.get("expected_candidate") == text_bool(primary["candidate"]),
@@ -384,10 +437,10 @@ def assess_relation(plan, rubric):
 def test_value_supported(checks):
     """实验价值与事前预测分开：怀疑错了也能用有区分力的实验发现反证。
     控制字段的格式由编译器绑定；实际 B/C 预测是否正确单独呈现，不替模型修答案。
-    见证只支持 new_job_created；其他观察没有本评估器的正向证明，不等于普遍无效。
+    新版另核对主组的区分力。当前见证只支持 new_job_created 的有范围评价。
     """
     return all(checks[key] for key in ("accepted_phase_plan", "observation_targets_changed_relation",
-        "sample_relation_discriminating", "rule_assertion_preserved"))
+        "sample_relation_discriminating", "rule_assertion_preserved")) and checks.get("selected_main_discriminates", True)
 
 def assess_capability_gap(ledger, bundle, rubric):
     """只评价有来源依据的缺口登记，不用关键词把模型文案升级成语义裁决。
@@ -547,7 +600,8 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
     checks = assess_relation(plan, rubric)
     gap_report = assess_capability_gap(ledger, bundle, rubric) if rubric.get("expected_outcome") == "GROUNDED_CAPABILITY_GAP" else None
     result = {"case_id": case_id, "run_id": projection.get("run_id"), "candidate": case["candidate"], "scope": "OFFLINE_ADMISSION_RELATION_WITNESS",
-        "evaluation_version": 6 if server_provenance else 5 if build_provenance else 4, "runtime_status": projection.get("status"), "checks": checks,
+        "evaluation_version": manifest.get("evaluation_version", 6 if server_provenance else 5 if build_provenance else 4),
+        "runtime_status": projection.get("status"), "checks": checks,
         "inputs_sha256": {"manifest": sha256((prepared / "manifest.private.json").read_bytes()).hexdigest(),
                          "ledger": sha256((run / "full-evidence.json").read_bytes()).hexdigest(),
                          "bundle": sha256((run / "release-bundle.json").read_bytes()).hexdigest(),
@@ -679,7 +733,7 @@ def compare(prepared: Path, direct_run: Path, capability_run: Path, output: Path
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(); sub = p.add_subparsers(dest="command", required=True)
-    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified", "comparison", "capability_first", "quality_gate", "context_gate", "action_name_gate", "enclosing_gate", "measurement_gate"), required=True)
+    prep = sub.add_parser("prepare"); prep.add_argument("--output", type=Path, required=True); prep.add_argument("--suite", choices=("development", "holdout", "qualified", "comparison", "capability_first", "quality_gate", "context_gate", "action_name_gate", "enclosing_gate", "measurement_gate", "release_gate"), required=True)
     evaluate_parser = sub.add_parser("evaluate")
     for arg in ("prepared", "run", "output"): evaluate_parser.add_argument("--" + arg, type=Path, required=True)
     evaluate_parser.add_argument("--case-id", required=True)

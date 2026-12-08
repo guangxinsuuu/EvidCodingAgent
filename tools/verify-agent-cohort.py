@@ -82,6 +82,9 @@ def freeze(prepared, folder, model, model_digest, server_profile):
     manifest = read(prepared / "manifest.private.json")
     if not manifest.get("runtime_build_provenance_required") or not manifest.get("server_profile_provenance_required"):
         raise ValueError("CURRENT_PROVENANCE_REQUIRED")
+    evaluation_version = 7 if manifest.get("suite") == "release_gate" else 6
+    if manifest.get("evaluation_version", 6) != evaluation_version:
+        raise ValueError("COHORT_EVALUATOR_VERSION_MISMATCH")
     cases, fingerprints = [], {"manifest.private.json": hashed(prepared / "manifest.private.json")}
     for case in manifest["cases"]:
         case_id = case["case_id"]
@@ -93,6 +96,8 @@ def freeze(prepared, folder, model, model_digest, server_profile):
         rubric = read(prepared / f"{case_id}-rubric.private.json")
         if rubric["expected_outcome"] not in ("TARGETED_PHASE_PLAN", "GROUNDED_CAPABILITY_GAP"):
             raise ValueError("CASE_EXPECTATION_INVALID")
+        if evaluation_version == 7 and rubric["expected_outcome"] == "TARGETED_PHASE_PLAN" and not rubric.get("qualification", {}).get("discriminating_cases"):
+            raise ValueError("CASE_DISCRIMINATING_ARMS_REQUIRED")
         cases.append({"case_id": case_id, "candidate": case["candidate"], "expected_outcome": rubric["expected_outcome"]})
     if len(cases) != 4 or len({c["case_id"] for c in cases}) != 4 or len({c["candidate"] for c in cases}) != 4 \
             or sum(c["expected_outcome"] == "TARGETED_PHASE_PLAN" for c in cases) != 3:
@@ -111,6 +116,9 @@ def freeze(prepared, folder, model, model_digest, server_profile):
               "negative_semantics": "SEPARATE_REVIEW_REQUIRED_NOT_AUTOMATICALLY_ESTABLISHED",
               "scope": "LOCAL_SYNTHETIC_PLANNING_COHORT", "business_execution_authorized": False,
               "current_candidate_coverage": [], "final_eligible": False}
+    if evaluation_version == 7:
+        # 新评分口径与输入一并冻结。旧组留在原 v6 口径，恢复不得静默降级主组要求。
+        policy["evaluation_version"] = evaluation_version
     folder.mkdir(mode=0o700, parents=True)
     private(folder / "policy.private.json", policy)
     return {"status": "FROZEN", "slots": len(policy["slots"]), "policy_sha256": hashed(folder / "policy.private.json")}
@@ -149,6 +157,9 @@ def frozen(folder):
         path = (ROOT / name).resolve()
         if not path.is_relative_to(ROOT) or hashed(path) != expected:
             raise ValueError("COHORT_IMPLEMENTATION_DRIFT")
+    manifest = read(prepared / "manifest.private.json")
+    if policy.get("evaluation_version", 6) != manifest.get("evaluation_version", 6):
+        raise ValueError("COHORT_EVALUATOR_VERSION_MISMATCH")
     return policy, prepared, hashed(policy_path)
 
 
@@ -156,7 +167,7 @@ def check_run(policy, slot, ledger, config, evaluation):
     """独立评价已核对 B/C 和原件；这里再核对组内固定条件与未结算调用，禁止换模型/seed。"""
     state = ledger["run"]["state"]
     identities = state["identities"]
-    if evaluation.get("evaluation_version") != 6 or evaluation.get("run_id") != state["run_id"] \
+    if evaluation.get("evaluation_version") != policy.get("evaluation_version", 6) or evaluation.get("run_id") != state["run_id"] \
             or evaluation.get("candidate") != slot["candidate"] or evaluation.get("case_id") != slot["case_id"] \
             or evaluation.get("expected_outcome") != slot["expected_outcome"]:
         raise ValueError("COHORT_EVALUATION_BINDING_MISMATCH")

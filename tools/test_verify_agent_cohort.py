@@ -79,6 +79,23 @@ class CohortTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):self.freeze()
         self.assertFalse(self.folder.exists(),'不能悄悄生成校准确认来消除缺项')
 
+    def test_release_gate_pins_its_scoring_version_and_requires_independent_main_arm_witnesses(self):
+        self.manifest.update(suite="release_gate", evaluation_version=7)
+        self.write_manifest()
+        with self.assertRaisesRegex(ValueError, "CASE_DISCRIMINATING_ARMS_REQUIRED"):
+            self.freeze()
+        for case in self.manifest["cases"][:3]:
+            rubric = self.prepared / f"{case['case_id']}-rubric.private.json"
+            value = module.read(rubric)
+            value["qualification"]["discriminating_cases"] = ["late_usage"]
+            rubric.write_text(json.dumps(value))
+        policy = self.freeze()
+        self.assertEqual(policy["evaluation_version"], 7)
+        policy["evaluation_version"] = 6
+        (self.folder / "policy.private.json").write_text(json.dumps(policy))
+        with self.assertRaisesRegex(ValueError, "COHORT_EVALUATOR_VERSION_MISMATCH"):
+            module.frozen(self.folder)
+
     def test_source_and_bundle_drift_invalidate_frozen_cohort(self):
         self.freeze();self.script.write_text('changed implementation')
         with self.assertRaisesRegex(ValueError,'IMPLEMENTATION_DRIFT'):module.frozen(self.folder)
