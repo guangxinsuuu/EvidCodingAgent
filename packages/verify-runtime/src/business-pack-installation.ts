@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseBusinessPackBinding, type BusinessPackBinding } from "@egap/contracts";
@@ -8,7 +8,26 @@ import { digest, requireThat, type Json } from "./types.js";
 const roles = ["knowledge", "execution", "acceptance"] as const;
 const hash = /^[0-9a-f]{64}$/;
 const relativeFile = /^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/;
+const maxAssetBytes = 1024 * 1024;
 const isObject = (value: unknown): value is Json => value !== null && typeof value === "object" && !Array.isArray(value);
+
+/** 从同一文件描述符验证类型、大小和 inode。限制实际读取，拒绝符号链接、管道和读取期间的大小变化。 */
+function readInstalledFile(path: string | URL) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const info = fstatSync(fd, {bigint:true});
+    requireThat(info.isFile() && info.size <= BigInt(maxAssetBytes), "BUSINESS_ASSET_FILE_INVALID");
+    const data = Buffer.alloc(Number(info.size) + 1);
+    let size = 0;
+    while (size < data.length) {
+      const read = readSync(fd, data, size, data.length - size, null);
+      if (!read) break;
+      size += read;
+    }
+    requireThat(size === Number(info.size), "BUSINESS_ASSET_FILE_CHANGED");
+    return { data: data.subarray(0, size), identity: `${info.dev}:${info.ino}` };
+  } finally { closeSync(fd); }
+}
 
 /**
  * 启动配置 → 业务安装锁 → 三组各自的版本和实物摘要。
@@ -16,7 +35,7 @@ const isObject = (value: unknown): value is Json => value !== null && typeof val
  * 登记联调资产只具本地校准范围。公司级签名与独立发布流程需要自己的授权适配器。
  */
 export function readBusinessPackInstallation(source: URL, installationRoot: URL): BusinessPackBinding {
-  const record: unknown = JSON.parse(readFileSync(source, "utf8"));
+  const record: unknown = JSON.parse(readInstalledFile(source).data.toString("utf8"));
   requireThat(isObject(record) && Object.keys(record).length === 4 &&
     record.schema_version === 1 && record.authority_scope === "LOCAL_CALIBRATION" &&
     isObject(record.files) && Object.keys(record.files).length === roles.length, "BUSINESS_PACK_INSTALLATION_INVALID");
@@ -33,13 +52,13 @@ export function readBusinessPackInstallation(source: URL, installationRoot: URL)
       const absolute = resolve(root, path);
       const physical = realpathSync(absolute);
       const inside = relative(root, physical);
-      // 不跨目录或跟随符号链接。一个已登记实物也不能同时充当执行和验收资产。
-      requireThat(absolute === physical && inside !== ".." && !inside.startsWith("../") && !isAbsolute(inside) &&
-        !identities.has(physical), "BUSINESS_ASSET_INSTALLATION_BOUNDARY");
-      identities.add(physical);
-      const info = statSync(physical);
-      requireThat(info.isFile() && info.size <= 1024 * 1024, "BUSINESS_ASSET_FILE_INVALID");
-      const observed = createHash("sha256").update(readFileSync(physical)).digest("hex");
+      requireThat(absolute === physical && inside !== ".." && !inside.startsWith("../") && !isAbsolute(inside),
+        "BUSINESS_ASSET_INSTALLATION_BOUNDARY");
+      // 不同路径的硬链接仍是同一份可修改实物。三类资产按打开的 inode 去重。
+      const asset = readInstalledFile(physical);
+      requireThat(!identities.has(asset.identity), "BUSINESS_ASSET_INSTALLATION_BOUNDARY");
+      identities.add(asset.identity);
+      const observed = createHash("sha256").update(asset.data).digest("hex");
       requireThat(observed === expected, "BUSINESS_ASSET_BYTES_MISMATCH");
     }
   }

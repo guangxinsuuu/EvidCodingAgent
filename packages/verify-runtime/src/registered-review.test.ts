@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { linkSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
@@ -105,6 +105,12 @@ test("安装侧检查实际文件并拒绝用同一实物覆盖执行和验收�
     writeFileSync(manifest, JSON.stringify({ ...installation,
       binding: { ...binding, acceptance: { ...binding.acceptance, sha256: binding.execution.sha256 } },
       files: { ...files, acceptance: files.execution } }));
+    assert.throws(() => readBusinessPackInstallation(manifest, root), /BUSINESS_ASSET_INSTALLATION_BOUNDARY/);
+    const aliased = { "checker-link.json": sha("runner") };
+    linkSync(join(folder, "runner.json"), join(folder, "checker-link.json"));
+    writeFileSync(manifest, JSON.stringify({ ...installation,
+      binding: { ...binding, acceptance: { ...binding.acceptance, sha256: digest(aliased) } },
+      files: { ...files, acceptance: aliased } }));
     assert.throws(() => readBusinessPackInstallation(manifest, root), /BUSINESS_ASSET_INSTALLATION_BOUNDARY/);
   } finally {
     rmSync(folder, { recursive: true, force: true });
