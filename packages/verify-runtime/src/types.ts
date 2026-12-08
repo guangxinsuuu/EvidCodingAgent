@@ -54,6 +54,8 @@ export interface RuntimeConfig {
   /** 仅结果 Worker 可开启。先从 MCP 核对本轮必需原件，再让 Graph 选择新调查。 */
   phaseResultIntake?:"BOUND_ORIGINALS_V1";
   repairRecheckSource?:RepairRecheckSourcePort;
+  /** 由复验启动器选择，使用相同 READ 预算和出箱核对 C1 的执行状态或独立 QA。 */
+  repairRecheckIntake?:"BOUND_ORIGINALS_V1";
   /** 仅受信启动器可提供；不从 bundle/HTTP/模型读取确认权限。 */
   planningConfirmation?: PlanningConfirmation;
   /** 受信启动配置选择；默认先选能力。DIRECT_DRAFT 仅保留历史接口的对比/兼容路径。 */

@@ -48,6 +48,7 @@ export interface DecisionPromptProjection {
 
 export const boundPlanCloseContextVersion = "BOUND_PLAN_CLOSE_V1";
 export const phaseResultContextVersion = "BOUND_PHASE_RESULT_CONTEXT_V2";
+export const repairRecheckContextVersion = "BOUND_REPAIR_RECHECK_CONTEXT_V1";
 const phaseResultActions=new Set(["UPDATE_DIRECTION","READ","REPORT_FINDING","CLARIFY","STOP"]);
 
 /**
@@ -99,6 +100,25 @@ export function projectPhaseResultContext(view:Json) {
   if(projectedBytes>=fullBytes)return null;
   return {view:projected,receipt:{version:phaseResultContextVersion,full_bytes:fullBytes,projected_bytes:projectedBytes,
     paired_originals_retained:true}};
+}
+
+/**
+ * C1 原件已读齐时只开放 STOP。发送三版本、差异、完整执行状态或 QA 回执、已知缺口
+ * 及上轮反馈。通用规划目录留在原上下文，不挤占本轮解释原件的额度。
+ */
+export function projectRepairRecheckContext(view:Json) {
+  const {allowed_actions:actions,repair_recheck_read_status:status,candidate_recheck:scope,read_receipts:reads}=view;
+  if(!Array.isArray(actions)||actions.length!==1||actions[0]!=="STOP"||
+    (status as Json|undefined)?.status!=="REPAIR_RECHECK_READ_COMPLETE"||!scope||!Array.isArray(reads))return null;
+  const projected={model_context_projection:repairRecheckContextVersion,task:view.task,candidate_recheck:scope,
+    repair_recheck_read_status:status,allowed_actions:actions,requirement_refs:view.requirement_refs,
+    known_gaps:view.known_gaps,changes:view.changes,read_receipts:reads,allowed_evidence_refs:view.allowed_evidence_refs,
+    latest_feedback:view.latest_feedback,current_candidate_coverage:view.current_candidate_coverage,
+    final_eligibility:view.final_eligibility};
+  const fullBytes=Buffer.byteLength(JSON.stringify(view)),projectedBytes=Buffer.byteLength(JSON.stringify(projected));
+  if(projectedBytes>=fullBytes)return null;
+  return {view:projected,receipt:{version:repairRecheckContextVersion,full_bytes:fullBytes,projected_bytes:projectedBytes,
+    recheck_originals_retained:true}};
 }
 
 /** 给模型保留可提交的精确 basis 及双侧 QA 身份。大体积原完成回执仍按材料/READ 引用回看。 */

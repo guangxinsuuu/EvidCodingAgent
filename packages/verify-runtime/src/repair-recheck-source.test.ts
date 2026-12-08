@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {test} from "node:test";
+import {projectRepairRecheckContext,repairRecheckContextVersion} from "./decision-prompt.js";
+import {installedBusinessPack,ProjectReviewAdmission} from "./registered-review.js";
 import {allowedReviewActions} from "./review-profile.js";
 import {repairRecheckReadStatus,type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
-import {sha,validateBundle,type Json,type Material,type RunState} from "./types.js";
+import {Runtime} from "./runtime.js";
+import {digest,sha,validateBundle,type Json,type Material,type ReleaseBundle,type RunState} from "./types.js";
 
 function scope() {
   const products=JSON.parse(readFileSync(new URL("../../../config/external-products.v1.json",import.meta.url),"utf8")).products;
@@ -93,3 +96,88 @@ test("复验读完要求当前 Run 的无断点真回执，始终保留覆盖与
     "REPAIR_RECHECK_READ_REQUIRED");
   assert.equal(repairRecheckReadStatus(bundle,{...state,candidate_epoch:2}).status,"REPAIR_RECHECK_READ_REQUIRED");
 });
+
+test("C1 结算上下文保留完整原件、差异和失败回执，仍有调查动作时使用原视图",()=>{
+  const {bundle,state}=scope();
+  const view={allowed_actions:["READ","STOP"],candidate_recheck:{candidate_sha:bundle.candidate_sha},
+    repair_recheck_read_status:repairRecheckReadStatus(bundle,state),known_gaps:["pending-qa"],
+    latest_feedback:{status:"INVALID",validation_issues:[{path:"/evidence_refs",keyword:"uniqueItems"}]},
+    changes:bundle.changes,capability_catalog:[{unavailable_for_recheck:"x".repeat(2_000)}],read_receipts:state.read_receipts};
+  assert.equal(projectRepairRecheckContext(view),null);
+  state.read_receipts=bundle.materials.map(m=>receipt(m,1,3));
+  const ready={...view,allowed_actions:["STOP"],repair_recheck_read_status:repairRecheckReadStatus(bundle,state),
+    read_receipts:state.read_receipts};
+  const projected=projectRepairRecheckContext(ready)!;
+  assert.equal(projected.receipt.version,repairRecheckContextVersion);
+  assert.deepEqual(projected.view.read_receipts,ready.read_receipts);
+  assert.deepEqual(projected.view.latest_feedback,ready.latest_feedback);
+  assert.deepEqual(projected.view.changes,ready.changes);
+  assert.deepEqual(projected.view.known_gaps,ready.known_gaps);
+  assert.equal("capability_catalog" in projected.view,false);
+});
+
+const databaseUrl=process.env.EGAP_VERIFY_TEST_DATABASE_URL;
+for(const scenario of ["complete","unknown","budget"] as const)test("PG 原件入库先于 C1 模型调用: "+scenario,
+  {skip:!databaseUrl,timeout:15_000},async t=>{
+    const {bundle}=scope(),source=bundle.repair_recheck_source;
+    const pack=installedBusinessPack("ml-inference");
+    bundle.catalog_commit=pack.knowledge.revision;
+    const repository={kind:"LOCAL_REGISTERED_GIT",repository_ref:"ml-inference"} as const;
+    const project=new ProjectReviewAdmission({tenant_id:"fixture:"+randomUUID(),project_id:"ml-recheck",product_id:"ml-inference",
+      repository,comparison:{basis:"REGISTERED_BASELINE",baseline_commit:source.baseline.commit},business_pack:pack});
+    const originalFinding={ref:source.finding_ref,basis:{baseline_sha:source.baseline.commit,candidate_sha:source.repair_input.commit,
+      requirement_ref:source.requirement_ref,obligation_ref:source.obligation_ref}};
+    const path="src/inference_service/worker/queue.py",content="-test baseline\n+test repair input\n";
+    const diff={material_ref:"diff:fixture",kind:"UNTRUSTED_DIFF",title:"C0 protocol fixture",content,sha256:sha(content),
+      git_commit:source.repair_input.commit,path:bundle.product_binding!.logical_prefix+path,source_path:path,repository_id:"ml-inference"};
+    const {repair_recheck_source:_removed,...retained}=bundle;
+    const parent:ReleaseBundle={...retained,candidate_sha:source.repair_input.commit,materials:[diff],
+      changes:[{path:diff.path,source_path:path,status:"M",diff_material_ref:diff.material_ref}],
+      product_binding:{...bundle.product_binding!,candidate:source.repair_input},review_request:{...bundle.review_request!,revision:2,
+        predecessor_run_id:null,candidate:{...bundle.review_request!.candidate,commit:source.repair_input.commit}}};
+    source.original_bundle_digest=digest(parent);
+    const calls:string[]=[];
+    const runtime=new Runtime({databaseUrl:databaseUrl!,registeredProject:project.profile,plannerPrompt:"fixture",
+      model:{name:"unused",endpoint:"http://127.0.0.1:9",digest:sha("unused"),timeoutMs:1000,maxOutputTokens:128},
+      repairRecheckIntake:"BOUND_ORIGINALS_V1",repairRecheckSource:{identity:{fixture:true},async authorize(){return {fixture:true};},
+        async read(request){
+          calls.push(request.operation_id);
+          if(scenario==="unknown")throw new Error("FIXTURE_SOCKET_CLOSED");
+          const material=bundle.materials.find(m=>m.material_ref===request.material_ref)!;
+          const fragment=material.content.split("\n").slice(request.start_line-1,request.end_line).join("\n");
+          return {...request,content:fragment,segment_sha256:sha(fragment)};
+        }}});
+    const ids=[source.original_finding_run_id,source.review_run_id],token=randomUUID()+randomUUID();
+    t.after(async()=>{
+      try {
+        for(const table of ["events","outbox","operations","calls","runs"])
+          await runtime.store.pool.query(`DELETE FROM verify_runtime.${table} WHERE ${table==="runs"?"id":"run_id"}=ANY($1::uuid[])`,[ids]);
+      } finally {await runtime.close();}
+    });
+    await runtime.store.migrate();
+    await runtime.acceptRun(parent,token,{model_calls:2,reads:1,no_progress:1,plan_repairs:0},ids[0],project.freezeTask(parent,repository));
+    // 此处只模拟已登记 Finding 的协议前提。PG 准入仍校验原角色、候选、义务和快照。
+    const previous=await runtime.reconcileProjection(ids[0]!);
+    await runtime.store.pool.query("UPDATE verify_runtime.runs SET state=$2 WHERE id=$1",[ids[0],{...previous,status:"STOPPED",
+      stop_reason:"SCOPED_FINDING_REGISTERED",review_cycle:{registered_finding_ref:source.finding_ref}}]);
+    await runtime.store.pool.query(`INSERT INTO verify_runtime.operations(id,run_id,proposal_id,operation_key,proposal,status,result)
+      VALUES($1,$2,$3,$4,$5,'COMPLETED',$6)`,[source.finding_ref.slice(8),ids[0],randomUUID(),"fixture-finding",
+      {action_kind:"REPORT_FINDING"},{status:"SCOPED_FINDING_REGISTERED_FOR_REVIEW",finding:originalFinding}]);
+    await runtime.acceptRun(bundle,token,{model_calls:2,reads:scenario==="budget"?3:4,no_progress:2,plan_repairs:0},ids[1],
+      project.freezeTask(bundle,repository));
+    const expected=scenario==="complete"?"INTAKE_ORIGINALS_COMPLETE":scenario==="unknown"?
+      "INTAKE_ORIGINAL_NOT_CONFIRMED":"INTAKE_SCOPE_REQUIRES_TARGETED_READ";
+    assert.equal((await runtime.intakeRepairRecheckOriginals(ids[1]!)).status,expected);
+    assert.equal((await runtime.intakeRepairRecheckOriginals(ids[1]!)).status,scenario==="unknown"?"INTAKE_NOT_ADMITTED":expected);
+    const state=await runtime.reconcileProjection(ids[1]!);
+    const count=scenario==="complete"?4:scenario==="unknown"?1:0;
+    assert.equal(calls.length,count);
+    assert.equal(new Set(calls).size,count);
+    assert.equal(state.model_calls_used,0);
+    assert.equal(state.reads_used,count);
+    assert.equal(state.stop_reason,scenario==="unknown"?"MCP_READ_UNCERTAIN":null);
+    assert.equal((state.repair_recheck_read_status as Json).status,scenario==="complete"?"REPAIR_RECHECK_READ_COMPLETE":"REPAIR_RECHECK_READ_REQUIRED");
+    assert.deepEqual((state.read_receipts as Json[]).map(row=>row.read_origin),scenario==="complete"?Array(4).fill("REPAIR_RECHECK_INTAKE"):[]);
+    assert.deepEqual(state.current_candidate_coverage,[]);
+    assert.equal((state.final_eligibility as Json).eligible,false);
+  });

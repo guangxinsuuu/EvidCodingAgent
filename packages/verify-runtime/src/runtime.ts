@@ -18,7 +18,7 @@ import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequir
 import {verifiedReadReceipt} from "./working-evidence.js";
 import {materialReadWindows,readWindowGaps} from "./read-windows.js";
 import { boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
-  projectPhaseResultContext } from "./decision-prompt.js";
+  projectPhaseResultContext, projectRepairRecheckContext, repairRecheckContextVersion } from "./decision-prompt.js";
 import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
 import {observationDefinitionDigest} from "./observation-definitions.js";
 import { phaseUsageFixtureDigest } from "./business-packs/saas-support-phase-fixtures.js";
@@ -40,7 +40,7 @@ interface CallRow {
 }
 type CallSnapshot = CallRow & { run_status: RunState["status"] };
 interface IntakeRead {
-  origin:"PHASE_RESULT_INTAKE";proposal_id:string;candidate_epoch:number;action_kind:"READ";
+  origin:"PHASE_RESULT_INTAKE"|"REPAIR_RECHECK_INTAKE";proposal_id:string;candidate_epoch:number;action_kind:"READ";
   payload:{material_ref:string;start_line:number;end_line:number};
 }
 interface OperationRow { id: string; proposal: RuntimeProposal|IntakeRead; status: string; result: Json | null }
@@ -78,6 +78,8 @@ export class Runtime {
     requireThat(!config.registeredRunFence || this.project, "REGISTERED_RUN_FENCE_REQUIRES_PROJECT", 400);
     requireThat(config.phaseResultIntake===undefined||config.phaseResultIntake==="BOUND_ORIGINALS_V1"&&config.phaseResultSource,
       "PHASE_INTAKE_REQUIRES_CURRENT_RESULT_SOURCE",400);
+    requireThat(config.repairRecheckIntake===undefined||config.repairRecheckIntake==="BOUND_ORIGINALS_V1"&&config.repairRecheckSource,
+      "REPAIR_RECHECK_INTAKE_REQUIRES_SOURCE",400);
     this.store = new Store(config.databaseUrl);
     const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
       "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "phase-assertions.js", "plan-semantics.js", "capability-selection.js", "source-investigation.js", "read-windows.js", "investigation-reading.js", "phase-result-source.js", "paired-inputs.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
@@ -114,6 +116,7 @@ export class Runtime {
       ...(config.repairRecheckSource?{repair_recheck_source:config.repairRecheckSource.identity,
         repair_recheck_read_transport:"MCP_REPAIR_RECHECK",repair_recheck_prompt_sha256:sha(repairRecheckPrompt),
         repair_recheck_diagnostic_prompt_sha256:sha(repairRecheckDiagnosticPrompt)}:{}),
+      ...(config.repairRecheckIntake?{repair_recheck_intake:config.repairRecheckIntake,repair_recheck_context:repairRecheckContextVersion}:{}),
       capability_contract_sha256: capabilityContractDigest,
       phase_contract_sha256: digest(phaseContract),
       planning_registry_sha256: planningForProduct(productId).identity,
@@ -373,18 +376,30 @@ export class Runtime {
   /** Worker 对 UNKNOWN/待入库结果只对账，不触发任何新模型或 MCP 调用。 */
   async reconcileProjection(id: string): Promise<Json> { return this.projection(id, { dispatchReads: false }); }
 
-  /**
-   * 已结算实验 → 当前 Run 的四份绑定原件 → 正常 READ 预算、出箱和回执 → 同一 Graph。
-   * 这是受信 Worker 的入口，不接收模型提案、原件内容或任意材料 ID。每次只预留
-   * 一个读取并当场结算，避免将多个串行 MCP 请求塞入同一个派发截止期。
-   */
+  /** 配对实验 Worker 从当前 permit 读取四份结果原件，Graph 再决定补哪些材料。 */
   async intakePhaseResultOriginals(id:string):Promise<Json> {
     requireThat(this.config.phaseResultIntake==="BOUND_ORIGINALS_V1","PHASE_INTAKE_NOT_INSTALLED",403);
+    return this.intakeBoundOriginals(id,"PHASE_RESULT_INTAKE");
+  }
+  /** C1 Worker 从新许可读取三份状态或四份 QA 原件，各自保留原来的来源权威。 */
+  async intakeRepairRecheckOriginals(id:string):Promise<Json> {
+    requireThat(this.config.repairRecheckIntake==="BOUND_ORIGINALS_V1","REPAIR_RECHECK_INTAKE_NOT_INSTALLED",403);
+    return this.intakeBoundOriginals(id,"REPAIR_RECHECK_INTAKE");
+  }
+  /**
+   * Worker → 已绑定材料 → 正常 READ 预算、出箱与回执 → 同一 Graph。
+   * 入口只接 Run ID。每次预留并结算一个读取，避免累加多个 MCP 请求的派发期限。
+   */
+  private async intakeBoundOriginals(id:string,origin:IntakeRead["origin"]):Promise<Json> {
+    const phase=origin==="PHASE_RESULT_INTAKE";
+    const manifest=(bundle:RunRow["bundle"])=>bundle.task_mode==="RELEASE_VERIFICATION"?
+      (phase?bundle.phase_result_source:bundle.repair_recheck_source):undefined;
+    const transport=phase?"MCP_PHASE_RESULT":"MCP_REPAIR_RECHECK";
     await this.sourceAccess(id);
     const beforeModel=await this.store.transaction(async client=>{
       const row=await this.store.lock(client,id);
-      requireThat(row.state.config_digest===this.configDigest&&row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.phase_result_source,
-        "PHASE_INTAKE_RUN_NOT_BOUND",403);
+      requireThat(row.state.config_digest===this.configDigest&&manifest(row.bundle)?.review_run_id===id,
+        phase?"PHASE_INTAKE_RUN_NOT_BOUND":"REPAIR_RECHECK_INTAKE_RUN_NOT_BOUND",403);
       return row.state.status==="ACTIVE"&&row.state.model_calls_used===0;
     });
     if(!beforeModel)return {status:"INTAKE_NOT_ADMITTED"};
@@ -398,10 +413,11 @@ export class Runtime {
         if(state.status!=="ACTIVE"||state.model_calls_used>0)
           return {status:"INTAKE_NOT_ADMITTED"} as const;
         this.active(row);
-        requireThat(bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.phase_result_source,
-          "PHASE_INTAKE_REQUIRES_CURRENT_RESULT_SOURCE",403);
-        const originals=bundle.phase_result_source.materials.map(entry=>bundle.materials.find(m=>m.material_ref===entry.material_ref)!);
-        const receipts=state.read_receipts.filter(receipt=>verifiedReadReceipt(bundle,state,receipt));
+        const source=manifest(bundle);
+        requireThat(bundle.task_mode==="RELEASE_VERIFICATION"&&source?.review_run_id===id,
+          phase?"PHASE_INTAKE_REQUIRES_CURRENT_RESULT_SOURCE":"REPAIR_RECHECK_INTAKE_REQUIRES_SOURCE",403);
+        const originals=source.materials.map(entry=>bundle.materials.find(m=>m.material_ref===entry.material_ref)!);
+        const receipts=state.read_receipts.filter(receipt=>receipt.transport===transport&&verifiedReadReceipt(bundle,state,receipt));
         const remaining=originals.flatMap(material=>materialReadWindows(bundle,{read_receipts:receipts},material)
           .map(({start_line,end_line})=>({material_ref:material.material_ref,start_line,end_line})));
         if(originals.some(m=>readWindowGaps(m).length)||remaining.length>state.limits.reads-state.reads_used)
@@ -412,13 +428,14 @@ export class Runtime {
         // 崩溃后只从原出箱恢复未派发的动作。拒绝、在途或未知动作不能换 ID 重读。
         const existing=await client.query("SELECT id FROM verify_runtime.operations WHERE run_id=$1 AND operation_key=$2",[id,key]);
         if(existing.rowCount)return {status:"INTAKE_ORIGINAL_NOT_CONFIRMED"} as const;
-        const operationId=randomUUID(),proposal:IntakeRead={origin:"PHASE_RESULT_INTAKE",proposal_id:randomUUID(),
+        const operationId=randomUUID(),proposal:IntakeRead={origin,proposal_id:randomUUID(),
           candidate_epoch:state.candidate_epoch,action_kind:"READ",payload};
         await client.query(`INSERT INTO verify_runtime.operations(id,run_id,proposal_id,operation_key,proposal,status)
           VALUES($1,$2,$3,$4,$5,'QUEUED')`,[operationId,id,proposal.proposal_id,key,proposal]);
         await client.query("INSERT INTO verify_runtime.outbox(id,run_id,kind,status) VALUES($1,$2,'READ','PENDING')",[operationId,id]);
         state.reads_used++;
-        await this.store.event(client,state,"PHASE_RESULT_ORIGINAL_RESERVED",{operation_id:operationId,...payload});
+        await this.store.event(client,state,phase?"PHASE_RESULT_ORIGINAL_RESERVED":"REPAIR_RECHECK_ORIGINAL_RESERVED",
+          {operation_id:operationId,...payload});
         await this.store.save(client,state);
         return {status:"INTAKE_READ_QUEUED",operationId} as const;
       });
@@ -491,7 +508,8 @@ export class Runtime {
       // 收口池与动作仍由 Runtime 准入。这里只缩减发送给模型的导航，保留原裁决依据和恢复身份。
       const closeContext = closing && capabilityFirst(s) ? projectBoundPlanCloseContext(view) : null;
       const resultContext=this.config.phaseResultIntake&&capabilityFirst(s)?projectPhaseResultContext(view):null;
-      const projectedContext=closeContext??resultContext;
+      const recheckContext=this.config.repairRecheckIntake?projectRepairRecheckContext(view):null;
+      const projectedContext=closeContext??resultContext??recheckContext;
       const modelView = projectedContext?.view ?? view;
       const recheck=row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.repair_recheck_source;
       const promptProjection=!recheck&&row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.schema_version===2&&capabilityFirst(s)

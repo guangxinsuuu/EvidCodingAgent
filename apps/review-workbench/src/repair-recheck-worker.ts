@@ -4,7 +4,7 @@ import path from "node:path";
 import {pathToFileURL} from "node:url";
 import {ProjectReviewAdmission,Runtime} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
-import {digest,validateBundle,type Json} from "@egap/verify-runtime/review-inputs";
+import {digest,validateBundle,type Json,type RepairRecheckSourcePort} from "@egap/verify-runtime/review-inputs";
 import {launchGraph} from "./evidence-worker.js";
 import {loadPhaseResultWorker} from "./phase-result-config.js";
 import {PhaseResultLease,phaseLaunchCredential,publishPrivateOnce} from "./phase-result-launch-store.js";
@@ -78,7 +78,7 @@ function bindOriginal(original:unknown,runId:string,permitId:string,diagnostic:b
 
 /**
  * 操作员 CLI → 原 Finding → C1 原生 QA → MCP → 同一 LangGraph / Runtime。
- * PG 锁和私有启动规格组成恢复身份。status 只对账已有状态，run 才会让模型选 READ 或 STOP。
+ * PG 锁和私有启动规格组成恢复身份。run 先读取已绑定的原件，status 只查看已登记状态。
  */
 export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"status",abort:AbortSignal):Promise<Json> {
   const installation=await loadInstallation(filename);
@@ -115,9 +115,12 @@ export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"st
     const source=new McpRepairRecheckSource(registry,new McpRepairRecheckReader(
       `http://127.0.0.1:${address.port}/mcp`,mcpToken),task);
     const build=workerBuild(diagnostic);
+    // READ 与模型上下文使用同一个冻结来源。确认源或 session 锁在调用跨边界时仍有效。
+    const fenced:RepairRecheckSourcePort={identity:{...source.identity,worker_build:build,fence:"PG_SESSION_V1"},
+      async authorize(bundle){await fence();const result=await source.authorize(bundle);await fence();return result;},
+      async read(request){await fence();const result=await source.read(request);await fence();return result;}};
     runtime=new Runtime({databaseUrl:prior.databaseUrl,model:prior.model,plannerPrompt:"REPAIR_RECHECK_REVIEW_V1",
-      registeredProject:project.profile,repairRecheckSource:{identity:{...source.identity,worker_build:build,fence:"PG_SESSION_V1"},
-        authorize:bundle=>source.authorize(bundle),read:request=>source.read(request)}});
+      registeredProject:project.profile,repairRecheckSource:fenced,repairRecheckIntake:"BOUND_ORIGINALS_V1"});
     const directory=path.join(PHASE_WORKER_ROOT,"artifacts/repair-recheck-review",runId);
     const spec={schema_version:1,run_id:runId,installation_digest:installation.installationDigest,task_digest:digest(task),
       limits:prior.limits,runtime_config_digest:runtime.configDigest,worker_build:build};
@@ -125,7 +128,14 @@ export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"st
     await fence();
     await runtime.acceptRun(task,credential.identity.token,prior.limits,runId,registeredTask);
     let projection=await runtime.reconcileProjection(runId),graphStarted=false,graphInterrupted=false;
-    if(mode==="run"&&projection.status==="ACTIVE"&&!phaseWorkerSummary(runId,projection,false,false).pending_reconciliation) {
+    const runnable=()=>projection.status==="ACTIVE"&&!phaseWorkerSummary(runId,projection,false,false).pending_reconciliation;
+    let intake:Json|undefined;
+    if(mode==="run"&&runnable()&&projection.model_calls_used===0) {
+      await fence();
+      intake=await runtime.intakeRepairRecheckOriginals(runId);
+      projection=await runtime.reconcileProjection(runId);
+    }
+    if(mode==="run"&&runnable()) {
       await fence();
       api=createVerifyServer(runtime);await api.listen({host:"127.0.0.1",port:0});
       const runtimeAddress=api.server.address();
@@ -142,6 +152,7 @@ export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"st
     await publishPrivateOnce(path.join(directory,`projection.${digest(projection)}.private.json`),Buffer.from(JSON.stringify(projection)));
     return {...phaseWorkerSummary(runId,projection,graphStarted,graphInterrupted),status:"REPAIR_RECHECK_REVIEW_SNAPSHOT",
       candidate_sha:binding.candidate.commit,experiment_run_id:binding.experiment_run_id,read_status:proof.status,
+      ...(intake?{original_intake_status:intake.status}:{}),
       ...(diagnostic?{purpose:"EXECUTION_DIAGNOSTIC",business_verdict:"NOT_EVALUATED"}:{}),
       remaining_materials:(proof.unread_material_refs as unknown[]).length,current_candidate_coverage:[],final_eligible:false};
   } finally {
