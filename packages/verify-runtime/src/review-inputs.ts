@@ -8,7 +8,7 @@ export type {RunState} from "./types.js";
 export type {PhaseResultTaskBinding,PhaseResultReviewBundle,PhaseResultSourcePort} from "./phase-result-source.js";
 export {SourceReaderSet} from "./source-authority.js";
 export type {SourceReader} from "./source-authority.js";
-export {validateModelConfig} from "./model.js";
+export {invokeLocalModel,validateModelConfig} from "./model.js";
 export {ProjectReviewAdmission, installedBusinessPack} from "./registered-review.js";
 export type {RegisteredReviewProject} from "./registered-review.js";
 /** 只读反例评估供可信装配/测试复核；实际登记仍须 Runtime 鉴权和事务。 */

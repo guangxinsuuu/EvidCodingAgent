@@ -39,10 +39,12 @@ function briefFor(tenant:string):PhaseRepairBrief {
   return {...body,brief_ref:"repair-brief:"+fingerprint,brief_digest:fingerprint};
 }
 
-async function setup(t:TestContext,ttl=3600,source?:Pick<PhaseRepairBrief,"source"|"proposed_source_paths">,maxRunSeconds=90) {
+async function setup(t:TestContext,ttl=3600,source?:Pick<PhaseRepairBrief,"source"|"proposed_source_paths">,
+  maxRunSeconds=90,provider?:LocalRepairPolicy["provider"]) {
   const webStore=new ReviewStore(databaseUrl!),store=new RepairApprovalStore(webStore.pool);
   const owner:Actor={id:"repair-source:"+randomUUID(),display_name:"协议测试负责人",role:"SOURCE",tenant_id:"repair-test:"+randomUUID()};
-  const policy:LocalRepairPolicy={approver_actor_id:owner.id,allowed_paths:[sourcePath],approval_ttl_seconds:ttl,max_run_seconds:maxRunSeconds};
+  const policy:LocalRepairPolicy={approver_actor_id:owner.id,allowed_paths:[sourcePath],approval_ttl_seconds:ttl,max_run_seconds:maxRunSeconds,
+    ...(provider?{provider}:{})};
   const initial=briefFor(owner.tenant_id);
   const {brief_ref:_ref,brief_digest:_digest,...body}=initial;
   const exact={...body,...source},fingerprint=digest(exact);
@@ -178,6 +180,33 @@ pgTest("与执行器竞争的撤销按记录结果显示已阻止或可能在途
     assert.equal(view.attempt?.state,"BLOCKED_BEFORE_DISPATCH");
     assert.equal(view.possibly_dispatched,false);
   }
+});
+
+pgTest("真实编码通道只接受已审通道，旧校准授权不能变成模型源码发送权",async t=>{
+  const provider={adapter:"codex-local-stdio.v1",execution_mode:"live",identity_digest:"8".repeat(64)} as const;
+  const legacy=await setup(t),scoped=await setup(t,3600,undefined,90,provider);
+  await legacy.store.decide(legacy.id,legacy.owner,legacy.approval());
+  let calls=0;
+  const unexpected:CodingProposalPort={identity:provider,async propose(){calls++;throw new Error("not admitted");}};
+  // 通道校验在准备 Git 源码和保留额度前，路径甚至无需存在。
+  await assert.rejects(runLocalRepair(legacy.store,legacy.id,"/unavailable","/unavailable",unexpected),code("REPAIR_PROVIDER_OUTSIDE_APPROVAL"));
+  assert.equal((await legacy.store.view(legacy.id,legacy.owner)).attempt,null);
+  assert.equal(calls,0);
+  await scoped.store.decide(scoped.id,scoped.owner,scoped.approval());
+  const view=await scoped.store.view(scoped.id,scoped.owner);
+  assert.deepEqual(view.reviewed_object.approved_provider,provider);
+  const request=bindRepairReservation(view.reviewed_object,randomUUID());
+  await scoped.store.reserve(request);
+  const wrong={...provider,identity_digest:"9".repeat(64)};
+  await assert.rejects(scoped.store.beginDispatch(request,wrong),code("REPAIR_PROVIDER_OUTSIDE_APPROVAL"));
+  await assert.rejects(scoped.store.beginDispatch(request),code("REPAIR_PROVIDER_OUTSIDE_APPROVAL"));
+  const granted=await scoped.store.beginDispatch(request,provider);
+  assert.equal(granted.dispatch_authorized,true);
+  const receipt={provider:wrong,result:{status:"NO_CHANGE_PROPOSED"},usage:{input_tokens:null,output_tokens:null},
+    business_verified:false,release_authorized:false} as const;
+  await assert.rejects(scoped.store.settleDispatch(request,granted.dispatch_id!,receipt),code("REPAIR_PROVIDER_OUTSIDE_APPROVAL"));
+  await scoped.store.settleDispatch(request,granted.dispatch_id!,{...receipt,provider});
+  assert.deepEqual((await scoped.store.outcome(request))?.provider,provider);
 });
 
 async function localCandidate(t:TestContext,maxRunSeconds=90) {

@@ -44,6 +44,7 @@
     "review:worker": "pnpm build && node apps/review-workbench/dist/evidence-worker.js",
     "review:phase-results": "pnpm build && node apps/review-workbench/dist/phase-result-cli.js",
     "review:final": "pnpm build && node apps/review-workbench/dist/protected-final-cli.js",
+    "review:repair-codex": "pnpm build && node apps/review-workbench/dist/codex-local-repair-cli.js",
     "review:repair-recheck": "pnpm build && node apps/review-workbench/dist/repair-recheck-worker.js",
     "test:review": "pnpm build && node --test apps/review-workbench/dist/*.test.js",
     "test:github-app": "pnpm build && node --test --test-concurrency=1 apps/github-app/dist/*.test.js",

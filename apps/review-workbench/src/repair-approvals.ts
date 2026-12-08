@@ -9,6 +9,7 @@ export interface LocalRepairPolicy {
   allowed_paths:readonly string[];
   approval_ttl_seconds:number;
   max_run_seconds:number;
+  provider?:LiveRepairProvider;
 }
 export interface RepairReviewObject {
   schema_version:1;
@@ -18,6 +19,7 @@ export interface RepairReviewObject {
   allowed_paths:readonly string[];
   approval_ttl_seconds:number;
   budget:{attempts:1;max_run_seconds:number};
+  approved_provider?:LiveRepairProvider;
   release_authorized:false;
 }
 interface Installation {id:string;object:RepairReviewObject;readCurrent:()=>Promise<PhaseRepairBrief>}
@@ -43,9 +45,11 @@ export type RepairAttemptResult=
   |{status:"CANDIDATE_PROPOSED";candidate_digest:string;candidate_commit:string;candidate_tree:string}
   |{status:"NO_CHANGE_PROPOSED"|"SCOPE_CHANGE_REQUEST"}
   |{status:"PROPOSAL_REJECTED"|"UNKNOWN";code:string};
+type RepairProviderIdentity={adapter:string;execution_mode:"scripted-fake"|"live";identity_digest:string};
+type LiveRepairProvider=RepairProviderIdentity&{execution_mode:"live"};
 export interface RepairDispatchReceipt {
   result:RepairAttemptResult;
-  provider:{adapter:string;execution_mode:"scripted-fake"|"live";identity_digest:string};
+  provider:RepairProviderIdentity;
   usage:{input_tokens:number|null;output_tokens:number|null};
   business_verified:false;
   release_authorized:false;
@@ -64,16 +68,30 @@ function exact(value:Record<string,unknown>,keys:string[]):boolean {
 function positive(value:unknown,max:number):value is number {
   return typeof value==="number"&&Number.isSafeInteger(value)&&value>=1&&value<=max;
 }
+function isRepairProvider(value:unknown):value is RepairProviderIdentity {
+  return object(value)&&exact(value,["adapter","execution_mode","identity_digest"])&&
+    typeof value.adapter==="string"&&personnelId.test(value.adapter)&&
+    (value.execution_mode==="scripted-fake"||value.execution_mode==="live")&&
+    typeof value.identity_digest==="string"&&repairApprovalId.test(value.identity_digest);
+}
+
+/**
+ * 固定人员批准覆盖具体编码通道。旧审批未登记模型身份，仍可走原脚本校准；
+ * Live 需要审批正文中的适配器及身份摘要完全一致。
+ */
+export function assertRepairProvider(review:RepairReviewObject,provider:unknown):void {
+  requireThat(review.approved_provider ?
+    isRepairProvider(provider)&&digest(provider)===digest(review.approved_provider) :
+    provider===undefined||isRepairProvider(provider)&&provider.execution_mode==="scripted-fake",
+    "REPAIR_PROVIDER_OUTSIDE_APPROVAL");
+}
 
 /** 回执只允许稳定状态、标识和计量。模型正文留在私有提案原件，不进审批详情。 */
 export function validateRepairDispatchReceipt(value:unknown):asserts value is RepairDispatchReceipt {
   const validUsage=(count:unknown)=>count===null||typeof count==="number"&&Number.isSafeInteger(count)&&count>=0;
   requireThat(object(value)&&exact(value,["result","provider","usage","business_verified","release_authorized"])&&
     value.business_verified===false&&value.release_authorized===false&&
-    object(value.provider)&&exact(value.provider,["adapter","execution_mode","identity_digest"])&&
-    typeof value.provider.adapter==="string"&&personnelId.test(value.provider.adapter)&&
-    (value.provider.execution_mode==="scripted-fake"||value.provider.execution_mode==="live")&&
-    typeof value.provider.identity_digest==="string"&&repairApprovalId.test(value.provider.identity_digest)&&
+    isRepairProvider(value.provider)&&
     object(value.usage)&&exact(value.usage,["input_tokens","output_tokens"])&&
     validUsage(value.usage.input_tokens)&&validUsage(value.usage.output_tokens)&&object(value.result),
     "REPAIR_OUTCOME_INVALID",400);
@@ -95,13 +113,16 @@ export function validateRepairDispatchReceipt(value:unknown):asserts value is Re
 
 /** 只接受安装者选择的明确源码路径。浏览器不能在批准时扩大写范围或追加预算。 */
 export function validateLocalRepairPolicy(value:unknown):LocalRepairPolicy {
-  requireThat(object(value)&&exact(value,["approver_actor_id","allowed_paths","approval_ttl_seconds","max_run_seconds"])&&
+  requireThat(object(value)&&exact(value,["approver_actor_id","allowed_paths","approval_ttl_seconds","max_run_seconds",
+    ...(Object.hasOwn(value,"provider")?["provider"]:[])])&&
     typeof value.approver_actor_id==="string"&&personnelId.test(value.approver_actor_id)&&
     Array.isArray(value.allowed_paths)&&value.allowed_paths.length>=1&&value.allowed_paths.length<=32&&
     new Set(value.allowed_paths).size===value.allowed_paths.length&&value.allowed_paths.every(path=>
       typeof path==="string"&&path.length<=512&&/^[A-Za-z0-9_./-]+$/.test(path)&&
       path.split("/").every(part=>part&&part!=="."&&part!==".."&&!part.startsWith(".")))&&
-    positive(value.approval_ttl_seconds,86_400)&&positive(value.max_run_seconds,3_600),"REPAIR_POLICY_INVALID",400);
+    positive(value.approval_ttl_seconds,86_400)&&positive(value.max_run_seconds,3_600)&&
+    (!Object.hasOwn(value,"provider")||isRepairProvider(value.provider)&&value.provider.execution_mode==="live"),
+    "REPAIR_POLICY_INVALID",400);
   return value as unknown as LocalRepairPolicy;
 }
 
@@ -116,6 +137,7 @@ function makeReviewObject(brief:PhaseRepairBrief,policyInput:LocalRepairPolicy):
   return {schema_version:1,action:"LOCAL_ISOLATED_CODE_REPAIR",brief:structuredClone(brief),
     approver_actor_id:policy.approver_actor_id,allowed_paths:[...policy.allowed_paths].sort(),
     approval_ttl_seconds:policy.approval_ttl_seconds,budget:{attempts:1,max_run_seconds:policy.max_run_seconds},
+    ...(policy.provider?{approved_provider:structuredClone(policy.provider)}:{}),
     release_authorized:false};
 }
 /** 内部执行器的输入摘要来自已审对象和一次尝试，不能传入另一份补丁范围或执行预算。 */
@@ -181,8 +203,9 @@ export class RepairApprovalStore {
   }
 
   /** 只供受信启动器安装。重复加载同一对象不创建新批准，也不改预算或恢复已撤销对象。 */
-  async install(readCurrent:()=>Promise<PhaseRepairBrief>,policy:LocalRepairPolicy):Promise<string> {
+  async install(readCurrent:()=>Promise<PhaseRepairBrief>,policy:LocalRepairPolicy,expectedId?:string):Promise<string> {
     const reviewed=makeReviewObject(await readCurrent(),policy),id=digest(reviewed);
+    requireThat(expectedId===undefined||id===expectedId,"REPAIR_REVIEW_OBJECT_CONFLICT");
     await this.tx(async c=>{
       const inserted=await c.query(`INSERT INTO egap_repair_reviews.approvals(id,review_run_id,reviewed_object)
         VALUES($1,$2,$3) ON CONFLICT DO NOTHING`,[id,reviewed.brief.review_run_id,reviewed]);
@@ -251,6 +274,7 @@ export class RepairApprovalStore {
     requireThat(row&&digest(row.reviewed_object)===id,"REPAIR_REVIEW_OBJECT_CONFLICT");
     if(row.outcome) {
       validateRepairDispatchReceipt(row.outcome);
+      assertRepairProvider(row.reviewed_object,row.outcome.provider);
       requireThat(row.attempt?.state==="DISPATCH_ADMITTED"&&row.attempt.dispatch_id===row.outcome_dispatch_id,
         "REPAIR_OUTCOME_DISPATCH_CONFLICT");
       requireThat(row.outcome_digest===digest(row.outcome),"REPAIR_OUTCOME_DIGEST_CONFLICT");
@@ -317,7 +341,7 @@ export class RepairApprovalStore {
 
   /** 验证端需要原 dispatch_id 来核对 C1，不从文件或模型接受一个自报派发。 */
   async settledDispatch(request:RepairReservation):Promise<{dispatch_id:string;receipt:RepairDispatchReceipt}|undefined> {
-    this.reservation(request);
+    const target=this.reservation(request);
     const row=(await this.pool.query<{receipt:RepairDispatchReceipt;receipt_digest:string;dispatch_id:string}>(`
       SELECT o.receipt,o.receipt_digest,o.dispatch_id FROM egap_repair_reviews.outcomes o
       JOIN egap_repair_reviews.attempts t ON t.id=o.attempt_id
@@ -325,15 +349,19 @@ export class RepairApprovalStore {
         AND t.state='DISPATCH_ADMITTED' AND t.dispatch_id=o.dispatch_id`,[
       request.approval_id,request.attempt_id,request.payload_digest])).rows[0];
     requireThat(!row||row.receipt_digest===digest(row.receipt),"REPAIR_OUTCOME_DIGEST_CONFLICT");
-    if(row)validateRepairDispatchReceipt(row.receipt);
+    if(row) {
+      validateRepairDispatchReceipt(row.receipt);
+      assertRepairProvider(target.object,row.receipt.provider);
+    }
     return row ? {dispatch_id:row.dispatch_id,receipt:row.receipt} : undefined;
   }
 
   /** 结算真实原尝试。撤销已在途的授权后仍保留事实；相同结算幂等，不开放再派发。 */
   async settleDispatch(request:RepairReservation,dispatchId:string,receipt:RepairDispatchReceipt):Promise<void> {
-    this.reservation(request);
+    const target=this.reservation(request);
     requireThat(uuid.test(dispatchId),"REPAIR_OUTCOME_INVALID",400);
     validateRepairDispatchReceipt(receipt);
+    assertRepairProvider(target.object,receipt.provider);
     const fingerprint=digest(receipt);
     await this.tx(async c=>{
       const row=await this.lock(c,request.approval_id);
@@ -379,8 +407,9 @@ export class RepairApprovalStore {
    * 与撤销共享批准行锁。只有首次成功的本地调用得到一次允许信号；断线后的重查
    * 只能显示原 dispatch_id 可能在途，不能凭重放再次启动 Codex。
    */
-  async beginDispatch(request:RepairReservation) {
+  async beginDispatch(request:RepairReservation,provider?:RepairProviderIdentity) {
     const target=this.reservation(request);
+    assertRepairProvider(target.object,provider);
     await this.fresh(target);
     return this.tx(async c=>{
       const row=await this.lock(c,target.id);
@@ -392,7 +421,8 @@ export class RepairApprovalStore {
       const dispatch=(await c.query<Attempt>(`UPDATE egap_repair_reviews.attempts
         SET state='DISPATCH_ADMITTED',dispatch_id=$2,dispatch_at=clock_timestamp() WHERE id=$1 RETURNING *`,
         [attempt.id,randomUUID()])).rows[0]!;
-      await this.event(c,row.id,"REPAIR_DISPATCH_ADMITTED",{attempt_id:attempt.id,dispatch_id:dispatch.dispatch_id});
+      await this.event(c,row.id,"REPAIR_DISPATCH_ADMITTED",{attempt_id:attempt.id,dispatch_id:dispatch.dispatch_id,
+        ...(provider?{provider:provider}:{})});
       return {dispatch_authorized:true,status:"DISPATCH_ADMITTED",dispatch_id:dispatch.dispatch_id,
         max_run_until:new Date(dispatch.dispatch_at!.getTime()+target.object.budget.max_run_seconds*1000).toISOString(),
         reviewed_object:structuredClone(target.object)};

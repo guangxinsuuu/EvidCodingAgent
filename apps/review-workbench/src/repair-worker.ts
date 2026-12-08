@@ -3,17 +3,25 @@ import path from "node:path";
 import {digest} from "@egap/verify-runtime/review-inputs";
 import {phasePrivateDirectory,publishPrivateOnce} from "./phase-result-launch-store.js";
 import {readPhasePrivateFile} from "./phase-result-mcp.js";
-import {localRepairReservation,validateRepairDispatchReceipt,type RepairApprovalStore,type RepairAttemptResult,type RepairDispatchReceipt,type RepairReservation} from "./repair-approvals.js";
+import {assertRepairProvider,localRepairReservation,validateRepairDispatchReceipt,type RepairApprovalStore,type RepairAttemptResult,type RepairDispatchReceipt,type RepairReservation} from "./repair-approvals.js";
 import {freezeRepairCandidate,prepareRepairWorkspace,readSealedRepairCandidate,validateRepairEdits,type RepairWorkspace} from "./repair-candidate.js";
 
 export interface CodingInput {
   task:{requirement_ref:string;obligation_ref:string;observation_field:string;expected_value:unknown;observed:unknown};
   files:ReadonlyArray<{path:string;sha256:string;source:string}>;
   deadline:string;
+  dispatch_id:string;
+  recordProviderEvidence(kind:"launch"|"model-request"|"model-response"|"cleanup",value:unknown):Promise<void>;
 }
 export interface CodingProposalPort {
   identity:RepairDispatchReceipt["provider"];
   propose(input:CodingInput,signal:AbortSignal):Promise<{proposal:unknown;usage:RepairDispatchReceipt["usage"]}>;
+}
+/** 适配器可能已收取模型回执，但后续的提案格式或沙盒终态失败。原消耗独立结算。 */
+export class RepairProviderError extends Error {
+  constructor(code:string,readonly usage:RepairDispatchReceipt["usage"],readonly outcome:"UNKNOWN"|"PROPOSAL_REJECTED"="UNKNOWN"){
+    super(code);
+  }
 }
 function failure(error:unknown,fallback:string):string {
   // 只将 Worker 自己的稳定错误码写入回执。stdout、源码、DSN 与外部异常原文留在原域。
@@ -70,6 +78,7 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
   validateRepairDispatchReceipt({provider:providerIdentity,result:{status:"NO_CHANGE_PROPOSED"},
     usage:{input_tokens:null,output_tokens:null},business_verified:false,release_authorized:false});
   const reviewed=store.executionObject(approvalId);
+  assertRepairProvider(reviewed,providerIdentity);
   const request=localRepairReservation(reviewed);
   const attemptFolder=path.join(artifactRoot,request.attempt_id);
   const settled=await store.outcome(request);
@@ -85,7 +94,7 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
   const scratch=await mkdtemp(path.join(artifactRoot,".repair-input-"));
   try {
     const workspace=await prepareRepairWorkspace(scratch,sourceCheckout,reviewed);
-    const dispatch=await store.beginDispatch(request);
+    const dispatch=await store.beginDispatch(request,providerIdentity);
     if(!dispatch.dispatch_authorized)return {state:"POSSIBLY_IN_FLIGHT",attempt_id:request.attempt_id,dispatch_id:dispatch.dispatch_id} as const;
     if(!dispatch.dispatch_id||!dispatch.max_run_until)throw new Error("REPAIR_DISPATCH_RECEIPT_INVALID");
     let result:RepairAttemptResult,usage:RepairDispatchReceipt["usage"]={input_tokens:null,output_tokens:null};
@@ -95,7 +104,14 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
       const brief=reviewed.brief;
       const replied=await requestProposal(provider,{task:{requirement_ref:brief.finding.requirement_ref,obligation_ref:brief.finding.obligation_ref,
         observation_field:brief.recheck.observation_field,expected_value:brief.recheck.expected_value,observed:brief.finding.observed},
-        files:sourceInput(workspace),deadline:dispatch.max_run_until},expires);
+        files:sourceInput(workspace),deadline:dispatch.max_run_until,dispatch_id:dispatch.dispatch_id,
+        recordProviderEvidence:async(kind,value)=>{
+          // 仅可信适配器读取回调。候选源码和模型无法选择主机路径或覆盖既有原件。
+          if(!["launch","model-request","model-response","cleanup"].includes(kind))throw new Error("REPAIR_PROVIDER_EVIDENCE_INVALID");
+          const bytes=Buffer.from(JSON.stringify(value)+"\n");
+          if(bytes.length>512*1024)throw new Error("REPAIR_PROVIDER_EVIDENCE_LIMIT");
+          await publishPrivateOnce(path.join(attemptFolder,`provider-${kind}.private.json`),bytes);
+        }},expires);
       usage={input_tokens:knownCount(replied.usage.input_tokens),output_tokens:knownCount(replied.usage.output_tokens)};
       if(Date.now()>expires)throw new Error("REPAIR_DISPATCH_DEADLINE_ELAPSED");
       try {
@@ -108,7 +124,10 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
         result=await freezeRepairCandidate(workspace,proposal,{attempt_id:request.attempt_id,dispatch_id:dispatch.dispatch_id,
           reviewed_object_digest:request.reviewed_object_digest},attemptFolder,date);
       } catch(error) {result={status:"PROPOSAL_REJECTED",code:failure(error,"REPAIR_PROPOSAL_NOT_COLLECTED")};}
-    } catch(error) {result={status:"UNKNOWN",code:failure(error,"REPAIR_PROVIDER_RESULT_UNKNOWN")};}
+    } catch(error) {
+      if(error instanceof RepairProviderError)usage={input_tokens:knownCount(error.usage.input_tokens),output_tokens:knownCount(error.usage.output_tokens)};
+      result={status:error instanceof RepairProviderError?error.outcome:"UNKNOWN",code:failure(error,"REPAIR_PROVIDER_RESULT_UNKNOWN")};
+    }
     const receipt:RepairDispatchReceipt={result,provider:providerIdentity,usage,business_verified:false,release_authorized:false};
     await publishPrivateOnce(path.join(attemptFolder,"outcome.private.json"),Buffer.from(JSON.stringify({
       schema_version:1,input_digest:request.payload_digest,dispatch_id:dispatch.dispatch_id,receipt_digest:digest(receipt),receipt,

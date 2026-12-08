@@ -42,7 +42,7 @@ export function validateModelConfig(model: RuntimeConfig["model"]): void {
  * null 表示未观察到该阶段；开始 POST 仅表示客户端尝试，不能据此断言 Provider 已执行。
  * 不重试、不跟重定向；超时/截断/连接中断不能证明未执行，调用者记 UNKNOWN。
  */
-export async function invokeLocalModel(config: RuntimeConfig["model"], requestText: string): Promise<{
+export async function invokeLocalModel(config: RuntimeConfig["model"], requestText: string, cancelled?:AbortSignal): Promise<{
   raw: string; httpStatus: number; observation: ModelTransportObservation;
 }> {
   const started=performance.now();
@@ -52,14 +52,17 @@ export async function invokeLocalModel(config: RuntimeConfig["model"], requestTe
     dispatch_started_elapsed_ms:null,response_headers_elapsed_ms:null,first_body_byte_elapsed_ms:null,
     elapsed_ms:0,response_bytes_received:0,http_status:null};
   try {
-    const tagsResponse = await fetch(new URL("/api/tags", config.endpoint), { redirect: "error", signal: AbortSignal.timeout(3000) });
+    const preflightDeadline=AbortSignal.timeout(3000);
+    const tagsResponse = await fetch(new URL("/api/tags", config.endpoint), { redirect: "error",
+      signal:cancelled?AbortSignal.any([cancelled,preflightDeadline]):preflightDeadline });
     const tags = await tagsResponse.json() as { models?: { name: string; digest: string }[] } | null;
     requireThat(tagsResponse.ok && Array.isArray(tags?.models) && tags.models.some(m =>
       m && m.name === config.name && m.digest === config.digest), "MODEL_DIGEST_DRIFT");
     observation.identity_check_elapsed_ms=elapsed();
     observation.phase="AWAITING_RESPONSE_HEADERS";
     observation.dispatch_started_elapsed_ms=elapsed();
-    const signal=AbortSignal.timeout(config.timeoutMs);
+    const requestDeadline=AbortSignal.timeout(config.timeoutMs);
+    const signal=cancelled?AbortSignal.any([cancelled,requestDeadline]):requestDeadline;
     const response = await fetch(new URL("/api/chat", config.endpoint), {
       method: "POST", headers: { "content-type": "application/json" }, body: requestText,
       redirect: "error", signal,

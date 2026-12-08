@@ -418,6 +418,8 @@ function renderRepairReview(main, view) {
     ['当前候选 C0', el('code', {}, brief.source.candidate.commit)], ['C0 Git 树', el('code', {}, brief.source.candidate.tree)],
     ['审阅对象摘要', el('code', {}, view.reviewed_object_digest)],
     ['允许修改', listText(reviewed.allowed_paths)],
+    ['编码通道', reviewed.approved_provider ? reviewed.approved_provider.adapter : '本地脚本校准'],
+    ...(reviewed.approved_provider ? [['通道身份摘要', el('code', {}, reviewed.approved_provider.identity_digest)]] : []),
     ['预算', `仅一次尝试，最长 ${reviewed.budget.max_run_seconds} 秒`],
     ['授权有效期', `自批准起 ${reviewed.approval_ttl_seconds} 秒`],
   ]), null),

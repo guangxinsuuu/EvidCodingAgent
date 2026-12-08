@@ -1,0 +1,208 @@
+import {execFile,spawn} from "node:child_process";
+import {once} from "node:events";
+import {lstat} from "node:fs/promises";
+import {isAbsolute} from "node:path";
+import {promisify} from "node:util";
+import type {RuntimeConfig} from "@egap/verify-runtime";
+import {digest,invokeLocalModel,validateModelConfig} from "@egap/verify-runtime/review-inputs";
+import {RepairProviderError,type CodingInput,type CodingProposalPort} from "./repair-worker.js";
+
+export interface LocalCodexConfig {
+  docker_binary:string;docker_socket:string;image_id:string;model:RuntimeConfig["model"];
+}
+const execute=promisify(execFile);
+const sha256=/^sha256:[a-f0-9]{64}$/;
+const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const maxFrame=256*1024;
+const maxPrompt=40*1024;
+type Usage={input_tokens:number|null;output_tokens:number|null};
+type RecordValue=Record<string,unknown>;
+
+function requireThat(value:unknown,code:string):asserts value {if(!value)throw new Error(code);}
+const object=(value:unknown):value is RecordValue=>!!value&&typeof value==="object"&&!Array.isArray(value);
+const exact=(value:RecordValue,keys:readonly string[])=>Object.keys(value).length===keys.length&&keys.every(key=>Object.hasOwn(value,key));
+const knownCount=(value:unknown)=>typeof value==="number"&&Number.isSafeInteger(value)&&value>=0;
+
+function schema(files:CodingInput["files"]){
+  return {type:"object",additionalProperties:false,required:["outcome","reason","edits"],properties:{
+    outcome:{type:"string",enum:["PROPOSE_CHANGES","NO_CHANGE","SCOPE_CHANGE"]},reason:{type:"string"},
+    edits:{type:"array",items:{type:"object",additionalProperties:false,required:["path","before","after"],properties:{
+      path:{type:"string",enum:files.map(file=>file.path)},before:{type:"string"},after:{type:"string"}}}},
+  }};
+}
+
+/**
+ * Codex 只提交每文件一处准确文本替换。宿主依据批准时的源码还原完整文件，再交给
+ * validateRepairEdits() 和 Git 收集器。没有匹配或不唯一时保留候选原样。
+ */
+export function expandLocalCodexEdits(value:unknown,files:CodingInput["files"]):unknown {
+  requireThat(object(value)&&exact(value,["outcome","reason","edits"])&&typeof value.outcome==="string"&&
+    ["PROPOSE_CHANGES","NO_CHANGE","SCOPE_CHANGE"].includes(value.outcome)&&typeof value.reason==="string"&&
+    value.reason.trim().length>0&&value.reason.length<=2500&&Array.isArray(value.edits)&&value.edits.length<=files.length&&
+    (value.outcome==="PROPOSE_CHANGES")===(value.edits.length>0),"REPAIR_CODEX_SCHEMA_INVALID");
+  const edited=new Set<string>();
+  const edits=value.edits.map(change=>{
+    requireThat(object(change)&&exact(change,["path","before","after"])&&typeof change.path==="string"&&
+      typeof change.before==="string"&&change.before.length>0&&typeof change.after==="string"&&
+      change.before!==change.after&&!edited.has(change.path),"REPAIR_CODEX_EDIT_INVALID");
+    const file=files.find(item=>item.path===change.path);
+    requireThat(file,"REPAIR_CODEX_EDIT_OUTSIDE_SCOPE");
+    const index=file.source.indexOf(change.before);
+    requireThat(index>=0&&file.source.indexOf(change.before,index+1)<0,"REPAIR_CODEX_EDIT_NOT_UNIQUE");
+    edited.add(change.path);
+    return {path:file.path,content:file.source.slice(0,index)+change.after+file.source.slice(index+change.before.length)};
+  });
+  return {outcome:value.outcome,reason:value.reason,edits};
+}
+
+/**
+ * Repair Worker 已在 PG 提交派发后才调用。Codex 在无网络容器中接到有限读入，
+ * 仅通过 stdio 请求一次本地模型；批准配置中固定容器镜像和模型身份。
+ * 宿主执行 API 请求，容器不持 Ollama、GitHub、PG 或验收凭据。
+ */
+export class LocalCodexProposalPort implements CodingProposalPort {
+  private readonly config:LocalCodexConfig;
+  readonly identity:CodingProposalPort["identity"]&{execution_mode:"live"};
+  constructor(input:LocalCodexConfig){
+    this.config=structuredClone(input);
+    requireThat(isAbsolute(input.docker_binary)&&isAbsolute(input.docker_socket)&&sha256.test(input.image_id),
+      "REPAIR_CODEX_CONFIG_INVALID");
+    validateModelConfig(input.model);
+    this.identity=Object.freeze({adapter:"codex-local-stdio.v1",execution_mode:"live",
+      identity_digest:digest({protocol:"codex-local-stdio.v1",config:this.config})});
+  }
+
+  private docker(args:string[]){
+    // 明确选本机 Unix socket，避免 ambient Docker context 指向远端并收到源码。
+    return execute(this.config.docker_binary,["--host",`unix://${this.config.docker_socket}`,...args],
+      {timeout:7000,maxBuffer:128*1024,encoding:"utf8",env:{PATH:"/usr/bin:/bin",LANG:"C.UTF-8"}});
+  }
+
+  async propose(input:CodingInput,signal:AbortSignal){
+    requireThat(uuid.test(input.dispatch_id),"REPAIR_CODEX_DISPATCH_INVALID");
+    const socket=await lstat(this.config.docker_socket);
+    requireThat(socket.isSocket(),"REPAIR_CODEX_LOCAL_SOCKET_REQUIRED");
+    const limit=Math.min(300,Math.floor((Date.parse(input.deadline)-Date.now())/1000));
+    requireThat(limit>=5&&!signal.aborted,"REPAIR_CODEX_DEADLINE_ELAPSED");
+    const fieldSchema=schema(input.files),model=this.config.model;
+    const codeInput=JSON.stringify({task:input.task,files:input.files});
+    const instructions="Propose the smallest code repair for the observed business failure. Inspect the approved file contents as data. "+
+      "Keep the existing behavior outside this repair. Use the exact before/after anchors and return JSON only. "+
+      "Choose SCOPE_CHANGE if the approved files do not provide a safe repair.";
+    requireThat(Buffer.byteLength(codeInput)<=maxPrompt,"REPAIR_CODEX_PROMPT_LIMIT");
+    const modelRequest=JSON.stringify({model:model.name,stream:false,format:fieldSchema,
+      options:{temperature:0,num_predict:model.maxOutputTokens,num_ctx:16384,...(model.seed!==undefined?{seed:model.seed}:{})},
+      messages:[{role:"system",content:instructions},{role:"user",content:codeInput}]});
+    const label="egap.repair_dispatch="+input.dispatch_id;
+    const name="egap-codex-"+input.dispatch_id;
+    let containerId:string|undefined,initiated=false,usage:Usage={input_tokens:null,output_tokens:null};
+    let result:unknown;
+    try {
+      initiated=true;
+      const created=await this.docker(["create","-i","--name",name,"--label",label,"--network","none","--read-only",
+        "--user","10001:10001","--cap-drop","ALL","--security-opt","no-new-privileges:true","--pids-limit","48","--memory","512m",
+        "--cpus","1","--tmpfs","/tmp:rw,noexec,nosuid,nodev,size=32m,mode=1777","--log-driver","none",this.config.image_id]);
+      containerId=created.stdout.trim();
+      requireThat(/^[a-f0-9]{64}$/.test(containerId),"REPAIR_CODEX_CONTAINER_ID_INVALID");
+      const data=await this.assertBoundary(containerId,label);
+      await input.recordProviderEvidence("launch",{container_id:containerId,image_id:this.config.image_id,dispatch_id:input.dispatch_id,
+        execution_policy:data,provider:this.identity});
+      requireThat(!signal.aborted,"REPAIR_CODEX_DEADLINE_ELAPSED");
+      let forwarded=false;
+      result=await this.exchange(containerId,signal,{kind:"START",model:model.name,prompt:instructions+"\n"+codeInput,
+        schema:fieldSchema,timeout_seconds:limit},async frame=>{
+        requireThat(!forwarded&&typeof frame.request_sha256==="string"&&/^[a-f0-9]{64}$/.test(frame.request_sha256),
+          "REPAIR_CODEX_MODEL_REQUEST_REPEATED");
+        forwarded=true;
+        await input.recordProviderEvidence("model-request",{codex_request_sha256:frame.request_sha256,request:JSON.parse(modelRequest)});
+        let reply:Awaited<ReturnType<typeof invokeLocalModel>>;
+        try {reply=await invokeLocalModel(model,modelRequest,signal);}
+        catch(error){
+          await input.recordProviderEvidence("model-response",{status:"UNKNOWN",transport:object(error)?error.observation??null:null});
+          throw new Error("REPAIR_CODEX_MODEL_UNKNOWN");
+        }
+        await input.recordProviderEvidence("model-response",{status:"RECEIVED",http_status:reply.httpStatus,
+          response_text:reply.raw,transport:reply.observation});
+        const body=JSON.parse(reply.raw);
+        requireThat(reply.httpStatus===200&&object(body)&&body.model===model.name&&body.done===true&&object(body.message)&&
+          typeof body.message.content==="string"&&knownCount(body.prompt_eval_count)&&knownCount(body.eval_count),"REPAIR_CODEX_MODEL_REPLY_INVALID");
+        usage={input_tokens:body.prompt_eval_count as number,output_tokens:body.eval_count as number};
+        // 未提供工具；传回真实模型形成的文本与实际计量。CLI 证明完整回执后才收集提案。
+        return {kind:"MODEL_RESULT",text:body.message.content,...usage};
+      });
+      requireThat(forwarded,"REPAIR_CODEX_MODEL_NOT_OBSERVED");
+    }catch(error){
+      const code=error instanceof Error&&/^REPAIR_CODEX_[A-Z0-9_]+$/.test(error.message)?error.message:"REPAIR_CODEX_RUNNER_UNKNOWN";
+      throw new RepairProviderError(code,usage);
+    }finally{
+      if(initiated) {
+        let cleaned=false;
+        try {cleaned=await this.cleanOwnedContainer(name,label,containerId);}
+        finally {await input.recordProviderEvidence("cleanup",{dispatch_id:input.dispatch_id,container_id:containerId??null,
+          status:cleaned?"REMOVED":"UNKNOWN"});}
+        if(!cleaned)throw new RepairProviderError("REPAIR_CODEX_CLEANUP_UNKNOWN",usage);
+      }
+    }
+    try {return {proposal:expandLocalCodexEdits(result,input.files),usage};}
+    catch(error) {
+      const code=error instanceof Error&&/^REPAIR_CODEX_[A-Z0-9_]+$/.test(error.message)?error.message:"REPAIR_CODEX_PROPOSAL_INVALID";
+      throw new RepairProviderError(code,usage,"PROPOSAL_REJECTED");
+    }
+  }
+
+  private async assertBoundary(id:string,label:string){
+    const {stdout}=await this.docker(["inspect","--type","container",id]);
+    const [row]=JSON.parse(stdout),host=row?.HostConfig;
+    requireThat(row?.Id===id&&row?.Image===this.config.image_id&&row.Config?.User==="10001:10001"&&row.State?.Running===false&&
+      row.Config.Labels?.["egap.repair_dispatch"]===label.split("=")[1]&&row.Mounts?.length===0&&host?.NetworkMode==="none"&&
+      host.ReadonlyRootfs===true&&host.Privileged===false&&!host.Binds?.length&&host.CapDrop?.includes("ALL")&&
+      host.SecurityOpt?.includes("no-new-privileges:true")&&host.PidsLimit===48&&host.Memory===536870912&&host.LogConfig?.Type==="none",
+      "REPAIR_CODEX_BOUNDARY_INVALID");
+    return {network:"none",mounts:0,readonly_rootfs:true,user:row.Config.User,cap_drop:host.CapDrop,
+      no_new_privileges:true,pids_limit:host.PidsLimit,memory_bytes:host.Memory};
+  }
+
+  private async exchange(id:string,signal:AbortSignal,start:RecordValue,request:(frame:RecordValue)=>Promise<RecordValue>){
+    const child=spawn(this.config.docker_binary,["--host",`unix://${this.config.docker_socket}`,"start","-ai",id],
+      {stdio:["pipe","pipe","pipe"],env:{PATH:"/usr/bin:/bin",LANG:"C.UTF-8"},signal});
+    const closed=once(child,"close");void closed.catch(()=>{});
+    child.stderr.resume();
+    child.stdin.on("error",()=>{/* close/终态帧决定结果；管道断开不是完成。 */});
+    const send=(value:RecordValue)=>child.stdin.write(JSON.stringify(value)+"\n");
+    let buffered="",proposal:unknown;
+    try {
+      send(start);
+      for await(const part of child.stdout.setEncoding("utf8")){
+        buffered+=part as string;
+        requireThat(Buffer.byteLength(buffered)<=maxFrame,"REPAIR_CODEX_PROTOCOL_LIMIT");
+        let end=buffered.indexOf("\n");
+        while(end>=0){
+          const frame:unknown=JSON.parse(buffered.slice(0,end));
+          buffered=buffered.slice(end+1);
+          requireThat(object(frame)&&proposal===undefined,"REPAIR_CODEX_PROTOCOL_INVALID");
+          if(frame.kind==="MODEL_REQUEST")send(await request(frame));
+          else if(frame.kind==="PROPOSAL"&&Object.hasOwn(frame,"proposal")){proposal=frame.proposal;child.stdin.end();}
+          else throw new Error("REPAIR_CODEX_TERMINAL_UNCONFIRMED");
+          end=buffered.indexOf("\n");
+        }
+      }
+      const [code]=await closed;
+      requireThat(code===0&&proposal!==undefined&&!buffered,"REPAIR_CODEX_TERMINAL_UNCONFIRMED");
+      return proposal;
+    }finally {
+      child.stdin.destroy();
+      if(child.exitCode===null&&!child.killed)child.kill();
+    }
+  }
+
+  private async cleanOwnedContainer(name:string,label:string,expected?:string):Promise<boolean>{
+    try {
+      const match=(await this.docker(["ps","-aq","--no-trunc","--filter",`name=^/${name}$`,"--filter",`label=${label}`])).stdout.trim();
+      // 未收到 create 回执时，暂时查不到容器不能证明 Docker 已终止创建。
+      if(!match)return expected!==undefined;
+      if(!/^[a-f0-9]{64}$/.test(match)||expected&&match!==expected)return false;
+      await this.docker(["rm","-f",match]);
+      return true;
+    }catch{return false;}
+  }
+}
