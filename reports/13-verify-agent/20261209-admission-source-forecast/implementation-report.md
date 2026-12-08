@@ -17,3 +17,9 @@
 首槽 `efee04db-110a-404c-80bf-6759b95f2942` 已启动真实本机模型。冻结时仍在规划，当前业务执行、候选覆盖和 Final 资格均为空。
 
 完整 TypeScript 和 PostgreSQL 回归 668 项、LangGraph 45 项和 cohort 40 项通过。原 ML Repair Brief 以相同内容摘要重建成功。
+
+## 首槽结算与协议缺项
+
+首槽进入 `PLANNED` 并取得 `SUPPORTED_PLAN`。新变化的主组为 `post_claim_usage`，对照为 `late_usage`。直接观察为 `new_job_created`，规则断言要求 `true`，源码预测分别为 B `true`、C `false`。四份原件读取和八次实际本机模型调用完整结算，共 80,458 输入和 3,999 输出 token。预测来源为 `BOUND_SOURCE`。
+
+独立评测保留 `control_relation_matches=false`。源码编译把该字段作为对照组跨 B/C 的关系，独立评测和阶段 Runner 用该字段比较同一版本内主组与对照。首槽的两个预测分别为对照跨版本相同、候选内主组与对照不同。后续协议需要分别承载这两条关系，冻结评分保留原结果。`SUPPORTED_PLAN` 仅说明已选实验对该变更有区分力。第二槽 `01-phase_effect_b-19` 已按原策略启动。
