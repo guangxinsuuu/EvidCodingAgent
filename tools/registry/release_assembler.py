@@ -408,10 +408,12 @@ def assemble_review_request(root: Path, request: object, *, candidate_root: Path
         structure = source_structure_material(change, bundle["materials"], bundle["baseline_sha"], bundle["candidate_sha"])
         if structure:
             if policy and len(bundle["changes"]) == 1:
+                from .admission_effect import attach_admission_effect
                 from .invocation_relevance import attach_invocation_relevance
                 from .fresh_submit_relevance import attach_fresh_submit_relevance
                 attach_invocation_relevance(structure, change, bundle["materials"], policy, policy_sha)
                 attach_fresh_submit_relevance(structure, change, bundle["materials"], policy)
+                attach_admission_effect(structure, change, bundle["materials"], policy)
             bundle["materials"].append(structure)
             change["source_structure_material_ref"] = structure["material_ref"]
     if phase_planning:

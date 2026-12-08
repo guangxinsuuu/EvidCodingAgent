@@ -3,7 +3,7 @@
   "authority_scope": "LOCAL_CALIBRATION",
   "binding": {
     "pack_id": "saas-support",
-    "revision": "local-advisory.v3",
+    "revision": "local-advisory.v4",
     "knowledge": {
       "asset_id": "saas-support.knowledge",
       "revision": "6b1d4815b4178c070f4442edfc2b5606069a3f11",
@@ -12,9 +12,9 @@
     },
     "execution": {
       "asset_id": "saas-support.execution",
-      "revision": "advisory.v3",
+      "revision": "advisory.v4",
       "publisher_ref": "lab:service-owner-publisher",
-      "sha256": "64d86f128204248cfcc36040cc9d06807e88bbef747f2183ad9bd4ff0750ada6"
+      "sha256": "9d81e80364185a3e849dbe048f4836ae230425192879b887af5d5fed6a0b5d08"
     },
     "acceptance": {
       "asset_id": "saas-support.acceptance",
@@ -42,7 +42,9 @@
       "protocols/verify-agent/capabilities/phase-usage-fixtures.v1.json": "e20b3e2f8ab9f5923e71f691a4366a20bf6d6c260d2999f90f6570d3c1ea3043",
       "tools/multi-system/release_seed.py": "d706d986118c30681a9dca98d63aa774a7f940314cf215a1356a5f7278d0a4bf",
       "protocols/verify-agent/capabilities/phase-fresh-submit.v1.json": "aa9d9c6132ddcf350c251852b560c0e5da08888b2e4b9a7628bf12b835ec572e",
-      "tools/registry/fresh_submit_relevance.py": "ae6699020cc2bc1de7d478596ffc48aec184b91d9b231e834c07afaa46d82f7f"
+      "tools/registry/fresh_submit_relevance.py": "ae6699020cc2bc1de7d478596ffc48aec184b91d9b231e834c07afaa46d82f7f",
+      "protocols/verify-agent/capabilities/phase-admission-effect.v1.json": "8fc221f12cbd0e6879721ab80acfd60bb72d4d1841cf6acf04b69eb354f7dc13",
+      "tools/registry/admission_effect.py": "7280276f4ba889cb1183f705d0e1faf9b1418882036be16dd6dd7440a7193731"
     },
     "acceptance": {
       "protocols/verify-agent/assertions/phase-r6.v1.json": "990a610178b138b3d4e735ac740593300a790a476c7695ac4bd9a32e9522a4f1",

@@ -2,6 +2,7 @@ import type { ReviewDecisionProposal } from "@egap/contracts";
 import { installedPlanning } from "./capability-authority.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { sourceInvestigation } from "./source-investigation.js";
+import { primaryAdmissionEffect } from "./business-packs/saas-support-admission-effect.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 type SelectionProposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
@@ -145,6 +146,10 @@ export function assessCapabilitySelection(bundle: ReleaseBundle, state: RunState
   const relevance=investigation.invocation_relevance as Json|undefined;
   if(relevance?.capability_ref===selection.capability_ref&&strings(relevance.excluded_observations).includes(selection.observation_field))
     add("SELECTION_CHANGE_MASKED_BY_INVOCATION", "observation_field", "已读源码分析表明：产生这个观察的所有已登记调用前提都使实际修改的表达式贡献相同标量。该观察不能区分这处变化；检查 invocation_relevance 的实参前提和原表达式，重新选择或登记能力缺口。其他字段并不因此自动合格。");
+  const direct = relevance?.capability_ref === selection.capability_ref &&
+    primaryAdmissionEffect(bundle, relevance.admission_effect as Json | undefined, state.planning_confirmation);
+  if (direct && selection.observation_field !== direct.observation_field)
+    add("SELECTION_DIRECT_OBSERVATION_REQUIRED", "observation_field", "已读源码和登记工况给出了可区分的 Job 分配分支。先绑定该直接观察及其 R6 规则；最终资格可在对应范围内另外核实。");
   // 字面符号命中只是来源关联。即使命中也不能推断该字段必然支配所选观察结果。
   const changedText = (material?.content ?? "").split("\n").filter(line => /^[+-]/.test(line) && !/^(---|\+\+\+)/.test(line)).join("\n");
   if (!selection.changed_fields.length || selection.changed_fields.some(field => !field.trim() || !changedText.includes(field)))

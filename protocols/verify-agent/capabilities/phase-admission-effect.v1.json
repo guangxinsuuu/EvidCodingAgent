@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "id": "phase-admission-effect.v1",
+  "invocation_policy_ref": "phase-invocation-profiles.v1",
+  "fresh_submit_policy_ref": "phase-fresh-submit.v1",
+  "fixture_digest": "614ef39fad7dfe5b1005ef0f1426dcc7ce6427a772f843bddd2073e0111bcdc7",
+  "skeleton_sha256": "777b351123af9889766f1861da4a6cc696d0b04b68929dc273bde66b8ea5c76a",
+  "editable_values": ["facts_changed", "changed"],
+  "requirement_ref": "R6",
+  "observation_field": "new_job_created"
+}

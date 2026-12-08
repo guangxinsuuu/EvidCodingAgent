@@ -1,6 +1,7 @@
 import {readFileSync} from "node:fs";
 import {createHash} from "node:crypto";
 import {phaseContract} from "./business-packs/saas-support-contracts.js";
+import {admissionEffectView,validateAdmissionEffect} from "./business-packs/saas-support-admission-effect.js";
 import {digest,requireThat,sha,type Json,type Material,type ReleaseBundle} from "./types.js";
 
 const raw=readFileSync(new URL("../../../protocols/verify-agent/capabilities/phase-invocation-profiles.v1.json",import.meta.url),"utf8");
@@ -16,14 +17,17 @@ const freshSubmitPolicy = JSON.parse(readFileSync(new URL(
 export const freshSubmitPolicyDigest = digest(freshSubmitPolicy);
 
 /** 结果由受信装配器计算；候选文字与模型不能登记新调用前提或替换来源。 */
-function analyses(material:Material):{ invocation?: Json; freshSubmit?: Json } {
+function analyses(material:Material):{ invocation?: Json; freshSubmit?: Json; admissionEffect?: Json } {
   let rows:unknown[];
   try{rows=material.content.trimEnd().split("\n").map(line=>JSON.parse(line));}
   catch{throw new Error("INVOCATION_ANALYSIS_ENCODING_INVALID");}
   const matches=rows.filter(row=>object(row)&&row.kind==="INVOCATION_RELEVANCE") as Json[];
   const fresh=rows.filter(row=>object(row)&&row.kind==="FRESH_SUBMIT_RELEVANCE") as Json[];
-  requireThat(matches.length<=1&&fresh.length<=1,"INVOCATION_ANALYSIS_DUPLICATE",400);
-  return { ...(matches[0] ? { invocation: matches[0] } : {}), ...(fresh[0] ? { freshSubmit: fresh[0] } : {}) };
+  const effects=rows.filter(row=>object(row)&&row.kind==="ADMISSION_EFFECT") as Json[];
+  requireThat(matches.length<=1&&fresh.length<=1&&effects.length<=1,"INVOCATION_ANALYSIS_DUPLICATE",400);
+  return { ...(matches[0] ? { invocation: matches[0] } : {}),
+    ...(fresh[0] ? { freshSubmit: fresh[0] } : {}),
+    ...(effects[0] ? { admissionEffect: effects[0] } : {}) };
 }
 
 /** 原件中的前提证明只允许绑定 submit。证明覆盖 v1 分析里的每一处实际变化。 */
@@ -59,8 +63,9 @@ function validateFreshSubmit(bundle: ReleaseBundle, change: Json, row: Json, pro
  * 不把静态结论升级成真实执行证据；业务适用性仍需独立实验与原始回执。
  */
 export function validateInvocationAnalysis(bundle:ReleaseBundle,change:Json,material:Material):void {
-  const { invocation: row, freshSubmit } = analyses(material);
+  const { invocation: row, freshSubmit, admissionEffect } = analyses(material);
   requireThat(!freshSubmit || row?.status === "ANALYZED", "FRESH_SUBMIT_ANALYSIS_CALLER_REQUIRED", 400);
+  requireThat(!admissionEffect || freshSubmit, "ADMISSION_EFFECT_FRESH_SUBMIT_REQUIRED", 400);
   if(!row)return;
   requireThat(bundle.changes.length===1&&change.path===invocationPolicy.target.path&&row.schema_version===1&&row.policy_id===invocationPolicy.id&&row.policy_sha256===policySha&&
     row.authority==="CONDITIONAL_EXPRESSION_ANALYSIS_NOT_BUSINESS_VERDICT"&&
@@ -110,6 +115,7 @@ export function validateInvocationAnalysis(bundle:ReleaseBundle,change:Json,mate
     requireThat(profile.status===(profile.edits.every((e:Json)=>e.status==="MASKED")?"MASKED":"NOT_ESTABLISHED"),"INVOCATION_ANALYSIS_INVALID",400);
   }
   if (freshSubmit) validateFreshSubmit(bundle, change, freshSubmit, row.profiles as Json[]);
+  if (admissionEffect && freshSubmit) validateAdmissionEffect(admissionEffect, freshSubmit, row);
 }
 
 /**
@@ -119,7 +125,7 @@ export function validateInvocationAnalysis(bundle:ReleaseBundle,change:Json,mate
 export function invocationRelevance(bundle:ReleaseBundle,diffRef:string):Json {
   const change=bundle.changes.find(c=>c.diff_material_ref===diffRef);
   const material=bundle.materials.find(m=>m.material_ref===change?.source_structure_material_ref);
-  const { invocation: row, freshSubmit } = material ? analyses(material) : {};
+  const { invocation: row, freshSubmit, admissionEffect } = material ? analyses(material) : {};
   if(!row||row.status!=="ANALYZED")return {status:"NOT_ESTABLISHED",excluded_observations:[]};
   const profiles=row.profiles as Json[];
   const masked = (name: string) => (name === "submit" && freshSubmit !== undefined) ||
@@ -128,6 +134,7 @@ export function invocationRelevance(bundle:ReleaseBundle,diffRef:string):Json {
     dependencies.length > 0 && dependencies.every(masked));
   return {status:"CONDITIONAL_ANALYSIS",material_ref:material!.material_ref,policy_id:invocationPolicy.id,
     capability_ref:invocationPolicy.capability_ref,excluded_observations:excluded.map(([field])=>field),
+    ...(admissionEffect ? {admission_effect:admissionEffectView(admissionEffect)} : {}),
     excluded_because:excluded.map(([field,names])=>({observation_field:field,profiles:names,
       reason: freshSubmit && names.includes("submit")
         ? "For first submit, the registered runner requires an empty ticket snapshot immediately before dispatch. The source proof shows every change short-circuits in this state. Other relevant profiles must also mask every change."

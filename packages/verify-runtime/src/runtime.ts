@@ -18,6 +18,7 @@ import { boundPlanCloseContextVersion, projectBoundPlanCloseContext, projectDeci
 import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
 import {observationDefinitionDigest} from "./observation-definitions.js";
 import { phaseUsageFixtureDigest } from "./business-packs/saas-support-phase-fixtures.js";
+import { admissionEffectPolicyDigest, validateAdmissionEffectPolicy } from "./business-packs/saas-support-admission-effect.js";
 import { freshSubmitPolicyDigest } from "./invocation-relevance.js";
 import { ProjectReviewAdmission } from "./registered-review.js";
 import { invokeLocalModel, validateModelConfig, ModelInvocationError, type ModelTransportObservation } from "./model.js";
@@ -60,6 +61,7 @@ export class Runtime {
     verifyCapabilitySource();
     validatePhaseAssertionPolicy(phaseContract);
     validatePhaseFindingPolicy();
+    validateAdmissionEffectPolicy();
     requireThat(config.reviewPlanningMode === undefined || ["CAPABILITY_FIRST","DIRECT_DRAFT"].includes(config.reviewPlanningMode),"INVALID_REVIEW_PLANNING_MODE",400);
     requireThat(config.model.seed === undefined || Number.isSafeInteger(config.model.seed) && config.model.seed >= 0 && config.model.seed <= 2147483647, "INVALID_MODEL_SEED", 400);
     this.project = config.registeredProject ? new ProjectReviewAdmission(config.registeredProject) : undefined;
@@ -104,6 +106,7 @@ export class Runtime {
       observation_definition_sha256:observationDefinitionDigest,
       phase_usage_fixture_sha256: phaseUsageFixtureDigest,
       phase_fresh_submit_sha256: freshSubmitPolicyDigest,
+      phase_admission_effect_sha256: admissionEffectPolicyDigest,
       phase_assertion_policy_sha256: phaseAssertionPolicyDigest,
       phase_finding_policy_sha256:phaseFindingPolicyDigest,
       product_registry_sha256: sha(readFileSync(new URL("../../../config/external-products.v1.json", import.meta.url), "utf8")),

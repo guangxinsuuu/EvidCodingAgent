@@ -57,7 +57,8 @@ function installFixtureProjection(): Json {
   });
 }
 
-const fixtureProjection = installFixtureProjection();
+// 原件验证由 ReleaseBundle 调用，可能早于能力合同完成模块初始化。安装校验在服务启动时触发。
+let fixtureProjection: Json | undefined;
 export function phaseUsageInputsView(): Json {
-  return structuredClone(fixtureProjection);
+  return structuredClone(fixtureProjection ??= installFixtureProjection());
 }

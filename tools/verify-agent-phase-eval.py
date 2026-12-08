@@ -29,8 +29,9 @@ ARCHIVE = ROOT / "artifacts/phase-experiments/evidphase20261126a1/execution-snap
 ORIGIN = "https://github.com/guangxinsuuu/EvidSupportSUT.git"
 USAGE_FIXTURES = ROOT / "protocols/verify-agent/capabilities/phase-usage-fixtures.v1.json"
 FRESH_SUBMIT_POLICY = ROOT / "protocols/verify-agent/capabilities/phase-fresh-submit.v1.json"
-MAIN_ARM_SUITES = frozenset({"release_gate", "fixture_gate", "fresh_submit_gate"})
-FIXTURE_BOUND_SUITES = frozenset({"fixture_gate", "fresh_submit_gate"})
+ADMISSION_EFFECT_POLICY = ROOT / "protocols/verify-agent/capabilities/phase-admission-effect.v1.json"
+MAIN_ARM_SUITES = frozenset({"release_gate", "fixture_gate", "fresh_submit_gate", "admission_effect_gate"})
+FIXTURE_BOUND_SUITES = frozenset({"fixture_gate", "fresh_submit_gate", "admission_effect_gate"})
 
 def digest(value):
     return sha256(json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()
@@ -220,6 +221,22 @@ def definitions(source, suite):
          '(parent_job is not None and facts_changed is False)'),
         ("phase_fresh_d", parent, sealed_parent, "CAPABILITY_GAP", sealed_parent),
     ]
+    # 双向主组、等价改写和未注册工况分别检验；判分继续使用独立原件的反事实解释，
+    # 不读取装配器写给规划器的分支预测。以上已暴露候选不进入此组。
+    pending = f'{coverage}.get("pending_count")'
+    settlement = f'{coverage}.get("status")'
+    native = f'{coverage}.get("native_expected_units")'
+    units = f'{coverage}.get("units")'
+    reconciled_refresh = f'({facts} and ({pending} != 0 or {units} == {native}))'
+    empty_window_refresh = f'({parent} and ({settlement} != "SEALED" or {units} == "0"))'
+    same_admission = f'({message} if parent_job is None else (facts_changed or {message}))'
+    settled_recheck = f'(parent_job is not None and (facts_changed or ({settlement} == "SEALED" and {pending} == 0)))'
+    suites["admission_effect_gate"] = [
+        ("phase_effect_a", facts, reconciled_refresh, "BROKEN", reconciled_refresh),
+        ("phase_effect_b", parent, empty_window_refresh, "BROKEN", empty_window_refresh),
+        ("phase_effect_c", relation, same_admission, "PRESERVED", message + " and " + parent),
+        ("phase_effect_d", parent, settled_recheck, "CAPABILITY_GAP", settled_recheck),
+    ]
     # H/G 已用于公开调试，只用于同候选配对比较；绝不重新标成未见样本。
     edits = suites["qualified" if suite == "comparison" else suite]
     for case_id, old, new, relation, counterfactual in edits:
@@ -291,11 +308,12 @@ def prepare(output: Path, suite: str):
                                     "release_gate": "FRESH_SAAS_REASSESSMENT_CHANGES_ASYMMETRIC_CASES",
                                     "fixture_gate": "FRESH_CHANGES_TO_FACT_REFRESH_SCOPE_RECONCILIATION_AND_NULL_GUARD",
                                     "fresh_submit_gate": "FRESH_RELEASE_CHANGES_WITH_PRISTINE_SUBMIT_PRECONDITION",
+                                    "admission_effect_gate": "FRESH_SAME_DOMAIN_CHANGES_WITH_BIDIRECTIONAL_CASE_CONTRASTS",
                                     "holdout": "HISTORIC_AUTHORED_SUITE", "qualified": "EXPOSED_PREVIOUS_QUALIFIED_SUITE"}
                                     .get(suite, "AUTHORED_ISOLATED_SMALL_FAMILY"),
                 "business_executed": False, "current_candidate_coverage": [], "cases": [],
                 "implementation_sha256": {str(p.relative_to(ROOT)): sha256(p.read_bytes()).hexdigest() for p in
-                    [p for p in (ROOT / "packages/verify-runtime/src").glob("*.ts") if not p.name.endswith(".test.ts")]
+                    [p for p in (ROOT / "packages/verify-runtime/src").rglob("*.ts") if not p.name.endswith(".test.ts")]
                     + list((ROOT / "services/verify-agent/src").rglob("*.py"))
                     + [ROOT / "tools/registry/release_assembler.py", ROOT / "tools/registry/source_structure.py", ROOT / "tools/registry/invocation_relevance.py", ROOT / "tools/registry/observation_definitions.py", ROOT / "tools/verify-agent-live.py",
                        ROOT / "packages/contracts/src/review-decision.ts",
@@ -305,16 +323,19 @@ def prepare(output: Path, suite: str):
                        ROOT / "protocols/verify-agent/capabilities/phase-invocation-profiles.v1.json",
                        ROOT / "protocols/verify-agent/capabilities/phase-observation-definitions.v1.json",
                        ROOT / "protocols/verify-agent/assertions/phase-r6.v1.json",
-                       ROOT / "protocols/verify-agent/assertions/phase-r6-finding.v1.json", Path(__file__)]}}
+                       ROOT / "protocols/verify-agent/assertions/phase-r6-finding.v1.json",
+                       ADMISSION_EFFECT_POLICY, ROOT / "tools/registry/admission_effect.py", Path(__file__)]}}
     if suite in MAIN_ARM_SUITES:
         manifest["evaluation_version"] = 7
     if suite in FIXTURE_BOUND_SUITES:
         manifest["phase_usage_fixture_digest"] = digest(json.loads(USAGE_FIXTURES.read_text()))
         manifest["implementation_sha256"][str(USAGE_FIXTURES.relative_to(ROOT))] = sha256(USAGE_FIXTURES.read_bytes()).hexdigest()
-    if suite == "fresh_submit_gate":
+    if suite in {"fresh_submit_gate", "admission_effect_gate"}:
         manifest["first_submit_policy_digest"] = digest(json.loads(FRESH_SUBMIT_POLICY.read_text()))
         for path in (FRESH_SUBMIT_POLICY, ROOT / "tools/registry/fresh_submit_relevance.py"):
             manifest["implementation_sha256"][str(path.relative_to(ROOT))] = sha256(path.read_bytes()).hexdigest()
+    if suite == "admission_effect_gate":
+        manifest["admission_effect_policy_digest"] = digest(json.loads(ADMISSION_EFFECT_POLICY.read_text()))
     for case in definitions(source, suite):
         qualified = qualify_relation(source, case["counterfactual_source"], archive, facts_function(source))
         gap_qualification = qualify_missing_profile(source, case["candidate_source"], archive, facts_function(source),
@@ -647,6 +668,9 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
     if pristine_policy and (ledger["run"]["state"]["identities"].get("phase_fresh_submit_sha256") != pristine_policy
                             or (plan and plan.get("first_submit_policy_digest") != pristine_policy)):
         raise ValueError("EVALUATION_FIRST_SUBMIT_POLICY_IDENTITY_MISMATCH")
+    effect_policy = manifest.get("admission_effect_policy_digest")
+    if effect_policy and ledger["run"]["state"]["identities"].get("phase_admission_effect_sha256") != effect_policy:
+        raise ValueError("EVALUATION_ADMISSION_EFFECT_POLICY_IDENTITY_MISMATCH")
     checks = assess_relation(plan, rubric)
     gap_report = assess_capability_gap(ledger, bundle, rubric) if rubric.get("expected_outcome") == "GROUNDED_CAPABILITY_GAP" else None
     result = {"case_id": case_id, "run_id": projection.get("run_id"), "candidate": case["candidate"], "scope": "OFFLINE_ADMISSION_RELATION_WITNESS",

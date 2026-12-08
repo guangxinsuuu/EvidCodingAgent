@@ -9,6 +9,8 @@ import { sourceInvestigation, validateSourceStructures } from "./source-investig
 import {invocationPolicy,invocationRelevance,validateInvocationAnalysis} from "./invocation-relevance.js";
 import {reviewModelSchema} from "./review-profile.js";
 import {assessCapabilityGap} from "./capability-gap.js";
+import {admissionEffectPolicyDigest} from "./business-packs/saas-support-admission-effect.js";
+import {phaseUsageFixtureDigest} from "./business-packs/saas-support-phase-fixtures.js";
 
 type Proposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
 function fixture(pure = false): { bundle: ReleaseBundle; state: RunState; proposal: Proposal; grounded: string[]; observed: Set<string> } {
@@ -221,6 +223,26 @@ test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；�
   const foreign = { ...pristine, sources: [pristine.sources[1], pristine.sources[0]] };
   assert.throws(() => validateInvocationAnalysis(f.bundle, change, { ...structure,
     content: [header, unknown, foreign].map(value => JSON.stringify(value)).join("\n") }), /FRESH_SUBMIT_ANALYSIS_BINDING_MISMATCH/);
+
+  const effect = { kind:"ADMISSION_EFFECT", schema_version:1, policy_ref:"phase-admission-effect.v1",
+    policy_digest:admissionEffectPolicyDigest, fixture_digest:phaseUsageFixtureDigest, sources:pristine.sources,
+    profiles:[{case:"late_usage",baseline:"NEW_JOB",candidate:"NEW_JOB"}, {case:"post_claim_usage",baseline:"NEW_JOB",candidate:"REUSE_JOB"}] };
+  const combined = [header, unknown, pristine, effect].map(value => JSON.stringify(value)).join("\n");
+  Object.assign(structure, {content:combined,sha256:sha(combined)});
+  validateSourceStructures(f.bundle);
+  assert.equal(sourceInvestigation(f.bundle,f.state,"diff:changed").invocation_relevance,undefined);
+  f.state.read_receipts.push({status:"COMPLETED",material_ref:structure.material_ref,source_sha256:structure.sha256,
+    git_commit:structure.git_commit,start_line:1,end_line:4,receipt_ref:"read:admission-effect"});
+  Object.assign(f.proposal.payload.selection,{observation_field:"old_context_unchanged"});
+  assert.ok(codes(f).includes("SELECTION_DIRECT_OBSERVATION_REQUIRED"));
+  allowedFields.length=0;
+  visit(reviewModelSchema(f.bundle,f.state,f.grounded));
+  assert.deepEqual([...new Set(allowedFields)],["new_job_created"]);
+  Object.assign(f.proposal.payload.selection,{observation_field:"new_job_created"});
+  assert.equal(assess(f).status,"BOUND_CAPABILITY");
+  const badEffect={...effect,fixture_digest:"f".repeat(64)};
+  assert.throws(()=>validateInvocationAnalysis(f.bundle,change,{...structure,
+    content:[header,unknown,pristine,badEffect].map(value=>JSON.stringify(value)).join("\n")}),/ADMISSION_EFFECT_BINDING_MISMATCH/);
 });
 
 test("新任务须完整读取两侧来源绑定的函数结构；失败、跨候选和有缺页的回执不能解锁选择",()=>{
