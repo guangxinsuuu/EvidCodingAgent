@@ -4,10 +4,12 @@ import {digest} from "@egap/verify-runtime/review-inputs";
 import {LocalCodexProposalPort,type LocalCodexConfig} from "./codex-local-provider.js";
 import {assertLocalDatabase} from "./config.js";
 import {loadPhaseResultWorker} from "./phase-result-config.js";
+import {publishPrivateOnce} from "./phase-result-launch-store.js";
 import {readPhasePrivateFile} from "./phase-result-mcp.js";
 import {PHASE_WORKER_ROOT} from "./phase-result-worker.js";
-import {RepairApprovalStore,repairApprovalId,validateLocalRepairPolicy} from "./repair-approvals.js";
+import {localRepairReservation,RepairApprovalStore,repairApprovalId,validateLocalRepairPolicy} from "./repair-approvals.js";
 import {exportPhaseRepairBrief} from "./repair-brief.js";
+import {prepareLocalRepairRecheck} from "./repair-recheck.js";
 import {runLocalRepair} from "./repair-worker.js";
 import {ReviewStore} from "./store.js";
 
@@ -23,10 +25,11 @@ interface RepairConfig {
 /**
  * identify 只返回供 Workbench 登记的通道身份。run 从私有配置重装同一审阅对象，
  * 仍须存在符合条件的人员批准，由 Repair Worker 在 PG 重新准入后才调用真实工具。
+ * prepare-recheck 从已结算的 C1 导出只读复验票；新实验许可仍由独立执行域决定。
  */
 export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<void>{
-  if(argv.length!==3||!["identify","run"].includes(argv[0]!)||argv[1]!=="--config")
-    throw new Error("REPAIR_CODEX_USAGE_IDENTIFY_OR_RUN_CONFIG");
+  if(argv.length!==3||!["identify","run","prepare-recheck"].includes(argv[0]!)||argv[1]!=="--config")
+    throw new Error("REPAIR_CODEX_USAGE_IDENTIFY_RUN_OR_RECHECK_CONFIG");
   const filename=path.resolve(argv[2]!),read=async(name:string)=>
     (await readPhasePrivateFile(path.resolve(path.dirname(filename),name),65536)).toString("utf8").trim();
   const config:RepairConfig=JSON.parse(await read(filename));
@@ -53,6 +56,21 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
     const approvals=new RepairApprovalStore(workbench.pool);
     await approvals.migrate();
     const id=await approvals.install(()=>exportPhaseRepairBrief(input),policy,config.approval_id);
+    if(argv[0]==="prepare-recheck") {
+      const reservation=localRepairReservation(approvals.executionObject(id));
+      const folder=path.join(config.attempt_root,reservation.attempt_id);
+      const recheck=await prepareLocalRepairRecheck(approvals,id,config.attempt_root,path.join(folder,"independent-input"));
+      if(recheck.subject.provider_mode!=="live")throw new Error("REPAIR_CODEX_LIVE_CANDIDATE_REQUIRED");
+      const ticket={classification:"LOCAL_LIVE_CODEX_CALIBRATION",subject:recheck.subject,
+        subject_digest:recheck.subject_digest,verified_git_repository:recheck.repository,original_phase_file:input.phaseConfigFile,
+        original_permit_id:input.permitId};
+      const output=path.join(folder,"recheck-input.private.json"),bytes=Buffer.from(JSON.stringify(ticket)+"\n");
+      await publishPrivateOnce(output,bytes);
+      if(!(await readPhasePrivateFile(output,65536)).equals(bytes))throw new Error("REPAIR_CODEX_RECHECK_TICKET_CONFLICT");
+      process.stdout.write(JSON.stringify({status:"CODEX_RECHECK_TICKET_FROZEN",subject_digest:recheck.subject_digest,
+        candidate_commit:recheck.subject.source.candidate.commit,ticket_file:output,execution_authorized:false,release_authorized:false})+"\n");
+      return;
+    }
     const result=await runLocalRepair(approvals,id,config.source_checkout,config.attempt_root,provider);
     process.stdout.write(JSON.stringify(result)+"\n");
   }finally{await workbench.close();}
