@@ -137,8 +137,8 @@ def registered_directory(identity: str | None) -> Path:
     return directory
 
 
-def start(directory: Path) -> dict:
-    """只启动登记工程，不更新候选或凭据；Compose 身份和文件摘要由调用方先检查。"""
+def start(directory: Path, *, network_pool: str | None = None, select_active: bool = True) -> dict:
+    """保留原部署准入。显式子网仅作用于该部署，成对实验可各用准确 ID 而不改共享指针。"""
     from platform_attachment import validate_attachment
     validate_attachment(directory)
     manifest = json.loads((directory / "manifest.json").read_text())
@@ -147,21 +147,28 @@ def start(directory: Path) -> dict:
         validate(manifest["commercial_source_binding"])
     from model_attachment import validate as validate_model
     validate_model(directory, running=False)
-    deployment.command(["docker", "compose", "-f", str(directory / "compose.json"), "up", "-d"])
+    if network_pool is None:
+        deployment.command(["docker", "compose", "-f", str(directory / "compose.json"), "up", "-d"])
+    else:
+        sys.path.insert(0, str(ROOT / "tools/platform-boundary"))
+        from compose_network import operate
+        operate(directory.name, network_pool, start=True)
     receipt = deployment.inspect(directory)
     if set(receipt["endpoints"]) != {"api", "database"} | ({"model-access"} if "model_binding" in manifest else set()):
         raise MaterialError("DEPLOYMENT_ENDPOINTS_NOT_READY")
     if any(row["state"] != "running" for row in receipt["containers"] if row["role"] != "init"):
         raise MaterialError("PRODUCT_START_INCOMPLETE")
     validate_model(directory)
-    deployment.save(STATE / "active.json", {"deployment_id": receipt["deployment_id"]})
+    if select_active:
+        deployment.save(STATE / "active.json", {"deployment_id": receipt["deployment_id"]})
     return {"status": "STARTED_NOT_BUSINESS_VERIFIED", "deployment_id": receipt["deployment_id"],
         "product_commit": receipt["product_revision"], "image_id": receipt["product_image_id"], "endpoints": receipt["endpoints"]}
 
 
 def up(repo: Path, image: str, *, platform: dict | None = None, commercial_project: str | None = None,
-       local_model: str | None = None, model_call_limit: int = 8) -> dict:
-    """只接纳有本宿主构建回执的固定镜像；产品自贴 commit label 不足以获得部署资格。"""
+       local_model: str | None = None, model_call_limit: int = 8, prepare_only: bool = False,
+       network_pool: str | None = None, select_active: bool = True) -> dict:
+    """固定受信构建与配置后才启动；prepare_only 留下精确 ID，供可恢复的启动流程继续。"""
     product = checkout(repo)
     if not re.fullmatch(r"sha256:[a-f0-9]{64}", image):
         raise MaterialError("IMMUTABLE_IMAGE_REQUIRED")
@@ -196,7 +203,11 @@ def up(repo: Path, image: str, *, platform: dict | None = None, commercial_proje
         role_config_sha256={role: sha(directory / (role + ".private.json")) for role in
                            ("init", "api", "relay", "worker", "gateway", *(("model-access",) if local_model else ()))})
     deployment.save(directory / "manifest.json", manifest)
-    return start(registered_directory(directory.name))
+    registered = registered_directory(directory.name)
+    if prepare_only:
+        return {"status": "PREPARED_NOT_STARTED", "deployment_id": registered.name,
+                "product_commit": manifest["product_revision"], "image_id": image}
+    return start(registered, network_pool=network_pool, select_active=select_active)
 
 
 def main() -> int:
@@ -216,6 +227,9 @@ def main() -> int:
     parser.add_argument("--commercial-project")
     parser.add_argument("--local-model")
     parser.add_argument("--model-call-limit", type=int, default=8)
+    parser.add_argument("--prepare-only", action="store_true", help="up 只登记部署，记录可恢复启动的准确 ID")
+    parser.add_argument("--network-pool", help="由操作员指定的本机实验私网 CIDR，供该部署单独分配子网")
+    parser.add_argument("--no-select", action="store_true", help="启动但不替换默认 active 部署")
     args = parser.parse_args()
     if args.action == "setup":
         uv = ROOT / "tmp/genai-tooling/bin/uv"
@@ -239,11 +253,12 @@ def main() -> int:
         platform = dict(repo=args.platform_repo.resolve(), project=args.platform_project,
             enrollment_path=args.platform_enrollment, seed_path=args.platform_seed, access_id=args.platform_access_id) if all(platform_args) else None
         result = up(args.product_repo, args.image or "", platform=platform, commercial_project=args.commercial_project,
-                    local_model=args.local_model, model_call_limit=args.model_call_limit)
+                    local_model=args.local_model, model_call_limit=args.model_call_limit, prepare_only=args.prepare_only,
+                    network_pool=args.network_pool, select_active=not args.no_select)
     else:
         directory = registered_directory(args.deployment)
         if args.action == "start":
-            result = start(directory)
+            result = start(directory, network_pool=args.network_pool, select_active=not args.no_select)
         elif args.action == "status":
             receipt = deployment.inspect(directory)
             result = {"status": "OBSERVED", "deployment_id": directory.name, "product_commit": receipt["product_revision"],
