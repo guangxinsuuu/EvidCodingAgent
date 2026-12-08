@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {boundPlanCloseContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt} from "./decision-prompt.js";
+import {boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
+  projectPhaseResultContext} from "./decision-prompt.js";
 import {capabilityFirstPrompt} from "./review-profile.js";
 import {sha,type Json} from "./types.js";
 
@@ -133,4 +134,27 @@ test("收口投影保留草案、证据和材料缺口；有其他合法动作�
     assert.equal(projectBoundPlanCloseContext({ ...original, allowed_actions: ["ACCEPT_PLAN", "STOP", action] }), null);
   }
   assert.equal(projectBoundPlanCloseContext({ ...original, planning_stage: "REVIEW_SCOPED_FINDING" }), null);
+});
+
+test("已取得配对原件时减少无关导航，保留规则、证据回看及 Finding 依据",()=>{
+  const input=view(["READ","REPORT_FINDING","STOP"],{
+    current_paired_observations:{status:"CURRENT_PAIRED_OBSERVATIONS",full_coverage:false},
+    read_receipts:[{content:"适用规则"},{recall_window_ref:"RECALL:observation"}],
+    material_index:[{read_windows:["RECALL:observation"]}],
+    phase_result_review:{status:"PAIRED_RESULTS_READ_COMPLETE"},finding_assessment:{basis:{ref:"finding-basis:current"}},
+    changes:[{diff_excerpt:"candidate field"}],known_gaps:["OTHER_REQUIREMENT"],
+    capability_catalog:[{capability_ref:"probe:test"}],planning_contracts:[{command:"plan only"}],
+    catalog:{sources:["trusted:source"],requirements:["R6"],capabilities:["probe:test"],scenarios:["main","control"]},
+  });
+  const before=JSON.stringify(input),projected=projectPhaseResultContext(input);
+  assert.ok(projected);
+  assert.equal(JSON.stringify(input),before);
+  assert.equal(projected.receipt.version,phaseResultContextVersion);
+  assert.ok(projected.receipt.projected_bytes<projected.receipt.full_bytes);
+  for(const name of ["allowed_actions","read_receipts","material_index","finding_assessment","phase_result_review",
+    "current_paired_observations","changes","known_gaps"])assert.deepEqual(projected.view[name],input[name]);
+  assert.equal(projected.view.capability_catalog,undefined);
+  assert.deepEqual(projected.view.catalog,{sources:["trusted:source"],requirements:["R6"]});
+  assert.equal(projectPhaseResultContext({...input,allowed_actions:["STOP","SELECT_CAPABILITY"]}),null);
+  assert.equal(projectPhaseResultContext({...input,current_paired_observations:null}),null);
 });

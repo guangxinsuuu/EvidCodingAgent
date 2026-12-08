@@ -47,6 +47,7 @@ export interface DecisionPromptProjection {
 }
 
 export const boundPlanCloseContextVersion = "BOUND_PLAN_CLOSE_V1";
+export const phaseResultContextVersion = "BOUND_PHASE_RESULT_CONTEXT_V1";
 
 /**
  * Runtime.decide 仅在已预留的收口调用使用此模型视图。保留完整草案、差异、选中的
@@ -76,6 +77,27 @@ export function projectBoundPlanCloseContext(view: Json) {
     receipt: { version: boundPlanCloseContextVersion, full_bytes: fullBytes, projected_bytes: projectedBytes,
       material_gaps_retained: materialGaps.length },
   };
+}
+
+/**
+ * 四份原件均已收妥、当前没有设计实验动作时，模型先核对这一轮的结果。
+ * 保留可读窗口、适用规则、回执、差异与请求。省略不可操作的实验能力目录。
+ * 之后如果主图开放规划动作，自动回到包含能力资料的完整模型视图。
+ */
+export function projectPhaseResultContext(view:Json) {
+  const actions=view.allowed_actions,observations=view.current_paired_observations as Json|undefined;
+  const supported=new Set(["UPDATE_DIRECTION","READ","REPORT_FINDING","CLARIFY","STOP"]);
+  if(!Array.isArray(actions)||!actions.length||actions.some(action=>!supported.has(action))||
+    observations?.status!=="CURRENT_PAIRED_OBSERVATIONS"||view.current_selection||!view.phase_result_review||
+    !view.finding_assessment||!Array.isArray(view.read_receipts))return null;
+  const {capability_catalog,planning_contracts,reopen_targets,reopening_allowance,catalog,...basis}=view;
+  if(!catalog||typeof catalog!=="object"||Array.isArray(catalog))return null;
+  const {capabilities,scenarios,...requirementCatalog}=catalog as Json;
+  const projected:Json={...basis,model_context_projection:phaseResultContextVersion,catalog:requirementCatalog};
+  const fullBytes=Buffer.byteLength(JSON.stringify(view)),projectedBytes=Buffer.byteLength(JSON.stringify(projected));
+  if(projectedBytes>=fullBytes)return null;
+  return {view:projected,receipt:{version:phaseResultContextVersion,full_bytes:fullBytes,projected_bytes:projectedBytes,
+    paired_originals_retained:true}};
 }
 
 /**

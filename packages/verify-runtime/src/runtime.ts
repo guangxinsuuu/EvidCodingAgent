@@ -16,7 +16,8 @@ import { Store, type RunRow } from "./store.js";
 import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequirements, modelBodySchema, modelShapeHint } from "./context.js";
 import {verifiedReadReceipt} from "./working-evidence.js";
 import {materialReadWindows,readWindowGaps} from "./read-windows.js";
-import { boundPlanCloseContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt } from "./decision-prompt.js";
+import { boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
+  projectPhaseResultContext } from "./decision-prompt.js";
 import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
 import {observationDefinitionDigest} from "./observation-definitions.js";
 import { phaseUsageFixtureDigest } from "./business-packs/saas-support-phase-fixtures.js";
@@ -108,7 +109,7 @@ export class Runtime {
       evidence_dispatch_fence: Boolean(config.assertEvidenceDispatchAllowed),
       phase_result_source:config.phaseResultSource?.identity ?? null,
       phase_result_read_transport:config.phaseResultSource ? "MCP_PHASE_RESULT" : null,
-      ...(config.phaseResultIntake?{phase_result_intake:config.phaseResultIntake}:{}),
+      ...(config.phaseResultIntake?{phase_result_intake:config.phaseResultIntake,phase_result_context:phaseResultContextVersion}:{}),
       ...(config.repairRecheckSource?{repair_recheck_source:config.repairRecheckSource.identity,
         repair_recheck_read_transport:"MCP_REPAIR_RECHECK",repair_recheck_prompt_sha256:sha(repairRecheckPrompt)}:{}),
       capability_contract_sha256: capabilityContractDigest,
@@ -477,7 +478,9 @@ export class Runtime {
       const view=contextView(row.bundle,s);
       // 收口池与动作仍由 Runtime 准入。这里只缩减发送给模型的导航，保留原裁决依据和恢复身份。
       const closeContext = closing && capabilityFirst(s) ? projectBoundPlanCloseContext(view) : null;
-      const modelView = closeContext?.view ?? view;
+      const resultContext=this.config.phaseResultIntake&&capabilityFirst(s)?projectPhaseResultContext(view):null;
+      const projectedContext=closeContext??resultContext;
+      const modelView = projectedContext?.view ?? view;
       const recheck=row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.repair_recheck_source;
       const promptProjection=!recheck&&row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.schema_version===2&&capabilityFirst(s)
         ? projectDecisionPrompt(capabilityFirstPrompt,modelView) : null;
@@ -513,7 +516,7 @@ export class Runtime {
       await this.store.event(c, s, "MODEL_RESERVED", { model_call_id: callId, budget_pool: pendingRepair ? "CHECK_REPAIR" : closing ? "REVIEW_CLOSE" : "DISCOVERY", config_digest: this.configDigest,
         repair_root_proposal_id: pendingRepair?.root_proposal_id ?? null, repair_attempt: pendingRepair?.attempts_used ?? null,
         // 同一事务保存政策选择回执和真实 wire 摘要；恢复只能重放这份请求，不能按新状态重选提示。
-        prompt_projection:promptProjection?.receipt??null,model_context_projection:closeContext?.receipt??null,
+        prompt_projection:promptProjection?.receipt??null,model_context_projection:projectedContext?.receipt??null,
         request_bytes_sha256: sha(requestText) });
       await this.store.save(c, s); return { ...result.rows[0]!, run_status: s.status };
     });

@@ -171,7 +171,12 @@ export function reviewWorkingEvidence(bundle:ReleaseBundle,state:RunState):{
     const window=recallWindow(bundle,state,entry.receipt,entry.valid!);windows.push(window);
     // 去掉的仅是本轮正文及其编码声明；摘要仍指向原始字节，不能冒称原文已展示。
     const {content:_content,content_view:_view,content_preservation:_preservation,...identity}=entry.view;
-    return {...identity,body_status:"OMITTED_RECALL_AVAILABLE",recall_window_ref:window.window_ref,
+    // 已验证的原件在 task/paired summary 中已经有全局身份。每份回执保留看哪几行及
+    // 如何逐字召回；重复的来源凭证按原回执追溯。未汇总或显式召回的正文仍沿用原视图。
+    const {provenance,source_authorization_summary,...location}=identity;
+    const receiptIdentity=compactOriginals.has(entry.material?.material_ref) ? {...location,
+      provenance_digest:digest(provenance??null),provenance_ref:String(entry.receipt.receipt_ref)+".provenance"} : identity;
+    return {...receiptIdentity,body_status:"OMITTED_RECALL_AVAILABLE",recall_window_ref:window.window_ref,
       original_content_ref:String(entry.receipt.receipt_ref)+".content"};
   });
   return {receipts,recall_windows:windows,...(phase?{phase_summary:phase}:{}),memory:{version:1,policy:"PIN_RULES_AND_OBSERVATIONS_RECENCY_WITH_EXACT_RECALL",

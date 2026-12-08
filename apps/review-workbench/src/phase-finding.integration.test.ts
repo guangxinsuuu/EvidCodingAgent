@@ -138,10 +138,12 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
   if(automaticIntake){
     assert.equal(contexts.length,3);
     const first=contexts[0]!,summary=first.current_paired_observations as Json;
+    assert.equal(first.model_context_projection,"BOUND_PHASE_RESULT_CONTEXT_V1");
     assert.deepEqual(summary.actual,{baseline:{main:true,control:true},candidate:{main:false,control:true}});
     assert.equal(summary.full_coverage,false);
     const modelReceipts=first.read_receipts as Json[];
     assert.ok(modelReceipts.every(row=>row.body_status==="OMITTED_RECALL_AVAILABLE"&&!Object.hasOwn(row,"content")));
+    assert.ok(modelReceipts.every(row=>row.provenance_ref&&row.recall_window_ref&&!Object.hasOwn(row,"provenance")));
     assert.ok((saved.read_receipts as Json[]).every(row=>typeof row.content==="string"));
   }
   if(faults[fault]){
