@@ -11,6 +11,7 @@ import {reviewModelSchema,reviewPlanBasis} from "./review-profile.js";
 import {assessCapabilityGap} from "./capability-gap.js";
 import {admissionEffectPolicyDigest} from "./business-packs/saas-support-admission-effect.js";
 import {phaseUsageFixtureDigest} from "./business-packs/saas-support-phase-fixtures.js";
+import {reviewWorkingEvidence} from "./working-evidence.js";
 
 type Proposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
 function fixture(pure = false): { bundle: ReleaseBundle; state: RunState; proposal: Proposal; grounded: string[]; observed: Set<string> } {
@@ -232,7 +233,16 @@ test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；�
   validateSourceStructures(f.bundle);
   assert.equal(sourceInvestigation(f.bundle,f.state,"diff:changed").invocation_relevance,undefined);
   f.state.read_receipts.push({status:"COMPLETED",material_ref:structure.material_ref,source_sha256:structure.sha256,
-    git_commit:structure.git_commit,start_line:1,end_line:4,receipt_ref:"read:admission-effect"});
+    git_commit:structure.git_commit,start_line:1,end_line:4,receipt_ref:"read:admission-effect",
+    candidate_epoch:f.state.candidate_epoch,content:combined,fragment_sha256:sha(combined)});
+  f.state.working_evidence_focus = "read:admission-effect";
+  const evidence = reviewWorkingEvidence(f.bundle,f.state);
+  assert.equal(evidence.receipts.at(-1)?.body_status,"OMITTED_RECALL_AVAILABLE");
+  assert.equal(evidence.recall_windows.at(-1)?.material_ref,structure.material_ref);
+  f.state.latest_feedback = {status:"CACHE_REUSED",result:{receipt_ref:"read:admission-effect"}};
+  assert.ok(reviewWorkingEvidence(f.bundle,f.state).receipts.at(-1)?.content ||
+    reviewWorkingEvidence(f.bundle,f.state).receipts.at(-1)?.content_view);
+  f.state.latest_feedback = null;
   Object.assign(f.proposal.payload.selection,{observation_field:"old_context_unchanged"});
   assert.ok(codes(f).includes("SELECTION_DIRECT_OBSERVATION_REQUIRED"));
   allowedFields.length=0;

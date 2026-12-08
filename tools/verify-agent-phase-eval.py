@@ -30,7 +30,7 @@ ORIGIN = "https://github.com/guangxinsuuu/EvidSupportSUT.git"
 USAGE_FIXTURES = ROOT / "protocols/verify-agent/capabilities/phase-usage-fixtures.v1.json"
 FRESH_SUBMIT_POLICY = ROOT / "protocols/verify-agent/capabilities/phase-fresh-submit.v1.json"
 ADMISSION_EFFECT_POLICY = ROOT / "protocols/verify-agent/capabilities/phase-admission-effect.v1.json"
-ADMISSION_EFFECT_SUITES = frozenset({"admission_effect_gate", "admission_roles_gate"})
+ADMISSION_EFFECT_SUITES = frozenset({"admission_effect_gate", "admission_roles_gate", "admission_evidence_focus_gate"})
 MAIN_ARM_SUITES = frozenset({"release_gate", "fixture_gate", "fresh_submit_gate"}) | ADMISSION_EFFECT_SUITES
 FIXTURE_BOUND_SUITES = frozenset({"fixture_gate", "fresh_submit_gate"}) | ADMISSION_EFFECT_SUITES
 
@@ -245,6 +245,12 @@ def definitions(source, suite):
         ("phase_roles_a", parent, allocate_from_coverage, "BROKEN", allocate_from_coverage),
         *suites["admission_effect_gate"][1:],
     ]
+    # 读取真实模型后，旧首槽退出新评测。新变化同时改变用量范围与事件已补齐时的准入条件。
+    release_with_pending = f'({parent} and not ({units} != {native} and {pending} == 0))'
+    suites["admission_evidence_focus_gate"] = [
+        ("phase_focus_a", parent, release_with_pending, "BROKEN", release_with_pending),
+        *suites["admission_effect_gate"][1:],
+    ]
     # H/G 已用于公开调试，只用于同候选配对比较；绝不重新标成未见样本。
     edits = suites["qualified" if suite == "comparison" else suite]
     for case_id, old, new, relation, counterfactual in edits:
@@ -318,6 +324,7 @@ def prepare(output: Path, suite: str):
                                     "fresh_submit_gate": "FRESH_RELEASE_CHANGES_WITH_PRISTINE_SUBMIT_PRECONDITION",
                                     "admission_effect_gate": "FRESH_SAME_DOMAIN_CHANGES_WITH_BIDIRECTIONAL_CASE_CONTRASTS",
                                     "admission_roles_gate": "NEW_FIRST_CHANGE_AND_THREE_PREDECLARED_UNRUN_SAME_DOMAIN_CHANGES",
+                                    "admission_evidence_focus_gate": "NEW_COMPLETENESS_GUARD_AND_THREE_PREDECLARED_UNRUN_SAME_DOMAIN_CHANGES",
                                     "holdout": "HISTORIC_AUTHORED_SUITE", "qualified": "EXPOSED_PREVIOUS_QUALIFIED_SUITE"}
                                     .get(suite, "AUTHORED_ISOLATED_SMALL_FAMILY"),
                 "business_executed": False, "current_candidate_coverage": [], "cases": [],
