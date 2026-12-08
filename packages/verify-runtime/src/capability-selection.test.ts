@@ -347,6 +347,16 @@ test("调用前提屏蔽只排除全部相关阶段均无区分力的观察；�
     {schema_version:1,baseline:"SAME",candidate:"DIFFERENT",control_across_versions:"SAME"});
   const wrongAxis={...separate,payload:{draft:{...separate.payload.draft,control_relation:"SAME" as const}}};
   assert.equal(compilePhasePlan(f.bundle,wrongAxis).issues[0]?.code,"PHASE_CONTROL_FORECAST_COMPARISON_MISMATCH");
+  f.state.review_cycle!.draft={ref:"plan:scoped-observation",digest:digest(separate),basis_digest:reviewPlanBasis(f.bundle,f.state),
+    status:"BOUND_PLAN",compiled:null,proposal:separate,phase_plan:compiled.phase_plan,issues:[]};
+  const scope=contextView(f.bundle,f.state).phase_plan_review_scope as Json;
+  assert.equal((scope.planned_observation as Json).obligation_ref,"R6:NEW_FACTS_NEW_ASSESSMENT");
+  assert.deepEqual(scope.sibling_obligations_without_a_plan,[
+    {obligation_ref:"R6:SAME_OPERATION_REUSES_JOB",observation_field:"retry_reused"},
+    {obligation_ref:"R6:OLD_SNAPSHOT_IMMUTABLE",observation_field:"old_context_unchanged"},
+  ]);
+  assert.deepEqual(scope.requirements_awaiting_business_verification,["R6"]);
+  assert.equal(scope.experiment_executed,false);
   const stale={...wire,payload:{draft:{...wire.payload.draft,source_forecast_ref:"forecast:"+"f".repeat(64)}}};
   assert.deepEqual((expandReviewModelBody(stale as Json,f.bundle,f.state).payload as Json).draft,stale.payload.draft);
   const mixed={...wire,payload:{draft:{...wire.payload.draft,expected_candidate:"true"}}};

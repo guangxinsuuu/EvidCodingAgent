@@ -31,7 +31,8 @@ USAGE_FIXTURES = ROOT / "protocols/verify-agent/capabilities/phase-usage-fixture
 FRESH_SUBMIT_POLICY = ROOT / "protocols/verify-agent/capabilities/phase-fresh-submit.v1.json"
 ADMISSION_EFFECT_POLICY = ROOT / "protocols/verify-agent/capabilities/phase-admission-effect.v1.json"
 ADMISSION_EFFECT_SUITES = frozenset({"admission_effect_gate", "admission_roles_gate", "admission_evidence_focus_gate",
-                                    "admission_rule_route_gate", "admission_forecast_gate", "admission_source_bound_gate"})
+                                    "admission_rule_route_gate", "admission_forecast_gate", "admission_source_bound_gate",
+                                    "admission_plan_review_gate", "admission_plan_review_projection_gate"})
 MAIN_ARM_SUITES = frozenset({"release_gate", "fixture_gate", "fresh_submit_gate"}) | ADMISSION_EFFECT_SUITES
 FIXTURE_BOUND_SUITES = frozenset({"fixture_gate", "fresh_submit_gate"}) | ADMISSION_EFFECT_SUITES
 
@@ -275,6 +276,27 @@ def definitions(source, suite):
         ("phase_bound_a", parent, allocate_manually_reconciled, "BROKEN", allocate_manually_reconciled),
         *suites["admission_effect_gate"][1:],
     ]
+    # 已起草过的两份候选退出新批次。一个新改动收紧 facts_changed，
+    # 另一个新改动收紧 Job 分配。对照和独立见证仍从真实历史观察的两组工况推导。
+    refresh_after_reconciled_window = (
+        f'({facts} and not ({settlement} == "SEALED" and ({reconciled}) and {units} != {native}))'
+    )
+    allocate_unmatched_or_empty = (
+        f'({parent} and not ({settlement} == "SEALED" and {pending} == 0 and ({reconciled}) and {units} != "0"))'
+    )
+    suites["admission_plan_review_gate"] = [
+        ("phase_review_a", facts, refresh_after_reconciled_window, "BROKEN", refresh_after_reconciled_window),
+        ("phase_review_b", parent, allocate_unmatched_or_empty, "BROKEN", allocate_unmatched_or_empty),
+        *suites["admission_effect_gate"][2:],
+    ]
+    # 首槽因提示投影回归提前终止，也已经接触源码。只替换该已暴露变化。
+    normalized_recheck_admission = (
+        f'({parent} if {settlement} != "SEALED" else ({parent} and ({units} == {native} or {pending} != 0)))'
+    )
+    suites["admission_plan_review_projection_gate"] = [
+        ("phase_projection_a", parent, normalized_recheck_admission, "BROKEN", normalized_recheck_admission),
+        *suites["admission_plan_review_gate"][1:],
+    ]
     # H/G 已用于公开调试，只用于同候选配对比较；绝不重新标成未见样本。
     edits = suites["qualified" if suite == "comparison" else suite]
     for case_id, old, new, relation, counterfactual in edits:
@@ -369,7 +391,7 @@ def prepare(output: Path, suite: str):
                        ADMISSION_EFFECT_POLICY, ROOT / "tools/registry/admission_effect.py", Path(__file__)]}}
     if suite in MAIN_ARM_SUITES:
         manifest["evaluation_version"] = 7
-    if suite == "admission_source_bound_gate":
+    if suite in ("admission_source_bound_gate", "admission_plan_review_gate", "admission_plan_review_projection_gate"):
         manifest["forecast_origin_tracking"] = True
     if suite in FIXTURE_BOUND_SUITES:
         manifest["phase_usage_fixture_digest"] = digest(json.loads(USAGE_FIXTURES.read_text()))
@@ -779,6 +801,10 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
         # 独立见证评价预测是否匹配。来源展开成功不能统计为模型自己猜对了 B/C。
         result["forecast_origin"] = forecast_origin
         result["model_forecast_all_matched"] = result["forecast_all_matched"] if forecast_origin == "MODEL_PROPOSAL" else None
+    if manifest.get("suite") in ("admission_plan_review_gate", "admission_plan_review_projection_gate"):
+        draft = (ledger["run"]["state"].get("review_cycle") or {}).get("draft") or {}
+        result["plan_review_state"] = ("ACCEPTED" if plan else
+                                       "BOUND_BUT_NOT_ACCEPTED" if draft.get("status") == "BOUND_PLAN" else "NO_BOUND_PLAN")
     if not output.resolve().is_relative_to(ROOT / "artifacts"): raise ValueError("PRIVATE_EVIDENCE_OUTPUT_REQUIRED")
     # 槽位控制器恢复时重算原评价再比较，不能因为磁盘已有一份 PASS 文件就信任它。
     # 旧原件永不覆盖；新评价仍采用排他创建，所有模型/业务操作都发生在别处。
@@ -788,7 +814,7 @@ def evaluate(prepared: Path, case_id: str, run: Path, output: Path, *, developme
     else:
         private(output, result)
     return {k: result[k] for k in ("case_id", "runtime_status", "planning_mode", "checks", "supported_plan", "gap_report",
-                                  "model_calls", "forecast_origin", "model_forecast_all_matched") if k in result}
+                                  "model_calls", "forecast_origin", "model_forecast_all_matched", "plan_review_state") if k in result}
 
 def comparison_basis(ledger):
     """比较前固定同一任务、模型和预算；模式是唯一允许不同的显式配置维度。

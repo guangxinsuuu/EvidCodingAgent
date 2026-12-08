@@ -29,6 +29,8 @@ const sections:Section[]=[
   {id:"literal_anchors",prefix:"For changed_fields copy literal anchors",include:action("SELECT_CAPABILITY")},
   {id:"plan_draft",prefix:"After CAPABILITY_SELECTED, PLAN_DRAFT",include:action("PLAN_DRAFT")},
   {id:"plan_review_and_invalidation",prefix:"A new READ receipt or hypothesis change",include:s=>s.selected||action("ACCEPT_PLAN","REOPEN_PLANNING")(s)},
+  {id:"phase_plan_review_scope",prefix:"When phase_plan_review_scope is present,",
+    include:s=>s.mode==="DECLARED_PHASE_SEQUENCE"&&s.actions.has("ACCEPT_PLAN")},
   {id:"clarification_scope",prefix:"CLARIFY follows clarification_policy:",include:s=>s.selected||action("CLARIFY")(s)},
   {id:"normative_assertions",prefix:"When normative_assertions is present,",include:action("PLAN_DRAFT","ACCEPT_PLAN")},
   {id:"pure_fixture_inputs",prefix:"For PURE_FIXTURE, use input_encoding=",include:s=>s.mode==="PURE_FIXTURE"&&action("PLAN_DRAFT")(s)},

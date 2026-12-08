@@ -97,6 +97,31 @@ export function currentPlanReady(bundle: ReleaseBundle, state: RunState): boolea
 }
 
 /**
+ * 当前草案只承诺一个可观察的义务。编译合同给出同规则的其他义务，审查者可以保留
+ * 这些缺口并接受这一项计划。缺少当前实验结果不会把已编译计划变成无效计划。
+ * 此投影同时供模型收尾与接受回执使用，不从模型理由推断覆盖。
+ */
+export function phasePlanReviewScope(bundle:ReleaseBundle,state:RunState):Json|undefined {
+  const draft=state.review_cycle?.draft;
+  const plan=draft?.phase_plan;
+  if(!draft||!plan||!currentPlanReady(bundle,state))return;
+  const contract=bundle.planning_contracts?.find(item=>digest(item)===plan.contract_digest);
+  const outputs=Array.isArray(contract?.outputs)?contract.outputs as Json[]:[];
+  const siblings=outputs.filter(output=>Array.isArray(output.requirement_refs)&&
+    output.requirement_refs.includes(plan.requirement_ref)&&typeof output.obligation_ref==="string"&&
+    output.obligation_ref!==plan.obligation_ref).map(output=>({obligation_ref:output.obligation_ref,observation_field:output.field}));
+  return {authority:"CURRENT_SCOPED_PHASE_PLAN",draft_ref:draft.ref,draft_digest:draft.digest,
+    comparison:{baseline_sha:bundle.baseline_sha,candidate_sha:bundle.candidate_sha},
+    planned_observation:{requirement_ref:plan.requirement_ref,obligation_ref:plan.obligation_ref,observation_field:plan.observation_field,
+      main_case:plan.main_case,control_case:plan.control_case,diff_ref:plan.diff_ref},
+    sibling_obligations_without_a_plan:siblings,
+    other_requirements_without_a_plan:bundle.requirement_refs.filter(ref=>ref!==plan.requirement_ref),
+    requirements_awaiting_business_verification:[...bundle.requirement_refs],
+    experiment_executed:false,dispatch_authorized:false,
+    review_question:"Would these exact inputs and observations distinguish the selected relationship if executed? Keep the other obligations open."};
+}
+
+/**
  * 有效草案之后提出的错误能力缺口不会使草案失效。主图可明确撤回该声明、
  * 审查原草案；这仍是原修正池的一次决策，不是自动接受或重新起草。
  * 只适用于 NOVEL_CHECK：原草案过期、规则/选择变化或其他待修工作均不能借道。
@@ -204,6 +229,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
   const assertion = selected ? bindInstalledAssertion(bundle,selected.capability_ref,selected.requirement_ref,selected.observation_field) : undefined;
   const cycle=cycleContext(state);
   const allowedActions=allowedReviewActions(bundle,state,grounded);
+  const phaseScope=allowedActions.includes("ACCEPT_PLAN")?phasePlanReviewScope(bundle,state):undefined;
   const forecast=allowedActions.includes("PLAN_DRAFT")?admissionForecastContext(bundle,state,selected,assertion):undefined;
   const readAvailable=allowedActions.includes("READ");
   // 计划起草/收尾可能已没有 READ 额度。此时窗口只是不可调用的导航，发送几十个
@@ -243,7 +269,8 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
         ({compiled_phase_plan:"phase_plan",compiled_check:"compiled",planning_semantics:"planning_semantics"}[key]);
     }
   }
-  return { repair_focus:repairFocus,...(forecast?{admission_forecast_basis:forecast}:{}),...base,latest_feedback:feedback,
+  return { repair_focus:repairFocus,...(forecast?{admission_forecast_basis:forecast}:{}),
+    ...(phaseScope?{phase_plan_review_scope:phaseScope}:{}),...base,latest_feedback:feedback,
     // 未读材料先给准确引用和窗口；Git 版本在 task、原件摘要在完整 READ 回执。
     // 不重复每个源码路径的标题、仓库和整串提交摘要；原件和 READ 证明留在账本，
     // 当轮正文及精确回看目录由 working-evidence / investigationReadCatalog 投影。
@@ -823,6 +850,7 @@ For SELECT_CAPABILITY omit outer requirement_refs/hypothesis_refs: Runtime copie
 For changed_fields copy literal anchors from the selected diff's changed_field_anchors. Do not invent a dotted property path to paraphrase a bracket/get expression. Anchors prove only a text reference; they do not establish business relevance.
 After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planning_contracts. Runtime copies the selected capability, requirement, hypothesis, diff, changed_fields, observation and selection identity. Do not repeat or replace those fields. Use plan_semantics_version=2. Choose objective, main/control inputs, rule-backed expected_value and control/change reasons. Include forecast fields only when requested by the schema. requirement_intents comes from the frozen request and is not a model choice. Values are strings. For a phase capability copy its full ordered phase_stages. Use fixture_inputs to substitute each profile's actual inputs into both changed and surrounding B/C conditions before ordering the profiles. If only one profile exposes the changed relationship, put it in inputs as main and keep the invariant profile as control. Explain the relevant operands and the two effects in change_reason and control_reason. Keep each measurement's registered time, source and identity scope. Equal outcomes may be meaningful if the design tests a required invariant. expected_value is the unchanged rule assertion; predictions can be wrong. forecast_relation compares the B/C forecasts: SAME means equal values; DIFFERENT means different values. A PRESERVE requirement can legitimately have DIFFERENT predictions when you suspect a regression. Do not emit legacy claim.
 A new READ receipt or hypothesis change invalidates the selection and draft. When planning_stage is REVIEW_BOUND_PLAN, review the existing plan instead of generating it again. Compare the actual main/control choices with the fixture inputs and changed conditions before accepting. Accept only if its inputs reach the changed relationship, observations can distinguish it, and assertions follow rules. If a concrete flaw remains, use REOPEN_PLANNING with a current artifact and precise issue_paths; otherwise READ an identified missing source, report a capability gap, clarify or stop. Reopening consumes discovery budget, is capped, and is not new evidence. There is no automatic acceptance. You cannot silently reselect or overwrite a bound plan. ACCEPT_PLAN refers to the current bound draft only; inspect its feedback and remaining obligations. Acceptance is scoped planning, not coverage, business correctness or release permission.
+When phase_plan_review_scope is present, decide whether that exact planned_observation would test the changed relationship if executed. All requirements still await business verification. The listed sibling obligations and other requirements remain open after accepting this one plan. Evaluate a blocking flaw against the exact observation and the registered execution prerequisites; an untested sibling behavior can be recorded as follow-up in decision_frame. Keep the option to stop if the selected observation cannot test the change under the available evidence and actions.
 CLARIFY follows clarification_policy: name eligible requirement_refs and the specific missing human decision. A recorded authority/material gap or ambiguity in a read rule can need a person. In empirical_scope the selected observation already has an exact rule-bound assertion: asking whether the changed candidate satisfies it is the purpose of an experiment, not a missing requirement. Investigate, plan or review that experiment, or STOP with the unresolved limitation. Other requirements may still be clarified. Neither narrowing clarification nor a BOUND_PLAN compels acceptance, execution or PASS.
 When normative_assertions is present, its expected_value is the unchanged, version-bound rule assertion. A suspected bug can predict false while the rule still requires true. Never relax the assertion to match a suspected failure. A different rule version requires a new trusted binding, not a model override.
 For PURE_FIXTURE, use input_encoding=PAIRED_OVERRIDES_V1. input_contrasts lists 1 to 4 factors: each has one exact input name, main_value and control_value. Choose values that distinguish the changed business relationship, with at least one genuinely different pair. shared_inputs contains only necessary common overrides, usually an empty array; defaults are already retained. Runtime expands these exact values into two independent fixture copies; it does not choose values for you. Do not copy the default input catalog or repeat a name across shared_inputs/input_contrasts. For phase capabilities keep the registered inputs/control_inputs case profiles instead. B versus C predicts the code change; main versus control varies the experimental condition. expected_value is an actual value of the chosen output type, never the output field's name.

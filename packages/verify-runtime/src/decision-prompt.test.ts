@@ -68,6 +68,10 @@ test("决策提示：计划审查保留失效、独立断言和人工边界，�
   for(const id of ["plan_draft","pure_fixture_inputs"])assert.ok(p.receipt.omitted_sections.includes(id));
   assert.match(p.text,/Acceptance is scoped planning, not coverage/);
   assert.ok(p.receipt.included_sections.includes("clarification_scope"));
+  assert.ok(p.receipt.omitted_sections.includes("phase_plan_review_scope"));
+  const phase=project(view(["ACCEPT_PLAN","STOP"],selected("DECLARED_PHASE_SEQUENCE")));
+  assert.ok(phase.receipt.included_sections.includes("phase_plan_review_scope"));
+  assert.match(phase.text,/listed sibling obligations and other requirements remain open/);
   assert.match(p.text,/Neither narrowing clarification nor a BOUND_PLAN compels acceptance/);
 });
 

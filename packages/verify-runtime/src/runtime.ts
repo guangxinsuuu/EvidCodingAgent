@@ -1,5 +1,5 @@
 import { validateConfirmation } from "./planning-confirmation.js";
-import { allowedReviewActions, capabilityFirst, capabilityFirstPrompt, currentSelection, currentPlanReady, canReviewRetainedPlan, expandReviewModelBody, reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
+import { allowedReviewActions, capabilityFirst, capabilityFirstPrompt, currentSelection, currentPlanReady, canReviewRetainedPlan, expandReviewModelBody, phasePlanReviewScope, reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
 import { assessCapabilitySelection } from "./capability-selection.js";
 import {assessCapabilityGap} from "./capability-gap.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
@@ -869,11 +869,13 @@ export class Runtime {
           s.review_repair!.status="SATISFIED";s.review_repair!.latest_proposal_id=p.proposal_id;
           await this.store.event(c,s,"REJECTED_GAP_WITHDRAWN_BY_PLAN_REVIEW",{...retained,operation_id:opId});
         }
+        const phaseScope=phasePlanReviewScope(row.bundle,s);
         s.review_cycle!.accepted_plan_ref = draft.ref;
         result = { status: "PLAN_ACCEPTED_FOR_REVIEW", draft_ref: draft.ref, draft_digest: draft.digest,
           ...(retained ? {repair_resolution:retained} : {}),
           compiled_check: draft.compiled?.payload ?? null, compiled_phase_plan: draft.phase_plan ?? null, semantic_correctness: "NOT_ESTABLISHED", experiment_executed: false,
           planning_semantics:draft.planning_semantics ?? null,
+          ...(phaseScope?{phase_plan_review_scope:phaseScope}:{}),
           remaining_requirement_refs: row.bundle.requirement_refs.filter(ref => !(draft.compiled?.requirement_refs ?? [draft.phase_plan?.requirement_ref]).includes(ref)),
           final_eligibility: finalEligibility() };
         s.status = "PLANNED"; s.stop_reason = "SCOPED_PLAN_ACCEPTED";
