@@ -10,7 +10,7 @@ import { installedBusinessPack, ProjectReviewAdmission, Runtime, type Limits, ty
 import { createVerifyServer } from "@egap/verify-runtime/server";
 import { isFinalTargetBranch,ProtectedFinalStore } from "@egap/verify-runtime/protected-final";
 import {parseActiveReleaseKeys,ProtectedFinalReleaseApprovals} from "@egap/verify-runtime/protected-final-release";
-import {assessActiveFinalBranchRules} from "./branch-policy.js";
+import {assessActiveFinalBranchRules,auditFinalBranchProtection} from "./branch-policy.js";
 import { GitHubAppError } from "./errors.js";
 import { GitHubClient, publicWebhookUrl, type GitHubRepositoryRegistration } from "./github.js";
 import { localGraphDriver } from "./graph-driver.js";
@@ -243,8 +243,9 @@ async function finalPreview(args:string[],mode:"preview"|"qualify"|"audit-checks
 
 /** 已登记安装和目标 → Metadata-read → 对照期望的 Check 发布者。无发布者参数仅观测旧规则。 */
 async function finalBranchPolicy(args:string[]) {
-  const [configFlag,name,repositoryFlag,repositoryId,targetFlag,targetRef,modeFlag,mode,publisherFlag,publisher]=args;
-  if((args.length!==8&&(args.length!==10||publisherFlag!=="--publisher-app-id"||!publisher||!/^[1-9][0-9]{0,19}$/.test(publisher)))||
+  const [configFlag,name,repositoryFlag,repositoryId,targetFlag,targetRef,modeFlag,mode,publisherFlag,publisher,protectionFlag]=args;
+  const auditProtection=args.length===11&&protectionFlag==="--audit-protection";
+  if((args.length!==8&&((args.length!==10&&!auditProtection)||publisherFlag!=="--publisher-app-id"||!publisher||!/^[1-9][0-9]{0,19}$/.test(publisher)))||
     configFlag!=="--config"||repositoryFlag!=="--repository-id"||targetFlag!=="--target-ref"||
     modeFlag!=="--mode"||!repositoryId||!/^[1-9][0-9]{0,19}$/.test(repositoryId)||!isFinalTargetBranch(targetRef)||
     (mode!=="PULL_REQUEST_TEST_MERGE"&&mode!=="MERGE_GROUP"))throw new GitHubAppError("GITHUB_FINAL_BRANCH_POLICY_USAGE");
@@ -254,8 +255,9 @@ async function finalBranchPolicy(args:string[]) {
   if(project.length!==1)throw new GitHubAppError("GITHUB_FINAL_BRANCH_POLICY_PROJECT_MISMATCH",403);
   const pem=await privateText(resolve(dirname(filename),config.app_private_key_file));
   const github=new GitHubClient(config.app_id,pem,project[0]!.repository);
-  const rules=await github.readActiveBranchRules(targetRef);
-  const result=assessActiveFinalBranchRules(rules,publisher??config.app_id,mode);
+  const targetAppId=publisher??config.app_id;
+  const result=auditProtection?await auditFinalBranchProtection(github,targetRef,targetAppId,mode):
+    assessActiveFinalBranchRules(await github.readActiveBranchRules(targetRef),targetAppId,mode);
   process.stdout.write(JSON.stringify({...result,repository_id:repositoryId,target_ref:targetRef,
     independent_publisher_requested:Boolean(publisher),observed_at:new Date().toISOString()})+"\n");
   if(result.issues.length)process.exitCode=2;

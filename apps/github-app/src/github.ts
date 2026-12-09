@@ -78,6 +78,7 @@ type InstallationToken = { token: string; expiry: number };
 const permissions = {
   source: { contents: "read", pull_requests: "read" },
   policy: { metadata: "read" },
+  classic_protection_read: { administration: "read" },
   checks: { checks: "write" },
   check_read: { checks: "read" },
   merge_group: { contents: "read", merge_queues: "read" },
@@ -252,6 +253,19 @@ export class GitHubClient implements ProductGitSource {
       seen.add(identity);
     }
     throw new GitHubAppError("GITHUB_BRANCH_RULES_PAGINATION_INCOMPLETE",502);
+  }
+
+  /** 只读原 ruleset。未获得绕过名单时，保留 GitHub 返回的字段缺失。 */
+  async readFinalRuleset(rulesetId:number):Promise<unknown> {
+    if(!Number.isSafeInteger(rulesetId)||rulesetId<1)throw new GitHubAppError("GITHUB_FINAL_RULESET_ID_INVALID",400);
+    return this.requestJson(`${this.#repositoryPath}/rulesets/${rulesetId}?includes_parents=true`,await this.token("policy"),"GET");
+  }
+
+  /** 只有显式审计会申请 Administration: read 令牌，日常咨询权限保持独立。 */
+  async readClassicBranchProtection(targetRef:string):Promise<unknown> {
+    if(!isFinalTargetBranch(targetRef))throw new GitHubAppError("GITHUB_FINAL_TARGET_REF_INVALID",400);
+    const branchName=encodeURIComponent(targetRef.slice("refs/heads/".length));
+    return this.requestJson(`${this.#repositoryPath}/branches/${branchName}/protection`,await this.token("classic_protection_read"),"GET");
   }
 
   /** 咨询与独立 Final 各用当前 App JWT，按登记仓库检查未暂停的安装。 */

@@ -1,5 +1,6 @@
 import {GitHubAppError} from "./errors.js";
-import {advisoryCheckName,protectedFinalCheckName} from "./github.js";
+import {digest} from "@egap/verify-runtime/review-inputs";
+import {advisoryCheckName,protectedFinalCheckName,type GitHubClient} from "./github.js";
 
 export type FinalTargetMode="PULL_REQUEST_TEST_MERGE"|"MERGE_GROUP";
 const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==="object"&&!Array.isArray(value);
@@ -41,4 +42,61 @@ export function assessActiveFinalBranchRules(rules:readonly unknown[],appId:stri
     target_mode:mode,check_name:protectedFinalCheckName,expected_app_id:appId,active_rules_seen:rules.length,
     matched_contexts:finalChecks,merge_queue_observed:queue,pull_request_rule_observed:requiresPullRequest,issues,
     classic_branch_protection:"NOT_AUDITED",bypass_actors:"NOT_AUDITED",check_published:false,release_authorized:false} as const;
+}
+
+type FinalContexts=ReturnType<typeof assessActiveFinalBranchRules>["matched_contexts"];
+const compareContexts=(contexts:FinalContexts)=>digest(contexts.map(row=>JSON.stringify(row)).sort());
+
+/** 核对准确 ruleset 的 Final 规则，汇总可见的绕过模式。隐藏字段必须显示为未确认。 */
+function bypassView(value:unknown,rulesetId:number,appId:string,mode:FinalTargetMode,expected:FinalContexts) {
+  const base={ruleset_id:rulesetId};
+  if(!object(value)||value.id!==rulesetId||value.target!=="branch"||value.enforcement!=="active"||
+    !Array.isArray(value.rules)||!value.rules.every(object))return {...base,status:"RULESET_DETAILS_MISMATCH"};
+  const details=assessActiveFinalBranchRules(value.rules.map(rule=>({...rule,ruleset_id:rulesetId})),appId,mode);
+  if(compareContexts(details.matched_contexts)!==compareContexts(expected))return {...base,status:"RULESET_DETAILS_MISMATCH"};
+  if(!Object.hasOwn(value,"bypass_actors"))return {...base,status:"BYPASS_ACTORS_NOT_VISIBLE"};
+  if(!Array.isArray(value.bypass_actors)||!value.bypass_actors.every(row=>object(row)&&
+    ["always","pull_request","exempt"].includes(String(row.bypass_mode))))return {...base,status:"BYPASS_ACTORS_INVALID"};
+  const modes=value.bypass_actors.map(row=>String(row.bypass_mode));
+  return {...base,status:modes.length?"BYPASS_ACTORS_PRESENT":"BYPASS_ACTORS_OBSERVED_EMPTY",
+    always:modes.filter(mode=>mode==="always").length,pull_request:modes.filter(mode=>mode==="pull_request").length,
+    exempt:modes.filter(mode=>mode==="exempt").length};
+}
+
+function classicView(value:unknown){
+  if(!object(value)||!object(value.enforce_admins)||typeof value.enforce_admins.enabled!=="boolean")
+    return {status:"CLASSIC_PROTECTION_RESPONSE_INCOMPLETE"};
+  const checks=value.required_status_checks;
+  const contexts=object(checks)&&Array.isArray(checks.contexts)?checks.contexts:[];
+  const appChecks=object(checks)&&Array.isArray(checks.checks)?checks.checks.filter(object):[];
+  return {status:"CLASSIC_PROTECTION_OBSERVED",enforce_admins:value.enforce_admins.enabled,
+    references_advisory_check:contexts.includes(advisoryCheckName)||appChecks.some(check=>check.context===advisoryCheckName)};
+}
+
+/** 生效规则 → 原 ruleset 与经典保护 → 再读生效规则。结果描述当时可见的规则范围。 */
+export async function auditFinalBranchProtection(
+  github:Pick<GitHubClient,"readActiveBranchRules"|"readFinalRuleset"|"readClassicBranchProtection">,
+  targetRef:string,appId:string,mode:FinalTargetMode) {
+  const scan=async()=>assessActiveFinalBranchRules(await github.readActiveBranchRules(targetRef),appId,mode);
+  const before=await scan(),ids=[...new Set(before.matched_contexts.map(row=>row.ruleset_id))].sort((a,b)=>a-b);
+  if(before.issues.length||ids.length>8)return {...before,status:"GITHUB_FINAL_PROTECTION_AUDIT_GAPS",
+    issues:[...before.issues,...(ids.length>8?["FINAL_RULESET_AUDIT_LIMIT"]:[])]};
+  const rows=await Promise.allSettled([github.readClassicBranchProtection(targetRef),...ids.map(id=>github.readFinalRuleset(id))]);
+  const after=await scan();
+  if(after.status!==before.status||after.pull_request_rule_observed!==before.pull_request_rule_observed||
+    compareContexts(after.matched_contexts)!==compareContexts(before.matched_contexts))
+    throw new GitHubAppError("GITHUB_FINAL_BRANCH_PROTECTION_MOVED",409);
+  const classic=rows[0]?.status==="fulfilled"?classicView(rows[0].value):{status:"CLASSIC_PROTECTION_NOT_VISIBLE"};
+  const sets=ids.map((id,index)=>{
+    const entry=rows[index+1];
+    return entry?.status==="fulfilled"?bypassView(entry.value,id,appId,mode,before.matched_contexts.filter(row=>row.ruleset_id===id)):
+      {ruleset_id:id,status:"RULESET_DETAILS_UNAVAILABLE"};
+  });
+  const issues=[...sets.filter(row=>row.status!=="BYPASS_ACTORS_OBSERVED_EMPTY").map(row=>row.status),
+    ...(mode==="PULL_REQUEST_TEST_MERGE"&&!after.pull_request_rule_observed?["ACTIVE_PULL_REQUEST_RULE_NOT_OBSERVED"]:[]),
+    ...(classic.status!=="CLASSIC_PROTECTION_OBSERVED"?[classic.status]:[]),
+    ...(classic.enforce_admins===false?["CLASSIC_ADMINS_NOT_ENFORCED"]:[]),
+    ...(classic.references_advisory_check?["CLASSIC_ADVISORY_SELECTED_AS_REQUIRED"]:[])];
+  return {...after,status:issues.length?"GITHUB_FINAL_PROTECTION_AUDIT_GAPS":"GITHUB_FINAL_PROTECTION_OBSERVED",
+    issues:[...new Set(issues)],classic_branch_protection:classic,bypass_actors:sets};
 }

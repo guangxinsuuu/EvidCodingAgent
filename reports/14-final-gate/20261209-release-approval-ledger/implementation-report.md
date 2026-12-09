@@ -45,3 +45,9 @@
 `github:final-publication-reconcile` 用咨询 App 的 `Checks: read` 按原合并提交、独立发布 App、检查名称和外部操作 ID 查询。只有与已登记派发相符且通过内容核验的成功回执可登记确认。没有本地派发身份、有多个匹配或回执内容不符时保留缺项。撤回后仍可以结算已在途操作。查询无匹配时既有确认保留，并报告当前回执不可见。[GitHub Check Runs API](https://docs.github.com/en/rest/checks/runs#list-check-runs-for-a-git-reference)
 
 隔离 PostgreSQL、实际 CLI 和 GitHub 协议夹具下 20 项回归通过。覆盖并发争用、撤回前后、到期、跨批准重复派发、错误 App、同名其他操作、多个回执匹配，以及 UNKNOWN 后恢复确认。远端写入入口与实际仓库门禁仍待联调。
+
+## 保护规则的可见性审计
+
+`github:final-branch-policy` 在提供独立发布 App ID 后可用 `--audit-protection`。它读取目标分支生效的强制 Final、这些规则所属的原 ruleset，以及经典分支保护。再读一次生效规则以检测审计期间的规则集变更。查询规则集使用 `Metadata: read`，经典保护查询单独请求 `Administration: read`。只有显式审计调用这条路径。[GitHub 规则集 API](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset) · [经典分支保护 API](https://docs.github.com/en/rest/branches/branch-protection#get-branch-protection)
+
+10 项 GitHub 适配器和规则回归通过。夹具切换了隐藏名单、明确空名单、可绕过团队、经典保护不可见及规则集漂移。GitHub 在权限不足时隐藏绕过名单，回执明确保留缺项。ProofGateAgent 的私有客服仓库授权仍待实测通过，本节结论来自协议夹具。
