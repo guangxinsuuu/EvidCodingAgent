@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { bindInstalledExperimentContrast,capabilityContract, planningContractView, planningForBundle, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
-import { investigatedCapabilityImpacts,selectableCapabilityDiffs } from "./capability-selection.js";
+import { assessCapabilitySelection,investigatedCapabilityImpacts,selectableCapabilityDiffs,selectionOptions } from "./capability-selection.js";
 import type { DraftProposal } from "./planning-capability-registry.js";
 import { installedBusinessPack, ProjectReviewAdmission } from "./registered-review.js";
 import { bindMlLeaseFinding,mlLeasePairMatches,mlLeaseQaOriginal } from "./business-packs/ml-lease-recovery-finding.js";
@@ -176,6 +176,37 @@ test("坏图优先观察提示绑定已读异常路径，保留可选的相邻�
   material.sha256=sha(material.content);
   state.read_receipts=[{...read,content:material.content,source_sha256:material.sha256,fragment_sha256:material.sha256}];
   assert.deepEqual(impacts(),[]);
+
+  const ruleRef="rule:ML.INVALID_IMAGE",pathToRule="registry/packs/ml-inference/invalid-image-settlement.txt";
+  const rule=readFileSync(new URL("../../../"+pathToRule,import.meta.url),"utf8");
+  bundle.requirement_refs.push("ML.INVALID_IMAGE");
+  const originalRequirements=bundle.review_request!.requirements;
+  bundle.review_request={...bundle.review_request!,requirements:[...originalRequirements,
+    {...originalRequirements[0]!,id:"ML.INVALID_IMAGE",material_ref:ruleRef}]};
+  (bundle.catalog.requirements as Json[]).push({id:"ML.INVALID_IMAGE",material_ref:ruleRef});
+  bundle.materials.push({kind:"REGISTERED_RULE_EXCERPT",title:"定版坏图片要求",material_ref:ruleRef,path:pathToRule,
+    git_commit:bundle.catalog_commit,content:rule,sha256:sha(rule)});
+  state.hypotheses=[{id:"H:worker",statement:"核对错误处理结果",status:"OPEN",evidence_refs:[diff]}];
+  const rebind=(single:boolean)=>{
+    material.content=[rows[0],{side:"baseline",changed_source_lines:single?[45]:[44,45],changes_truncated:false},
+      functionRow,prior,{side:"candidate",changed_source_lines:single?[46]:[44,46],changes_truncated:false},
+      rows[5],later].map(row=>JSON.stringify(row)).join("\n");
+    material.sha256=sha(material.content);
+    state.read_receipts=[{...read,content:material.content,source_sha256:material.sha256,fragment_sha256:material.sha256}];
+  };
+  rebind(true);
+  const requirements=["ML.JOB_RECOVERY","ML.INVALID_IMAGE"];
+  assert.deepEqual(selectionOptions(bundle,state,["ML.JOB_RECOVERY"]),[]);
+  assert.deepEqual(selectionOptions(bundle,state,requirements).map(row=>row.capability_ref),[capability.capability_ref]);
+  const leaseProposal={hypothesis_refs:["H:worker"],hypothesis_updates:[],requirement_refs:["ML.JOB_RECOVERY"],evidence_refs:[diff],
+    payload:{selection:{capability_ref:contract.capability_ref,requirement_ref:"ML.JOB_RECOVERY",hypothesis_ref:"H:worker",
+      diff_ref:diff,observation_field:"accepted_job_completed_by_deadline",changed_fields:["worker_lease_ms"],
+      reachability_reason:"Worker 状态更新后还需评估真实租约恢复链路",discrimination_reason:"比较新旧 Worker 领取并结清的观察结果"}}} as unknown as
+      Parameters<typeof assessCapabilitySelection>[2];
+  assert.ok(assessCapabilitySelection(bundle,state,leaseProposal,requirements,new Set([diff])).issues
+    .some(issue=>issue.code==="SELECTION_PRIMARY_SOURCE_OBSERVATION_REQUIRED"));
+  rebind(false);
+  assert.deepEqual(selectionOptions(bundle,state,requirements).map(row=>row.capability_ref),[contract.capability_ref,capability.capability_ref]);
 });
 
 test("ML Finding 绑定原验收身份和主对照角色，拒绝收据重放及对照失败",()=>{

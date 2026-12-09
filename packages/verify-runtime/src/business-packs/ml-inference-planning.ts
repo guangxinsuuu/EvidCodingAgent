@@ -31,8 +31,11 @@ export function invalidImageSourceImpact(structure:Material):Json|undefined {
     };
     const prior=locate(base),updated=locate(head);
     if(!prior||!updated||prior.expression===updated.expression)return;
+    const onlyChangedCall=(marker:Json,call:Json)=>marker.changes_truncated===false&&
+      Array.isArray(marker.changed_source_lines)&&marker.changed_source_lines.length===1&&marker.changed_source_lines[0]===call.line;
     return {requirement_ref:"ML.INVALID_IMAGE",observation_field:"input_handled_and_entry_settled",
       baseline_line:prior.line,candidate_line:updated.line,
+      sole_changed_operation:onlyChangedCall(rows[baseline]!,prior)&&onlyChangedCall(rows[candidate]!,updated),
       observed_change:"run_once changes a job result update inside an exception handler. The malformed input and healthy control directly exercise that result boundary.",
       reachability:"STATIC_SOURCE_SCOPE_ONLY"};
   } catch {return;}

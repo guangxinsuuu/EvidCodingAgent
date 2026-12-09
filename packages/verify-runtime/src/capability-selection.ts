@@ -57,6 +57,9 @@ export function investigatedCapabilityImpacts(bundle:ReleaseBundle,state:RunStat
   const change=bundle.changes.find(row=>row.diff_material_ref===diffRef);
   const material=bundle.materials.find(row=>row.material_ref===change?.source_structure_material_ref&&row.kind==="STATIC_SOURCE_STRUCTURE");
   if(!material)return [];
+  const entries=planningForBundle(bundle).forTask(bundle).filter(entry=>entry.describeSourceImpact&&
+    selectableCapabilityDiffs(bundle,entry.contract).includes(diffRef));
+  if(!entries.length)return [];
   const reads=state.read_receipts.filter(row=>row.material_ref===material.material_ref&&verifiedReadReceipt(bundle,state,row))
     .sort((a,b)=>Number(a.start_line)-Number(b.start_line));
   let through=0;
@@ -65,15 +68,27 @@ export function investigatedCapabilityImpacts(bundle:ReleaseBundle,state:RunStat
     through=Math.max(through,Number(row.end_line));
   }
   if(through<material.content.split("\n").length)return [];
-  return planningForBundle(bundle).forTask(bundle).flatMap(entry=>{
-    if(!entry.describeSourceImpact||!selectableCapabilityDiffs(bundle,entry.contract).includes(diffRef))return [];
-    const impact=entry.describeSourceImpact(material);
+  return entries.flatMap(entry=>{
+    const impact=entry.describeSourceImpact?.(material);
     return impact?[{...impact,capability_ref:entry.contract.capability_ref,diff_ref:diffRef,
       material_ref:material.material_ref,source_sha256:material.sha256}]:[];
   });
 }
 
 type DirectObservation = { requirement_ref: string; observation_field: string };
+type PrimarySourceImpact = DirectObservation & { capability_ref:string };
+
+/** 单一已读修改直接落在已登记操作时，当前首个实验优先该观察。其他变化或多点修改保留原选择。 */
+function primarySourceImpact(bundle:ReleaseBundle,state:RunState,diffRef:string,eligible:readonly string[]):PrimarySourceImpact|undefined {
+  if(bundle.changes.length!==1)return;
+  const matches=investigatedCapabilityImpacts(bundle,state,diffRef).filter(impact=>impact.sole_changed_operation===true&&
+    typeof impact.requirement_ref==="string"&&eligible.includes(impact.requirement_ref)&&
+    typeof impact.capability_ref==="string"&&typeof impact.observation_field==="string");
+  if(matches.length!==1)return;
+  const focus=matches[0] as PrimarySourceImpact;
+  const entry=planningForBundle(bundle).forTask(bundle).find(row=>row.contract.capability_ref===focus.capability_ref);
+  return entry?.bindAssertion?.(bundle,focus.requirement_ref,focus.observation_field).status==="BOUND"?focus:undefined;
+}
 
 /**
  * 读取结构原件后，已安装能力才可把一个可区分的直接业务观察交给选测。
@@ -81,6 +96,9 @@ type DirectObservation = { requirement_ref: string; observation_field: string };
  */
 export function directSelectionObservation(bundle: ReleaseBundle, state: RunState, contract: Json, diffRef: string):
   DirectObservation | undefined {
+  const primary=primarySourceImpact(bundle,state,diffRef,assessReviewBasis(bundle,state.planning_confirmation).eligible_requirement_refs);
+  if(primary&&primary.capability_ref===contract.capability_ref)
+    return {requirement_ref:primary.requirement_ref,observation_field:primary.observation_field};
   const relevance = sourceInvestigation(bundle, state, diffRef).invocation_relevance as Json | undefined;
   if (relevance?.capability_ref !== contract.capability_ref) return;
   const direct = primaryAdmissionEffect(bundle, relevance?.admission_effect as Json | undefined, state.planning_confirmation);
@@ -99,10 +117,13 @@ export function directSelectionObservation(bundle: ReleaseBundle, state: RunStat
  * 继续保留调查机会，不能预扣给一个生成器此时根本无法构造的 SELECT_CAPABILITY。
  */
 export function selectionOptions(bundle: ReleaseBundle, state: RunState, grounded: readonly string[]) {
-  const eligible = assessReviewBasis(bundle, state.planning_confirmation).eligible_requirement_refs
-    .filter(ref => grounded.includes(ref));
+  const allowed=assessReviewBasis(bundle,state.planning_confirmation).eligible_requirement_refs;
+  const eligible = allowed.filter(ref => grounded.includes(ref));
   if (!eligible.length || !state.hypotheses.some(h => h.status === "OPEN")) return [];
+  const sole=bundle.changes.length===1?bundle.changes[0]?.diff_material_ref:undefined;
+  const first=typeof sole==="string"?primarySourceImpact(bundle,state,sole,allowed):undefined;
   return registeredContracts(bundle).flatMap(contract => {
+    if(first&&first.capability_ref!==contract.capability_ref)return [];
     const supported = strings(contract.supported_requirements).filter(ref => eligible.includes(ref));
     if (!supported.length) return [];
     return selectableCapabilityDiffs(bundle, contract).flatMap(diffRef => {
@@ -110,7 +131,7 @@ export function selectionOptions(bundle: ReleaseBundle, state: RunState, grounde
       if (source.status === "READ_REQUIRED") return [];
       const relevance = source.invocation_relevance as Json | undefined;
       const excluded = relevance?.capability_ref === contract.capability_ref ? strings(relevance?.excluded_observations) : [];
-      const direct = directSelectionObservation(bundle, state, contract, diffRef);
+      const direct = first??directSelectionObservation(bundle, state, contract, diffRef);
       const groups = new Map<string, { requirements: string[]; fields: string[] }>();
       for (const output of objects(contract.outputs)) {
         if (typeof output.field !== "string" || excluded.includes(output.field) || direct && output.field !== direct.observation_field)
@@ -201,7 +222,8 @@ export function assessCapabilitySelection(bundle: ReleaseBundle, state: RunState
 
   if (proposal.requirement_refs.length !== 1 || proposal.requirement_refs[0] !== selection.requirement_ref)
     add("SELECTION_REQUIREMENT_SCOPE_MISMATCH", "requirement_ref", "外层要求范围必须恰好是本次选择的单项要求。");
-  if (!assessReviewBasis(bundle, state.planning_confirmation).eligible_requirement_refs.includes(selection.requirement_ref))
+  const eligible=assessReviewBasis(bundle,state.planning_confirmation).eligible_requirement_refs;
+  if (!eligible.includes(selection.requirement_ref))
     add("SELECTION_REQUIREMENT_NOT_ELIGIBLE", "requirement_ref", "要求须绑定已确认且没有未解决冲突的规则；能力选择不授予确认权。");
   if (!grounded.includes(selection.requirement_ref))
     add("SELECTION_APPLICABLE_RULE_READ_REQUIRED", "requirement_ref", "先通过 READ 读完适用规则正文，再选择用于验证该规则的能力。");
@@ -227,7 +249,12 @@ export function assessCapabilitySelection(bundle: ReleaseBundle, state: RunState
   const relevance=investigation.invocation_relevance as Json|undefined;
   if(relevance?.capability_ref===selection.capability_ref&&strings(relevance.excluded_observations).includes(selection.observation_field))
     add("SELECTION_CHANGE_MASKED_BY_INVOCATION", "observation_field", "已读源码分析表明：产生这个观察的所有已登记调用前提都使实际修改的表达式贡献相同标量。该观察不能区分这处变化；检查 invocation_relevance 的实参前提和原表达式，重新选择或登记能力缺口。其他字段并不因此自动合格。");
-  const direct = contract && directSelectionObservation(bundle, state, contract, selection.diff_ref);
+  const first=primarySourceImpact(bundle,state,selection.diff_ref,eligible);
+  if(first&&(selection.capability_ref!==first.capability_ref||selection.requirement_ref!==first.requirement_ref||
+    selection.observation_field!==first.observation_field))
+    add("SELECTION_PRIMARY_SOURCE_OBSERVATION_REQUIRED","capability_ref",
+      "已读源码定位到唯一改动的结果写入。先选择 "+first.requirement_ref+" 对应的 "+first.observation_field+" 观察。相邻要求仍待核对。");
+  const direct = !first&&contract&&directSelectionObservation(bundle,state,contract,selection.diff_ref);
   if (direct && selection.observation_field !== direct.observation_field)
     add("SELECTION_DIRECT_OBSERVATION_REQUIRED", "observation_field", "已读源码和登记工况给出了可区分的 Job 分配分支。先绑定该直接观察及其 R6 规则；最终资格可在对应范围内另外核实。");
   // 字面符号命中只是来源关联。即使命中也不能推断该字段必然支配所选观察结果。
