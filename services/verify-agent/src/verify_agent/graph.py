@@ -110,11 +110,12 @@ max_iterations 只是进程保护，不增加模型/读取预算，也不把暂�
             response = runtime.decide(state["run_id"], command_id, projection["decision_basis_revision"])
             status = response.get("status")
             # FAILED 是已收到 Provider 拒绝；回读 Runtime 的 BLOCKED，不让模型自修服务故障。
-            if status not in {"COMPLETED", "INVALID", "UNKNOWN", "BLOCKED", "DISPATCHED", "CANCELLED", "FAILED", "SCOPED_RECHECK_RECORDED"}:
+            scoped_closures = {"SCOPED_RECHECK_RECORDED", "SCOPED_PHASE_PRESERVATION_RECORDED"}
+            if status not in {"COMPLETED", "INVALID", "UNKNOWN", "BLOCKED", "DISPATCHED", "CANCELLED", "FAILED", *scoped_closures}:
                 raise ProtocolError("INVALID_MODEL_CALL_STATE")
-            # Runtime 按已核对的当前原件登记限定复验结论。主图只回读终态，未收到可提交的模型提案。
-            if status == "SCOPED_RECHECK_RECORDED" and (response.get("run_status") != "STOPPED" or response.get("proposal") is not None):
-                raise ProtocolError("INVALID_SCOPED_RECHECK_RECEIPT")
+            # 依据独立原件关闭验证时，Graph 回读 Runtime 终态。没有模型提案可提交。
+            if status in scoped_closures and (response.get("run_status") != "STOPPED" or response.get("proposal") is not None):
+                raise ProtocolError("INVALID_SCOPED_CLOSURE_RECEIPT")
             # Runtime 可能已记账完成请求，但取消使该提案失去消费资格。回读权威终态。
             proposal = None
             if status == "COMPLETED" and response.get("run_status") != "CANCELLED":

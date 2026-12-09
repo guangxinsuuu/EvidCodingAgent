@@ -83,6 +83,8 @@ export class Runtime {
     requireThat(config.phaseResultIntake===undefined||config.phaseResultSource&&
       ["BOUND_ORIGINALS_V1","BOUND_ORIGINALS_AND_RULE_V1"].includes(config.phaseResultIntake),
       "PHASE_INTAKE_REQUIRES_CURRENT_RESULT_SOURCE",400);
+    requireThat(config.phaseResultClosure===undefined||config.phaseResultClosure==="NATIVE_LEASE_PRESERVATION_V1"&&
+      config.phaseResultIntake==="BOUND_ORIGINALS_AND_RULE_V1","PHASE_CLOSURE_REQUIRES_ORIGINALS_AND_RULE",400);
     requireThat(config.repairRecheckIntake===undefined||config.repairRecheckIntake==="BOUND_ORIGINALS_V1"&&config.repairRecheckSource,
       "REPAIR_RECHECK_INTAKE_REQUIRES_SOURCE",400);
     requireThat(config.repairRecheckClosure===undefined||config.repairRecheckClosure==="SCOPED_NATIVE_QA_V1"&&
@@ -122,6 +124,7 @@ export class Runtime {
       phase_result_read_transport:config.phaseResultSource ? "MCP_PHASE_RESULT" : null,
       ...(config.phaseResultIntake?{phase_result_intake:config.phaseResultIntake,phase_result_context:phaseResultContextVersion,
         scoped_finding_context:scopedFindingContextVersion,scoped_saas_admission_context:saasAdmissionFindingContextVersion}:{}),
+      ...(config.phaseResultClosure?{phase_result_closure:config.phaseResultClosure}:{}),
       ...(config.repairRecheckSource?{repair_recheck_source:config.repairRecheckSource.identity,
         repair_recheck_read_transport:"MCP_REPAIR_RECHECK",repair_recheck_prompt_sha256:sha(repairRecheckPrompt),
         repair_recheck_diagnostic_prompt_sha256:sha(repairRecheckDiagnosticPrompt)}:{}),
@@ -528,6 +531,25 @@ export class Runtime {
     await this.store.save(client,state);
     return {status:"SCOPED_RECHECK_RECORDED" as const,run_status:"STOPPED",closure:receipt};
   }
+
+  /** 当前候选与对照通过独立原生校验时，记录这一个场景中的保留结果。没有模型投票或全量覆盖更新。 */
+  private async recordNativeLeasePreservation(client:PoolClient,row:RunRow,
+    command:{command_id:string;based_on_decision_revision:number}) {
+    if(this.config.phaseResultClosure!=="NATIVE_LEASE_PRESERVATION_V1"||row.bundle.task_mode!=="RELEASE_VERIFICATION")return;
+    const {bundle,state}=row,source=bundle.phase_result_source;
+    if(!source)return;
+    const result=assessPhaseFinding(bundle,state).preservation;
+    if(!result)return;
+    const receipt={command_id:command.command_id,based_on_decision_revision:command.based_on_decision_revision,
+      ...result,candidate_sha:source.candidate_sha,permit_id:source.permit_id,
+      evidence_digest:source.evidence_digest,current_candidate_coverage_updated:false as const,release_authorized:false as const};
+    state.scoped_phase_preservation=receipt;
+    state.status="STOPPED";state.stop_reason="SCOPED_NATIVE_LEASE_PRESERVATION_RECORDED";
+    state.decision_basis_revision+=1;
+    await this.store.event(client,state,"SCOPED_NATIVE_LEASE_PRESERVATION_RECORDED",receipt);
+    await this.store.save(client,state);
+    return {status:"SCOPED_PHASE_PRESERVATION_RECORDED" as const,run_status:"STOPPED",closure:receipt};
+  }
   /**
    * 检查可独立收尾的复验后，再原子预留预算/调用/outbox、提交 DISPATCHED 和发送请求。
    * 崩溃在发送前但 DISPATCHED 已登记也会保守 UNKNOWN；不声称 exactly-once。
@@ -554,11 +576,16 @@ export class Runtime {
         requireThat(recorded.based_on_decision_revision===command.based_on_decision_revision,"COMMAND_ID_CONFLICT");
         return {status:"SCOPED_RECHECK_RECORDED" as const,run_status:"STOPPED",closure:recorded};
       }
+      const preserved=s.scoped_phase_preservation;
+      if(preserved?.command_id===command.command_id) {
+        requireThat(preserved.based_on_decision_revision===command.based_on_decision_revision,"COMMAND_ID_CONFLICT");
+        return {status:"SCOPED_PHASE_PRESERVATION_RECORDED" as const,run_status:"STOPPED",closure:preserved};
+      }
       this.active(row);
       requireThat(command.based_on_decision_revision === s.decision_basis_revision && command.command_id === this.nextCommand(s), "STALE_DECISION");
       const pending = await c.query("SELECT id FROM verify_runtime.calls WHERE run_id=$1 AND (status IN ('RESERVED','DISPATCHED') OR (status='COMPLETED' AND applied=false)) UNION ALL SELECT id FROM verify_runtime.operations WHERE run_id=$1 AND status IN ('QUEUED','DISPATCHED')", [id]);
       requireThat(pending.rowCount === 0, "DECISION_ALREADY_PENDING");
-      const closed=await this.recordScopedNativeRecheck(c,row,command);
+      const closed=await this.recordScopedNativeRecheck(c,row,command)??await this.recordNativeLeasePreservation(c,row,command);
       if(closed)return closed;
       if (s.model_calls_used >= s.limits.model_calls) {
         s.status = "STOPPED"; s.stop_reason = "DISCOVERY_BUDGET_EXHAUSTED";

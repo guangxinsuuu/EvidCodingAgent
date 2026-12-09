@@ -44,6 +44,9 @@ export interface PhaseFindingAssessment {
   basis?:ScopedFindingBasis;
   /** 只有配对原件和定版计划相符，且缺唯一可用规则原文时给出。 */
   required_rule_material_ref?:string;
+  /** 同一实验的主组与对照已由独立 QA 核对；范围不代表整个要求通过。 */
+  preservation?:{requirement_ref:string;obligation_ref:string;observation_field:string;verdict:"SCOPED_RECOVERY_PRESERVED";
+    evidence_material_refs:string[];read_receipt_refs:string[]};
 }
 
 /**
@@ -179,10 +182,17 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
     return result("CONFLICTING_EVIDENCE","PAIRED_QA_AUTHORITY_MISMATCH");
   if(native&&!settlement&&!native.matchesPair(paired,values))
     return result("CONFLICTING_EVIDENCE","PAIR_DOES_NOT_MATCH_NATIVE_ORACLE");
-  if(String(values[1]!.main)===assertion.expected_value)
-    return result("NO_CANDIDATE_ASSERTION_FAILURE","OBSERVED_MAIN_SATISFIES_SCOPED_ASSERTION_NOT_A_PASS");
   const evidenceMaterialRefs=[...materialRefs,rule!.material_ref,diff!.material_ref];
   const readReceiptRefs=[...new Set([...receipts.flatMap(r=>r!),...ruleReads].map(r=>String(r.receipt_ref)))];
+  if(String(values[1]!.main)===assertion.expected_value) {
+    const observed=result("NO_CANDIDATE_ASSERTION_FAILURE","OBSERVED_MAIN_SATISFIES_SCOPED_ASSERTION_NOT_A_PASS");
+    // 这里只接受两侧均结清原 Job 且健康对照通过的原生比较。模型预测不会进入这个证明。
+    if(native&&requirement==="ML.JOB_RECOVERY"&&paired.independent_verdict==="SCOPED_RECOVERY_PRESERVED"&&
+      values.every(value=>value.main&&value.control)&&proofs.every(proof=>proof.scoped_result==="PASS_SCOPED_DETERMINISTIC_CHECKS"))
+      observed.preservation={requirement_ref:requirement,obligation_ref:String(obligation),observation_field:field,
+        verdict:"SCOPED_RECOVERY_PRESERVED",evidence_material_refs:evidenceMaterialRefs,read_receipt_refs:readReceiptRefs};
+    return observed;
+  }
   const facts={version:1,kind:"SCOPED_ASSERTION_FAILURE",run_id:state.run_id,candidate_epoch:state.candidate_epoch,
     baseline_sha:bundle.baseline_sha,candidate_sha:bundle.candidate_sha,parent_run_id:source.parent_run_id,
     result_source_digest:digest(source),permit_id:source.permit_id,evidence_digest:source.evidence_digest,

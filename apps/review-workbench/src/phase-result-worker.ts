@@ -23,6 +23,7 @@ export interface PhaseResultWorkerInput {
   nativeResultProtocol?:NativePhaseResultProtocol;registeredProject?:RegisteredReviewProject;
   reviewProfile?:PhaseResultReviewProfile;
   intakePolicy?:RuntimeConfig["phaseResultIntake"];
+  closurePolicy?:RuntimeConfig["phaseResultClosure"];
   sourceReader?:SourceReader;model:RuntimeConfig["model"];limits:Limits;
 }
 const requireThat=(ok:unknown,code:string):void=>{if(!ok)throw new Error(code);};
@@ -59,6 +60,7 @@ export function phaseWorkerSummary(runId:string,projection:Json,graphStarted:boo
     model_calls_used:projection.model_calls_used,reads_used:projection.reads_used,graph_started:graphStarted,
     graph_interrupted:graphInterrupted,pending_reconciliation:uncertain,scoped_finding_registered:findingRegistered,
     ...(assessment?{independent_evidence_status:assessment.status,basis_ref:assessment.basis_ref??null}:{}),
+    ...(projection.scoped_phase_preservation?{scoped_preservation:projection.scoped_phase_preservation}:{}),
     business_executed:false,current_candidate_coverage_updated:false,final_eligible:false,release_authorized:false};
 }
 
@@ -73,6 +75,8 @@ async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBun
       state.identities?.saas_reevaluation_admission_policy_sha256===saasReevaluationAdmissionPolicyDigest);
   const assessment=policyMatches?assessPhaseFinding(task,state):undefined;
   const finding=state.review_cycle?.registered_finding_ref;
+  const preservation=state.scoped_phase_preservation;
+  const preserved=assessment?.preservation;
   const wordingAudit=auditWordingReview(task);
   const recorded=operations.find(op=>op.status==="COMPLETED"&&op.action_kind==="REPORT_FINDING"&&op.finding_ref&&op.finding_ref===finding);
   const usage=(rows:typeof calls)=>{
@@ -92,6 +96,12 @@ async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBun
     basis_ref:assessment?.basis?.ref??null,
     evidence_material_refs:assessment?.basis?.evidence_material_refs??[],recorded_finding_ref:recorded?.finding_ref??null,
     finding_basis_revalidated:!!recorded&&recorded.basis_ref===assessment?.basis?.ref,
+    ...(preservation?{scoped_preservation:preservation,scoped_preservation_revalidated:!!preserved&&
+      preservation.candidate_sha===task.candidate_sha&&preservation.permit_id===task.phase_result_source.permit_id&&
+      preservation.evidence_digest===task.phase_result_source.evidence_digest&&
+      digest(preserved)===digest({requirement_ref:preservation.requirement_ref,obligation_ref:preservation.obligation_ref,
+        observation_field:preservation.observation_field,verdict:preservation.verdict,evidence_material_refs:preservation.evidence_material_refs,
+        read_receipt_refs:preservation.read_receipt_refs})}:{}),
     pending_reconciliation:[...calls,...operations].some(record=>["UNKNOWN","DISPATCHED","RESERVED","QUEUED"].includes(record.status)),
     model_usage:usage(calls),model_decisions:modelDecisions,
     graph_started:false,business_executed:false,final_eligible:false,release_authorized:false};
@@ -137,6 +147,8 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     // 只有已登记的原生结果通道可自动读取；两类通道继续由各自的控制器逐次复核来源。
     requireThat(input.intakePolicy===undefined||approvedSaas||nativeMl,
       "PHASE_WORKER_INTAKE_PROFILE_MISMATCH");
+    requireThat(input.closurePolicy===undefined||protocol==="ml-lease-v1"&&input.intakePolicy==="BOUND_ORIGINALS_AND_RULE_V1",
+      "PHASE_WORKER_CLOSURE_PROFILE_MISMATCH");
     const project=input.registeredProject?new ProjectReviewAdmission(input.registeredProject):undefined;
     const originalTask=project?.admit(parent,saved.state.review_task);
     requireThat(Boolean(originalTask)===Boolean(saved.state.review_task)&&
@@ -200,6 +212,7 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     runtime=new Runtime({databaseUrl:input.databaseUrl,model:input.model,plannerPrompt:"PHASE_RESULT_REVIEW_V1",
       reviewPlanningMode:"CAPABILITY_FIRST",phaseResultSource:fenced,
       ...(input.intakePolicy?{phaseResultIntake:input.intakePolicy}:{}),
+      ...(input.closurePolicy?{phaseResultClosure:input.closurePolicy}:{}),
       ...(project?{registeredProject:project.profile}:{}),
       ...(input.sourceReader?{sourceReader:input.sourceReader}:{}),...(confirmation?{planningConfirmation:confirmation}:{})});
     // build/config 发生变化须显式迁移，不能拿新实现继续解释旧 Run 的预算和结果。

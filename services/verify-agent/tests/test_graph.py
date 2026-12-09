@@ -202,20 +202,21 @@ class GraphTests(unittest.TestCase):
         self.assertEqual(len(runtime.decisions), 1)
         self.assertEqual(runtime.submissions, [])
 
-    def test_scoped_recheck_closure_reads_terminal_runtime_without_model_proposal(self):
-        runtime = FakeRuntime()
+    def test_scoped_closures_read_terminal_runtime_without_model_proposal(self):
+        for status in ("SCOPED_RECHECK_RECORDED", "SCOPED_PHASE_PRESERVATION_RECORDED"):
+            with self.subTest(status=status):
+                runtime = FakeRuntime()
 
-        def recorded(*args):
-            runtime.decisions.append(args)
-            runtime.projection["status"] = "STOPPED"
-            return {"status": "SCOPED_RECHECK_RECORDED", "run_status": "STOPPED",
-                    "closure": {"business_verdict": "SCOPED_INVALID_IMAGE_BEHAVIOR_PRESERVED"}}
+                def recorded(*args):
+                    runtime.decisions.append(args)
+                    runtime.projection["status"] = "STOPPED"
+                    return {"status": status, "run_status": "STOPPED"}
 
-        runtime.decide = recorded
-        report = run_agent(runtime, RUN_ID)
-        self.assertEqual(report["outcome"], "STOPPED")
-        self.assertEqual(len(runtime.decisions), 1)
-        self.assertEqual(runtime.submissions, [])
+                runtime.decide = recorded
+                report = run_agent(runtime, RUN_ID)
+                self.assertEqual(report["outcome"], "STOPPED")
+                self.assertEqual(len(runtime.decisions), 1)
+                self.assertEqual(runtime.submissions, [])
 
     def test_dispatched_waits_without_llm_polling(self):
         runtime = FakeRuntime()
