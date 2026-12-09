@@ -32,7 +32,9 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     (config.schema_version===4&&config.intake_policy==="BOUND_ORIGINALS_V1"||
       config.schema_version===5&&config.intake_policy==="BOUND_ORIGINALS_AND_RULE_V1");
   const legacyNative=record(config)&&exact(config,[...common,"native_result_protocol"]);
-  const ml=record(config)&&config.native_result_protocol==="ml-lease-v1"&&(intake||legacyNative&&config.schema_version===2);
+  const settlement=record(config)&&config.schema_version===6&&config.native_result_protocol==="ml-lease-settlement-v1"&&
+    config.intake_policy==="BOUND_ORIGINALS_AND_RULE_V1"&&exact(config,[...common,"native_result_protocol","intake_policy"]);
+  const ml=settlement||record(config)&&config.native_result_protocol==="ml-lease-v1"&&(intake||legacyNative&&config.schema_version===2);
   const approved=record(config)&&config.native_result_protocol==="saas-qa-approved-v1"&&(intake||legacyNative&&config.schema_version===3);
   requireThat(ml||approved||exact(config,common)&&(config as Json).schema_version===1,"PHASE_WORKER_CONFIG_INVALID");
   const c=config as Json,model=c.model as RuntimeConfig["model"],limits=c.limits as Limits;
@@ -80,8 +82,8 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     baselineSha:String(p.baseline_sha),candidateSha:String(p.candidate_sha),model,limits,installationDigest,
     ...(sourcePaths.length?{sourceReader:SourceReaderSet.fromFiles(sourcePaths)}:{}),
     ...(approved?{nativeResultProtocol:"saas-qa-approved-v1" as const}:{}),
-    ...(intake?{intakePolicy:c.intake_policy as RuntimeConfig["phaseResultIntake"]}:{}),
-    ...(registeredProject?{registeredProject,nativeResultProtocol:"ml-lease-v1" as const}:{}),
+    ...(intake||settlement?{intakePolicy:c.intake_policy as RuntimeConfig["phaseResultIntake"]}:{}),
+    ...(registeredProject?{registeredProject,nativeResultProtocol:settlement?"ml-lease-settlement-v1" as const:"ml-lease-v1" as const}:{}),
     async assertInstallation(){
       for(const [name,meta] of frozen){
         const bytes=await readPhasePrivateFile(name,meta.limit);

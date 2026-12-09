@@ -5,7 +5,9 @@ import { bindInstalledExperimentContrast,capabilityContract, planningContractVie
 import { selectableCapabilityDiffs } from "./capability-selection.js";
 import type { DraftProposal } from "./planning-capability-registry.js";
 import { installedBusinessPack, ProjectReviewAdmission } from "./registered-review.js";
-import { bindMlLeaseFinding,mlLeasePairMatches,mlLeaseQaOriginal } from "./business-packs/ml-lease-recovery-finding.js";
+import { bindMlLeaseFinding,bindMlLeaseSettlementFinding,mlLeasePairMatches,mlLeaseQaOriginal,
+  mlLeaseSettlementPolicyDigest } from "./business-packs/ml-lease-recovery-finding.js";
+import type {PhaseResultTaskBinding} from "./phase-result-source.js";
 import { digest, sha, type Json, type ReleaseBundle } from "./types.js";
 
 const rulePath = "registry/packs/ml-inference/lease-recovery.txt";
@@ -114,4 +116,28 @@ test("ML Finding 绑定原验收身份和主对照角色，拒绝收据重放及
   assert.ok(mlLeasePairMatches(comparison,observed));
   assert.equal(mlLeasePairMatches(comparison,[observed[0]!,{main:false,control:false}]),false);
   assert.equal(mlLeasePairMatches(comparison,[{main:false,control:true},observed[1]!]),false);
+});
+
+test("ML 结清见证只在原配对未定且原条目超过时限时支撑限定反例",()=>{
+  const {bundle,proposal}=fixture(),plan=planningForBundle(bundle).compile(bundle,proposal).phase_plan!;
+  const source={parent_run_id:"parent",permit_id:"permit",baseline_sha:bundle.baseline_sha,candidate_sha:bundle.candidate_sha,
+    plan_binding_digest:"9".repeat(64),evidence_digest:"1".repeat(64)} as PhaseResultTaskBinding;
+  const paired={status:"INCOMPLETE_PAIR",independent_verdict:"INCONCLUSIVE"};
+  const base={fresh_done:true,fresh_labels:["a","b","c","d","e"],original_job_status:"done",observed_seconds_after_loss:2,
+    recovered_same_job:true,original_entry_pending:false,queue_entries_after:0};
+  const c={...base,recovered_same_job:false,original_entry_pending:true,queue_entries_after:1,observed_seconds_after_loss:15.01};
+  const qa=[{original_ref:"qa:baseline",observation:{facts:base}},{original_ref:"qa:candidate",observation:{facts:c}}];
+  const witness={schema_version:1,status:"SCOPED_SETTLEMENT_VIOLATION_SUPPORTED",policy_ref:"ml-lease-settlement-review.v1",
+    policy_digest:mlLeaseSettlementPolicyDigest,observation_kind:"ORIGINAL_JOB_DONE_WITH_ORIGINAL_ENTRY_PENDING_AT_DEADLINE",
+    obligation_ref:plan.obligation_ref,run_id:source.parent_run_id,permit_id:source.permit_id,baseline_sha:source.baseline_sha,
+    candidate_sha:source.candidate_sha,plan_binding_digest:source.plan_binding_digest,original_result_digest:"5".repeat(64),
+    original_qa_verdict:paired.independent_verdict,original_qa_refs:{baseline:"qa:baseline",candidate:"qa:candidate"},
+    deadline_seconds:15,healthy_controls_agree:true,baseline_settled:true,original_entry_pending_at_candidate_deadline:true,
+    failure_attribution:"NOT_ESTABLISHED",full_requirement_verified:false,repair_authorized:false,release_authorized:false,final_eligible:false};
+  const evaluate=(body:Json)=>bindMlLeaseSettlementFinding(source,plan,{...body,witness_digest:digest(body)},paired,qa,contract.fixture);
+  assert.equal(evaluate(witness)?.original_qa_verdict,"INCONCLUSIVE");
+  assert.equal(evaluate({...witness,candidate_sha:"c".repeat(40)}),undefined);
+  assert.equal(evaluate({...witness,original_qa_refs:{baseline:"qa:baseline",candidate:"qa:elsewhere"}}),undefined);
+  c.observed_seconds_after_loss=14.99;assert.equal(evaluate(witness),undefined);
+  c.observed_seconds_after_loss=15.01;c.original_entry_pending=false;assert.equal(evaluate(witness),undefined);
 });

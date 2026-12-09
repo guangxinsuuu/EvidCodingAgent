@@ -64,6 +64,14 @@ def assess_settlement(original):
     return {**body, "witness_digest": digest(body)}
 
 
+def phase_review_source(original):
+    """原配对回执保持原样，新增审查材料明确绑定另一项独立规则的见证。"""
+    witness = assess_settlement(original)
+    require(witness["status"] == "SCOPED_SETTLEMENT_VIOLATION_SUPPORTED", "ML_SETTLEMENT_WITNESS_NOT_ADMISSIBLE")
+    evidence = {**original["evidence"], "settlement_review": witness}
+    return {**original, "evidence": evidence, "evidence_digest": digest(evidence)}
+
+
 def main():
     # 只有读取真实账本的入口依赖 PostgreSQL 客户端。纯规则回归可在普通 CI Python 运行。
     from lease_result_handoff import result_handoff
@@ -72,9 +80,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--permit-id", type=UUID, required=True)
+    parser.add_argument("--phase-source", action="store_true", help="经私有管道交接绑定的原比较与独立见证")
     args = parser.parse_args()
     original = result_handoff(load_config(args.config), args.permit_id)
-    print(json.dumps(assess_settlement(original), ensure_ascii=False, allow_nan=False))
+    response = phase_review_source(original) if args.phase_source else assess_settlement(original)
+    print(json.dumps(response, ensure_ascii=False, allow_nan=False))
 
 
 if __name__ == "__main__":

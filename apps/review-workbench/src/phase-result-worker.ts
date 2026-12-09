@@ -30,7 +30,9 @@ function workerBuild(protocol:NativePhaseResultProtocol):string {
     "../../../services/verify-agent/src/verify_agent/__main__.py","../../../services/verify-agent/src/verify_agent/graph.py",
     "../../../services/verify-agent/src/verify_agent/runtime_port.py","../../../services/verify-agent/src/verify_agent/protocol.py",
     "phase-result-mcp.js","phase-result-task.js","phase-result-source.js"];
-  if(protocol==="ml-lease-v1")paths.push("../../../tools/ml-inference/lease_result_handoff.py");
+  if(protocol==="ml-lease-v1"||protocol==="ml-lease-settlement-v1")paths.push("../../../tools/ml-inference/lease_result_handoff.py");
+  if(protocol==="ml-lease-settlement-v1")paths.push("../../../tools/ml-inference/lease_settlement_witness.py",
+    "../../../protocols/verify-agent/assertions/ml-lease-settlement-review.v1.json");
   if(protocol==="saas-qa-approved-v1")paths.push("../../../tools/platform-boundary/qa_approved_phase.py",
     "phase-plan-admission-cli.js","phase-plan-source.js","phase-plan-reviews.js");
   return digest(Object.fromEntries(paths.map(name=>[name,createHash("sha256").update(readFileSync(new URL(name,import.meta.url))).digest("hex")])));

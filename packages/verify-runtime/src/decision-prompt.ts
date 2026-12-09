@@ -89,8 +89,9 @@ export function projectBoundPlanCloseContext(view: Json) {
  */
 export function projectPhaseResultContext(view:Json) {
   const actions=view.allowed_actions,observations=view.current_paired_observations as Json|undefined;
+  const settlement=((view.finding_assessment as Json|undefined)?.basis as Json|undefined)?.independent_settlement_witness;
   if(!Array.isArray(actions)||!actions.length||actions.some(action=>!phaseResultActions.has(action))||
-    observations?.status!=="CURRENT_PAIRED_OBSERVATIONS"||view.current_selection||!view.phase_result_review||
+    (observations?.status!=="CURRENT_PAIRED_OBSERVATIONS"&&!settlement)||view.current_selection||!view.phase_result_review||
     !view.finding_assessment||!Array.isArray(view.read_receipts))return null;
   const {capability_catalog,planning_contracts,reopen_targets,reopening_allowance,catalog,...basis}=view;
   if(!catalog||typeof catalog!=="object"||Array.isArray(catalog))return null;

@@ -4,6 +4,7 @@ import { assessCapabilitySelection } from "./capability-selection.js";
 import {assessCapabilityGap} from "./capability-gap.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
 import {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} from "./phase-finding.js";
+import {mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-recovery-finding.js";
 import {validatePhaseResultParent,type PhaseResultReviewBundle} from "./phase-result-source.js";
 import {repairRecheckPrompt,repairRecheckDiagnosticPrompt,repairRecheckReadStatus,repairRecheckDiagnosticRequestId,
   type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
@@ -133,6 +134,7 @@ export class Runtime {
       phase_admission_effect_sha256: admissionEffectPolicyDigest,
       phase_assertion_policy_sha256: phaseAssertionPolicyDigest,
       phase_finding_policy_sha256:phaseFindingPolicyDigest,
+      ml_lease_settlement_policy_sha256:mlLeaseSettlementPolicyDigest,
       product_registry_sha256: sha(readFileSync(new URL("../../../config/external-products.v1.json", import.meta.url), "utf8")),
       source_registry_sha256: sha(readFileSync(new URL("../../../config/source-publications.v1.json", import.meta.url), "utf8")),
       additional_source_registries_sha256: Object.fromEntries(["phase-acceptance-publications.v1.json", "upstream-publications.v1.json", "upstream-review-request.v1.json"]

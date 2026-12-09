@@ -66,7 +66,7 @@ export interface FreshPhaseResultPort {readFresh(grant:Readonly<PhaseResultGrant
 export type PhaseResultParent = Omit<PhaseResultGrant,"plan_binding_digest"|"permit_binding_digest"|"evidence_digest">;
 /** 仅供受信启动器发现已完成原件的摘要；MCP 不暴露此入口。 */
 export interface PhaseResultBootstrapPort extends FreshPhaseResultPort {bindCurrent(parent:PhaseResultParent):Promise<PhaseResultGrant>}
-export type NativePhaseResultProtocol="saas-phase-v1"|"saas-qa-approved-v1"|"ml-lease-v1";
+export type NativePhaseResultProtocol="saas-phase-v1"|"saas-qa-approved-v1"|"ml-lease-v1"|"ml-lease-settlement-v1";
 export interface PhaseResultMaterial {material_ref:string;kind:"CURRENT_PHASE_RESULT";title:string;sha256:string;content:string;
   provenance:{parent_run_id:string;parent_bundle_digest:string;permit_id:string;permit_binding_digest:string;plan_binding_digest:string;
     baseline_sha:string;candidate_sha:string;evidence_digest:string}}
@@ -97,10 +97,12 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
     const root=await realpath(this.root), config=grant.config_file;
     await readPhasePrivateFile(config,65536);
     // 协议仅由可信 Worker 的安装配置选择。模型、MCP 和候选均不能注入命令或环境变量。
-    const ml=this.protocol==="ml-lease-v1";
+    const settlement=this.protocol==="ml-lease-settlement-v1";
+    const ml=this.protocol==="ml-lease-v1"||settlement;
     const qaApproved=this.protocol==="saas-qa-approved-v1";
     const command=path.join(root,ml?"tools/product-boundary/.venv/bin/python":"services/genai-support-sut/.venv/bin/python");
-    const args=ml ? [path.join(root,"tools/ml-inference/lease_result_handoff.py"),"--config",config,"--permit-id",grant.permit_id] :
+    const args=ml ? [path.join(root,"tools/ml-inference",settlement?"lease_settlement_witness.py":"lease_result_handoff.py"),
+      "--config",config,"--permit-id",grant.permit_id,...(settlement?["--phase-source"]:[])] :
       [path.join(root,"tools/platform-boundary",qaApproved?"qa_approved_phase.py":"phase_review.py"),
         "results","--config",config,"--permit-id",grant.permit_id];
     const limit=ml?512_000:16_384;
@@ -123,6 +125,7 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
       // 账本摘要来自原规范，JS 不重新定义数字序列化；后续每个投影按具体字节另建摘要。
       requireThat(record(summary)&&summary.status==="PHASE_RESULT_HANDOFF_READY"&&hash(summary.evidence_digest)&&
         record(summary.evidence)&&summary.evidence.result_profile==="ml-lease-v1"&&
+        settlement===Object.hasOwn(summary.evidence,"settlement_review")&&
         summary.evidence.run_id===grant.parent_run_id,"PHASE_RESULT_READER_BINDING_MISMATCH");
       return summary;
     }
@@ -202,6 +205,7 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
     const values:[string,string,unknown][]=[
       ["comparison","B/C 实际观察、业务断言与预测比较",{comparison:evidence.comparison,sides:evidence.sides,
         ...(evidence.plan_approval?{plan_approval:evidence.plan_approval}:{}),
+        ...(evidence.settlement_review?{settlement_review:evidence.settlement_review}:{}),
         ...(controlComparison?{versioned_control_comparisons:controlComparison}:{}),
         ...(evidence.result_profile==="ml-lease-v1"?{result_profile:evidence.result_profile}:{}),
         final_eligible:false,release_authorized:false,scope:"SCOPED_OBSERVATIONS_NOT_FULL_BUSINESS_PASS"}],

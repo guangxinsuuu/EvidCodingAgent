@@ -1,7 +1,8 @@
 import {readFileSync} from "node:fs";
 import {phaseContract} from "./business-packs/saas-support-contracts.js";
 import {bindPhaseAssertion,phaseAssertionPolicy} from "./phase-assertions.js";
-import {bindMlLeaseFinding,mlLeaseFindingPolicyDigest,mlLeasePairMatches,mlLeaseQaOriginal} from "./business-packs/ml-lease-recovery-finding.js";
+import {bindMlLeaseFinding,bindMlLeaseSettlementFinding,mlLeaseFindingPolicyDigest,mlLeasePairMatches,mlLeaseQaOriginal,
+  mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-recovery-finding.js";
 import {validatePhaseResultBinding} from "./phase-result-source.js";
 import {verifiedReadReceipt} from "./working-evidence.js";
 import {assessReviewBasis} from "./review-planning.js";
@@ -106,10 +107,16 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
   const ruleReads=fullyRead(bundle,state,rule);
   if(!ruleReads)return {status:"READ_REQUIRED",reason:"ELIGIBLE_RULE_ORIGINAL_REQUIRED",required_rule_material_ref:rule.material_ref};
   const sides=comparison.sides,paired=comparison.comparison;
-  if(!object(sides)||!object(paired)||paired.status!=="OBSERVED_PAIR"||
+  if(!object(sides)||!object(paired)||
     comparison.final_eligible!==false||comparison.release_authorized!==false)
     return result("INCOMPLETE","COMPLETE_PAIRED_OBSERVATIONS_REQUIRED");
-  const values:{main:boolean;control:boolean}[]=[],proofs:Json[]=[];
+  const settlement=Object.hasOwn(comparison,"settlement_review")&&native?
+    bindMlLeaseSettlementFinding(source,plan,comparison.settlement_review,paired,qa,contract.fixture):undefined;
+  if(Object.hasOwn(comparison,"settlement_review")&&!settlement)
+    return result("CONFLICTING_EVIDENCE","NATIVE_SETTLEMENT_WITNESS_SCOPE_MISMATCH");
+  if(!settlement&&paired.status!=="OBSERVED_PAIR")return result("INCOMPLETE","COMPLETE_PAIRED_OBSERVATIONS_REQUIRED");
+  const values:{main:boolean;control:boolean}[]=settlement?[{main:true,control:true},{main:false,control:true}]:[];
+  const proofs:Json[]=[];
   for(const [index,side] of ["baseline","candidate"].entries()) {
     const row=sides[side!],follow=qa[index];
     if(!object(row)||!object(follow))return result("CONFLICTING_EVIDENCE","SIDE_ORIGINAL_MISSING");
@@ -122,6 +129,19 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
       return result("CONFLICTING_EVIDENCE","ORIGINAL_QA_IDENTITY_MISMATCH");
     const nativeProof=native?mlLeaseQaOriginal(follow,native.reviewer):undefined;
     if(native&&!nativeProof)return result("CONFLICTING_EVIDENCE","NATIVE_QA_COMPLETION_MISMATCH");
+    const proof={side,qa_binding_digest:row.qa_binding_digest,qa_receipt:receipt,
+      scoped_result:row.scoped_result,failed_checks:follow.failed_checks,semantic_review_items:follow.findings,
+      ...(nativeProof?{original_completion:nativeProof}:{})};
+    if(settlement) {
+      // 新见证只处理这个原 QA 未定分支。原 QA 缺项仍保留在 Finding 证据内。
+      const expectedGap=[{check:"same_job_recovery_deadline",reason:"INDEPENDENT_COMPARISON_INCONCLUSIVE"}];
+      if(row.scoped_result!=="INCOMPLETE"||!object(observation)||observation.status!=="INCOMPLETE"||
+        observation.observation_field!==field||digest(observation.actual??null)!==digest({main:null,control:null})||
+        digest(row.gaps??null)!==digest(expectedGap)||digest(follow.incomplete_cases??null)!==digest(expectedGap)||
+        !Array.isArray(follow.findings)||follow.findings.length||!Array.isArray(follow.failed_checks)||follow.failed_checks.length)
+        return result("CONFLICTING_EVIDENCE","NATIVE_SETTLEMENT_ORIGINAL_INCONCLUSIVE_MISMATCH");
+      proofs.push({...proof,incomplete_cases:follow.incomplete_cases});continue;
+    }
     if(!["PASS_SCOPED_DETERMINISTIC_CHECKS","FAIL"].includes(String(row.scoped_result))||
       !Array.isArray(row.gaps)||row.gaps.length||!Array.isArray(follow.incomplete_cases)||follow.incomplete_cases.length||
       !object(observation)||observation.status!=="OBSERVED"||!boolPair(observation.actual))
@@ -144,13 +164,11 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
       return result("CONFLICTING_EVIDENCE","QA_STATUS_CONTRADICTS_FAILED_CHECKS");
     if(stated.satisfied===false&&!follow.failed_checks.some(check=>object(check)&&check.label===plan.main_case))
       return result("CONFLICTING_EVIDENCE","ASSERTION_FAILURE_WITHOUT_ORIGINAL_QA_CHECK");
-    values.push(actual);proofs.push({side,qa_binding_digest:row.qa_binding_digest,qa_receipt:receipt,
-      scoped_result:row.scoped_result,failed_checks:follow.failed_checks,semantic_review_items:follow.findings,
-      ...(nativeProof?{original_completion:nativeProof}:{})});
+    values.push(actual);proofs.push(proof);
   }
   if(proofs[0]!.qa_binding_digest!==proofs[1]!.qa_binding_digest)
     return result("CONFLICTING_EVIDENCE","PAIRED_QA_AUTHORITY_MISMATCH");
-  if(native&&!mlLeasePairMatches(paired,values))
+  if(native&&!settlement&&!mlLeasePairMatches(paired,values))
     return result("CONFLICTING_EVIDENCE","PAIR_DOES_NOT_MATCH_NATIVE_ORACLE");
   if(String(values[1]!.main)===assertion.expected_value)
     return result("NO_CANDIDATE_ASSERTION_FAILURE","OBSERVED_MAIN_SATISFIES_SCOPED_ASSERTION_NOT_A_PASS");
@@ -163,11 +181,12 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
     observation_field:field,main_case:plan.main_case,control_case:plan.control_case,expected_value:assertion.expected_value,
     actual:{baseline:values[0],candidate:values[1]},assertion,
     baseline_relation:String(values[0]!.main)===assertion.expected_value?"BASELINE_SATISFIES_CANDIDATE_VIOLATES":"BOTH_SIDES_VIOLATE",
-    original_qa:proofs,finding_policy_digest:native?mlLeaseFindingPolicyDigest:phaseFindingPolicyDigest,
+    original_qa:proofs,finding_policy_digest:settlement?mlLeaseSettlementPolicyDigest:native?mlLeaseFindingPolicyDigest:phaseFindingPolicyDigest,
+    ...(settlement?{independent_settlement_witness:settlement}:{}),
     evidence_material_refs:evidenceMaterialRefs,read_receipt_refs:readReceiptRefs,
     failure_attribution:"NOT_ESTABLISHED",model_forecast_is_evidence:false,full_requirement_verified:false,
     semantic_quality_status:"NOT_FULLY_EVALUATED",repair_authorized:false,release_authorized:false,final_eligible:false};
   const fingerprint=digest(facts);
-  return {status:"SCOPED_FAILURE_SUPPORTED",reason:"CURRENT_NATIVE_OBSERVATION_VIOLATES_BOUND_RULE",basis:{
+  return {status:"SCOPED_FAILURE_SUPPORTED",reason:settlement?"ORIGINAL_QUEUE_ENTRY_UNSETTLED_AT_DEADLINE":"CURRENT_NATIVE_OBSERVATION_VIOLATES_BOUND_RULE",basis:{
     ...facts,ref:"finding-basis:"+fingerprint,digest:fingerprint}};
 }
