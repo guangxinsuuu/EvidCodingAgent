@@ -175,7 +175,7 @@ test("分页只读对账定位原 Check，重复、移动和过大列表保留�
 });
 
 test("Final inventory 使用只读权限，识别 GitHub 接受的 conclusion 并拒绝不同 App",async()=>{
-  let appId=100;
+  let appId=200;
   const client=new GitHubClient("100",pem,registration,async(url,init)=>{
     const address=new URL(String(url));
     if(address.pathname==="/app/installations/123/access_tokens"){
@@ -187,14 +187,14 @@ test("Final inventory 使用只读权限，识别 GitHub 接受的 conclusion �
     assert.equal(new Headers(init?.headers).get("authorization"),"Bearer test_final_check_read_only");
     assert.equal(address.pathname,`/repos/example/support/commits/${candidate}/check-runs`);
     assert.equal(address.searchParams.get("check_name"),protectedFinalCheckName);
-    assert.equal(address.searchParams.get("app_id"),"100");
+    assert.equal(address.searchParams.get("app_id"),"200");
     const check_runs=["success","neutral","skipped","failure",null].map((conclusion,i)=>({id:801+i,app:{id:appId},
       head_sha:candidate,name:protectedFinalCheckName,status:conclusion===null?"queued":"completed",conclusion,
       output:{summary:"private QA note"}}));
     return Response.json({total_count:check_runs.length,check_runs});
   });
-  assert.deepEqual(await client.readProtectedFinalChecks(candidate),[801,802,803,804,805].map((id,index)=>
+  assert.deepEqual(await client.readProtectedFinalChecks(candidate,"200"),[801,802,803,804,805].map((id,index)=>
     ({id:String(id),could_satisfy_required_check:index<3})));
-  appId=101;
-  await assert.rejects(client.readProtectedFinalChecks(candidate),/GITHUB_FINAL_CHECK_INVENTORY_MISMATCH/);
+  appId=100;
+  await assert.rejects(client.readProtectedFinalChecks(candidate,"200"),/GITHUB_FINAL_CHECK_INVENTORY_MISMATCH/);
 });

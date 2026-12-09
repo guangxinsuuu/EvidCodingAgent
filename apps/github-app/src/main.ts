@@ -226,20 +226,23 @@ async function finalPreview(args:string[],mode:"preview"|"qualify"|"audit-checks
   } finally {await final.close();}
 }
 
-/** 已登记安装和目标 → Metadata-read → 生效规则中准确的 Final Check 名称和 App。 */
+/** 已登记安装和目标 → Metadata-read → 对照期望的 Check 发布者。无发布者参数仅观测旧规则。 */
 async function finalBranchPolicy(args:string[]) {
-  const [configFlag,name,repositoryFlag,repositoryId,targetFlag,targetRef,modeFlag,mode]=args;
-  if(args.length!==8||configFlag!=="--config"||repositoryFlag!=="--repository-id"||targetFlag!=="--target-ref"||
+  const [configFlag,name,repositoryFlag,repositoryId,targetFlag,targetRef,modeFlag,mode,publisherFlag,publisher]=args;
+  if((args.length!==8&&(args.length!==10||publisherFlag!=="--publisher-app-id"||!publisher||!/^[1-9][0-9]{0,19}$/.test(publisher)))||
+    configFlag!=="--config"||repositoryFlag!=="--repository-id"||targetFlag!=="--target-ref"||
     modeFlag!=="--mode"||!repositoryId||!/^[1-9][0-9]{0,19}$/.test(repositoryId)||!isFinalTargetBranch(targetRef)||
     (mode!=="PULL_REQUEST_TEST_MERGE"&&mode!=="MERGE_GROUP"))throw new GitHubAppError("GITHUB_FINAL_BRANCH_POLICY_USAGE");
   const filename=resolve(name!),config=await loadAppConfig(filename);
+  if(publisher===config.app_id)throw new GitHubAppError("GITHUB_FINAL_PUBLISHER_NOT_INDEPENDENT",400);
   const project=config.projects.filter(entry=>entry.repository.repository_id===repositoryId&&entry.target_refs.includes(targetRef));
   if(project.length!==1)throw new GitHubAppError("GITHUB_FINAL_BRANCH_POLICY_PROJECT_MISMATCH",403);
   const pem=await privateText(resolve(dirname(filename),config.app_private_key_file));
   const github=new GitHubClient(config.app_id,pem,project[0]!.repository);
   const rules=await github.readActiveBranchRules(targetRef);
-  const result=assessActiveFinalBranchRules(rules,config.app_id,mode);
-  process.stdout.write(JSON.stringify({...result,repository_id:repositoryId,target_ref:targetRef,observed_at:new Date().toISOString()})+"\n");
+  const result=assessActiveFinalBranchRules(rules,publisher??config.app_id,mode);
+  process.stdout.write(JSON.stringify({...result,repository_id:repositoryId,target_ref:targetRef,
+    independent_publisher_requested:Boolean(publisher),observed_at:new Date().toISOString()})+"\n");
   if(result.issues.length)process.exitCode=2;
 }
 

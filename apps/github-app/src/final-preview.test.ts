@@ -17,7 +17,7 @@ const {privateKey}=generateKeyPairSync("rsa",{modulusLength:2048});
 const pem=privateKey.export({format:"pem",type:"pkcs8"}).toString();
 
 function fixture() {
-  const target={kind:"GITHUB_MERGE_GROUP",app_id:"21",installation_id:"11",repository_id:"33",
+  const target={kind:"GITHUB_MERGE_GROUP",app_id:"21",final_check_app_id:"31",installation_id:"11",repository_id:"33",
     delivery_id:randomUUID(),target_ref:"refs/heads/main",head_ref:"refs/heads/gh-readonly-queue/main/pr-3-fixture"} as const;
   const scope:FinalCandidateScope={tenant_id:"preview:"+randomUUID(),project_id:"support",run_id:randomUUID(),candidate_epoch:1,
     baseline_commit:"a".repeat(40),candidate_commit:"b".repeat(40),candidate_tree:"c".repeat(40),release_manifest_sha256:"d".repeat(64),
@@ -66,6 +66,8 @@ test("队列预检拒绝普通 PR、其他仓库、不同候选和错 Git 树",a
   for(const bad of [{head_ref:"refs/heads/ordinary-pr"},{target_ref:"refs/heads/release"}])
     assert.throws(()=>parseFinalPreviewRequest({...f.request,expected_scope:{...f.scope,github_target:{...f.target,...bad}}}),
       /GITHUB_FINAL_PREVIEW_SCOPE_INVALID/);
+  assert.throws(()=>parseFinalPreviewRequest({...f.request,expected_scope:{...f.scope,
+    github_target:{...f.target,final_check_app_id:f.target.app_id}}}),/GITHUB_FINAL_PREVIEW_SCOPE_INVALID/);
   await assert.rejects(previewGitHubFinal({...f.request,expected_scope:{...f.scope,github_target:{...f.target,repository_id:"34"}}},
     f.project,f.github,final),/GITHUB_FINAL_PREVIEW_PROJECT_MISMATCH/);
   await assert.rejects(previewGitHubFinal({...f.request,expected_scope:{...f.scope,candidate_commit:"0".repeat(40)}},
@@ -86,7 +88,7 @@ test("Final 资格诊断要求源收据和正确 App 的生效规则都保持可
     const github=Object.assign(f.github,{async readActiveBranchRules(branch:string){
       assert.equal(branch,f.target.target_ref);calls++;
       if(scenario==="receipt_revoked")revoked=true;
-      return scenario==="wrong_app"||scenario==="rules_move"&&calls===2?good(22):good(21);
+      return scenario==="wrong_app"||scenario==="rules_move"&&calls===2?good(21):good(31);
     }});
     const final={async receiptFreshness(scope:FinalCandidateScope,ref:string){
       return {status:revoked?"REGISTRY_RECEIPT_SUPERSEDED" as const:"REGISTRY_RECEIPT_CURRENT" as const,recorded_status:"ELIGIBLE",
@@ -106,6 +108,21 @@ test("Final 资格诊断要求源收据和正确 App 的生效规则都保持可
   }
 });
 
+test("历史同 App 范围可以影子预检，Final 资格要求已绑定独立发布者",async()=>{
+  const f=fixture(),{final_check_app_id:_old,...target}=f.target;
+  const request={...f.request,expected_scope:{...f.scope,github_target:target}};
+  const final={async receiptFreshness(scope:FinalCandidateScope,ref:string){
+    return {status:"REGISTRY_RECEIPT_CURRENT" as const,recorded_status:"ELIGIBLE",
+      expected_scope_sha256:digest(scope),recorded_scope_sha256:digest(scope),recorded_at:"2026-12-08T00:00:00Z",
+      checked_at:"2026-12-09T00:00:00Z",decision_ref:ref,recorded_revision:"1",current_revision:"1",release_authorized:false};
+  },async verifyPublicationOriginals():Promise<never>{assert.fail("旧范围只给影子诊断");}};
+  const github=Object.assign(f.github,{async readActiveBranchRules():Promise<never>{assert.fail("缺少发布者，无法核对生效规则");}});
+  const result=await qualifyGitHubFinal(request,f.project,github,final);
+  assert.equal(result.receipt.status,"GITHUB_FINAL_SHADOW_MATCHED");
+  assert.equal(result.status,"GITHUB_FINAL_QUALIFICATION_PUBLISHER_UNBOUND");
+  assert.equal(result.release_authorized,false);
+});
+
 test("任何远端可满足门禁的 Final 都需要发布依据，读取时变更的 Registry 视图失效",async()=>{
   for(const scenario of ["none","unbound","stale","revoked_during_read"] as const){
     const f=fixture();
@@ -116,8 +133,9 @@ test("任何远端可满足门禁的 Final 都需要发布依据，读取时变�
         checked_at:"2026-12-09T00:00:00Z",decision_ref:ref,recorded_revision:"1",current_revision:revoked?"2":"1",
         release_authorized:false};
     }};
-    const github=Object.assign(f.github,{async readProtectedFinalChecks(commit:string){
+    const github=Object.assign(f.github,{async readProtectedFinalChecks(commit:string,publisher:string){
       assert.equal(commit,f.scope.candidate_commit);
+      assert.equal(publisher,f.target.final_check_app_id);
       if(scenario==="revoked_during_read")revoked=true;
       return [{id:"518",could_satisfy_required_check:scenario!=="none"}];
     }});
@@ -218,9 +236,12 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
     assert.equal(matched.status,"GITHUB_FINAL_SHADOW_MATCHED");
     assert.equal(matched.check_published,false);
     assert.equal(matched.release_authorized,false);
+    const differentPublisher=await previewGitHubFinal({...request,expected_scope:{...f.scope,
+      github_target:{...f.target,final_check_app_id:"32"}}},f.project,f.github,store);
+    assert.equal(differentPublisher.receipt_status,"REGISTRY_RECEIPT_SUPERSEDED");
     const github=Object.assign(f.github,{async readActiveBranchRules(){return [{type:"merge_queue"},
       {type:"required_status_checks",ruleset_id:5,parameters:{strict_required_status_checks_policy:false,
-        required_status_checks:[{context:protectedFinalCheckName,integration_id:Number(f.target.app_id)}]}}];}});
+        required_status_checks:[{context:protectedFinalCheckName,integration_id:Number(f.target.final_check_app_id)}]}}];}});
     assert.equal((await qualifyGitHubFinal(request,f.project,github,store)).status,"GITHUB_FINAL_QUALIFICATION_OBSERVED");
     // 故障注入只修改本测试的原件正文，保留 scope、ref、期望摘要与签名。
     await db.query("UPDATE protected_final.originals SET bytes=$4 WHERE scope_sha256=$1 AND evidence_ref=$2 AND evidence_sha256=$3",

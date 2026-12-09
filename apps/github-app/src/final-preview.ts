@@ -72,13 +72,13 @@ export async function previewGitHubFinal(request:FinalPreviewRequest,project:Pro
   return {status:receipt.status!=="REGISTRY_RECEIPT_CURRENT" ? "GITHUB_FINAL_PREVIEW_REGISTRY_NOT_CURRENT" :
       receipt.recorded_status!=="ELIGIBLE" ? "GITHUB_FINAL_PREVIEW_RECEIPT_NOT_ELIGIBLE" : "GITHUB_FINAL_SHADOW_MATCHED",
     repository_id:target.repository_id,delivery_id:target.delivery_id,target_ref:target.target_ref,
-    candidate_sha:scope.candidate_commit,target_kind:target.kind,
+    candidate_sha:scope.candidate_commit,target_kind:target.kind,final_check_app_id:target.final_check_app_id??null,
     decision_ref:decisionRef,receipt_status:receipt.status,recorded_status:receipt.recorded_status,
     registry_revision:receipt.current_revision,checked_at:receipt.checked_at,check_published:false,release_authorized:false};
 }
 
 /**
- * GitHub 安装 → 准确候选和 Final 收据 → 两次核对生效规则 → 独立原件与签名复验。
+ * GitHub 安装 → 准确候选和 Final 收据 → 独立发布者的生效规则 → 原件与签名复验。
  * 这些观察给未来发布 Worker 提供资格诊断。GitHub 与 Registry 分属两个系统，
  * 此入口没有锁定远端规则、检查绕过名单、发 Check 或消耗人员批准的权限。
  */
@@ -89,21 +89,24 @@ export async function qualifyGitHubFinal(request:FinalPreviewRequest,project:Pro
   const preview=()=>previewGitHubFinal(captured,project,github,final);
   let receipt=await preview();
   const target=captured.expected_scope.github_target!;
+  const publisher=target.final_check_app_id;
   const mode:FinalTargetMode=target.kind==="GITHUB_MERGE_GROUP"?"MERGE_GROUP":"PULL_REQUEST_TEST_MERGE";
   type Policy=ReturnType<typeof assessActiveFinalBranchRules>;
   let branch:Policy|null=null;
-  const checkPolicy=async()=>assessActiveFinalBranchRules(await github.readActiveBranchRules(target.target_ref),target.app_id,mode);
-  if(receipt.status==="GITHUB_FINAL_SHADOW_MATCHED") {
-    branch=await checkPolicy();
+  const checkPolicy=async(appId:string)=>assessActiveFinalBranchRules(await github.readActiveBranchRules(target.target_ref),appId,mode);
+  // 同一 App 的 Checks 写权限覆盖整个仓库。检查名隔离必须由 GitHub 规则中的独立发布者完成。
+  if(receipt.status==="GITHUB_FINAL_SHADOW_MATCHED"&&publisher) {
+    branch=await checkPolicy(publisher);
     if(branch.status==="GITHUB_FINAL_REQUIRED_CHECK_OBSERVED") {
       receipt=await preview();
-      if(receipt.status==="GITHUB_FINAL_SHADOW_MATCHED")branch=await checkPolicy();
+      if(receipt.status==="GITHUB_FINAL_SHADOW_MATCHED")branch=await checkPolicy(publisher);
     }
   }
   const originals=receipt.status==="GITHUB_FINAL_SHADOW_MATCHED"&&branch?.status==="GITHUB_FINAL_REQUIRED_CHECK_OBSERVED"?
     await final.verifyPublicationOriginals(captured.expected_scope,captured.decision_ref):null;
   return {status:receipt.status!=="GITHUB_FINAL_SHADOW_MATCHED"?"GITHUB_FINAL_QUALIFICATION_RECEIPT_UNAVAILABLE":
-    branch?.status!=="GITHUB_FINAL_REQUIRED_CHECK_OBSERVED"?"GITHUB_FINAL_QUALIFICATION_RULE_GAPS":
+    !publisher?"GITHUB_FINAL_QUALIFICATION_PUBLISHER_UNBOUND":
+      branch?.status!=="GITHUB_FINAL_REQUIRED_CHECK_OBSERVED"?"GITHUB_FINAL_QUALIFICATION_RULE_GAPS":
       originals?.status!=="FINAL_ORIGINALS_VERIFIED"?"GITHUB_FINAL_QUALIFICATION_ORIGINALS_UNAVAILABLE":
       "GITHUB_FINAL_QUALIFICATION_OBSERVED",
     receipt,branch,originals,check_published:false,release_authorized:false};
@@ -116,9 +119,11 @@ export async function qualifyGitHubFinal(request:FinalPreviewRequest,project:Pro
  */
 export async function auditGitHubFinalChecks(request:FinalPreviewRequest,project:ProjectReviewAdmission,
   github:FinalPreviewClient&Pick<GitHubClient,"readProtectedFinalChecks">,final:FinalReceiptReader) {
-  const before=await previewGitHubFinal(request,project,github,final);
-  const checks=await github.readProtectedFinalChecks(before.candidate_sha);
-  const after=await previewGitHubFinal(request,project,github,final);
+  const captured=parseFinalPreviewRequest(request);
+  const before=await previewGitHubFinal(captured,project,github,final);
+  const appId=before.final_check_app_id??captured.expected_scope.github_target!.app_id;
+  const checks=await github.readProtectedFinalChecks(before.candidate_sha,appId);
+  const after=await previewGitHubFinal(captured,project,github,final);
   if(before.status!==after.status||before.registry_revision!==after.registry_revision||
     before.receipt_status!==after.receipt_status||before.recorded_status!==after.recorded_status)
     throw new GitHubAppError("GITHUB_FINAL_CHECK_AUDIT_SCOPE_CHANGED",409);
@@ -126,7 +131,7 @@ export async function auditGitHubFinalChecks(request:FinalPreviewRequest,project
   return {status:passing.length?
     after.status==="GITHUB_FINAL_SHADOW_MATCHED"?"GITHUB_FINAL_PASSING_CHECK_UNBOUND":"GITHUB_FINAL_PASSING_CHECK_WITHOUT_CURRENT_RECEIPT":
     "GITHUB_FINAL_NO_PASSING_CHECK_OBSERVED",
-    candidate_sha:after.candidate_sha,repository_id:after.repository_id,decision_ref:after.decision_ref,
+    candidate_sha:after.candidate_sha,repository_id:after.repository_id,decision_ref:after.decision_ref,check_app_id:appId,
     receipt_status:after.receipt_status,registry_revision:after.registry_revision,checked_at:after.checked_at,
     observed_check_runs:checks.length,passing_check_ids:passing,release_authorized:false,check_published:false};
 }

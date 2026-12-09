@@ -10,6 +10,8 @@ export interface FinalCandidateScope {
 }
 interface FinalGitHubIdentity {
   app_id:string;installation_id:string;repository_id:string;delivery_id:string;target_ref:string;
+  /** 独立 Final 发布者。缺省的历史范围仍可阅读，不能作为受保护发布资格。 */
+  final_check_app_id?:string;
 }
 export type FinalGitHubTarget=FinalGitHubIdentity & (
   {kind:"GITHUB_MERGE_GROUP";head_ref:string} |
@@ -96,7 +98,10 @@ export function validateFinalCandidateScope(value:unknown):asserts value is Fina
   const target=scope.github_target;
   requireThat(target&&[target.app_id,target.installation_id,target.repository_id].every(id=>typeof id==="string"&&githubId.test(id))&&
     typeof target.delivery_id==="string"&&deliveryId.test(target.delivery_id)&&isFinalTargetBranch(target.target_ref),"FINAL_GITHUB_TARGET_INVALID",400);
-  const identity=["kind","app_id","installation_id","repository_id","delivery_id","target_ref"];
+  const hasPublisher=Object.hasOwn(target,"final_check_app_id");
+  requireThat(!hasPublisher||typeof target.final_check_app_id==="string"&&githubId.test(target.final_check_app_id)&&
+    target.final_check_app_id!==target.app_id,"FINAL_GITHUB_PUBLISHER_NOT_INDEPENDENT",400);
+  const identity=["kind","app_id","installation_id","repository_id","delivery_id","target_ref",...(hasPublisher?["final_check_app_id"]:[])];
   const scoped=target.kind==="GITHUB_MERGE_GROUP" ? exact(target,[...identity,"head_ref"])&&isFinalMergeQueueRef(target.target_ref,target.head_ref) :
     target.kind==="GITHUB_PULL_REQUEST_TEST_MERGE"&&exact(target,[...identity,"pull_request","pull_request_head_sha"])&&
     Number.isSafeInteger(target.pull_request)&&target.pull_request>0&&typeof target.pull_request_head_sha==="string"&&

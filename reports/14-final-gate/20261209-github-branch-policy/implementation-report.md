@@ -11,3 +11,9 @@ GitHub Actions 已对 `be43fdc340bb644596c8b54e9fb91d20ca03ff0c` 完成第一次
 后续增加 `pnpm github:final-check-audit --config <私有安装配置> --request <Final 预检请求>`。它用仓库限定的 Checks-read 令牌读取指定合并提交上准确 App 与名称的运行记录，前后重验 Git 树和数据库收据。对可能满足 GitHub 门禁的 `success`、`neutral` 或 `skipped` 分别保留记录 ID。当前 Final 收据缺失和可见远端标记尚未绑定到发布决定会给出不同状态。 [GitHub 的必需检查判定](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging)
 
 GitHub App 回归共 23 项通过。GitHub 响应使用替身，Git、PostgreSQL 与 LangGraph 在本机执行，覆盖错 App、回读期间撤销、原 Check 分页以及现有咨询发布恢复。
+
+## 独立 Final App 绑定
+
+GitHub 的 Checks 写权限按仓库授予。必需检查可同时按 `context` 和 `integration_id` 限定来源。Final 范围现分别绑定投递 App 与独立的 `final_check_app_id`，避免咨询 Check 的 App 凭据成为受保护检查的发证身份。 [Check Runs API](https://docs.github.com/en/rest/checks/runs#create-a-check-run) [Rulesets API](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)
+
+`final-qualify` 要求分支规则中的发布者命中已在签名范围登记的独立 App。历史未绑定范围可以继续核对 Git 树和收据。`final-branch-policy` 接受 `--publisher-app-id`，可在安装阶段查询目标发布者。`final-check-audit` 使用原安装的只读令牌核对独立 App 的同一提交和检查名。隔离数据库和 GitHub 响应夹具验证了同 App、错 App、旧范围和替换发布者的阻断。真实 GitHub 分支规则、私钥和 Check 均未变更。

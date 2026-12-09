@@ -428,13 +428,14 @@ export class GitHubClient implements ProductGitSource {
     return matches.length?this.checkReceipt(matches[0],check):null;
   }
 
-  /** 只用 Checks read 核对当前 App 在指定合并提交上的 Final 状态。输出不含 Check 正文或操作者数据。 */
-  async readProtectedFinalChecks(candidateSha:string) {
-    const rows=await this.commitCheckRows(candidateSha,protectedFinalCheckName,"check_read");
+  /** 只用原安装的 Checks read 核对指定发布者在准确合并提交上的 Final 状态。 */
+  async readProtectedFinalChecks(candidateSha:string,publisherAppId=this.#appId) {
+    if(!/^[1-9][0-9]{0,19}$/.test(publisherAppId))throw new GitHubAppError("GITHUB_FINAL_CHECK_APP_ID_INVALID",400);
+    const rows=await this.commitCheckRows(candidateSha,protectedFinalCheckName,"check_read",publisherAppId);
     const allowed=new Set(["queued","in_progress","requested","waiting","pending","completed"]);
     const passes=new Set(["success","neutral","skipped"]);
     return rows.map(row=>{
-      if(!object(row.app)||githubNumericId(row.app.id)!==this.#appId||row.name!==protectedFinalCheckName||
+      if(!object(row.app)||githubNumericId(row.app.id)!==publisherAppId||row.name!==protectedFinalCheckName||
         row.head_sha!==candidateSha||typeof row.status!=="string"||!allowed.has(row.status)||
         (row.status==="completed"?typeof row.conclusion!=="string":row.conclusion!==null))
         throw new GitHubAppError("GITHUB_FINAL_CHECK_INVENTORY_MISMATCH",502);
@@ -447,10 +448,10 @@ export class GitHubClient implements ProductGitSource {
    * 检查查询共享稳定分页。数量不一致或页面间重复 Check ID 时保留未知。
    * 四页查询和取令牌的超时上界适配咨询 Check 的原发布租约。
    */
-  private async commitCheckRows(candidateSha:string,checkName:string,purpose:"checks"|"check_read") {
+  private async commitCheckRows(candidateSha:string,checkName:string,purpose:"checks"|"check_read",appId=this.#appId) {
     checkedCommit(candidateSha);
     const token=await this.token(purpose);
-    const query=new URLSearchParams({app_id:this.#appId,check_name:checkName,filter:"all",per_page:String(checksPerPage)});
+    const query=new URLSearchParams({app_id:appId,check_name:checkName,filter:"all",per_page:String(checksPerPage)});
     const rows=new Map<string,Record<string,unknown>>();
     let total:number|undefined;
     for(let page=1;page<=maxCheckPages;page++){
