@@ -11,9 +11,13 @@ import {validateLocalRepairPolicy,type RepairApprovalStore} from "./repair-appro
 export async function installLocalRepairReviews(store:RepairApprovalStore,entries:unknown,identities:LocalIdentity[]) {
   if(!Array.isArray(entries)||entries.length>16)throw new Error("REPAIR_REVIEW_INSTALLATION_INVALID");
   for(const raw of entries) {
-    if(!raw||typeof raw!=="object"||Array.isArray(raw)||Object.keys(raw).length!==2||!Object.hasOwn(raw,"policy"))
+    if(!raw||typeof raw!=="object"||Array.isArray(raw)||!Object.hasOwn(raw,"policy"))
       throw new Error("REPAIR_REVIEW_INSTALLATION_INVALID");
     const followUp=Object.hasOwn(raw,"repair_recheck_worker_config");
+    const continuation:unknown=raw.continuation_of;
+    const hasContinuation=Object.hasOwn(raw,"continuation_of");
+    if(Object.keys(raw).length!==(hasContinuation?3:2)||hasContinuation&&(followUp||typeof continuation!=="string"))
+      throw new Error("REPAIR_REVIEW_INSTALLATION_INVALID");
     const filename:unknown=followUp?raw.repair_recheck_worker_config:raw.phase_worker_config;
     if(typeof filename!=="string"||filename.length<1||filename.length>1024)
       throw new Error("REPAIR_REVIEW_INSTALLATION_INVALID");
@@ -27,6 +31,6 @@ export async function installLocalRepairReviews(store:RepairApprovalStore,entrie
         identity.actor.tenant_id===brief.project.tenant_id&&identity.actor.role==="SOURCE"))
         throw new Error("REPAIR_APPROVER_NOT_REGISTERED");
       return brief;
-    },policy);
+    },policy,undefined,typeof continuation==="string"?continuation:undefined);
   }
 }

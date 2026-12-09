@@ -435,7 +435,9 @@ function renderRepairReview(main, view) {
   panel('失败依据与复验要求', '', [technicalDetails('原 Finding 与观察', brief.finding),
     technicalDetails('独立复验绑定', brief.recheck)]),
   panel('人员决定', '', [factList([['历史决定', decision], ['撤销', revoked ? date(revoked.recorded_at) : '未撤销'],
+    ...(reviewed.continuation_of ? [['原修复审查', el('code', {}, reviewed.continuation_of)]] : []),
     ['执行', effect], ...(result?.candidate_commit ? [[`新候选 ${outputLabel}`, el('code', {}, result.candidate_commit)]] : []),
+    ...(result?.scope_request ? [['请求补齐', result.scope_request.kind], ['待审引用', el('code', {}, result.scope_request.ref)]] : []),
     ['到期', approval?.expires_at ? date(approval.expires_at) : '待批准']]), repairReviewControls(view)]));
 }
 function renderTasks(main, tasks) {

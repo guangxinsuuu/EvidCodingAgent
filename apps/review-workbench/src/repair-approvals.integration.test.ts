@@ -69,6 +69,49 @@ async function setup(t:TestContext,ttl=3600,source?:Pick<PhaseRepairBrief,"sourc
     replaceOrigin:()=>{original=briefFor(owner.tenant_id);}};
 }
 
+pgTest("原范围请求结算后只有一份待审续单。旧授权不能派发新版通道",async t=>{
+  const original={adapter:"codex-local-stdio.v5",execution_mode:"live",identity_digest:"5".repeat(64)} as const;
+  const provider={adapter:"codex-local-stdio.v6",execution_mode:"live",identity_digest:"6".repeat(64)} as const;
+  const f=await setup(t,3600,undefined,90,original);
+  await f.store.decide(f.id,f.owner,f.approval());
+  const plan=localRepairReservation(f.store.executionObject(f.id));
+  await f.store.reserve(plan);
+  const dispatch=await f.store.beginDispatch(plan,original);
+  assert.ok(dispatch.dispatch_id&&dispatch.dispatch_authorized);
+  const observed={status:"failed" as const,error_present:true,prediction_count:null,entry_pending:false,entry_present:false};
+  const side={qa_material_ref:"test:qa",qa_sha256:"a".repeat(64),invalid_input:observed,valid_control:observed};
+  const {brief_digest:_digest,brief_ref:_ref,...base}=f.brief;
+  const body={...base,recheck:{...base.recheck,behavior_context:{kind:"READ_ONLY_SCOPED_REPAIR_BEHAVIOR" as const,
+    rule:{material_ref:"rule:ML.INVALID_IMAGE",sha256:"b".repeat(64),excerpt:"定版规则正文"},baseline:side,candidate:side}}};
+  const fingerprint=digest(body);
+  const read=async()=>({...body,brief_ref:"repair-brief:"+fingerprint,brief_digest:fingerprint});
+  const options={...f.policy,provider};
+  const install=()=>f.store.install(read,options,undefined,f.id);
+  await assert.rejects(install,code("REPAIR_CONTINUATION_PRIOR_OUTCOME_REQUIRED"));
+  await f.store.settleDispatch(plan,dispatch.dispatch_id,{provider:original,result:{status:"SCOPE_CHANGE_REQUEST"},
+    usage:{input_tokens:15,output_tokens:3},business_verified:false,release_authorized:false});
+  await assert.rejects(f.store.install(read,{...options,max_run_seconds:91},undefined,f.id),code("REPAIR_CONTINUATION_OUTSIDE_SCOPE"));
+  const [id,replayed]=await Promise.all([install(),install()]);
+  try {
+    assert.equal(id,replayed);
+    assert.notEqual(id,f.id);
+    const pending=await f.store.view(id,f.owner);
+    assert.equal(pending.decision_record,null);
+    assert.equal(pending.reviewed_object.continuation_of,f.id);
+    const resume=localRepairReservation(pending.reviewed_object);
+    await assert.rejects(f.store.reserve(resume),code("REPAIR_APPROVAL_INACTIVE"));
+    await assert.rejects(f.store.install(read,{...options,provider:{...provider,identity_digest:"7".repeat(64)}},undefined,f.id),
+      code("REPAIR_REVIEW_ALREADY_BOUND"));
+    await f.store.decide(id,f.owner,{...f.approval(),reviewed_object_digest:id});
+    assert.equal((await f.store.reserve(resume)).state,"RESERVED");
+    await assert.rejects(f.store.beginDispatch(resume,original),code("REPAIR_PROVIDER_OUTSIDE_APPROVAL"));
+    assert.equal((await f.store.outcome(plan))?.result.status,"SCOPE_CHANGE_REQUEST");
+  } finally {
+    for(const table of ["events","commands","attempts","approvals"])
+      await f.webStore.pool.query("DELETE FROM egap_repair_reviews."+table+" WHERE "+(table==="approvals"?"id":"approval_id")+"=$1",[id]);
+  }
+});
+
 pgTest("HTTP 会话和 PostgreSQL 批准绑定当前 C0；拒绝跨租户、额外范围、错版本和改写已提交命令",async t=>{
   const f=await setup(t),base="/api/v1/repair-approvals/"+f.id,origin="http://127.0.0.1:4197";
   const outsider:Actor={...f.owner,id:"source-other-"+randomUUID(),tenant_id:"other-tenant"};

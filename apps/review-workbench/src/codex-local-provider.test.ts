@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {expandLocalCodexEdits,followUpProposalSchema,LocalCodexProposalPort} from "./codex-local-provider.js";
+import {expandCheckedScopeProposal,expandLocalCodexEdits,followUpProposalSchema,LocalCodexProposalPort} from "./codex-local-provider.js";
 
 const file={path:"src/lease.py",source:"def delay():\n    return base_ms * 12\n",sha256:"a".repeat(64)};
 
@@ -28,12 +28,28 @@ test("基线对照和前次复验分别绑定编码通道，历史批准仍绑�
   const followUp=new LocalCodexProposalPort({...config,source_context:"VERSIONED_FOLLOWUP_V1"});
   const strictFollowUp=new LocalCodexProposalPort({...config,source_context:"VERSIONED_FOLLOWUP_V2"});
   const verifiedBehavior=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V1"});
+  const checkedScope=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V2"});
   assert.equal(old.identity.adapter,"codex-local-stdio.v1");
   assert.equal(versioned.identity.adapter,"codex-local-stdio.v2");
   assert.equal(followUp.identity.adapter,"codex-local-stdio.v3");
   assert.equal(strictFollowUp.identity.adapter,"codex-local-stdio.v4");
   assert.equal(verifiedBehavior.identity.adapter,"codex-local-stdio.v5");
-  assert.equal(new Set([old,versioned,followUp,strictFollowUp,verifiedBehavior].map(port=>port.identity.identity_digest)).size,5);
+  assert.equal(checkedScope.identity.adapter,"codex-local-stdio.v6");
+  assert.equal(new Set([old,versioned,followUp,strictFollowUp,verifiedBehavior,checkedScope].map(port=>port.identity.identity_digest)).size,6);
+});
+
+test("新版范围请求须指出具体缺项。已提供文件、已观察字段和非法地址均被拒绝",()=>{
+  const input={files:[file],task:{requirement_ref:"R6",obligation_ref:"R6:A",observation_field:"terminal",
+    expected_value:"true",observed:false}};
+  const proposal={outcome:"SCOPE_CHANGE",reason:"需要对照到达条件",edits:[]};
+  assert.throws(()=>expandCheckedScopeProposal(proposal,input),/REPAIR_CODEX_SCOPE_REQUEST_UNSUBSTANTIATED/);
+  for(const scope_request of [{kind:"READ_SOURCE",ref:file.path},{kind:"BUSINESS_EVIDENCE",ref:"observation:terminal"}])
+    assert.throws(()=>expandCheckedScopeProposal({...proposal,scope_request},input),/REPAIR_CODEX_SCOPE_REQUEST_ALREADY_COVERED/);
+  for(const ref of ["../private.key","/tmp/contract.md","https://example.org/rule"])
+    assert.throws(()=>expandCheckedScopeProposal({...proposal,scope_request:{kind:"READ_SOURCE",ref}},input),
+      /REPAIR_CODEX_SCOPE_REQUEST_UNSUBSTANTIATED/);
+  const scope_request={kind:"READ_SOURCE",ref:"src/worker.py"};
+  assert.deepEqual(expandCheckedScopeProposal({...proposal,scope_request},input),{...proposal,scope_request});
 });
 
 test("后续修复让拟修改与请求变更范围进入互斥的生成分支",()=>{

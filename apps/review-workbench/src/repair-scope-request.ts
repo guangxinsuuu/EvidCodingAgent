@@ -1,0 +1,16 @@
+export const checkedScopeRepairAdapter="codex-local-stdio.v6";
+export const checkedScopeRepairContext="VERSIONED_OBSERVED_CONTRACT_V2";
+export const repairScopeKinds=["READ_SOURCE","WRITE_SOURCE","BUSINESS_EVIDENCE"] as const;
+
+export interface RepairScopeRequest {kind:typeof repairScopeKinds[number];ref:string}
+
+/** 模型只提出缺项标识。该标识用于人员审查，不作为系统文件路径或 tool 参数。 */
+export function isRepairScopeRequest(value:unknown):value is RepairScopeRequest {
+  if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==2||
+    !Object.hasOwn(value,"kind")||!Object.hasOwn(value,"ref"))return false;
+  const {kind,ref}=value as Record<string,unknown>;
+  if(typeof ref!=="string"||ref.length>240)return false;
+  if(kind==="BUSINESS_EVIDENCE")return /^(rule|observation|contract):[A-Za-z0-9_.:-]{1,160}$/.test(ref);
+  return (kind==="READ_SOURCE"||kind==="WRITE_SOURCE")&&/^[A-Za-z0-9_./-]+$/.test(ref)&&
+    ref.split("/").every(part=>part&&!part.startsWith("."));
+}

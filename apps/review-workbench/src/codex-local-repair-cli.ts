@@ -21,7 +21,7 @@ function exact(value:unknown,keys:readonly string[]):boolean{
 }
 type RepairConfig = {
   provider:LocalCodexConfig;workbench_dsn_file:string;
-  source_checkout:string;attempt_root:string;policy:unknown;approval_id:string;
+  source_checkout:string;attempt_root:string;policy:unknown;approval_id:string;continuation_of?:string;
 }&({schema_version:1;phase_worker_config_file:string}|{schema_version:2;repair_recheck_worker_config_file:string});
 
 /**
@@ -37,7 +37,8 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
   const config:RepairConfig=JSON.parse(await read(filename));
   const followUp=config?.schema_version===2;
   const fields=["schema_version","provider",...(argv[0]==="identify"?[]:[
-    followUp?"repair_recheck_worker_config_file":"phase_worker_config_file","workbench_dsn_file","source_checkout","attempt_root","policy","approval_id"])];
+    followUp?"repair_recheck_worker_config_file":"phase_worker_config_file","workbench_dsn_file","source_checkout","attempt_root","policy","approval_id",
+    ...(!followUp&&config?.continuation_of!==undefined?["continuation_of"]:[])])];
   if(!exact(config,fields)||(config.schema_version!==1&&!followUp)||!exact(config.provider,["docker_binary","docker_socket","image_id","model",
     ...(config.provider?.source_context!==undefined?["source_context"]:[])])||
     !exact(config.provider.model,["endpoint","name","digest","timeoutMs","maxOutputTokens",...(config.provider.model?.seed!==undefined?["seed"]:[])]))
@@ -66,7 +67,7 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
     const approvals=new RepairApprovalStore(workbench.pool);
     await approvals.migrate();
     const id=await approvals.install(async()=>input?exportPhaseRepairBrief(input,policy.provider?.adapter):(await currentFollowUp()).brief,
-      policy,config.approval_id);
+      policy,config.approval_id,config.continuation_of);
     if(argv[0]==="prepare-recheck") {
       const reservation=localRepairReservation(approvals.executionObject(id));
       const folder=path.join(config.attempt_root,reservation.attempt_id);

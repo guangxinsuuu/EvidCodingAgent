@@ -4,7 +4,7 @@ import {assessPhaseFinding,digest,ProjectReviewAdmission,validateBundle,
 import type {PhaseResultWorkerInput} from "./phase-result-worker.js";
 import {assemblePhaseResultTask,phaseResultRunId} from "./phase-result-task.js";
 import {LocalPhaseResultPort,RegisteredPhaseResults} from "./phase-result-mcp.js";
-import {buildInvalidImageRepairContext,observedContractRepairAdapter,type ScopedRepairBehavior} from "./repair-behavior-context.js";
+import {buildInvalidImageRepairContext,usesVerifiedRepairBehavior,type ScopedRepairBehavior} from "./repair-behavior-context.js";
 
 interface SavedRun {id:string;bundle:unknown;bundle_digest:string;state:RunState}
 interface FindingOperation {id:string;status:string;proposal:Json;result:Json}
@@ -96,7 +96,7 @@ export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput,approv
     settlement?{source_result_protocol:protocol,settlement_witness_digest:String(witness!.witness_digest)}:
       invalidImage?{source_result_protocol:protocol}:{};
   const context:{behavior_context?:ScopedRepairBehavior}={};
-  if(approvedAdapter===observedContractRepairAdapter) {
+  if(usesVerifiedRepairBehavior(approvedAdapter)) {
     requireThat(invalidImage,"REPAIR_BRIEF_BEHAVIOR_PROFILE_UNSUPPORTED");
     context.behavior_context=buildInvalidImageRepairContext(reconstructed,basis.evidence_material_refs,grant.evidence_digest);
   }

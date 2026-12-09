@@ -3,6 +3,7 @@ import type {Pool,PoolClient} from "pg";
 import {digest} from "@egap/verify-runtime/review-inputs";
 import {ReviewError,type Actor} from "./types.js";
 import type {LocalRepairBrief} from "./repair-follow-up.js";
+import {checkedScopeRepairAdapter,isRepairScopeRequest,type RepairScopeRequest} from "./repair-scope-request.js";
 
 export interface LocalRepairPolicy {
   approver_actor_id:string;
@@ -20,6 +21,7 @@ export interface RepairReviewObject {
   approval_ttl_seconds:number;
   budget:{attempts:1;max_run_seconds:number};
   approved_provider?:LiveRepairProvider;
+  continuation_of?:string;
   release_authorized:false;
 }
 interface Installation {id:string;object:RepairReviewObject;readCurrent:()=>Promise<LocalRepairBrief>}
@@ -43,7 +45,8 @@ interface CommandReceipt {approval_id:string;command_id:string;recorded_version:
 export interface RepairReservation {approval_id:string;reviewed_object_digest:string;attempt_id:string;payload_digest:string}
 export type RepairAttemptResult=
   |{status:"CANDIDATE_PROPOSED";candidate_digest:string;candidate_commit:string;candidate_tree:string}
-  |{status:"NO_CHANGE_PROPOSED"|"SCOPE_CHANGE_REQUEST"}
+  |{status:"NO_CHANGE_PROPOSED"}
+  |{status:"SCOPE_CHANGE_REQUEST";scope_request?:RepairScopeRequest}
   |{status:"PROPOSAL_REJECTED"|"UNKNOWN";code:string};
 type RepairProviderIdentity={adapter:string;execution_mode:"scripted-fake"|"live";identity_digest:string};
 type LiveRepairProvider=RepairProviderIdentity&{execution_mode:"live"};
@@ -104,6 +107,9 @@ export function validateRepairDispatchReceipt(value:unknown):asserts value is Re
       typeof result.candidate_tree==="string"&&gitId.test(result.candidate_tree),"REPAIR_OUTCOME_INVALID",400);
   } else if(result.status==="PROPOSAL_REJECTED"||result.status==="UNKNOWN") {
     requireThat(exact(result,["status","code"])&&typeof result.code==="string"&&/^REPAIR_[A-Z0-9_]{1,90}$/.test(result.code),
+      "REPAIR_OUTCOME_INVALID",400);
+  } else if(result.status==="SCOPE_CHANGE_REQUEST"&&value.provider.adapter===checkedScopeRepairAdapter) {
+    requireThat(exact(result,["status","scope_request"])&&isRepairScopeRequest(result.scope_request),
       "REPAIR_OUTCOME_INVALID",400);
   } else {
     requireThat(exact(result,["status"])&&(result.status==="NO_CHANGE_PROPOSED"||result.status==="SCOPE_CHANGE_REQUEST"),
@@ -182,10 +188,17 @@ export class RepairApprovalStore {
   async migrate():Promise<void> {
     await this.tx(async c=>{
       await c.query("SELECT pg_advisory_xact_lock(184321,8)");
+      // 用两个唯一槽位替换旧的每 Run 唯一约束。原行保留在首单，续单不能覆盖原批准或消费记录。
       await c.query(`CREATE SCHEMA IF NOT EXISTS egap_repair_reviews;
         CREATE TABLE IF NOT EXISTS egap_repair_reviews.approvals (
-          id text PRIMARY KEY, review_run_id uuid NOT NULL UNIQUE, reviewed_object jsonb NOT NULL, version integer NOT NULL DEFAULT 1,
-          decision jsonb, revocation jsonb);
+          id text PRIMARY KEY, review_run_id uuid NOT NULL, reviewed_object jsonb NOT NULL, version integer NOT NULL DEFAULT 1,
+          decision jsonb, revocation jsonb, continuation_of text REFERENCES egap_repair_reviews.approvals(id));
+        ALTER TABLE egap_repair_reviews.approvals ADD COLUMN IF NOT EXISTS continuation_of text REFERENCES egap_repair_reviews.approvals(id);
+        ALTER TABLE egap_repair_reviews.approvals DROP CONSTRAINT IF EXISTS approvals_review_run_id_key;
+        CREATE UNIQUE INDEX IF NOT EXISTS repair_first_approval_per_run ON egap_repair_reviews.approvals(review_run_id)
+          WHERE continuation_of IS NULL;
+        CREATE UNIQUE INDEX IF NOT EXISTS repair_one_continuation ON egap_repair_reviews.approvals(continuation_of)
+          WHERE continuation_of IS NOT NULL;
         CREATE TABLE IF NOT EXISTS egap_repair_reviews.attempts (
           id uuid PRIMARY KEY, approval_id text NOT NULL UNIQUE REFERENCES egap_repair_reviews.approvals(id),
           input_digest text NOT NULL, state text NOT NULL CHECK(state IN ('RESERVED','BLOCKED_BEFORE_DISPATCH','DISPATCH_ADMITTED')),
@@ -202,22 +215,59 @@ export class RepairApprovalStore {
     });
   }
 
-  /** 只供受信启动器安装。重复加载同一对象不创建新批准，也不改预算或恢复已撤销对象。 */
-  async install(readCurrent:()=>Promise<LocalRepairBrief>,policy:LocalRepairPolicy,expectedId?:string):Promise<string> {
-    const reviewed=makeReviewObject(await readCurrent(),policy),id=digest(reviewed);
+  /** 受信启动器登记待审对象。续单须绑定原范围请求，只增加一次待审机会，不继承人员决定。 */
+  async install(readCurrent:()=>Promise<LocalRepairBrief>,policy:LocalRepairPolicy,expectedId?:string,
+    continuationOf?:string):Promise<string> {
+    const base=makeReviewObject(await readCurrent(),policy);
+    requireThat(continuationOf===undefined||repairApprovalId.test(continuationOf),"REPAIR_CONTINUATION_ID_INVALID",400);
+    const reviewed:RepairReviewObject={...base,...(continuationOf?{continuation_of:continuationOf}:{})},id=digest(reviewed);
     requireThat(expectedId===undefined||id===expectedId,"REPAIR_REVIEW_OBJECT_CONFLICT");
     await this.tx(async c=>{
-      const inserted=await c.query(`INSERT INTO egap_repair_reviews.approvals(id,review_run_id,reviewed_object)
-        VALUES($1,$2,$3) ON CONFLICT DO NOTHING`,[id,reviewed.brief.review_run_id,reviewed]);
-      const active=(await c.query<{id:string}>("SELECT id FROM egap_repair_reviews.approvals WHERE review_run_id=$1",
-        [reviewed.brief.review_run_id])).rows[0];
-      // 进程重启、预算配置编辑和另一台 Worker 都不能为同一审查偷偷登记第二份批准。
+      const slot=[reviewed.brief.review_run_id,continuationOf??null];
+      const current=async()=>(await c.query<{id:string}>("SELECT id FROM egap_repair_reviews.approvals "+
+        "WHERE review_run_id=$1 AND continuation_of IS NOT DISTINCT FROM $2",slot)).rows[0];
+      const existing=await current();
+      if(continuationOf&&!existing)await this.assertScopeContinuation(c,continuationOf,reviewed);
+      const inserted=await c.query(`INSERT INTO egap_repair_reviews.approvals(id,review_run_id,reviewed_object,continuation_of)
+        VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,[id,reviewed.brief.review_run_id,reviewed,continuationOf??null]);
+      const active=await current();
+      // 原槽位和唯一续单都只能恢复同一对象。并发进程无法为一个范围申请登记多个预算。
       requireThat(active?.id===id,"REPAIR_REVIEW_ALREADY_BOUND");
       await this.lock(c,id);
-      if(inserted.rowCount)await this.event(c,id,"REPAIR_REVIEW_REGISTERED",{brief_digest:reviewed.brief.brief_digest});
+      if(inserted.rowCount)await this.event(c,id,"REPAIR_REVIEW_REGISTERED",{brief_digest:reviewed.brief.brief_digest,
+        ...(continuationOf?{continuation_of:continuationOf}:{})});
     });
     this.installed.set(id,{id,object:reviewed,readCurrent});
     return id;
+  }
+
+  /** 仅一次续单。原尝试已结算且未生成候选，新通道和原代码范围仍交同一负责人确认。 */
+  private async assertScopeContinuation(c:PoolClient,priorId:string,next:RepairReviewObject) {
+    const before=await this.lock(c,priorId),prior=before.reviewed_object;
+    requireThat(!prior.continuation_of&&!prior.brief.follow_up&&!next.brief.follow_up&&before.decision?.decision==="APPROVED"&&
+      before.decision.actor_ref===prior.approver_actor_id&&
+      before.revocation===null&&prior.brief.review_run_id===next.brief.review_run_id&&
+      prior.approver_actor_id===next.approver_actor_id&&digest(prior.brief.project)===digest(next.brief.project)&&
+      digest(prior.brief.source)===digest(next.brief.source)&&digest(prior.brief.finding)===digest(next.brief.finding)&&
+      prior.brief.review_bundle_digest===next.brief.review_bundle_digest&&
+      digest(prior.allowed_paths)===digest(next.allowed_paths)&&next.budget.max_run_seconds<=prior.budget.max_run_seconds&&
+      next.approval_ttl_seconds<=prior.approval_ttl_seconds&&next.approved_provider?.adapter===checkedScopeRepairAdapter&&
+      digest(prior.approved_provider??null)!==digest(next.approved_provider),"REPAIR_CONTINUATION_OUTSIDE_SCOPE");
+    const {behavior_context:_old,...oldObligation}=prior.brief.recheck;
+    const {behavior_context:context,...newObligation}=next.brief.recheck;
+    requireThat(context&&digest(oldObligation)===digest(newObligation),"REPAIR_CONTINUATION_ORIGINALS_CHANGED");
+    const reservation=localRepairReservation(prior);
+    const row=(await c.query<{receipt:unknown;receipt_digest:string;dispatch_at:Date}>(`
+      SELECT o.receipt,o.receipt_digest,t.dispatch_at FROM egap_repair_reviews.attempts t
+      JOIN egap_repair_reviews.outcomes o ON o.attempt_id=t.id AND o.dispatch_id=t.dispatch_id
+      WHERE t.id=$1 AND t.input_digest=$2 AND t.approval_id=$3 AND t.state='DISPATCH_ADMITTED'
+    `,[reservation.attempt_id,reservation.payload_digest,priorId])).rows[0];
+    requireThat(row&&digest(row.receipt)===row.receipt_digest&&
+      Date.parse(before.decision.recorded_at)<=row.dispatch_at.getTime()&&
+      row.dispatch_at.getTime()<Date.parse(before.decision.expires_at??""),"REPAIR_CONTINUATION_PRIOR_OUTCOME_REQUIRED");
+    validateRepairDispatchReceipt(row.receipt);
+    assertRepairProvider(prior,row.receipt.provider);
+    requireThat(row.receipt.result.status==="SCOPE_CHANGE_REQUEST","REPAIR_CONTINUATION_SCOPE_REQUEST_REQUIRED");
   }
 
   private target(id:string,actor?:Actor):Installation {

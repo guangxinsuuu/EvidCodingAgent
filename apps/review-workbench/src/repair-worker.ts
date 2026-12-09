@@ -7,6 +7,7 @@ import {assertRepairProvider,localRepairReservation,validateRepairDispatchReceip
 import {freezeRepairCandidate,prepareRepairWorkspace,readApprovedComparison,readSealedRepairCandidate,validateRepairEdits,
   type ApprovedComparisonDelta,type RepairWorkspace} from "./repair-candidate.js";
 import {observedContractRepairContext,type ScopedRepairBehavior} from "./repair-behavior-context.js";
+import {checkedScopeRepairContext,isRepairScopeRequest,type RepairScopeRequest} from "./repair-scope-request.js";
 
 export interface CodingInput {
   task:{requirement_ref:string;obligation_ref:string;observation_field:string;expected_value:unknown;observed:unknown};
@@ -21,7 +22,8 @@ export interface CodingInput {
 }
 export interface CodingProposalPort {
   identity:RepairDispatchReceipt["provider"];
-  readonly sourceContext?:"VERSIONED_DIFF_V1"|"VERSIONED_FOLLOWUP_V1"|"VERSIONED_FOLLOWUP_V2"|typeof observedContractRepairContext;
+  readonly sourceContext?:"VERSIONED_DIFF_V1"|"VERSIONED_FOLLOWUP_V1"|"VERSIONED_FOLLOWUP_V2"|
+    typeof observedContractRepairContext|typeof checkedScopeRepairContext;
   propose(input:CodingInput,signal:AbortSignal):Promise<{proposal:unknown;usage:RepairDispatchReceipt["usage"]}>;
 }
 /** 适配器可能已收取模型回执，但后续的提案格式或沙盒终态失败。原消耗独立结算。 */
@@ -91,7 +93,8 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
   if(Boolean(reviewed.brief.follow_up)!==followUpContext)
     throw new Error("REPAIR_FOLLOWUP_PROVIDER_CONTEXT_MISMATCH");
   const verifiedBehavior=reviewed.brief.recheck.behavior_context;
-  if(Boolean(verifiedBehavior)!==(provider.sourceContext===observedContractRepairContext))
+  const checkedScope=provider.sourceContext===checkedScopeRepairContext;
+  if(Boolean(verifiedBehavior)!==(checkedScope||provider.sourceContext===observedContractRepairContext))
     throw new Error("REPAIR_BEHAVIOR_PROVIDER_CONTEXT_MISMATCH");
   const request=localRepairReservation(reviewed);
   const attemptFolder=path.join(artifactRoot,request.attempt_id);
@@ -141,10 +144,19 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
         const proposalBytes=Buffer.from(JSON.stringify(replied.proposal)+"\n");
         if(proposalBytes.length>1024*1024)throw new Error("REPAIR_PROPOSAL_TOO_LARGE");
         await publishPrivateOnce(path.join(attemptFolder,"provider-proposal.private.json"),proposalBytes);
-        const proposal=validateRepairEdits(replied.proposal,workspace);
+        let edits=replied.proposal,scope:RepairScopeRequest|undefined;
+        if(checkedScope&&edits&&typeof edits==="object"&&"outcome" in edits&&edits.outcome==="SCOPE_CHANGE") {
+          const {scope_request,...remaining}=edits as Record<string,unknown>;
+          if(!isRepairScopeRequest(scope_request))throw new Error("REPAIR_SCOPE_REQUEST_UNSUBSTANTIATED");
+          scope=scope_request;
+          // 缺项只进入审批账本。Git 收集器仍消费原有的精确编辑协议。
+          edits=remaining;
+        }
+        const proposal=validateRepairEdits(edits,workspace);
         const date=new Date(expires-reviewed.budget.max_run_seconds*1000).toISOString();
         result=await freezeRepairCandidate(workspace,proposal,{attempt_id:request.attempt_id,dispatch_id:dispatch.dispatch_id,
           reviewed_object_digest:request.reviewed_object_digest},attemptFolder,date);
+        if(scope&&result.status==="SCOPE_CHANGE_REQUEST")result={status:"SCOPE_CHANGE_REQUEST",scope_request:scope};
       } catch(error) {result={status:"PROPOSAL_REJECTED",code:failure(error,"REPAIR_PROPOSAL_NOT_COLLECTED")};}
     } catch(error) {
       if(error instanceof RepairProviderError)usage={input_tokens:knownCount(error.usage.input_tokens),output_tokens:knownCount(error.usage.output_tokens)};
