@@ -78,15 +78,17 @@ export async function previewGitHubFinal(request:FinalPreviewRequest,project:Pro
 }
 
 /**
- * GitHub 安装 → 准确候选和 Final 收据 → 分支生效规则 → 重新核对候选与规则。
- * 这两次观察给未来发布 Worker 提供资格诊断。GitHub 与 Registry 分属两个系统，
+ * GitHub 安装 → 准确候选和 Final 收据 → 两次核对生效规则 → 独立原件与签名复验。
+ * 这些观察给未来发布 Worker 提供资格诊断。GitHub 与 Registry 分属两个系统，
  * 此入口没有锁定远端规则、检查绕过名单、发 Check 或消耗人员批准的权限。
  */
 export async function qualifyGitHubFinal(request:FinalPreviewRequest,project:ProjectReviewAdmission,
-  github:FinalPreviewClient&Pick<GitHubClient,"readActiveBranchRules">,final:FinalReceiptReader) {
-  const preview=()=>previewGitHubFinal(request,project,github,final);
+  github:FinalPreviewClient&Pick<GitHubClient,"readActiveBranchRules">,
+  final:FinalReceiptReader&Pick<ProtectedFinalStore,"verifyPublicationOriginals">) {
+  const captured=parseFinalPreviewRequest(request);
+  const preview=()=>previewGitHubFinal(captured,project,github,final);
   let receipt=await preview();
-  const target=request.expected_scope.github_target!;
+  const target=captured.expected_scope.github_target!;
   const mode:FinalTargetMode=target.kind==="GITHUB_MERGE_GROUP"?"MERGE_GROUP":"PULL_REQUEST_TEST_MERGE";
   type Policy=ReturnType<typeof assessActiveFinalBranchRules>;
   let branch:Policy|null=null;
@@ -98,10 +100,13 @@ export async function qualifyGitHubFinal(request:FinalPreviewRequest,project:Pro
       if(receipt.status==="GITHUB_FINAL_SHADOW_MATCHED")branch=await checkPolicy();
     }
   }
+  const originals=receipt.status==="GITHUB_FINAL_SHADOW_MATCHED"&&branch?.status==="GITHUB_FINAL_REQUIRED_CHECK_OBSERVED"?
+    await final.verifyPublicationOriginals(captured.expected_scope,captured.decision_ref):null;
   return {status:receipt.status!=="GITHUB_FINAL_SHADOW_MATCHED"?"GITHUB_FINAL_QUALIFICATION_RECEIPT_UNAVAILABLE":
     branch?.status!=="GITHUB_FINAL_REQUIRED_CHECK_OBSERVED"?"GITHUB_FINAL_QUALIFICATION_RULE_GAPS":
+      originals?.status!=="FINAL_ORIGINALS_VERIFIED"?"GITHUB_FINAL_QUALIFICATION_ORIGINALS_UNAVAILABLE":
       "GITHUB_FINAL_QUALIFICATION_OBSERVED",
-    receipt,branch,check_published:false,release_authorized:false};
+    receipt,branch,originals,check_published:false,release_authorized:false};
 }
 
 /**

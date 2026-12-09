@@ -12,6 +12,10 @@ interface AuthoritySnapshot {
   issuer_keys:readonly (Omit<FinalEvidenceKey,"public_key">&{public_key_pem:string})[];
 }
 interface RegistryRow {revision:string;snapshot:AuthoritySnapshot}
+interface DecisionRow extends RegistryRow {
+  snapshot_sha256:string;registry_revision:string;checked_at:Date;recorded_at:Date;gate_version:string;originals_present:boolean;
+  decision:{scope_sha256:string;status:string;final_eligible:boolean;release_authorized:boolean};
+}
 export interface FinalDatabaseRoles {registry_writer:string;qa_original_writer:string;evaluator:string}
 const ref=/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$/;
 const finalRef=/^final:[a-f0-9]{64}$/;
@@ -23,6 +27,10 @@ function finalSubjectParameters(key:FinalSubjectKey):string[] {
   const params=[key.tenant_id,key.project_id,key.run_id];
   requireThat(params.every(value=>typeof value==="string"&&ref.test(value)),"FINAL_SUBJECT_KEY_INVALID");
   return params;
+}
+
+function referenceForDecision(key:string[],revision:string,snapshotHash:string,decision:unknown,gateVersion=version) {
+  return "final:"+digest({key,revision,snapshotHash,version:gateVersion,decision});
 }
 
 /** 部署者先创建各自的登录身份。此处只授予现有角色在 Final schema 内的权限。 */
@@ -111,33 +119,62 @@ export class ProtectedFinalStore {
     const params=finalSubjectParameters(scope);
     requireThat(typeof decisionRef==="string"&&finalRef.test(decisionRef),"FINAL_DECISION_REF_INVALID");
     const scopeSha=digest(scope);
-    const result=await this.db.transaction(async client=>{
+    return this.db.transaction(async client=>{
       await client.query("SET TRANSACTION READ ONLY");
       await client.query("SET LOCAL statement_timeout = '5s'");
-      return client.query<RegistryRow&{
-        snapshot_sha256:string;registry_revision:string;checked_at:Date;recorded_at:Date;gate_version:string;originals_present:boolean;
-        decision:{scope_sha256:string;status:string;final_eligible:boolean;release_authorized:boolean};
-      }>(`SELECT r.revision::text,r.snapshot,d.snapshot_sha256,d.registry_revision::text,d.gate_version,d.decision,
-          d.recorded_at,statement_timestamp() AS checked_at,
-          CASE WHEN d.decision->>'status'='ELIGIBLE' AND d.gate_version=$6 THEN
-            CASE WHEN jsonb_typeof(r.snapshot->'review'->'receipts')='array' THEN
-              jsonb_array_length(r.snapshot->'review'->'receipts')>0 AND NOT EXISTS(
-                SELECT 1 FROM jsonb_array_elements(r.snapshot->'review'->'receipts') AS signed(envelope)
-                WHERE NOT EXISTS(
-                  SELECT 1 FROM protected_final.originals o WHERE o.scope_sha256=$5
-                    AND o.evidence_ref=signed.envelope->'receipt'->>'evidence_ref'
-                    AND o.evidence_sha256=signed.envelope->'receipt'->>'evidence_sha256'))
-              ELSE false END
-            ELSE true END AS originals_present
-        FROM protected_final.decisions d JOIN protected_final.registry r USING(tenant_id,project_id,run_id)
-        WHERE d.tenant_id=$1 AND d.project_id=$2 AND d.run_id=$3 AND d.decision_ref=$4`,[...params,decisionRef,scopeSha,version]);
+      const {receipt}=await this.readReceipt(client,params,scopeSha,decisionRef);
+      return receipt;
     });
-    const row=result.rows[0];
+  }
+
+  /**
+   * GitHub 资格预检 → 已登记决定 → 在同一只读快照中重验原件、签名及适用范围。
+   * 校验期间发生的规则撤销或原件下线由事务结束后的新读捕获。只返回复核状态和问题码。
+   */
+  async verifyPublicationOriginals(scope:FinalCandidateScope,decisionRef:string){
+    validateFinalCandidateScope(scope);
+    const expected=structuredClone(scope),params=finalSubjectParameters(expected),scopeSha=digest(expected);
+    requireThat(typeof decisionRef==="string"&&finalRef.test(decisionRef),"FINAL_DECISION_REF_INVALID");
+    const sampled=await this.db.transaction(async client=>{
+      await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
+      await client.query("SET LOCAL statement_timeout = '5s'");
+      const {row,receipt}=await this.readReceipt(client,params,scopeSha,decisionRef);
+      const verdict=receipt.status==="REGISTRY_RECEIPT_CURRENT"&&receipt.recorded_status==="ELIGIBLE"?
+        await this.evaluateSnapshot(client,params,row,row.checked_at):null;
+      const verified=!!verdict?.final_eligible&&
+        referenceForDecision(params,row.revision,row.snapshot_sha256,verdict)===decisionRef;
+      return {receipt,verified,issue_codes:verdict?.issues.map(issue=>issue.code)??[]};
+    });
+    // REPEATABLE READ 保证跨原件读的一致性。新事务确认原快照的决定仍可用。
+    const receipt=sampled.verified?await this.receiptFreshness(expected,decisionRef):sampled.receipt;
+    const status=receipt.status!=="REGISTRY_RECEIPT_CURRENT"?"FINAL_ORIGINALS_RECEIPT_NOT_CURRENT":
+      receipt.recorded_status!=="ELIGIBLE"?"FINAL_ORIGINALS_RECEIPT_NOT_ELIGIBLE":
+        sampled.verified?"FINAL_ORIGINALS_VERIFIED":"FINAL_ORIGINALS_REJECTED";
+    return {status,receipt_status:receipt.status,decision_ref:decisionRef,checked_at:receipt.checked_at,
+      issue_codes:sampled.issue_codes};
+  }
+
+  private async readReceipt(client:PoolClient,params:string[],scopeSha:string,decisionRef:string){
+    const {rows}=await client.query<DecisionRow>(`SELECT r.revision::text,r.snapshot,d.snapshot_sha256,
+        d.registry_revision::text,d.gate_version,d.decision,d.recorded_at,statement_timestamp() AS checked_at,
+        CASE WHEN d.decision->>'status'='ELIGIBLE' AND d.gate_version=$6 THEN
+          CASE WHEN jsonb_typeof(r.snapshot->'review'->'receipts')='array' THEN
+            jsonb_array_length(r.snapshot->'review'->'receipts')>0 AND NOT EXISTS(
+              SELECT 1 FROM jsonb_array_elements(r.snapshot->'review'->'receipts') AS signed(envelope)
+              WHERE NOT EXISTS(
+                SELECT 1 FROM protected_final.originals o WHERE o.scope_sha256=$5
+                  AND o.evidence_ref=signed.envelope->'receipt'->>'evidence_ref'
+                  AND o.evidence_sha256=signed.envelope->'receipt'->>'evidence_sha256'))
+            ELSE false END
+          ELSE true END AS originals_present
+      FROM protected_final.decisions d JOIN protected_final.registry r USING(tenant_id,project_id,run_id)
+      WHERE d.tenant_id=$1 AND d.project_id=$2 AND d.run_id=$3 AND d.decision_ref=$4`,[...params,decisionRef,scopeSha,version]);
+    const row=rows[0];
     requireThat(row,"FINAL_DECISION_NOT_FOUND",404);
     const {decision}=row;
     requireThat(readableVersions.has(row.gate_version)&&["ELIGIBLE","BLOCKED","INCOMPLETE"].includes(decision?.status)&&
       decision.final_eligible===(decision.status==="ELIGIBLE")&&decision.release_authorized===false&&
-      decisionRef==="final:"+digest({key:params,revision:row.registry_revision,snapshotHash:row.snapshot_sha256,version:row.gate_version,decision}),
+      decisionRef===referenceForDecision(params,row.registry_revision,row.snapshot_sha256,decision,row.gate_version),
       "FINAL_DECISION_RECORD_MISMATCH");
     const sameScope=decision.scope_sha256===scopeSha&&digest(row.snapshot.review?.subject??null)===scopeSha;
     const current=sameScope&&row.revision===row.registry_revision&&digest(row.snapshot)===row.snapshot_sha256;
@@ -148,11 +185,11 @@ export class ProtectedFinalStore {
     const status=!current?"REGISTRY_RECEIPT_SUPERSEDED":
       !reviewable?"REGISTRY_PROFILE_UNAVAILABLE":row.gate_version!==version?"REGISTRY_GATE_SUPERSEDED":
       !row.originals_present?"REGISTRY_ORIGINALS_UNAVAILABLE":"REGISTRY_RECEIPT_CURRENT";
-    return {status,
+    return {row,receipt:{status,
       decision_ref:decisionRef,recorded_status:decision.status,expected_scope_sha256:scopeSha,
       recorded_scope_sha256:decision.scope_sha256,recorded_at:row.recorded_at.toISOString(),
       checked_at:row.checked_at.toISOString(),recorded_revision:row.registry_revision,current_revision:row.revision,
-      release_authorized:false};
+      release_authorized:false}};
   }
 
   /**
@@ -196,6 +233,32 @@ export class ProtectedFinalStore {
       `SELECT revision::text,snapshot,clock_timestamp() AS read_at FROM protected_final.registry
        WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3`,params)).rows[0];
     requireThat(row,"FINAL_SUBJECT_NOT_REGISTERED",404);
+    const snapshotHash=digest(row.snapshot);
+    const decision=await this.evaluateSnapshot(this.db.pool,params,row,row.read_at);
+    return this.db.transaction(async client=>{
+      await client.query("SET LOCAL lock_timeout = '3s'");
+      const current=await this.lockSnapshot(client,params);
+      requireThat(current?.revision===row.revision&&digest(current.snapshot)===snapshotHash,"FINAL_SNAPSHOT_CHANGED");
+      // 原件读取可能跨越到期时刻。在短事务中使用数据库时钟复核，拒绝登记已过期的通过。
+      if(decision.final_eligible) {
+        const databaseNow=(await client.query<{now:Date}>("SELECT clock_timestamp() AS now")).rows[0]!.now;
+        requireThat(databaseNow.getTime()<Date.parse(row.snapshot.review.profile.expires_at),"FINAL_PROFILE_EXPIRED");
+      }
+      const decisionRef=referenceForDecision(params,row.revision,snapshotHash,decision);
+      await client.query(`INSERT INTO protected_final.decisions
+        (decision_ref,tenant_id,project_id,run_id,registry_revision,snapshot_sha256,gate_version,decision)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(decision_ref) DO NOTHING`,
+      [decisionRef,...params,row.revision,snapshotHash,version,decision]);
+      const recorded=(await client.query<{recorded_at:Date;decision:unknown}>(
+        "SELECT recorded_at,decision FROM protected_final.decisions WHERE decision_ref=$1",[decisionRef])).rows[0];
+      requireThat(recorded&&digest(recorded.decision)===digest(decision),"FINAL_DECISION_RECORD_MISMATCH");
+      return {...decision,decision_ref:decisionRef,recorded_at:recorded.recorded_at.toISOString(),registry_revision:row.revision,
+        snapshot_sha256:snapshotHash,gate_version:version};
+    });
+  }
+
+  /** 首次裁决和只读资格复核使用同一套密钥读取、候选作用域与断言校验。 */
+  private async evaluateSnapshot(db:Pick<PoolClient,"query">,params:string[],row:RegistryRow,checkedAt:Date){
     const {review,issuer_keys:issuerKeys}=row.snapshot;
     const subject=review?.subject;
     requireThat(subject&&subject.tenant_id===params[0]&&subject.project_id===params[1]&&subject.run_id===params[2],
@@ -208,35 +271,14 @@ export class ProtectedFinalStore {
       requireThat(publicKey.asymmetricKeyType==="ed25519","FINAL_REGISTRY_KEYRING_INVALID");
       return {...metadata,public_key:publicKey};
     });
-    const snapshotHash=digest(row.snapshot);
-    const decision=await evaluateProtectedFinal(review,keys,{read:async(scope,evidenceRef,sha256)=>{
+    return evaluateProtectedFinal(review,keys,{read:async(scope,evidenceRef,sha256)=>{
       // 同一个 ref 可以跨候选出现。原件必须同时命中完整 scope hash、对象名和摘要。
-      const original=(await this.db.pool.query<{bytes:Buffer}>(
+      const original=(await db.query<{bytes:Buffer}>(
         "SELECT bytes FROM protected_final.originals WHERE scope_sha256=$1 AND evidence_ref=$2 AND evidence_sha256=$3",
         [digest(scope),evidenceRef,sha256])).rows[0];
       requireThat(original,"FINAL_ORIGINAL_NOT_REGISTERED",404);
       return original.bytes;
-    }},row.read_at);
-    return this.db.transaction(async client=>{
-      await client.query("SET LOCAL lock_timeout = '3s'");
-      const current=await this.lockSnapshot(client,params);
-      requireThat(current?.revision===row.revision&&digest(current.snapshot)===snapshotHash,"FINAL_SNAPSHOT_CHANGED");
-      // 原件读取可能跨越到期时刻。在短事务中使用数据库时钟复核，拒绝登记已过期的通过。
-      if(decision.final_eligible) {
-        const databaseNow=(await client.query<{now:Date}>("SELECT clock_timestamp() AS now")).rows[0]!.now;
-        requireThat(databaseNow.getTime()<Date.parse(review.profile.expires_at),"FINAL_PROFILE_EXPIRED");
-      }
-      const decisionRef="final:"+digest({key:params,revision:row.revision,snapshotHash,version,decision});
-      await client.query(`INSERT INTO protected_final.decisions
-        (decision_ref,tenant_id,project_id,run_id,registry_revision,snapshot_sha256,gate_version,decision)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(decision_ref) DO NOTHING`,
-      [decisionRef,...params,row.revision,snapshotHash,version,decision]);
-      const recorded=(await client.query<{recorded_at:Date;decision:unknown}>(
-        "SELECT recorded_at,decision FROM protected_final.decisions WHERE decision_ref=$1",[decisionRef])).rows[0];
-      requireThat(recorded&&digest(recorded.decision)===digest(decision),"FINAL_DECISION_RECORD_MISMATCH");
-      return {...decision,decision_ref:decisionRef,recorded_at:recorded.recorded_at.toISOString(),registry_revision:row.revision,
-        snapshot_sha256:snapshotHash,gate_version:version};
-    });
+    }},checkedAt);
   }
 
   private async lockSnapshot(client:PoolClient,params:string[]):Promise<RegistryRow|undefined>{

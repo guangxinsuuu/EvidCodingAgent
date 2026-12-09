@@ -163,6 +163,7 @@ test("实际 PostgreSQL 权限允许独立写入与裁决，拒绝跨角色篡�
     const inspected=await evalStore.receiptFreshness(f.scope,eligible.decision_ref);
     assert.equal(inspected.status,"REGISTRY_RECEIPT_CURRENT");
     assert.equal(inspected.release_authorized,false);
+    assert.equal((await evalStore.verifyPublicationOriginals(f.scope,eligible.decision_ref)).status,"FINAL_ORIGINALS_VERIFIED");
     assert.equal((await evalStore.receiptFreshness({...f.scope,candidate_epoch:2},eligible.decision_ref)).status,
       "REGISTRY_RECEIPT_SUPERSEDED");
     const priorVersion="protected-final.v1",snapshotHash=digest(snapshot);
@@ -179,6 +180,8 @@ test("实际 PostgreSQL 权限允许独立写入与裁决，拒绝跨角色篡�
     await admin.query("DELETE FROM protected_final.originals WHERE scope_sha256=$1 AND evidence_ref=$2 AND evidence_sha256=$3",
       [scopeHash,removed.evidence_ref,removed.evidence_sha256]);
     assert.equal((await evalStore.receiptFreshness(f.scope,eligible.decision_ref)).status,"REGISTRY_ORIGINALS_UNAVAILABLE");
+    assert.equal((await evalStore.verifyPublicationOriginals(f.scope,eligible.decision_ref)).status,
+      "FINAL_ORIGINALS_RECEIPT_NOT_CURRENT");
     await qa.query("INSERT INTO protected_final.originals VALUES($1,$2,$3,$4)",
       [scopeHash,removed.evidence_ref,removed.evidence_sha256,raw(removed.evidence_ref)]);
     assert.equal((await evalStore.receiptFreshness(f.scope,eligible.decision_ref)).status,"REGISTRY_RECEIPT_CURRENT");
@@ -206,6 +209,8 @@ test("实际 PostgreSQL 权限允许独立写入与裁决，拒绝跨角色篡�
     await assert.rejects(registry.query("UPDATE protected_final.registry SET revision=1,snapshot=$4 WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",
       [...selector,snapshot]),/FINAL_REGISTRY_REVISION_MUST_ADVANCE/);
     assert.equal((await evalStore.receiptFreshness(f.scope,eligible.decision_ref)).status,"REGISTRY_RECEIPT_SUPERSEDED");
+    assert.equal((await evalStore.verifyPublicationOriginals(f.scope,eligible.decision_ref)).receipt_status,
+      "REGISTRY_RECEIPT_SUPERSEDED");
     assert.equal((await evalStore.evaluate(key)).status,"BLOCKED");
   }finally{
     await Promise.all([registry.end(),qa.end(),evalSql.end(),evalStore.close(),adminStore.close()]);

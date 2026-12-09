@@ -92,6 +92,11 @@ test("Final 资格诊断要求源收据和正确 App 的生效规则都保持可
       return {status:revoked?"REGISTRY_RECEIPT_SUPERSEDED" as const:"REGISTRY_RECEIPT_CURRENT" as const,recorded_status:"ELIGIBLE",
         expected_scope_sha256:digest(scope),recorded_scope_sha256:digest(scope),recorded_at:"2026-12-08T00:00:00Z",
         checked_at:"2026-12-09T00:00:00Z",decision_ref:ref,recorded_revision:"1",current_revision:revoked?"2":"1",release_authorized:false};
+    },async verifyPublicationOriginals(scope:FinalCandidateScope,ref:string){
+      assert.equal(scenario,"current");
+      assert.deepEqual(scope,f.scope);assert.equal(ref,f.request.decision_ref);
+      return {status:"FINAL_ORIGINALS_VERIFIED" as const,receipt_status:"REGISTRY_RECEIPT_CURRENT" as const,
+        decision_ref:ref,checked_at:"2026-12-09T00:00:00Z",issue_codes:[]};
     }};
     const result=await qualifyGitHubFinal(f.request,f.project,github,final);
     assert.equal(result.status,scenario==="current"?"GITHUB_FINAL_QUALIFICATION_OBSERVED":
@@ -213,6 +218,20 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
     assert.equal(matched.status,"GITHUB_FINAL_SHADOW_MATCHED");
     assert.equal(matched.check_published,false);
     assert.equal(matched.release_authorized,false);
+    const github=Object.assign(f.github,{async readActiveBranchRules(){return [{type:"merge_queue"},
+      {type:"required_status_checks",ruleset_id:5,parameters:{strict_required_status_checks_policy:false,
+        required_status_checks:[{context:protectedFinalCheckName,integration_id:Number(f.target.app_id)}]}}];}});
+    assert.equal((await qualifyGitHubFinal(request,f.project,github,store)).status,"GITHUB_FINAL_QUALIFICATION_OBSERVED");
+    // 故障注入只修改本测试的原件正文，保留 scope、ref、期望摘要与签名。
+    await db.query("UPDATE protected_final.originals SET bytes=$4 WHERE scope_sha256=$1 AND evidence_ref=$2 AND evidence_sha256=$3",
+      [scopeHash,assertion.evidence_ref,evidenceHash,Buffer.from("different evidence bytes")]);
+    assert.equal((await store.receiptFreshness(f.scope,result.decision_ref)).status,"REGISTRY_RECEIPT_CURRENT");
+    const corrupt=await qualifyGitHubFinal(request,f.project,github,store);
+    assert.equal(corrupt.status,"GITHUB_FINAL_QUALIFICATION_ORIGINALS_UNAVAILABLE");
+    assert.deepEqual(corrupt.originals?.issue_codes,["FINAL_ORIGINAL_DIGEST_MISMATCH"]);
+    assert.equal(corrupt.check_published,false);assert.equal(corrupt.release_authorized,false);
+    await db.query("UPDATE protected_final.originals SET bytes=$4 WHERE scope_sha256=$1 AND evidence_ref=$2 AND evidence_sha256=$3",
+      [scopeHash,assertion.evidence_ref,evidenceHash,evidence]);
     const scratch=await mkdtemp(join(tmpdir(),"egap-final-preview-"));
     t.after(()=>rm(scratch,{recursive:true,force:true}));
     const appFile=join(scratch,"app.private.json"),requestFile=join(scratch,"request.private.json");
