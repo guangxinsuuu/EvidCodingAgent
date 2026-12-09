@@ -299,21 +299,36 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
     writeFile(join(scratch,"publisher.pem"),generateKeyPairSync("rsa",{modulusLength:2048}).privateKey.export({format:"pem",type:"pkcs8"}),{mode:0o600}),
     writePrivate("release-keys.private.json",[{key_id:"release-1",reviewer_ref:ownerRef,tenant_id:f.scope.tenant_id,
       project_id:f.scope.project_id,active:true,public_key_pem:owner.publicKey.export({format:"pem",type:"spki"})}])]);
-    let checkRows:unknown[]=[];
+    let checkRows:unknown[]=[],checkCreates=0,protectionVisible=false;
     const auditFetch:typeof fetch=async(url,init)=>{
       const {pathname}=new URL(String(url));
       if(pathname==="/repos/example/support/installation")return Response.json({id:51,app_id:Number(f.target.final_check_app_id),
         suspended_at:null,repository_selection:"selected",permissions:{checks:"write",metadata:"read"}});
       if(pathname.endsWith("/access_tokens")){
         const {permissions,repository_ids:ids}=JSON.parse(String(init?.body));
-        if(permissions.metadata||permissions.checks){
+        if(permissions.metadata||permissions.checks||permissions.administration){
           assert.deepEqual(ids,[33]);
-          assert.deepEqual(permissions,permissions.metadata?{metadata:"read"}:
+          assert.deepEqual(permissions,permissions.administration?{administration:"read"}:permissions.metadata?{metadata:"read"}:
             pathname.includes("/51/")?{checks:"write"}:{checks:"read"});
           return Response.json({token:"fixture_only_approved_purpose",permissions,expires_at:new Date(Date.now()+300_000).toISOString()});
         }
       }
       if(pathname==="/repos/example/support")return Response.json({id:33,full_name:"example/support"});
+      if(pathname==="/repos/example/support/branches/main/protection")return Response.json({enforce_admins:{enabled:true},required_status_checks:null});
+      if(pathname==="/repos/example/support/rulesets/5"){
+        return Response.json({id:5,target:"branch",enforcement:"active",rules:await normalRules(),
+          ...(protectionVisible?{bypass_actors:[]}:{})});
+      }
+      if(pathname==="/repos/example/support/check-runs"){
+        assert.equal(init?.method,"POST");
+        const receipt=remoteReceipt as {external_id:string;output:{title:string;summary:string}};
+        assert.deepEqual(JSON.parse(String(init.body)),{head_sha:f.scope.candidate_commit,name:protectedFinalCheckName,
+          status:"completed",conclusion:"success",external_id:receipt.external_id,output:receipt.output});
+        checkCreates++;
+        // GitHub 可能已持久化 Check，而本机未收到响应。后续只允许 GET 对账。
+        checkRows=[remoteReceipt];
+        return new Response(null,{status:502});
+      }
       if(pathname===`/repos/example/support/commits/${f.scope.candidate_commit}/check-runs`){
         assert.equal(init?.method,"GET");
         return Response.json({total_count:checkRows.length,check_runs:checkRows});
@@ -324,6 +339,7 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
     };
     const fake=t.mock.method(globalThis,"fetch",auditFetch);
     const reconcile=["final-publication-reconcile","--config",appFile,"--request",requestFile,"--approval",approvalFile];
+    const dispatch=["final-publication-dispatch",...reconcile.slice(1)];
     const preparedPublisher={app_id:f.target.final_check_app_id,installation_id:"51",repository_id:f.target.repository_id};
     let remoteReceipt:unknown;
     try {
@@ -346,8 +362,27 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
       assert.equal(process.exitCode,2);
       process.exitCode=undefined;
       assert.equal((await approvalStore.inspectPreparedCheck(f.scope,approvalId,request.decision_ref)).dispatch,null);
-      assert.equal((await approvalStore.beginPreparedCheck(f.scope,approvalId,request.decision_ref,preparedPublisher,original[0]!.operation_ref)).status,
-        "FINAL_CHECK_DISPATCH_STARTED");
+      await main(dispatch);
+      assert.equal(process.exitCode,2);
+      process.exitCode=undefined;
+      assert.equal(checkCreates,0);
+      assert.equal((await approvalStore.inspectPreparedCheck(f.scope,approvalId,request.decision_ref)).dispatch,null);
+      protectionVisible=true;
+      // 已有未登记远端结果同样不能派发。
+      await main(dispatch);
+      assert.equal(process.exitCode,2);
+      process.exitCode=undefined;
+      assert.equal(checkCreates,0);
+      checkRows=[];
+      await main(dispatch);
+      assert.equal(process.exitCode,2);
+      process.exitCode=undefined;
+      assert.equal(checkCreates,1);
+      assert.equal((await approvalStore.inspectPreparedCheck(f.scope,approvalId,request.decision_ref)).dispatch?.status,"UNKNOWN");
+      await main(dispatch);
+      assert.equal(process.exitCode,2);
+      process.exitCode=undefined;
+      assert.equal(checkCreates,1);
     } finally {fake.mock.restore();}
     assert.equal(process.exitCode,undefined);
 
@@ -372,6 +407,7 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
       assert.equal(observed.status,"FINAL_CHECK_PREPARATION_WITHDRAWN");
       assert.ok(observed.dispatch?.uncertain_at);
       assert.equal(observed.release_authorized,false);
+      assert.equal(checkCreates,1);
     } finally {reconciliationFetch.mock.restore();}
     // 历史入口只用本地登记和批准账本。移除实时预检所需的原件连接与两个 App 私钥后仍可回读。
     await Promise.all(["test.pem","publisher.pem","publisher.private.json",request.final_database_url_file].map(name=>rm(join(scratch,name))));

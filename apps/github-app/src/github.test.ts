@@ -233,6 +233,31 @@ test("Final 对账只认准确操作、独立 App 和成功回执，歧义或内
   await assert.rejects(client.findProtectedFinalCheck(candidate,"100",operationRef),/GITHUB_FINAL_CHECK_LOOKUP_SCOPE_INVALID/);
 });
 
+test("独立发布 App 只发送本机已获准的准确 Final Check，并核验回执",async()=>{
+  const operationRef="final-check:"+"f".repeat(64);
+  const dispatch={status:"FINAL_CHECK_DISPATCH_STARTED",dispatch_id:"11111111-1111-4111-8111-111111111111",
+    operation_ref:operationRef,candidate_sha:candidate,source_app_id:"100",
+    publisher:{app_id:"200",installation_id:registration.installation_id,repository_id:registration.repository_id}} as const;
+  let posts=0;
+  const publisher=new GitHubClient("200",pem,registration,async(url,init)=>{
+    const address=new URL(String(url)),payload=JSON.parse(String(init?.body));
+    assert.equal(init?.method,"POST");
+    if(address.pathname==="/app/installations/123/access_tokens"){
+      assert.deepEqual(payload,{repository_ids:[456],permissions:{checks:"write"}});
+      return Response.json({token:"test_final_check_write_only",expires_at:new Date(Date.now()+300_000).toISOString(),permissions:{checks:"write"}});
+    }
+    posts++;
+    assert.equal(address.pathname,"/repos/example/support/check-runs");
+    assert.deepEqual(payload,{name:protectedFinalCheckName,head_sha:candidate,external_id:operationRef,status:"completed",conclusion:"success",
+      output:{title:protectedFinalCheckName,summary:"Protected Final verification recorded for the exact tested commit."}});
+    return Response.json({...payload,app:{id:200},id:881});
+  });
+  await assert.rejects(publisher.createProtectedFinalCheck({...dispatch,source_app_id:"200"}),/GITHUB_FINAL_DISPATCH_SCOPE_INVALID/);
+  await assert.rejects(publisher.createProtectedFinalCheck({...dispatch,publisher:{...dispatch.publisher,repository_id:"999"}}),/GITHUB_FINAL_DISPATCH_SCOPE_INVALID/);
+  assert.equal(await publisher.createProtectedFinalCheck(dispatch),"881");
+  assert.equal(posts,1);
+});
+
 test("独立 Final 发布者预检使用自己的 App 私钥，核对精确仓库与最小权限",async t=>{
   const dir=await mkdtemp(join(tmpdir(),"egap-final-publisher-"));
   t.after(()=>rm(dir,{recursive:true,force:true}));

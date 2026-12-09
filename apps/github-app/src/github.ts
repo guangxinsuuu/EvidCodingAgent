@@ -1,5 +1,6 @@
 import { createPrivateKey, sign, type KeyObject } from "node:crypto";
 import { isFinalMergeQueueRef,isFinalTargetBranch } from "@egap/verify-runtime/protected-final";
+import type {ProtectedFinalReleaseApprovals} from "@egap/verify-runtime/protected-final-release";
 import { GitHubAppError } from "./errors.js";
 import { fetchGitHubObjects, type ProductGitSource } from "./git-source.js";
 import { canonicalDeliveryId,deliverySignatureDigest,githubNumericId,type PullRequestDelivery } from "./webhook.js";
@@ -74,6 +75,8 @@ export type GitHubPullRequestMergeProof=GitHubDeliveryProof & {
 
 export const advisoryCheckName = "EvidCodingAgent / Review advisory";
 export const protectedFinalCheckName = "EvidCodingAgent / Final";
+const protectedFinalSummary="Protected Final verification recorded for the exact tested commit.";
+type FinalDispatchStart=Extract<Awaited<ReturnType<ProtectedFinalReleaseApprovals["beginPreparedCheck"]>>,{status:"FINAL_CHECK_DISPATCH_STARTED"}>;
 type InstallationToken = { token: string; expiry: number };
 const permissions = {
   source: { contents: "read", pull_requests: "read" },
@@ -490,10 +493,28 @@ export class GitHubClient implements ProductGitSource {
     const matches=rows.filter(row=>row.external_id===operationRef);
     if(matches.length>1)throw new GitHubAppError("GITHUB_FINAL_CHECK_LOOKUP_AMBIGUOUS",502);
     const row=matches[0];
-    if(!row)return null;
-    if(!object(row.app)||githubNumericId(row.app.id)!==publisherAppId||row.name!==protectedFinalCheckName||row.head_sha!==candidateSha||
+    return row?this.protectedFinalReceipt(row,candidateSha,publisherAppId,operationRef):null;
+  }
+
+  /** 独立发布器只接受首次派发身份，使用固定载荷；候选、说明和结论不会由模型注入。 */
+  async createProtectedFinalCheck(dispatch:FinalDispatchStart):Promise<string> {
+    if(dispatch.status!=="FINAL_CHECK_DISPATCH_STARTED"||dispatch.source_app_id===this.#appId||
+      dispatch.publisher.app_id!==this.#appId||dispatch.publisher.installation_id!==this.#registration.installation_id||
+      dispatch.publisher.repository_id!==this.#registration.repository_id||!/^final-check:[0-9a-f]{64}$/.test(dispatch.operation_ref))
+      throw new GitHubAppError("GITHUB_FINAL_DISPATCH_SCOPE_INVALID",400);
+    const candidate=checkedCommit(dispatch.candidate_sha);
+    const value=await this.requestJson(this.#repositoryPath+"/check-runs",await this.token("checks"),"POST",{
+      name:protectedFinalCheckName,head_sha:candidate,external_id:dispatch.operation_ref,status:"completed",conclusion:"success",
+      output:{title:protectedFinalCheckName,summary:protectedFinalSummary},
+    });
+    return this.protectedFinalReceipt(value,candidate,this.#appId,dispatch.operation_ref);
+  }
+
+  private protectedFinalReceipt(row:unknown,candidateSha:string,publisherAppId:string,operationRef:string) {
+    if(!object(row)||!object(row.app)||githubNumericId(row.app.id)!==publisherAppId||row.name!==protectedFinalCheckName||
+      row.head_sha!==candidateSha||row.external_id!==operationRef||
       row.status!=="completed"||row.conclusion!=="success"||!object(row.output)||row.output.title!==protectedFinalCheckName||
-      row.output.summary!=="Protected Final verification recorded for the exact tested commit.")
+      row.output.summary!==protectedFinalSummary)
       throw new GitHubAppError("GITHUB_FINAL_CHECK_RECEIPT_MISMATCH",502);
     return githubNumericId(row.id);
   }

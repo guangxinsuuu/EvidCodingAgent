@@ -51,3 +51,9 @@
 `github:final-branch-policy` 在提供独立发布 App ID 后可用 `--audit-protection`。它读取目标分支生效的强制 Final、这些规则所属的原 ruleset，以及经典分支保护。再读一次生效规则以检测审计期间的规则集变更。查询规则集使用 `Metadata: read`，经典保护查询单独请求 `Administration: read`。只有显式审计调用这条路径。[GitHub 规则集 API](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset) · [经典分支保护 API](https://docs.github.com/en/rest/branches/branch-protection#get-branch-protection)
 
 10 项 GitHub 适配器和规则回归通过。夹具切换了隐藏名单、明确空名单、可绕过团队、经典保护不可见及规则集漂移。GitHub 在权限不足时隐藏绕过名单，回执明确保留缺项。ProofGateAgent 的私有客服仓库授权仍待实测通过，本节结论来自协议夹具。
+
+## 显式 Check 发布入口
+
+`github:final-publication-dispatch` 读取同一准备对象及目标分支规则，检查原操作 ID 在 GitHub 的可见状态，再核对真实测试合并树、独立 Final 原件、发布 App 安装和人员批准。只有本地账本首次登记该准确操作时，独立 App 才提交固定名称、候选 SHA 和操作 ID 的成功 Check。超时、无效响应或本地进程退出均保留原派发身份，随后使用只读对账接口。[GitHub 创建 Check Run](https://docs.github.com/en/rest/checks/runs#create-a-check-run)
+
+25 项隔离 PostgreSQL 和 GitHub 协议测试通过。夹具验证了缺规则可见性以及远端已有无账本 Check 时的拒绝，模拟接收成功但响应丢失时仅一条 POST，重复派发未增加请求，撤回后经 GET 找到同一 Check 并结算。部署仓库的签名投递、保护规则完整可见性和发布 App 实际写入仍待验收。

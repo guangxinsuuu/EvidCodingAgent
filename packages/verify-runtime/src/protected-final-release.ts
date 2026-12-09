@@ -332,7 +332,9 @@ export class ProtectedFinalReleaseApprovals {
       const {rows}=await client.query<DispatchStart>(`INSERT INTO protected_final_release.check_dispatches
         (operation_ref,dispatch_id,scope_sha256,started_at) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING RETURNING *`,
         [operationRef,randomUUID(),expected.scope_sha256,currentAt]);
-      if(rows[0])return {status:"FINAL_CHECK_DISPATCH_STARTED" as const,dispatch_id:rows[0].dispatch_id,operation_ref:operationRef};
+      if(rows[0])return {status:"FINAL_CHECK_DISPATCH_STARTED" as const,dispatch_id:rows[0].dispatch_id,
+        operation_ref:operationRef,candidate_sha:expected.candidate_sha,publisher:expected.publisher,
+        source_app_id:subject.github_target!.app_id};
       const prior=await this.readDispatch(client,operationRef);
       // 换一个批准 ID 不能重新发送同一范围。只有原批准及操作身份可以继续对账。
       requireThat(prior&&prior.scope_sha256===expected.scope_sha256,"FINAL_RELEASE_SCOPE_DISPATCH_ALREADY_EXISTS",409);

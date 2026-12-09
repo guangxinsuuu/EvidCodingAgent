@@ -45,7 +45,7 @@ export function assessActiveFinalBranchRules(rules:readonly unknown[],appId:stri
 }
 
 type FinalContexts=ReturnType<typeof assessActiveFinalBranchRules>["matched_contexts"];
-const compareContexts=(contexts:FinalContexts)=>digest(contexts.map(row=>JSON.stringify(row)).sort());
+export const finalRuleContextsDigest=(contexts:FinalContexts)=>digest(contexts.map(row=>JSON.stringify(row)).sort());
 
 /** 核对准确 ruleset 的 Final 规则，汇总可见的绕过模式。隐藏字段必须显示为未确认。 */
 function bypassView(value:unknown,rulesetId:number,appId:string,mode:FinalTargetMode,expected:FinalContexts) {
@@ -53,7 +53,7 @@ function bypassView(value:unknown,rulesetId:number,appId:string,mode:FinalTarget
   if(!object(value)||value.id!==rulesetId||value.target!=="branch"||value.enforcement!=="active"||
     !Array.isArray(value.rules)||!value.rules.every(object))return {...base,status:"RULESET_DETAILS_MISMATCH"};
   const details=assessActiveFinalBranchRules(value.rules.map(rule=>({...rule,ruleset_id:rulesetId})),appId,mode);
-  if(compareContexts(details.matched_contexts)!==compareContexts(expected))return {...base,status:"RULESET_DETAILS_MISMATCH"};
+  if(finalRuleContextsDigest(details.matched_contexts)!==finalRuleContextsDigest(expected))return {...base,status:"RULESET_DETAILS_MISMATCH"};
   if(!Object.hasOwn(value,"bypass_actors"))return {...base,status:"BYPASS_ACTORS_NOT_VISIBLE"};
   if(!Array.isArray(value.bypass_actors)||!value.bypass_actors.every(row=>object(row)&&
     ["always","pull_request","exempt"].includes(String(row.bypass_mode))))return {...base,status:"BYPASS_ACTORS_INVALID"};
@@ -84,7 +84,7 @@ export async function auditFinalBranchProtection(
   const rows=await Promise.allSettled([github.readClassicBranchProtection(targetRef),...ids.map(id=>github.readFinalRuleset(id))]);
   const after=await scan();
   if(after.status!==before.status||after.pull_request_rule_observed!==before.pull_request_rule_observed||
-    compareContexts(after.matched_contexts)!==compareContexts(before.matched_contexts))
+    finalRuleContextsDigest(after.matched_contexts)!==finalRuleContextsDigest(before.matched_contexts))
     throw new GitHubAppError("GITHUB_FINAL_BRANCH_PROTECTION_MOVED",409);
   const classic=rows[0]?.status==="fulfilled"?classicView(rows[0].value):{status:"CLASSIC_PROTECTION_NOT_VISIBLE"};
   const sets=ids.map((id,index)=>{
