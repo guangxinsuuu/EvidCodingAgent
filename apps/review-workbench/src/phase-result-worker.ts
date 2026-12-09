@@ -77,6 +77,14 @@ async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBun
     return {model_calls:rows.length,unknown_calls:rows.filter(call=>call.status==="UNKNOWN").length,
       known_input_tokens:tokenCount("prompt_tokens"),known_output_tokens:tokenCount("output_tokens")};
   };
+  // 同一只读 PG 截面连接模型提案与实际操作。原文不在投影中，拒绝、停止及在途未知各有状态。
+  const byProposal=new Map(operations.map(op=>[op.proposal_id,op]));
+  const code=(value:string|null|undefined)=>value&&/^[A-Z0-9_]{1,100}$/.test(value)?value:null;
+  const modelDecisions=calls.map(call=>{
+    const operation=call.proposal_id?byProposal.get(call.proposal_id):undefined;
+    return {call_status:call.status,action_kind:code(call.action_kind),applied:call.applied,
+      operation_status:operation?.status??null,error_code:code(operation?.error_code??call.error_code)};
+  });
   return {status:"HISTORICAL_PHASE_RESULT_AUDITED",run_id:lease.runId,run_status:state.status,stop_reason:state.stop_reason,candidate_sha:task.candidate_sha,
     baseline_sha:task.baseline_sha,permit_id:task.phase_result_source.permit_id,
     evidence_digest:task.phase_result_source.evidence_digest,original_read_status:phaseResultReadStatus(task,state).status,
@@ -86,7 +94,7 @@ async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBun
     evidence_material_refs:assessment?.basis?.evidence_material_refs??[],recorded_finding_ref:recorded?.finding_ref??null,
     finding_basis_revalidated:!!recorded&&recorded.basis_ref===assessment?.basis?.ref,
     pending_reconciliation:[...calls,...operations].some(record=>["UNKNOWN","DISPATCHED","RESERVED","QUEUED"].includes(record.status)),
-    model_usage:usage(calls),
+    model_usage:usage(calls),model_decisions:modelDecisions,
     graph_started:false,business_executed:false,final_eligible:false,release_authorized:false};
 }
 

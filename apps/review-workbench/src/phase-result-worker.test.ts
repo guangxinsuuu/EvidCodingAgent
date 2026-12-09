@@ -190,6 +190,11 @@ for(const loseLease of [false,true])test(loseLease
   assert.equal(audit.run_id,id);assert.equal(audit.run_status,"STOPPED");
   assert.equal(audit.evidence_digest,f.grant.evidence_digest);
   assert.deepEqual(audit.model_usage,{model_calls:7,unknown_calls:0,known_input_tokens:700,known_output_tokens:560});
+  const modelDecisions=audit.model_decisions as Json[];
+  assert.equal(modelDecisions.length,7);
+  assert.deepEqual(modelDecisions[0],{call_status:"COMPLETED",action_kind:"UPDATE_DIRECTION",applied:true,
+    operation_status:"COMPLETED",error_code:null});
+  assert.equal(modelDecisions.at(-1)!.action_kind,"STOP");
   assert.equal(audit.graph_started,false);assert.equal(audit.final_eligible,false);assert.equal(calls,7);
   assert.equal(await readFile(path.join(root,id,"launch.private.json"),"utf8"),credential);
   f.deny();await assert.rejects(runPhaseResultWorker(input,"audit",options),/SOURCE_ACCESS_DENIED/);

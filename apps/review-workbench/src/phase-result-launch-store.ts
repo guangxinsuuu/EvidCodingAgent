@@ -60,11 +60,15 @@ export class PhaseResultLease {
     await this.client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     try {
       const row=await this.parent(this.runId);
-      const calls=(await this.client.query<{run_id:string;status:string;usage:Json|null}>(
-        "SELECT run_id::text,status,usage FROM verify_runtime.calls WHERE run_id=ANY($1::uuid[]) ORDER BY created_at,id",
+      const calls=(await this.client.query<{run_id:string;status:string;usage:Json|null;action_kind:string|null;
+        proposal_id:string|null;applied:boolean;error_code:string|null}>(
+        "SELECT run_id::text,status,usage,applied,error_code,proposal->>'action_kind' AS action_kind,proposal->>'proposal_id' AS proposal_id "+
+        "FROM verify_runtime.calls WHERE run_id=ANY($1::uuid[]) ORDER BY created_at,id",
         [[this.runId,parentRunId]])).rows;
-      const operations=(await this.client.query<{status:string;action_kind:string;finding_ref:string|null;basis_ref:string|null}>(`
-        SELECT status,proposal->>'action_kind' AS action_kind,result->'finding'->>'ref' AS finding_ref,
+      const operations=(await this.client.query<{status:string;action_kind:string;finding_ref:string|null;basis_ref:string|null;
+        proposal_id:string;error_code:string|null}>(`
+        SELECT status,proposal_id::text,result->>'error_code' AS error_code,
+               proposal->>'action_kind' AS action_kind,result->'finding'->>'ref' AS finding_ref,
                result->'finding'->'basis'->>'ref' AS basis_ref
           FROM verify_runtime.operations WHERE run_id=$1 ORDER BY created_at,id`,[this.runId])).rows;
       return {row,calls:calls.filter(call=>call.run_id===this.runId),planningCalls:calls.filter(call=>call.run_id===parentRunId),operations};
