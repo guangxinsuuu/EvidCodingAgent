@@ -110,10 +110,11 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     requireThat(digest(parent)===saved.bundle_digest&&parent.baseline_sha===input.baselineSha&&
       parent.candidate_sha===input.candidateSha,"PHASE_WORKER_PARENT_CHANGED");
     const protocol=input.nativeResultProtocol??"saas-phase-v1";
-    requireThat((protocol==="ml-lease-v1")===Boolean(input.registeredProject),"PHASE_WORKER_RESULT_PROFILE_MISMATCH");
+    const nativeMl=protocol==="ml-lease-v1"||protocol==="ml-lease-settlement-v1";
+    requireThat(nativeMl===Boolean(input.registeredProject),"PHASE_WORKER_RESULT_PROFILE_MISMATCH");
     if(protocol==="saas-qa-approved-v1")requireThat(saved.state.status==="STOPPED","PHASE_WORKER_QA_APPROVED_PARENT_REQUIRED");
     // 只有已登记的原生结果通道可自动读取；两类通道继续由各自的控制器逐次复核来源。
-    requireThat(input.intakePolicy===undefined||protocol==="saas-qa-approved-v1"||protocol==="ml-lease-v1",
+    requireThat(input.intakePolicy===undefined||protocol==="saas-qa-approved-v1"||nativeMl,
       "PHASE_WORKER_INTAKE_PROFILE_MISMATCH");
     const project=input.registeredProject?new ProjectReviewAdmission(input.registeredProject):undefined;
     const originalTask=project?.admit(parent,saved.state.review_task);
