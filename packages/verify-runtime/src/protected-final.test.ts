@@ -255,10 +255,14 @@ test("签名 Final 授权锁定候选和原裁决，预约后撤回立即阻断�
     let active=true;
     const release=new ProtectedFinalReleaseApprovals(database!,final,()=>active?[
       {key_id:"release-owner",reviewer_ref:"owner:release",tenant_id:scope.tenant_id,project_id:scope.project_id,public_key:key.publicKey}]:[]);
-    const ids=[randomUUID(),randomUUID(),randomUUID(),randomUUID()];
+    const ids=[randomUUID(),randomUUID(),randomUUID(),randomUUID(),randomUUID()];
     t.after(async()=>{
       await release.close();await final.close();
       try {
+        await sql.query(`DELETE FROM protected_final_release.check_dispatch_observations o USING protected_final_release.check_dispatches d,
+          protected_final_release.prepared_checks p WHERE o.dispatch_id=d.dispatch_id AND d.operation_ref=p.operation_ref AND p.approval_id=ANY($1::uuid[])`,[ids]);
+        await sql.query(`DELETE FROM protected_final_release.check_dispatches d USING protected_final_release.prepared_checks p
+          WHERE d.operation_ref=p.operation_ref AND p.approval_id=ANY($1::uuid[])`,[ids]);
         await sql.query("DELETE FROM protected_final_release.prepared_checks WHERE approval_id=ANY($1::uuid[])",[ids]);
         await sql.query("DELETE FROM protected_final_release.approvals WHERE approval_id=ANY($1::uuid[])",[ids]);
         await sql.query("DELETE FROM protected_final.decisions WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",subject);
@@ -328,6 +332,9 @@ test("签名 Final 授权锁定候选和原裁决，预约后撤回立即阻断�
     assert.equal(history.revoked_at,revoked.revoked_at);
     assert.equal(history.check_published,false);
     assert.equal(history.release_authorized,false);
+    assert.equal(history.dispatch,null);
+    await assert.rejects(release.beginPreparedCheck(scope,ids[0]!,decision.decision_ref,publisher,history.operation_ref),
+      /FINAL_RELEASE_APPROVAL_INACTIVE/);
 
     const later=(await sql.query<{now:Date}>("SELECT clock_timestamp() AS now")).rows[0]!.now.getTime();
     const expires=new Date(later+1_500);
@@ -352,6 +359,42 @@ test("签名 Final 授权锁定候选和原裁决，预约后撤回立即阻断�
     assert.equal(expired.status,"FINAL_CHECK_PREPARATION_EXPIRED");
     assert.equal(expired.operation_ref,shortPreparation.operation_ref);
     assert.equal(expired.release_authorized,false);
+    await assert.rejects(release.beginPreparedCheck(scope,ids[3]!,decision.decision_ref,publisher,expired.operation_ref),
+      /FINAL_RELEASE_APPROVAL_INACTIVE/);
+
+    // 另一个批准在撤回前进入派发，两个并发请求也只能获得一次发送资格。撤回后依然可对原动作记账。
+    const startedId=ids[4]!;
+    await release.register(scope,signed({...authorization.authorization,approval_id:startedId}));
+    await release.reserve(scope,startedId,decision.decision_ref);
+    const pendingCheck=await release.prepareCheck(scope,startedId,decision.decision_ref,publisher);
+    const start=()=>release.beginPreparedCheck(scope,startedId,decision.decision_ref,publisher,pendingCheck.operation_ref);
+    await assert.rejects(release.beginPreparedCheck(scope,startedId,decision.decision_ref,publisher,
+      "final-check:"+"d".repeat(64)),/FINAL_RELEASE_PUBLICATION_PREPARATION_CONFLICT/);
+    const dispatches=await Promise.all([start(),start()]);
+    assert.equal(dispatches.filter(item=>item.status==="FINAL_CHECK_DISPATCH_STARTED").length,1);
+    assert.equal(dispatches[0]!.dispatch_id,dispatches[1]!.dispatch_id);
+    await release.revoke(scope,signed({...revocation.authorization,approval_id:startedId}));
+    await assert.rejects(start(),/FINAL_RELEASE_APPROVAL_INACTIVE/);
+    const afterDispatch=()=>release.inspectPreparedCheck(scope,startedId,decision.decision_ref);
+    assert.equal((await afterDispatch()).dispatch?.status,"STARTED");
+    const observe=(kind:"OUTCOME_UNCONFIRMED"|"REMOTE_CHECK_VERIFIED",remoteId?:string,dispatchId=dispatches[0]!.dispatch_id)=>
+      release.recordPreparedCheckObservation(scope,startedId,decision.decision_ref,publisher,pendingCheck.operation_ref,dispatchId,
+        kind==="OUTCOME_UNCONFIRMED"?{kind,remote_check_id:null}:{kind,remote_check_id:remoteId!});
+    await assert.rejects(observe("OUTCOME_UNCONFIRMED",undefined,randomUUID()),/FINAL_RELEASE_DISPATCH_MISMATCH/);
+    const unknown=await observe("OUTCOME_UNCONFIRMED");
+    assert.equal(unknown.status,"FINAL_CHECK_OUTCOME_UNKNOWN");
+    assert.equal((await afterDispatch()).dispatch?.status,"UNKNOWN");
+    const settled=await observe("REMOTE_CHECK_VERIFIED","911");
+    assert.deepEqual(await observe("REMOTE_CHECK_VERIFIED","911"),settled);
+    assert.deepEqual(await observe("OUTCOME_UNCONFIRMED"),settled);
+    await assert.rejects(observe("REMOTE_CHECK_VERIFIED","912"),/FINAL_RELEASE_REMOTE_CHECK_ID_CONFLICT/);
+    const confirmed=await afterDispatch();
+    assert.equal(confirmed.status,"FINAL_CHECK_PREPARATION_WITHDRAWN");
+    assert.equal(confirmed.dispatch?.status,"REMOTE_RECEIPT_RECORDED");
+    assert.ok(confirmed.dispatch?.uncertain_at);
+    assert.equal(confirmed.dispatch?.remote_check_id,"911");
+    assert.equal(confirmed.check_published,true);
+    assert.equal(confirmed.release_authorized,false);
 
     const extra=signed({...identity,approval_id:ids[2]!,action:"APPROVE",issued_at:new Date(current-1000).toISOString(),
       expires_at:new Date(current+30_000).toISOString()});
@@ -359,6 +402,10 @@ test("签名 Final 授权锁定候选和原裁决，预约后撤回立即阻断�
     active=false;
     await assert.rejects(release.reserve(scope,ids[2]!,decision.decision_ref),/FINAL_RELEASE_APPROVAL_SIGNATURE_INVALID/);
     active=true;
+    await release.reserve(scope,ids[2]!,decision.decision_ref);
+    const secondApproval=await release.prepareCheck(scope,ids[2]!,decision.decision_ref,publisher);
+    await assert.rejects(release.beginPreparedCheck(scope,ids[2]!,decision.decision_ref,publisher,secondApproval.operation_ref),
+      /FINAL_RELEASE_SCOPE_DISPATCH_ALREADY_EXISTS/);
     await sql.query("UPDATE protected_final.originals SET bytes=$2 WHERE scope_sha256=$1",[scopeSha,Buffer.from("wrong original")]);
     await assert.rejects(release.reserve(scope,ids[2]!,decision.decision_ref),/FINAL_RELEASE_CURRENT_ORIGINALS_REQUIRED/);
   });

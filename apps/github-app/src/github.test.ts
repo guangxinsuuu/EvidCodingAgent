@@ -203,6 +203,36 @@ test("Final inventory 使用只读权限，识别 GitHub 接受的 conclusion �
   await assert.rejects(client.readProtectedFinalChecks(candidate,"200"),/GITHUB_FINAL_CHECK_INVENTORY_MISMATCH/);
 });
 
+test("Final 对账只认准确操作、独立 App 和成功回执，歧义或内容冲突无法结算",async()=>{
+  const operationRef="final-check:"+"e".repeat(64);
+  const expected={id:981,app:{id:200},head_sha:candidate,name:protectedFinalCheckName,external_id:operationRef,
+    status:"completed",conclusion:"success",output:{title:protectedFinalCheckName,summary:"Protected Final verification recorded for the exact tested commit."}};
+  let rows:unknown[]=[expected];
+  const client=new GitHubClient("100",pem,registration,async(url,init)=>{
+    const address=new URL(String(url));
+    if(address.pathname==="/app/installations/123/access_tokens"){
+      assert.deepEqual(JSON.parse(String(init?.body)),{repository_ids:[456],permissions:{checks:"read"}});
+      return Response.json({token:"test_reconcile_read_only",expires_at:new Date(Date.now()+300_000).toISOString(),permissions:{checks:"read"}});
+    }
+    assert.equal(init?.method,"GET");
+    assert.equal(address.pathname,`/repos/example/support/commits/${candidate}/check-runs`);
+    assert.equal(address.searchParams.get("app_id"),"200");
+    assert.equal(address.searchParams.get("filter"),"all");
+    return Response.json({total_count:rows.length,check_runs:rows});
+  });
+  const find=()=>client.findProtectedFinalCheck(candidate,"200",operationRef);
+  assert.equal(await find(),"981");
+  rows=[{...expected,external_id:"other"}];
+  assert.equal(await find(),null);
+  rows=[expected,{...expected,id:982}];
+  await assert.rejects(find(),/GITHUB_FINAL_CHECK_LOOKUP_AMBIGUOUS/);
+  for(const wrong of [{app:{id:100}},{conclusion:"neutral"},{head_sha:"c".repeat(40)},{output:{title:protectedFinalCheckName}}]){
+    rows=[{...expected,...wrong}];
+    await assert.rejects(find(),/GITHUB_FINAL_CHECK_RECEIPT_MISMATCH/);
+  }
+  await assert.rejects(client.findProtectedFinalCheck(candidate,"100",operationRef),/GITHUB_FINAL_CHECK_LOOKUP_SCOPE_INVALID/);
+});
+
 test("独立 Final 发布者预检使用自己的 App 私钥，核对精确仓库与最小权限",async t=>{
   const dir=await mkdtemp(join(tmpdir(),"egap-final-publisher-"));
   t.after(()=>rm(dir,{recursive:true,force:true}));

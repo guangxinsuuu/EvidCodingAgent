@@ -17,7 +17,8 @@ import { localGraphDriver } from "./graph-driver.js";
 import { GitHubInbox } from "./inbox.js";
 import { refreshNextPullRequest, type IntakeProject } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
-import {auditGitHubFinalChecks,auditGitHubFinalReservation,parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal} from "./final-preview.js";
+import {auditGitHubFinalChecks,auditGitHubFinalReservation,parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal,
+  reconcileGitHubFinalPublication} from "./final-preview.js";
 import { GitHubPublicationStore } from "./publication-store.js";
 import { publishNextAdvisory } from "./publication-worker.js";
 import { GitHubReleaseAssembler,previewPullRequest,type ReviewRequestTemplate } from "./review-assembly.js";
@@ -287,7 +288,7 @@ async function finalPublisherPreflight(args:string[]) {
   process.stdout.write(JSON.stringify(await publisher.verifyFinalPublisherInstallation(installed.app_id))+"\n");
 }
 
-/** 三个批准入口共用同一私有请求索引。按用途读取相应凭据。 */
+/** 批准入口共用同一私有请求索引。按用途读取相应凭据。 */
 async function loadFinalApprovalRequest(args:string[]) {
   if(args.length!==6||args[0]!=="--config"||args[2]!=="--request"||args[4]!=="--approval")
     throw new GitHubAppError("GITHUB_FINAL_RESERVATION_AUDIT_USAGE",400);
@@ -304,15 +305,18 @@ async function loadFinalApprovalRequest(args:string[]) {
     keysNow:async()=>parseActiveReleaseKeys(JSON.parse(await privateText(readPath(value.keys_file))))};
 }
 
-/** 私有批准索引 → 已登记项目 → 只读账本，返回同一操作身份的撤回或到期状态。 */
-async function inspectFinalPreparation(args:string[]) {
+/** 私有批准索引 → 本地历史回读。选择远端对账时仅以咨询 App 的 Checks read 查询原身份。 */
+async function finalPublicationReadback(args:string[],remote=false) {
   const {configFile,requestFile,approvalId,dsnFile,keysNow}=await loadFinalApprovalRequest(args);
-  const {request}=await loadFinalRegistration(configFile,requestFile);
+  const {config,request,entry}=await loadFinalRegistration(configFile,requestFile);
   const [dsn,keys]=await Promise.all([privateText(dsnFile),keysNow()]);
   const reader=new ProtectedFinalReleaseApprovals(dsn,undefined,()=>keys);
   try {
-    const result=await reader.inspectPreparedCheck(request.expected_scope,approvalId,request.decision_ref);
+    const result=remote?await reconcileGitHubFinalPublication(request,approvalId,new GitHubClient(config.app_id,
+      await privateText(resolve(dirname(configFile),config.app_private_key_file)),entry.repository),reader):
+      await reader.inspectPreparedCheck(request.expected_scope,approvalId,request.decision_ref);
     process.stdout.write(JSON.stringify(result)+"\n");
+    if(remote&&!['GITHUB_FINAL_REMOTE_RECEIPT_RECONCILED','GITHUB_FINAL_DISPATCH_NOT_STARTED'].includes(result.status))process.exitCode=2;
   } catch(error){
     if(error instanceof Error&&/^FINAL_RELEASE_[A-Z_]+$/.test(error.message))throw new GitHubAppError(error.message,409);
     throw error;
@@ -379,7 +383,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if(argv[0]==="final-publisher-preflight")return finalPublisherPreflight(argv.slice(1));
   if(argv[0]==="final-reservation-audit")return finalReservationAudit(argv.slice(1));
   if(argv[0]==="final-publication-prepare")return finalReservationAudit(argv.slice(1),true);
-  if(argv[0]==="final-publication-inspect")return inspectFinalPreparation(argv.slice(1));
+  if(argv[0]==="final-publication-inspect")return finalPublicationReadback(argv.slice(1));
+  if(argv[0]==="final-publication-reconcile")return finalPublicationReadback(argv.slice(1),true);
   if (argv.length !== 2 || argv[0] !== "--config") throw new GitHubAppError("GITHUB_CONFIG_FILE_REQUIRED");
   const path = resolve(argv[1]!);
   const config=await loadAppConfig(path);

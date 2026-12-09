@@ -173,3 +173,41 @@ export async function auditGitHubFinalChecks(request:FinalPreviewRequest,project
     receipt_status:after.receipt_status,registry_revision:after.registry_revision,checked_at:after.checked_at,
     observed_check_runs:checks.length,passing_check_ids:passing,release_authorized:false,check_published:false};
 }
+
+/**
+ * 已登记发布身份 → GitHub Checks read → 原账本追加观察。支持撤回后的在途对账。
+ * 查不到、查询失败或多条匹配均保留未知。没有开始派发记录的远端 Check 需要独立处理。
+ */
+export async function reconcileGitHubFinalPublication(request:FinalPreviewRequest,approvalId:string,
+  github:Pick<GitHubClient,"findProtectedFinalCheck">,
+  ledger:Pick<ProtectedFinalReleaseApprovals,"inspectPreparedCheck"|"recordPreparedCheckObservation">) {
+  const {expected_scope:scope,decision_ref:decisionRef}=parseFinalPreviewRequest(request);
+  const prepared=await ledger.inspectPreparedCheck(scope,approvalId,decisionRef);
+  const {operation_ref:operationRef,publisher}=prepared;
+  let remoteId:string|null=null,lookupIssue:string|null=null;
+  try {remoteId=await github.findProtectedFinalCheck(scope.candidate_commit,publisher.app_id,operationRef);}
+  catch(error){
+    if(!(error instanceof GitHubAppError))throw error;
+    lookupIssue=error.code;
+  }
+  // 读远端期间如果才开始派发，重新查账。尚未见到的回执仍保留未知，不扩大发送权限。
+  const after=await ledger.inspectPreparedCheck(scope,approvalId,decisionRef);
+  if(after.operation_ref!==operationRef||digest(after.publisher)!==digest(publisher)||
+    prepared.dispatch&&after.dispatch?.dispatch_id!==prepared.dispatch.dispatch_id)
+    throw new GitHubAppError("GITHUB_FINAL_RECONCILIATION_SCOPE_CHANGED",409);
+  const attempt=after.dispatch;
+  const base={operation_ref:operationRef,approval_status:after.status,
+    observed_remote_check_id:remoteId,lookup_issue:lookupIssue,release_authorized:false};
+  if(!prepared.dispatch&&attempt)return {...base,status:"GITHUB_FINAL_DISPATCH_STARTED_DURING_LOOKUP",check_published:false};
+  if(!attempt)return {...base,status:remoteId?"GITHUB_FINAL_CHECK_WITHOUT_DISPATCH_RECORD":
+    lookupIssue?"GITHUB_FINAL_CHECK_LOOKUP_UNCONFIRMED":"GITHUB_FINAL_DISPATCH_NOT_STARTED",check_published:false};
+  if(remoteId) {
+    const confirmed=await ledger.recordPreparedCheckObservation(scope,approvalId,decisionRef,publisher,operationRef,attempt.dispatch_id,
+      {kind:"REMOTE_CHECK_VERIFIED",remote_check_id:remoteId});
+    return {...base,status:"GITHUB_FINAL_REMOTE_RECEIPT_RECONCILED",dispatch_id:confirmed.dispatch_id,check_published:true};
+  }
+  const observation=await ledger.recordPreparedCheckObservation(scope,approvalId,decisionRef,publisher,operationRef,attempt.dispatch_id,
+    {kind:"OUTCOME_UNCONFIRMED",remote_check_id:null});
+  return {...base,status:observation.remote_check_id?"GITHUB_FINAL_RECORDED_RECEIPT_NOT_REOBSERVED":"GITHUB_FINAL_DISPATCH_OUTCOME_UNKNOWN",
+    dispatch_id:observation.dispatch_id,recorded_remote_check_id:observation.remote_check_id,check_published:observation.remote_check_id!==null};
+}

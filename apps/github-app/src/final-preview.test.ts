@@ -299,6 +299,7 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
     writeFile(join(scratch,"publisher.pem"),generateKeyPairSync("rsa",{modulusLength:2048}).privateKey.export({format:"pem",type:"pkcs8"}),{mode:0o600}),
     writePrivate("release-keys.private.json",[{key_id:"release-1",reviewer_ref:ownerRef,tenant_id:f.scope.tenant_id,
       project_id:f.scope.project_id,active:true,public_key_pem:owner.publicKey.export({format:"pem",type:"spki"})}])]);
+    let checkRows:unknown[]=[];
     const auditFetch:typeof fetch=async(url,init)=>{
       const {pathname}=new URL(String(url));
       if(pathname==="/repos/example/support/installation")return Response.json({id:51,app_id:Number(f.target.final_check_app_id),
@@ -307,16 +308,24 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
         const {permissions,repository_ids:ids}=JSON.parse(String(init?.body));
         if(permissions.metadata||permissions.checks){
           assert.deepEqual(ids,[33]);
-          assert.deepEqual(permissions,permissions.metadata?{metadata:"read"}:{checks:"write"});
+          assert.deepEqual(permissions,permissions.metadata?{metadata:"read"}:
+            pathname.includes("/51/")?{checks:"write"}:{checks:"read"});
           return Response.json({token:"fixture_only_approved_purpose",permissions,expires_at:new Date(Date.now()+300_000).toISOString()});
         }
       }
       if(pathname==="/repos/example/support")return Response.json({id:33,full_name:"example/support"});
+      if(pathname===`/repos/example/support/commits/${f.scope.candidate_commit}/check-runs`){
+        assert.equal(init?.method,"GET");
+        return Response.json({total_count:checkRows.length,check_runs:checkRows});
+      }
       if(pathname==="/repos/example/support/rules/branches/main")return Response.json(await normalRules());
       // 只有已登记的读取/令牌端点可达。意外发 Check 会被 fixture 拒绝。
       return f.requestGitHub(url,init);
     };
     const fake=t.mock.method(globalThis,"fetch",auditFetch);
+    const reconcile=["final-publication-reconcile","--config",appFile,"--request",requestFile,"--approval",approvalFile];
+    const preparedPublisher={app_id:f.target.final_check_app_id,installation_id:"51",repository_id:f.target.repository_id};
+    let remoteReceipt:unknown;
     try {
       await main(["final-preview","--config",appFile,"--request",requestFile]);
       await main(["final-reservation-audit","--config",appFile,"--request",requestFile,"--approval",approvalFile]);
@@ -329,6 +338,16 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
       assert.equal(original.length,1);assert.match(original[0]!.operation_ref,/^final-check:[a-f0-9]{64}$/);
       await main(stage);
       assert.deepEqual((await prepared()).rows,original);
+      remoteReceipt={id:911,app:{id:Number(preparedPublisher.app_id)},head_sha:f.scope.candidate_commit,name:protectedFinalCheckName,
+        external_id:original[0]!.operation_ref,status:"completed",conclusion:"success",
+        output:{title:protectedFinalCheckName,summary:"Protected Final verification recorded for the exact tested commit."}};
+      checkRows=[remoteReceipt];
+      await main(reconcile);
+      assert.equal(process.exitCode,2);
+      process.exitCode=undefined;
+      assert.equal((await approvalStore.inspectPreparedCheck(f.scope,approvalId,request.decision_ref)).dispatch,null);
+      assert.equal((await approvalStore.beginPreparedCheck(f.scope,approvalId,request.decision_ref,preparedPublisher,original[0]!.operation_ref)).status,
+        "FINAL_CHECK_DISPATCH_STARTED");
     } finally {fake.mock.restore();}
     assert.equal(process.exitCode,undefined);
 
@@ -338,6 +357,22 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
     };
     await assert.rejects(auditReservation(),/FINAL_RELEASE_APPROVAL_INACTIVE/);
     github.readActiveBranchRules=normalRules;
+    const reconciliationFetch=t.mock.method(globalThis,"fetch",auditFetch);
+    try {
+      checkRows=[];
+      await main(reconcile);
+      assert.equal(process.exitCode,2);
+      process.exitCode=undefined;
+      assert.equal((await approvalStore.inspectPreparedCheck(f.scope,approvalId,request.decision_ref)).dispatch?.status,"UNKNOWN");
+      checkRows=[remoteReceipt];
+      await main(reconcile);
+      await main(reconcile);
+      const observed=await approvalStore.inspectPreparedCheck(f.scope,approvalId,request.decision_ref);
+      assert.equal(observed.dispatch?.remote_check_id,"911");
+      assert.equal(observed.status,"FINAL_CHECK_PREPARATION_WITHDRAWN");
+      assert.ok(observed.dispatch?.uncertain_at);
+      assert.equal(observed.release_authorized,false);
+    } finally {reconciliationFetch.mock.restore();}
     // 历史入口只用本地登记和批准账本。移除实时预检所需的原件连接与两个 App 私钥后仍可回读。
     await Promise.all(["test.pem","publisher.pem","publisher.private.json",request.final_database_url_file].map(name=>rm(join(scratch,name))));
     const offline=t.mock.method(globalThis,"fetch",async()=>assert.fail("本地准备账本回读不能查询 GitHub"));
@@ -369,6 +404,10 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
     await approvalStore.close();
     await store.close();
     try {
+      await db.query(`DELETE FROM protected_final_release.check_dispatch_observations o USING protected_final_release.check_dispatches d,
+        protected_final_release.prepared_checks p WHERE o.dispatch_id=d.dispatch_id AND d.operation_ref=p.operation_ref AND p.approval_id=$1`,[approvalId]);
+      await db.query(`DELETE FROM protected_final_release.check_dispatches d USING protected_final_release.prepared_checks p
+        WHERE d.operation_ref=p.operation_ref AND p.approval_id=$1`,[approvalId]);
       await db.query("DELETE FROM protected_final_release.prepared_checks WHERE approval_id=$1",[approvalId]);
       await db.query("DELETE FROM protected_final_release.approvals WHERE approval_id=$1",[approvalId]);
       await db.query("DELETE FROM protected_final.decisions WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",keys);

@@ -468,6 +468,22 @@ export class GitHubClient implements ProductGitSource {
     });
   }
 
+  /** 对账按原提交、独立 App、Final 名称和稳定外部 ID 查找，只核验符合发布协议的回执。 */
+  async findProtectedFinalCheck(candidateSha:string,publisherAppId:string,operationRef:string):Promise<string|null> {
+    if(!/^[1-9][0-9]{0,19}$/.test(publisherAppId)||publisherAppId===this.#appId||!/^final-check:[0-9a-f]{64}$/.test(operationRef))
+      throw new GitHubAppError("GITHUB_FINAL_CHECK_LOOKUP_SCOPE_INVALID",400);
+    const rows=await this.commitCheckRows(candidateSha,protectedFinalCheckName,"check_read",publisherAppId);
+    const matches=rows.filter(row=>row.external_id===operationRef);
+    if(matches.length>1)throw new GitHubAppError("GITHUB_FINAL_CHECK_LOOKUP_AMBIGUOUS",502);
+    const row=matches[0];
+    if(!row)return null;
+    if(!object(row.app)||githubNumericId(row.app.id)!==publisherAppId||row.name!==protectedFinalCheckName||row.head_sha!==candidateSha||
+      row.status!=="completed"||row.conclusion!=="success"||!object(row.output)||row.output.title!==protectedFinalCheckName||
+      row.output.summary!=="Protected Final verification recorded for the exact tested commit.")
+      throw new GitHubAppError("GITHUB_FINAL_CHECK_RECEIPT_MISMATCH",502);
+    return githubNumericId(row.id);
+  }
+
   /**
    * 检查查询共享稳定分页。数量不一致或页面间重复 Check ID 时保留未知。
    * 四页查询和取令牌的超时上界适配咨询 Check 的原发布租约。
