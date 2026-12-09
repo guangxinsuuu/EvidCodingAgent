@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import test from "node:test";
-import {expandCheckedScopeProposal,expandLocalCodexEdits,expandReferenceEditProposal,followUpProposalSchema,
+import {expandCheckedScopeProposal,expandCoordinateEditProposal,expandLocalCodexEdits,expandReferenceEditProposal,followUpProposalSchema,
   LocalCodexProposalPort} from "./codex-local-provider.js";
-import {projectRepairEditAnchors,projectRepairEditReferences} from "./repair-edit-context.js";
+import {projectRepairEditAnchors,projectRepairEditCoordinates,projectRepairEditReferences} from "./repair-edit-context.js";
 
 const file={path:"src/lease.py",source:"def delay():\n    return base_ms * 12\n",sha256:"a".repeat(64)};
 
@@ -45,6 +45,27 @@ test("修复可以引用一条较长且确切的已批准变更，宿主保留�
     /REPAIR_CODEX_EDIT_REFERENCE_INVALID/);
 });
 
+test("重复源码按已批准 Git 位置替换，只修改选中的一处并拒绝跨候选引用",()=>{
+  const sha=(value:string)=>createHash("sha256").update(value).digest("hex");
+  const exact="    return limit * 12";
+  const source=`# 保留注释\ndef primary():\n${exact}\n\ndef control():\n${exact}\n`;
+  const diff=`@@ -1,4 +1,4 @@\n # 保留注释\n def primary():\n-    return limit\n+${exact}\n \n`;
+  const input:Parameters<typeof expandCoordinateEditProposal>[1]={files:[{path:file.path,source,sha256:sha(source)}],
+    task:{requirement_ref:"rule:test",obligation_ref:"test:primary",observation_field:"bounded",expected_value:true,observed:false},
+    comparison:{baseline_commit:"a".repeat(40),repair_input_commit:"b".repeat(40),retained_assertion:{},original_evidence_digest:"c".repeat(64),
+      files:[{path:file.path,status:"COMPLETE",diff_sha256:sha(diff),unified_diff:diff}]}};
+  assert.deepEqual(projectRepairEditReferences(input),[]);
+  const [anchor]=projectRepairEditCoordinates(input);
+  assert.equal(anchor?.line,3);
+  const body={outcome:"PROPOSE_CHANGES",reason:"修复主路径的边界，保留对照",edits:[{anchor_ref:anchor?.anchor_ref,after:"    return limit"}]};
+  assert.deepEqual(expandCoordinateEditProposal(body,input),{...body,edits:[{path:file.path,
+    content:`# 保留注释\ndef primary():\n    return limit\n\ndef control():\n${exact}\n`}]});
+  assert.throws(()=>expandCoordinateEditProposal(body,{...input,comparison:{...input.comparison!,repair_input_commit:"d".repeat(40)}}),
+    /REPAIR_CODEX_EDIT_REFERENCE_INVALID/);
+  assert.throws(()=>expandCoordinateEditProposal({...body,edits:[{...body.edits[0],after:exact}]},input),/REPAIR_CODEX_EDIT_INVALID/);
+  assert.throws(()=>expandCoordinateEditProposal({...body,edits:[{...body.edits[0],path:"unapproved.py"}]},input),/REPAIR_CODEX_EDIT_INVALID/);
+});
+
 test("基线对照和前次复验分别绑定编码通道，历史批准仍绑定原输入形状",()=>{
   const config={docker_binary:"/usr/bin/docker",docker_socket:"/tmp/docker.sock",image_id:"sha256:"+"1".repeat(64),
     model:{endpoint:"http://127.0.0.1:11434",name:"local",digest:"2".repeat(64),timeoutMs:10000,maxOutputTokens:500}};
@@ -55,6 +76,7 @@ test("基线对照和前次复验分别绑定编码通道，历史批准仍绑�
   const checkedScope=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V2"});
   const anchored=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V3"});
   const referenced=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V4"});
+  const coordinate=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V5"});
   assert.equal(old.identity.adapter,"codex-local-stdio.v1");
   assert.equal(versioned.identity.adapter,"codex-local-stdio.v2");
   assert.equal(followUp.identity.adapter,"codex-local-stdio.v3");
@@ -63,7 +85,9 @@ test("基线对照和前次复验分别绑定编码通道，历史批准仍绑�
   assert.equal(checkedScope.identity.adapter,"codex-local-stdio.v6");
   assert.equal(anchored.identity.adapter,"codex-local-stdio.v7");
   assert.equal(referenced.identity.adapter,"codex-local-stdio.v8");
-  assert.equal(new Set([old,versioned,followUp,strictFollowUp,verifiedBehavior,checkedScope,anchored,referenced].map(port=>port.identity.identity_digest)).size,8);
+  assert.equal(coordinate.identity.adapter,"codex-local-stdio.v9");
+  assert.equal(new Set([old,versioned,followUp,strictFollowUp,verifiedBehavior,checkedScope,anchored,referenced,coordinate]
+    .map(port=>port.identity.identity_digest)).size,9);
 });
 
 test("编辑锚点要求真实候选行、白名单文件与唯一原文",()=>{

@@ -8,8 +8,9 @@ import {digest,invokeLocalModel,validateModelConfig} from "@egap/verify-runtime/
 import {RepairProviderError,type CodingInput,type CodingProposalPort} from "./repair-worker.js";
 import {observedContractRepairAdapter,observedContractRepairContext} from "./repair-behavior-context.js";
 import {anchoredScopeRepairAdapter,anchoredScopeRepairContext,checkedScopeRepairAdapter,checkedScopeRepairContext,
+  coordinateScopeRepairAdapter,coordinateScopeRepairContext,
   isRepairScopeRequest,referenceScopeRepairAdapter,referenceScopeRepairContext,repairScopeKinds,usesCheckedScopeContext} from "./repair-scope-request.js";
-import {projectRepairEditAnchors,projectRepairEditReferences,type RepairEditReference} from "./repair-edit-context.js";
+import {projectRepairEditAnchors,projectRepairEditCoordinates,projectRepairEditReferences,type RepairEditReference} from "./repair-edit-context.js";
 
 export interface LocalCodexConfig {
   docker_binary:string;docker_socket:string;image_id:string;model:RuntimeConfig["model"];
@@ -71,10 +72,7 @@ function referenceEditProposalSchema(files:CodingInput["files"],anchors:readonly
  * validateRepairEdits() 和 Git 收集器。没有匹配或不唯一时保留候选原样。
  */
 export function expandLocalCodexEdits(value:unknown,files:CodingInput["files"]):unknown {
-  requireThat(object(value)&&exact(value,["outcome","reason","edits"])&&typeof value.outcome==="string"&&
-    ["PROPOSE_CHANGES","NO_CHANGE","SCOPE_CHANGE"].includes(value.outcome)&&typeof value.reason==="string"&&
-    value.reason.trim().length>0&&value.reason.length<=2500&&Array.isArray(value.edits)&&value.edits.length<=files.length&&
-    (value.outcome==="PROPOSE_CHANGES")===(value.edits.length>0),"REPAIR_CODEX_SCHEMA_INVALID");
+  assertLocalCodexProposal(value,files);
   const edited=new Set<string>();
   const edits=value.edits.map(change=>{
     requireThat(object(change)&&exact(change,["path","before","after"])&&typeof change.path==="string"&&
@@ -88,6 +86,13 @@ export function expandLocalCodexEdits(value:unknown,files:CodingInput["files"]):
     return {path:file.path,content:file.source.slice(0,index)+change.after+file.source.slice(index+change.before.length)};
   });
   return {outcome:value.outcome,reason:value.reason,edits};
+}
+
+function assertLocalCodexProposal(value:unknown,files:CodingInput["files"]):asserts value is {outcome:string;reason:string;edits:unknown[]} {
+  requireThat(object(value)&&exact(value,["outcome","reason","edits"])&&typeof value.outcome==="string"&&
+    ["PROPOSE_CHANGES","NO_CHANGE","SCOPE_CHANGE"].includes(value.outcome)&&typeof value.reason==="string"&&
+    value.reason.trim().length>0&&value.reason.length<=2500&&Array.isArray(value.edits)&&value.edits.length<=files.length&&
+    (value.outcome==="PROPOSE_CHANGES")===(value.edits.length>0),"REPAIR_CODEX_SCHEMA_INVALID");
 }
 
 /** 适配器校验模型提出的缺项是否具体、且确实不在已交付上下文中。 */
@@ -120,6 +125,28 @@ export function expandReferenceEditProposal(value:unknown,input:Pick<CodingInput
   return expandCheckedScopeProposal({...value,edits},input);
 }
 
+/** 按获批文件的准确行定位重复文本。返回完整候选文件，由同一 Git 收集器重新验证写入范围。 */
+export function expandCoordinateEditProposal(value:unknown,input:Pick<CodingInput,"files"|"task"|"comparison">) {
+  if(!object(value)||value.outcome!=="PROPOSE_CHANGES")return expandCheckedScopeProposal(value,input);
+  assertLocalCodexProposal(value,input.files);
+  const anchors=projectRepairEditCoordinates(input),edited=new Set<string>();
+  const edits=value.edits.map(edit=>{
+    requireThat(object(edit)&&exact(edit,["anchor_ref","after"])&&typeof edit.anchor_ref==="string"&&
+      typeof edit.after==="string"&&edit.after.length<=4096,"REPAIR_CODEX_EDIT_INVALID");
+    const source=anchors.find(anchor=>anchor.anchor_ref===edit.anchor_ref);
+    requireThat(source&&!edited.has(source.path),"REPAIR_CODEX_EDIT_REFERENCE_INVALID");
+    const file=input.files.find(item=>item.path===source.path)!;
+    const lines=file.source.split("\n"),index=lines.slice(0,source.line-1).reduce((sum,line)=>sum+line.length+1,0);
+    const terminator=source.before.endsWith("\r\n")?"\r\n":source.before.endsWith("\n")?"\n":"";
+    const after=edit.after&&!edit.after.endsWith("\n")?edit.after+terminator:edit.after;
+    requireThat(file.source.slice(index,index+source.before.length)===source.before&&after!==source.before,
+      "REPAIR_CODEX_EDIT_INVALID");
+    edited.add(source.path);
+    return {path:file.path,content:file.source.slice(0,index)+after+file.source.slice(index+source.before.length)};
+  });
+  return {outcome:value.outcome,reason:value.reason,edits};
+}
+
 /**
  * Repair Worker 已在 PG 提交派发后才调用。Codex 在无网络容器中接到有限读入，
  * 仅通过 stdio 请求一次本地模型；批准配置中固定容器镜像和模型身份。
@@ -138,7 +165,8 @@ export class LocalCodexProposalPort implements CodingProposalPort {
       "REPAIR_CODEX_CONFIG_INVALID");
     validateModelConfig(input.model);
     // 不同输入协议的模型可见材料不同，审批据此固定通道身份。
-    const protocol=input.source_context===referenceScopeRepairContext?referenceScopeRepairAdapter:
+    const protocol=input.source_context===coordinateScopeRepairContext?coordinateScopeRepairAdapter:
+      input.source_context===referenceScopeRepairContext?referenceScopeRepairAdapter:
       input.source_context===anchoredScopeRepairContext?anchoredScopeRepairAdapter:
       input.source_context===checkedScopeRepairContext?checkedScopeRepairAdapter:
       input.source_context===observedContractRepairContext?observedContractRepairAdapter:
@@ -165,8 +193,9 @@ export class LocalCodexProposalPort implements CodingProposalPort {
     const followUp=strictFollowUp||this.sourceContext==="VERSIONED_FOLLOWUP_V1";
     const checkedScope=usesCheckedScopeContext(this.sourceContext);
     const observedContract=checkedScope||this.sourceContext===observedContractRepairContext;
-    const referencedEdit=this.sourceContext===referenceScopeRepairContext;
-    const references=referencedEdit?projectRepairEditReferences(input):[];
+    const coordinateEdit=this.sourceContext===coordinateScopeRepairContext;
+    const referencedEdit=coordinateEdit||this.sourceContext===referenceScopeRepairContext;
+    const references=coordinateEdit?projectRepairEditCoordinates(input):referencedEdit?projectRepairEditReferences(input):[];
     const fieldSchema=referencedEdit?referenceEditProposalSchema(input.files,references):checkedScope?checkedScopeProposalSchema(input.files):
       strictFollowUp||observedContract?followUpProposalSchema(input.files):schema(input.files),model=this.config.model;
     requireThat(!this.sourceContext||input.comparison,"REPAIR_CODEX_VERSIONED_CONTEXT_REQUIRED");
@@ -186,6 +215,7 @@ export class LocalCodexProposalPort implements CodingProposalPort {
       "Keep the existing behavior outside this repair. "+
       (referencedEdit?"Return JSON only. Select the exact anchor_ref in bound_edit_anchors and give the replacement in after. The host uses the original before bytes for that anchor. ":
         "Use the exact before/after anchors and return JSON only. ")+
+      (coordinateEdit?"Identical before text can occur at different approved locations. Use the path and line to select the location shown by the diff and evidence. ":"")+
       "Choose SCOPE_CHANGE if the approved files do not provide a safe repair."+
       (followUp?
         " The previous repair was independently rechecked. Use its observations to reason about the current repair input. "+
@@ -256,7 +286,7 @@ export class LocalCodexProposalPort implements CodingProposalPort {
         if(!cleaned)throw new RepairProviderError("REPAIR_CODEX_CLEANUP_UNKNOWN",usage);
       }
     }
-    try {return {proposal:referencedEdit?expandReferenceEditProposal(result,input):
+    try {return {proposal:coordinateEdit?expandCoordinateEditProposal(result,input):referencedEdit?expandReferenceEditProposal(result,input):
       checkedScope?expandCheckedScopeProposal(result,input):expandLocalCodexEdits(result,input.files),usage};}
     catch(error) {
       const code=error instanceof Error&&/^REPAIR_CODEX_[A-Z0-9_]+$/.test(error.message)?error.message:"REPAIR_CODEX_PROPOSAL_INVALID";

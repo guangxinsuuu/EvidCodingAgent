@@ -11,7 +11,7 @@ const maxAnchors=16;
  * 给编码器可直接引用的 before 文本，减少已经取得的行又被当成缺项。输出仍由宿主重新校验。
  * 缺失、仅删除、重复锚点和超限内容由完整获批源码处理。
  */
-export function projectRepairEditAnchors(input:Pick<CodingInput,"files"|"comparison">,maxAnchorBytes=512):Anchor[]{
+function locateRepairEditAnchors(input:Pick<CodingInput,"files"|"comparison">,maxAnchorBytes:number,requireUniqueText:boolean):Anchor[]{
   const anchors:Anchor[]=[];
   for(const file of input.files){
     const changes=input.comparison?.files.filter(row=>row.path===file.path);
@@ -30,7 +30,7 @@ export function projectRepairEditAnchors(input:Pick<CodingInput,"files"|"compari
       if(text.startsWith("+")&&current.trim().length){
         const before=current+(line<candidate.length?"\n":"");
         const at=file.source.indexOf(before);
-        if(Buffer.byteLength(before)<=maxAnchorBytes&&file.source.indexOf(before,at+1)<0)
+        if(Buffer.byteLength(before)<=maxAnchorBytes&&(!requireUniqueText||file.source.indexOf(before,at+1)<0))
           matched.push({path:file.path,line,before});
       }
       line++;
@@ -41,6 +41,11 @@ export function projectRepairEditAnchors(input:Pick<CodingInput,"files"|"compari
   return anchors;
 }
 
+/** 旧的文本替换协议必须在整份文件中找到唯一原文。 */
+export function projectRepairEditAnchors(input:Pick<CodingInput,"files"|"comparison">,maxAnchorBytes=512):Anchor[]{
+  return locateRepairEditAnchors(input,maxAnchorBytes,true);
+}
+
 /** 原文本保留给宿主，只要求模型引用唯一坐标。摘要固定在已批准的文件字节和候选位置上。 */
 export function projectRepairEditReferences(input:Pick<CodingInput,"files"|"comparison">) {
   return projectRepairEditAnchors(input,2048).map(anchor=>({...anchor,
@@ -49,3 +54,14 @@ export function projectRepairEditReferences(input:Pick<CodingInput,"files"|"comp
 }
 
 export type RepairEditReference=ReturnType<typeof projectRepairEditReferences>[number];
+
+/** v9 绑定 Git 提交、批准原件和候选行。相同原文出现在两个位置时，引用仍唯一。 */
+export function projectRepairEditCoordinates(input:Pick<CodingInput,"files"|"comparison">):RepairEditReference[] {
+  const comparison=input.comparison;
+  if(!comparison)return [];
+  const anchors=locateRepairEditAnchors(input,2048,false).map(anchor=>({...anchor,
+    anchor_ref:"edit-coordinate:"+sha(JSON.stringify([comparison.baseline_commit,comparison.repair_input_commit,anchor.path,
+      anchor.line,anchor.before,input.files.find(file=>file.path===anchor.path)!.sha256,
+      comparison.files.find(row=>row.path===anchor.path)!.diff_sha256])).slice(0,32)}));
+  return new Set(anchors.map(anchor=>anchor.anchor_ref)).size===anchors.length?anchors:[];
+}

@@ -7,7 +7,7 @@ import {assertRepairProvider,localRepairReservation,validateRepairDispatchReceip
 import {freezeRepairCandidate,prepareRepairWorkspace,readApprovedComparison,readSealedRepairCandidate,validateRepairEdits,
   type ApprovedComparisonDelta,type RepairWorkspace} from "./repair-candidate.js";
 import {observedContractRepairContext,type ScopedRepairBehavior} from "./repair-behavior-context.js";
-import {anchoredScopeRepairContext,checkedScopeRepairContext,referenceScopeRepairContext,usesCheckedScopeContext,isRepairScopeRequest,
+import {anchoredScopeRepairContext,checkedScopeRepairContext,coordinateScopeRepairContext,referenceScopeRepairContext,usesCheckedScopeContext,isRepairScopeRequest,
   type RepairScopeRequest} from "./repair-scope-request.js";
 
 export interface CodingInput {
@@ -24,7 +24,8 @@ export interface CodingInput {
 export interface CodingProposalPort {
   identity:RepairDispatchReceipt["provider"];
   readonly sourceContext?:"VERSIONED_DIFF_V1"|"VERSIONED_FOLLOWUP_V1"|"VERSIONED_FOLLOWUP_V2"|
-    typeof observedContractRepairContext|typeof checkedScopeRepairContext|typeof anchoredScopeRepairContext|typeof referenceScopeRepairContext;
+    typeof observedContractRepairContext|typeof checkedScopeRepairContext|typeof anchoredScopeRepairContext|typeof referenceScopeRepairContext|
+    typeof coordinateScopeRepairContext;
   propose(input:CodingInput,signal:AbortSignal):Promise<{proposal:unknown;usage:RepairDispatchReceipt["usage"]}>;
 }
 /** 适配器可能已收取模型回执，但后续的提案格式或沙盒终态失败。原消耗独立结算。 */

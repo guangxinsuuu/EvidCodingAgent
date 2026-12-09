@@ -17,4 +17,10 @@
 
 执行前预检现在回读原容器身份、退出信息和登记端口。2026-12-09 08:25 UTC 对原平台的只读检查返回 `PLATFORM_REQUALIFICATION_REQUIRED`，原因是 Keycloak 再次因内存不足退出，退出码 137。提前阻断仅作用于新准入和派发。两项回归验证了正常完成的迁移、端口更换、容器身份不符和内存不足状态。历史回读与撤回继续使用原入口。
 
+## 可精确区分重复代码的新编码协议
+
+`codex-local-stdio.v9` 给已批准的 Git 差异行生成绑定 B、修复输入提交、文件摘要、原差异摘要及行号的引用。编码器只选择引用和替换内容，宿主按准确位置读取原件并还原完整候选文件，同一文件只接受一次替换。原先基于文本唯一性的协议保留各自的批准身份。
+
+回归用同一源码中两条相同的 `return` 验证，只替换获准位置，对照函数保持原值。跨候选引用、额外路径和无变化替换均被拒绝。此变更修复宿主无法解析重复文本位置的问题。此前两次实际 SaaS 编码尝试仍以原结果结算，新协议尚无独立的 SaaS 模型产出。
+
 [修复交接](../../../apps/review-workbench/src/repair-brief.ts) · [SaaS 候选身份核验](../../../apps/review-workbench/src/repair-saas-custody.ts) · [独立复验入口](../../../tools/platform-boundary/saas_r6_repair_recheck.py) · [平台预检](../../../tools/platform-boundary/native_platform_diagnosis.py)
