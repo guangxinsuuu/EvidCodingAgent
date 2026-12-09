@@ -8,7 +8,7 @@ import pg from "pg";
 import {digest,installedBusinessPack,ProjectReviewAdmission} from "@egap/verify-runtime";
 import {finalAssertionSigningBytes,ProtectedFinalStore,type FinalAssertionReceipt,
   type FinalCandidateScope,type ProtectedAcceptanceProfile} from "@egap/verify-runtime/protected-final";
-import {parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal} from "./final-preview.js";
+import {auditGitHubFinalChecks,parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal} from "./final-preview.js";
 import {GitHubClient,protectedFinalCheckName} from "./github.js";
 import {main} from "./main.js";
 
@@ -98,6 +98,33 @@ test("Final 资格诊断要求源收据和正确 App 的生效规则都保持可
       scenario==="receipt_revoked"?"GITHUB_FINAL_QUALIFICATION_RECEIPT_UNAVAILABLE":"GITHUB_FINAL_QUALIFICATION_RULE_GAPS");
     assert.equal(calls,scenario==="wrong_app"||scenario==="receipt_revoked"?1:2);
     assert.equal(result.release_authorized,false);assert.equal(result.check_published,false);
+  }
+});
+
+test("任何远端可满足门禁的 Final 都需要发布依据，读取时变更的 Registry 视图失效",async()=>{
+  for(const scenario of ["none","unbound","stale","revoked_during_read"] as const){
+    const f=fixture();
+    let revoked=scenario==="stale";
+    const final={async receiptFreshness(scope:FinalCandidateScope,ref:string){
+      return {status:revoked?"REGISTRY_RECEIPT_SUPERSEDED":"REGISTRY_RECEIPT_CURRENT",recorded_status:"ELIGIBLE",
+        expected_scope_sha256:digest(scope),recorded_scope_sha256:digest(scope),recorded_at:"2026-12-08T00:00:00Z",
+        checked_at:"2026-12-09T00:00:00Z",decision_ref:ref,recorded_revision:"1",current_revision:revoked?"2":"1",
+        release_authorized:false};
+    }};
+    const github=Object.assign(f.github,{async readProtectedFinalChecks(commit:string){
+      assert.equal(commit,f.scope.candidate_commit);
+      if(scenario==="revoked_during_read")revoked=true;
+      return [{id:"518",could_satisfy_required_check:scenario!=="none"}];
+    }});
+    if(scenario==="revoked_during_read"){
+      await assert.rejects(auditGitHubFinalChecks(f.request,f.project,github,final),/GITHUB_FINAL_CHECK_AUDIT_SCOPE_CHANGED/);
+      continue;
+    }
+    const observed=await auditGitHubFinalChecks(f.request,f.project,github,final);
+    assert.equal(observed.status,scenario==="none"?"GITHUB_FINAL_NO_PASSING_CHECK_OBSERVED":
+      scenario==="stale"?"GITHUB_FINAL_PASSING_CHECK_WITHOUT_CURRENT_RECEIPT":"GITHUB_FINAL_PASSING_CHECK_UNBOUND");
+    assert.equal(observed.check_published,false);
+    assert.equal(observed.release_authorized,false);
   }
 });
 

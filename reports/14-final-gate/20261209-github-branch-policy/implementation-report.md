@@ -7,3 +7,7 @@ GitHub Actions 已对 `be43fdc340bb644596c8b54e9fb91d20ca03ff0c` 完成第一次
 预检保留规则集数字 ID、实际配置的 Final App ID 和是否严格追随目标分支。合并队列使用 `MERGE_GROUP`，要求目标存在队列规则。如果 `EvidCodingAgent / Review advisory` 被误选为 required check、Final 未绑定到准确 App、选择了错误目标模式或普通 PR 使用宽松规则，分别给出问题代码。该入口没有 Checks 写入接口，旁路主体和经典分支保护需在部署验收中独立核对。 [生效分支规则 API](https://docs.github.com/en/rest/repos/rules?apiVersion=2026-03-10#get-rules-for-a-branch) [GitHub Required Checks 行为](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging)
 
 2026-12-09 的公开只读回查中，`EvidCodingAgent/main` 的保护字段为 `false`，生效规则列表有 0 条。当前测试证明工具可识别不同规则配置。项目专用 App 的真实安装、业务 Final Check 发布和分支拦截仍待验收。
+
+后续增加 `pnpm github:final-check-audit --config <私有安装配置> --request <Final 预检请求>`。它用仓库限定的 Checks-read 令牌读取指定合并提交上准确 App 与名称的运行记录，前后重验 Git 树和数据库收据。对可能满足 GitHub 门禁的 `success`、`neutral` 或 `skipped` 分别保留记录 ID。当前 Final 收据缺失和可见远端标记尚未绑定到发布决定会给出不同状态。 [GitHub 的必需检查判定](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging)
+
+GitHub App 回归共 23 项通过。GitHub 响应使用替身，Git、PostgreSQL 与 LangGraph 在本机执行，覆盖错 App、回读期间撤销、原 Check 分页以及现有咨询发布恢复。

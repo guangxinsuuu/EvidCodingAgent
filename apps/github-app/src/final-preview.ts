@@ -103,3 +103,25 @@ export async function qualifyGitHubFinal(request:FinalPreviewRequest,project:Pro
       "GITHUB_FINAL_QUALIFICATION_OBSERVED",
     receipt,branch,check_published:false,release_authorized:false};
 }
+
+/**
+ * 原投递、合并树与 Registry 收据 → 远端 Final 状态 → 再核对原目标。
+ * 候选或收据在读取期间变化时，本次观测失效。即使 GitHub 显示可满足门禁的状态，
+ * 它与当前发布决定是否对应，仍需要可独立读取的发布账本。
+ */
+export async function auditGitHubFinalChecks(request:FinalPreviewRequest,project:ProjectReviewAdmission,
+  github:FinalPreviewClient&Pick<GitHubClient,"readProtectedFinalChecks">,final:FinalReceiptReader) {
+  const before=await previewGitHubFinal(request,project,github,final);
+  const checks=await github.readProtectedFinalChecks(before.candidate_sha);
+  const after=await previewGitHubFinal(request,project,github,final);
+  if(before.status!==after.status||before.registry_revision!==after.registry_revision||
+    before.receipt_status!==after.receipt_status||before.recorded_status!==after.recorded_status)
+    throw new GitHubAppError("GITHUB_FINAL_CHECK_AUDIT_SCOPE_CHANGED",409);
+  const passing=checks.filter(row=>row.could_satisfy_required_check).map(row=>row.id);
+  return {status:passing.length?
+    after.status==="GITHUB_FINAL_SHADOW_MATCHED"?"GITHUB_FINAL_PASSING_CHECK_UNBOUND":"GITHUB_FINAL_PASSING_CHECK_WITHOUT_CURRENT_RECEIPT":
+    "GITHUB_FINAL_NO_PASSING_CHECK_OBSERVED",
+    candidate_sha:after.candidate_sha,repository_id:after.repository_id,decision_ref:after.decision_ref,
+    receipt_status:after.receipt_status,registry_revision:after.registry_revision,checked_at:after.checked_at,
+    observed_check_runs:checks.length,passing_check_ids:passing,release_authorized:false,check_published:false};
+}

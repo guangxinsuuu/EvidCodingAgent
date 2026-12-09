@@ -79,6 +79,7 @@ const permissions = {
   source: { contents: "read", pull_requests: "read" },
   policy: { metadata: "read" },
   checks: { checks: "write" },
+  check_read: { checks: "read" },
   merge_group: { contents: "read", merge_queues: "read" },
 } as const;
 type TokenPurpose=keyof typeof permissions;
@@ -373,38 +374,57 @@ export class GitHubClient implements ProductGitSource {
     return this.checkReceipt(value, check);
   }
 
-  /**
-   * UNKNOWN 只查原 App、提交、检查名与外部操作身份。同一提交有多轮审查时遍历有界分页。
-   * 数量不一致或页间复用 Check ID 表示列表可能在查询期间改变，原操作继续 UNKNOWN。
-   * 四页与取令牌的请求上界给 90 秒发布租约留下结算时间。
-   */
+  /** UNKNOWN 只查原 App、提交、检查名与外部操作身份。 */
   async findAdvisoryCheck(check: AdvisoryCheck): Promise<string | null> {
-    checkedCommit(check.candidate_sha);
-    const token=await this.token("checks");
-    const query=new URLSearchParams({app_id:this.#appId,check_name:advisoryCheckName,filter:"all",per_page:String(checksPerPage)});
-    const ids=new Set<string>();
-    let total:number|undefined,match:string|null=null;
+    const rows=await this.commitCheckRows(check.candidate_sha,advisoryCheckName,"checks");
+    const matches=rows.filter(row=>row.external_id===check.external_id);
+    if(matches.length>1)throw new GitHubAppError("GITHUB_CHECK_LOOKUP_AMBIGUOUS",502);
+    return matches.length?this.checkReceipt(matches[0],check):null;
+  }
+
+  /** 只用 Checks read 核对当前 App 在指定合并提交上的 Final 状态。输出不含 Check 正文或操作者数据。 */
+  async readProtectedFinalChecks(candidateSha:string) {
+    const rows=await this.commitCheckRows(candidateSha,protectedFinalCheckName,"check_read");
+    const allowed=new Set(["queued","in_progress","requested","waiting","pending","completed"]);
+    const passes=new Set(["success","neutral","skipped"]);
+    return rows.map(row=>{
+      if(!object(row.app)||githubNumericId(row.app.id)!==this.#appId||row.name!==protectedFinalCheckName||
+        row.head_sha!==candidateSha||typeof row.status!=="string"||!allowed.has(row.status)||
+        (row.status==="completed"?typeof row.conclusion!=="string":row.conclusion!==null))
+        throw new GitHubAppError("GITHUB_FINAL_CHECK_INVENTORY_MISMATCH",502);
+      // GitHub 允许这三种 conclusion 满足 required check。此事实独立于本系统的发布批准。
+      return {id:githubNumericId(row.id),could_satisfy_required_check:row.status==="completed"&&passes.has(String(row.conclusion))};
+    });
+  }
+
+  /**
+   * 检查查询共享稳定分页。数量不一致或页面间重复 Check ID 时保留未知。
+   * 四页查询和取令牌的超时上界适配咨询 Check 的原发布租约。
+   */
+  private async commitCheckRows(candidateSha:string,checkName:string,purpose:"checks"|"check_read") {
+    checkedCommit(candidateSha);
+    const token=await this.token(purpose);
+    const query=new URLSearchParams({app_id:this.#appId,check_name:checkName,filter:"all",per_page:String(checksPerPage)});
+    const rows=new Map<string,Record<string,unknown>>();
+    let total:number|undefined;
     for(let page=1;page<=maxCheckPages;page++){
       // page 与其他参数都由本地构造，凭据始终用于固定仓库、提交和 API 入口。
       query.set("page",String(page));
-      const value=await this.requestJson(`${this.#repositoryPath}/commits/${check.candidate_sha}/check-runs?${query}`,token,"GET");
+      const value=await this.requestJson(`${this.#repositoryPath}/commits/${candidateSha}/check-runs?${query}`,token,"GET");
       if(!object(value)||!Array.isArray(value.check_runs)||typeof value.total_count!=="number"||
         !Number.isSafeInteger(value.total_count)||value.total_count<0||(total!==undefined&&value.total_count!==total))
         throw new GitHubAppError("GITHUB_CHECK_LOOKUP_INCOMPLETE",502);
       total=value.total_count;
       if(total>maxCheckPages*checksPerPage)throw new GitHubAppError("GITHUB_CHECK_LOOKUP_PAGE_LIMIT",502);
-      if(value.check_runs.length!==Math.min(checksPerPage,total-ids.size))
+      if(value.check_runs.length!==Math.min(checksPerPage,total-rows.size))
         throw new GitHubAppError("GITHUB_CHECK_LOOKUP_INCOMPLETE",502);
       for(const row of value.check_runs){
         if(!object(row))throw new GitHubAppError("GITHUB_CHECK_LOOKUP_INCOMPLETE",502);
         const id=githubNumericId(row.id);
-        if(ids.has(id))throw new GitHubAppError("GITHUB_CHECK_LOOKUP_INCOMPLETE",502);
-        ids.add(id);
-        if(row.external_id!==check.external_id)continue;
-        if(match)throw new GitHubAppError("GITHUB_CHECK_LOOKUP_AMBIGUOUS",502);
-        match=this.checkReceipt(row,check);
+        if(rows.has(id))throw new GitHubAppError("GITHUB_CHECK_LOOKUP_INCOMPLETE",502);
+        rows.set(id,row);
       }
-      if(ids.size===total)return match;
+      if(rows.size===total)return [...rows.values()];
     }
     throw new GitHubAppError("GITHUB_CHECK_LOOKUP_INCOMPLETE",502);
   }
