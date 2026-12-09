@@ -4,7 +4,8 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {ProjectReviewAdmission,Runtime,type RegisteredReviewProject,type RuntimeConfig,type Limits} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
-import {assessPhaseFinding,digest,isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,mlInvalidImageResultProfile,mlSettlementFindingReviewProfile,phaseFindingPolicyDigest,
+import {assessPhaseFinding,digest,isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,mlInvalidImageResultProfile,
+  mlQueueCapacityResultProfile,mlQueueCapacityFindingPolicyDigest,mlSettlementFindingReviewProfile,phaseFindingPolicyDigest,
   phaseResultReadStatus,saasAdmissionClosureProfile,saasAdmissionReviewProfile,saasWordingReviewProfile,
   saasReevaluationAdmissionPolicyDigest,validateBundle,validateSaasAdmissionClosurePredecessor,verifyLocalModelIdentity,type Json,
   type PhaseResultReviewProfile,type PlanningConfirmation,type SourceReader,type PhaseResultSourcePort,type PhaseResultReviewBundle,type RunState} from "@egap/verify-runtime/review-inputs";
@@ -39,6 +40,10 @@ function workerBuild(protocol:NativePhaseResultProtocol):string {
     "../../../protocols/verify-agent/assertions/ml-lease-settlement-review.v1.json");
   if(protocol===mlInvalidImageResultProfile)paths.push("../../../tools/ml-inference/invalid_image_result_handoff.py",
     "../../../tools/ml-inference/registered_invalid_image_trial.py","../../../tools/ml-inference/invalid_image_oracle.py");
+  if(protocol===mlQueueCapacityResultProfile)paths.push("../../../tools/ml-inference/queue_capacity_result_handoff.py",
+    "../../../tools/ml-inference/registered_queue_capacity_trial.py","../../../tools/ml-inference/queue_capacity_trial.py",
+    "../../../tools/ml-inference/queue_capacity_oracle.py","../../../tools/ml-inference/lease_result_handoff.py",
+    "../../../protocols/verify-agent/assertions/ml-queue-capacity.v1.json");
   if(protocol==="saas-qa-approved-v1"||isSaasPhaseResultReviewProfile(protocol))paths.push("../../../tools/platform-boundary/qa_approved_phase.py",
     "../../../tools/platform-boundary/saas_transition_witness.py",
     "phase-plan-admission-cli.js","phase-plan-source.js","phase-plan-reviews.js");
@@ -65,14 +70,15 @@ export function phaseWorkerSummary(runId:string,projection:Json,graphStarted:boo
 }
 
 /** 旧审查可跨 Runner 构建读取。程序重验原件和已消费的回执，当前规则不同时保留历史状态。 */
-async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBundle,registeredTask:unknown) {
+async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBundle,registeredTask:unknown,protocol:NativePhaseResultProtocol) {
   const {row,calls,planningCalls,operations,modelDecisions}=await lease.auditSnapshot(task.phase_result_source.parent_run_id),
     state=row.state as unknown as RunState;
   requireThat(state.run_id===lease.runId&&digest(row.bundle)===row.bundle_digest&&row.bundle_digest===digest(task)&&
     digest(state.review_task??null)===digest(registeredTask??null),"PHASE_WORKER_AUDIT_SUBJECT_CHANGED");
   const policyMatches=state.identities?.phase_finding_policy_sha256===phaseFindingPolicyDigest&&
     (!isSaasAdmissionProfile(task.phase_result_source.review_profile)||
-      state.identities?.saas_reevaluation_admission_policy_sha256===saasReevaluationAdmissionPolicyDigest);
+      state.identities?.saas_reevaluation_admission_policy_sha256===saasReevaluationAdmissionPolicyDigest)&&
+    (protocol!==mlQueueCapacityResultProfile||state.identities?.ml_queue_capacity_finding_policy_sha256===mlQueueCapacityFindingPolicyDigest);
   const assessment=policyMatches?assessPhaseFinding(task,state):undefined;
   const finding=state.review_cycle?.registered_finding_ref;
   const preservation=state.scoped_phase_preservation;
@@ -147,7 +153,10 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     // 只有已登记的原生结果通道可自动读取；两类通道继续由各自的控制器逐次复核来源。
     requireThat(input.intakePolicy===undefined||approvedSaas||nativeMl,
       "PHASE_WORKER_INTAKE_PROFILE_MISMATCH");
-    requireThat(input.closurePolicy===undefined||protocol==="ml-lease-v1"&&input.intakePolicy==="BOUND_ORIGINALS_AND_RULE_V1",
+    requireThat(input.closurePolicy===undefined||input.intakePolicy==="BOUND_ORIGINALS_AND_RULE_V1"&&
+      (protocol==="ml-lease-v1"&&input.closurePolicy==="NATIVE_LEASE_PRESERVATION_V1"||
+        protocol===mlQueueCapacityResultProfile&&input.closurePolicy==="NATIVE_QUEUE_CAPACITY_PRESERVATION_V1"&&
+        input.registeredProject?.business_pack.revision==="local-queue-capacity.v1"),
       "PHASE_WORKER_CLOSURE_PROFILE_MISMATCH");
     const project=input.registeredProject?new ProjectReviewAdmission(input.registeredProject):undefined;
     const originalTask=project?.admit(parent,saved.state.review_task);
@@ -188,7 +197,7 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
         requireThat(input.sourceReader,"PHASE_WORKER_AUDIT_SOURCE_READER_REQUIRED");
         await input.sourceReader!.authorize(task);
       }
-      const audit=await auditPhaseResult(lease,task,registeredTask);
+      const audit=await auditPhaseResult(lease,task,registeredTask,protocol);
       await fence();
       // 在提交审计视图前复核当前可读权限。仅使用现有账本和原许可，历史 UNKNOWN 原样保留。
       if(task.external_sources)await input.sourceReader!.authorize(task);

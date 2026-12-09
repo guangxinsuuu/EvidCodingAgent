@@ -4,6 +4,7 @@ import { assessCapabilitySelection } from "./capability-selection.js";
 import {assessCapabilityGap} from "./capability-gap.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
 import {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} from "./phase-finding.js";
+import {mlQueueCapacityFindingPolicyDigest,mlQueueCapacityPreserved} from "./business-packs/ml-queue-capacity-finding.js";
 import {mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-settlement-evidence.js";
 import {saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reevaluation-admission-evidence.js";
 import {isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,phaseResultRequestId,saasAdmissionClosureProfile,saasAdmissionReviewProfile,
@@ -84,7 +85,8 @@ export class Runtime {
     requireThat(config.phaseResultIntake===undefined||config.phaseResultSource&&
       ["BOUND_ORIGINALS_V1","BOUND_ORIGINALS_AND_RULE_V1"].includes(config.phaseResultIntake),
       "PHASE_INTAKE_REQUIRES_CURRENT_RESULT_SOURCE",400);
-    requireThat(config.phaseResultClosure===undefined||config.phaseResultClosure==="NATIVE_LEASE_PRESERVATION_V1"&&
+    requireThat(config.phaseResultClosure===undefined||
+      ["NATIVE_LEASE_PRESERVATION_V1","NATIVE_QUEUE_CAPACITY_PRESERVATION_V1"].includes(config.phaseResultClosure)&&
       config.phaseResultIntake==="BOUND_ORIGINALS_AND_RULE_V1","PHASE_CLOSURE_REQUIRES_ORIGINALS_AND_RULE",400);
     requireThat(config.repairRecheckIntake===undefined||config.repairRecheckIntake==="BOUND_ORIGINALS_V1"&&config.repairRecheckSource,
       "REPAIR_RECHECK_INTAKE_REQUIRES_SOURCE",400);
@@ -99,6 +101,8 @@ export class Runtime {
     modules["working-evidence.js"]=sha(readFileSync(new URL("working-evidence.js",import.meta.url),"utf8"));
     modules["decision-prompt.js"]=sha(readFileSync(new URL("decision-prompt.js",import.meta.url),"utf8"));
     modules["phase-finding.js"]=sha(readFileSync(new URL("phase-finding.js",import.meta.url),"utf8"));
+    if(config.phaseResultClosure==="NATIVE_QUEUE_CAPACITY_PRESERVATION_V1")
+      modules["business-packs/ml-queue-capacity-finding.js"]=sha(readFileSync(new URL("business-packs/ml-queue-capacity-finding.js",import.meta.url),"utf8"));
     modules["repair-recheck-source.js"]=sha(readFileSync(new URL("repair-recheck-source.js",import.meta.url),"utf8"));
     modules["model-action-names.js"]=sha(readFileSync(new URL("model-action-names.js",import.meta.url),"utf8"));
     modules["observation-definitions.js"]=sha(readFileSync(new URL("observation-definitions.js",import.meta.url),"utf8"));
@@ -147,6 +151,8 @@ export class Runtime {
       phase_admission_effect_sha256: admissionEffectPolicyDigest,
       phase_assertion_policy_sha256: phaseAssertionPolicyDigest,
       phase_finding_policy_sha256:phaseFindingPolicyDigest,
+      ...(config.phaseResultSource&&this.project?.profile.business_pack.revision==="local-queue-capacity.v1"?
+        {ml_queue_capacity_finding_policy_sha256:mlQueueCapacityFindingPolicyDigest}:{}),
       ml_lease_settlement_policy_sha256:mlLeaseSettlementPolicyDigest,
       ...(isSaasAdmissionProfile(config.phaseResultSource?.identity.review_profile)?
         {saas_reevaluation_admission_policy_sha256:saasReevaluationAdmissionPolicyDigest}:{}),
@@ -554,20 +560,21 @@ export class Runtime {
   }
 
   /** 当前候选与对照通过独立原生校验时，记录这一个场景中的保留结果。没有模型投票或全量覆盖更新。 */
-  private async recordNativeLeasePreservation(client:PoolClient,row:RunRow,
+  private async recordNativePhasePreservation(client:PoolClient,row:RunRow,
     command:{command_id:string;based_on_decision_revision:number}) {
-    if(this.config.phaseResultClosure!=="NATIVE_LEASE_PRESERVATION_V1"||row.bundle.task_mode!=="RELEASE_VERIFICATION")return;
+    if(!this.config.phaseResultClosure||row.bundle.task_mode!=="RELEASE_VERIFICATION")return;
     const {bundle,state}=row,source=bundle.phase_result_source;
     if(!source)return;
     const result=assessPhaseFinding(bundle,state).preservation;
-    if(!result)return;
+    const capacity=this.config.phaseResultClosure==="NATIVE_QUEUE_CAPACITY_PRESERVATION_V1";
+    if(result?.verdict!==(capacity?mlQueueCapacityPreserved:"SCOPED_RECOVERY_PRESERVED"))return;
     const receipt={command_id:command.command_id,based_on_decision_revision:command.based_on_decision_revision,
       ...result,candidate_sha:source.candidate_sha,permit_id:source.permit_id,
       evidence_digest:source.evidence_digest,current_candidate_coverage_updated:false as const,release_authorized:false as const};
     state.scoped_phase_preservation=receipt;
-    state.status="STOPPED";state.stop_reason="SCOPED_NATIVE_LEASE_PRESERVATION_RECORDED";
+    state.status="STOPPED";state.stop_reason=capacity?"SCOPED_NATIVE_CAPACITY_PRESERVATION_RECORDED":"SCOPED_NATIVE_LEASE_PRESERVATION_RECORDED";
     state.decision_basis_revision+=1;
-    await this.store.event(client,state,"SCOPED_NATIVE_LEASE_PRESERVATION_RECORDED",receipt);
+    await this.store.event(client,state,state.stop_reason,receipt);
     await this.store.save(client,state);
     return {status:"SCOPED_PHASE_PRESERVATION_RECORDED" as const,run_status:"STOPPED",closure:receipt};
   }
@@ -606,7 +613,7 @@ export class Runtime {
       requireThat(command.based_on_decision_revision === s.decision_basis_revision && command.command_id === this.nextCommand(s), "STALE_DECISION");
       const pending = await c.query("SELECT id FROM verify_runtime.calls WHERE run_id=$1 AND (status IN ('RESERVED','DISPATCHED') OR (status='COMPLETED' AND applied=false)) UNION ALL SELECT id FROM verify_runtime.operations WHERE run_id=$1 AND status IN ('QUEUED','DISPATCHED')", [id]);
       requireThat(pending.rowCount === 0, "DECISION_ALREADY_PENDING");
-      const closed=await this.recordScopedNativeRecheck(c,row,command)??await this.recordNativeLeasePreservation(c,row,command);
+      const closed=await this.recordScopedNativeRecheck(c,row,command)??await this.recordNativePhasePreservation(c,row,command);
       if(closed)return closed;
       if (s.model_calls_used >= s.limits.model_calls) {
         s.status = "STOPPED"; s.stop_reason = "DISCOVERY_BUDGET_EXHAUSTED";

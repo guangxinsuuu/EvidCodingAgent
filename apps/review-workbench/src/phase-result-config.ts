@@ -1,6 +1,6 @@
 import path from "node:path";
 import {createHash} from "node:crypto";
-import {digest,mlInvalidImageResultProfile,mlSettlementFindingReviewProfile,ProjectReviewAdmission,saasAdmissionClosureProfile,
+import {digest,mlInvalidImageResultProfile,mlQueueCapacityResultProfile,mlSettlementFindingReviewProfile,ProjectReviewAdmission,saasAdmissionClosureProfile,
   saasAdmissionReviewProfile,saasWordingReviewProfile,SourceReaderSet,validateModelConfig,
   type Json,type RegisteredReviewProject} from "@egap/verify-runtime/review-inputs";
 import type {RuntimeConfig,Limits} from "@egap/verify-runtime";
@@ -36,6 +36,9 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
   const leaseClosure=record(config)&&config.schema_version===11&&config.native_result_protocol==="ml-lease-v1"&&
     config.intake_policy==="BOUND_ORIGINALS_AND_RULE_V1"&&config.closure_policy==="NATIVE_LEASE_PRESERVATION_V1"&&
     exact(config,[...common,"native_result_protocol","intake_policy","closure_policy"]);
+  const capacity=record(config)&&config.schema_version===13&&config.native_result_protocol===mlQueueCapacityResultProfile&&
+    config.intake_policy==="BOUND_ORIGINALS_AND_RULE_V1"&&config.closure_policy==="NATIVE_QUEUE_CAPACITY_PRESERVATION_V1"&&
+    exact(config,[...common,"native_result_protocol","intake_policy","closure_policy"]);
   const legacyNative=record(config)&&exact(config,[...common,"native_result_protocol"]);
   const settlement=record(config)&&config.native_result_protocol==="ml-lease-settlement-v1"&&config.intake_policy==="BOUND_ORIGINALS_AND_RULE_V1";
   const revisedMl=settlement&&record(config)&&config.schema_version===8&&config.review_profile===mlSettlementFindingReviewProfile&&
@@ -52,7 +55,7 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
       config.intake_policy==="BOUND_ORIGINALS_AND_RULE_V1"?saasAdmissionClosureProfile:
     config.schema_version===9&&config.native_result_protocol===saasWordingReviewProfile&&
       config.intake_policy==="BOUND_ORIGINALS_V1"?saasWordingReviewProfile:undefined:undefined;
-  const ml=invalidImage||settlementSource||leaseClosure||
+  const ml=invalidImage||settlementSource||leaseClosure||capacity||
     record(config)&&config.native_result_protocol==="ml-lease-v1"&&(intake||legacyNative&&config.schema_version===2);
   const approved=Boolean(scopedSaas)||record(config)&&config.native_result_protocol==="saas-qa-approved-v1"&&
     (intake||legacyNative&&config.schema_version===3);
@@ -70,6 +73,19 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     "PHASE_WORKER_ADMISSION_CLOSURE_BUDGET_INVALID");
   const phaseFile=await read(c.phase_config_file,65536);
   let phase:unknown=JSON.parse(phaseFile.bytes.toString("utf8"));
+  if(capacity){
+    // 只读见证与原派发配置分离。冻结引用和只读连接，工作进程无需读取写库连接文件。
+    requireThat(exact(phase,["schema_version","registered_trial_config_file","permit_reader_dsn_file"])&&
+      (phase as Json).schema_version===1,"PHASE_WORKER_CAPACITY_READ_CONFIG_INVALID");
+    const reader=phase as Json;
+    const registered=JSON.parse((await read(reader.registered_trial_config_file,16384)).bytes.toString("utf8")) as Json;
+    requireThat(exact(registered,["schema_version","trial_config_file","runtime_dsn_file","registered_project_file","plan_binding_digest"])&&
+      registered.schema_version===1,"PHASE_WORKER_CAPACITY_REGISTRATION_INVALID");
+    const trial=JSON.parse((await read(registered.trial_config_file,16384)).bytes.toString("utf8")) as Json;
+    requireThat(record(trial)&&trial.permit_dsn_file!==reader.permit_reader_dsn_file,"PHASE_WORKER_CAPACITY_READER_REQUIRED");
+    phase={...trial,registered_project_file:registered.registered_project_file,runtime_dsn_file:registered.runtime_dsn_file,
+      permit_dsn_file:reader.permit_reader_dsn_file};
+  }
   if(approved) {
     requireThat(exact(phase,["schema_version","phase_config_file","review_config_file","workbench_dsn_file","review_id","expected_draft_digest"])&&
       (phase as Json).schema_version===1,"PHASE_WORKER_APPROVED_PHASE_CONFIG_INVALID");
@@ -94,7 +110,8 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     const project=JSON.parse((await read(p.registered_project_file,32768)).bytes.toString("utf8")) as RegisteredReviewProject;
     // 本机 ML 许可只消费已登记本地项目；GitHub PR 必须另经安装身份和当前修订的准入。
     requireThat(project?.repository?.kind==="LOCAL_REGISTERED_GIT"&&project.business_pack?.pack_id==="ml-inference"&&
-      (!invalidImage||project.business_pack.revision==="local-advisory.v2"),
+      (!invalidImage||project.business_pack.revision==="local-advisory.v2")&&
+      (!capacity||project.business_pack.revision==="local-queue-capacity.v1"),
       "PHASE_WORKER_REGISTERED_ML_PROJECT_REQUIRED");
     registeredProject=new ProjectReviewAdmission(project).profile;
   } else {
@@ -105,11 +122,11 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     baselineSha:String(p.baseline_sha),candidateSha:String(p.candidate_sha),model,limits,installationDigest,
     ...(sourcePaths.length?{sourceReader:SourceReaderSet.fromFiles(sourcePaths)}:{}),
     ...(approved?{nativeResultProtocol:scopedSaas??"saas-qa-approved-v1" as const}:{}),
-    ...(intake||settlementSource||scopedSaas||invalidImage||leaseClosure?{intakePolicy:c.intake_policy as RuntimeConfig["phaseResultIntake"]}:{}),
-    ...(leaseClosure?{closurePolicy:"NATIVE_LEASE_PRESERVATION_V1" as const}:{}),
+    ...(intake||settlementSource||scopedSaas||invalidImage||leaseClosure||capacity?{intakePolicy:c.intake_policy as RuntimeConfig["phaseResultIntake"]}:{}),
+    ...(leaseClosure||capacity?{closurePolicy:capacity?"NATIVE_QUEUE_CAPACITY_PRESERVATION_V1" as const:"NATIVE_LEASE_PRESERVATION_V1" as const}:{}),
     ...(revisedMl?{reviewProfile:mlSettlementFindingReviewProfile}:scopedSaas?{reviewProfile:scopedSaas}:{}),
     ...(registeredProject?{registeredProject,nativeResultProtocol:invalidImage?mlInvalidImageResultProfile:
-      settlementSource?"ml-lease-settlement-v1" as const:"ml-lease-v1" as const}:{}),
+      capacity?mlQueueCapacityResultProfile:settlementSource?"ml-lease-settlement-v1" as const:"ml-lease-v1" as const}:{}),
     async assertInstallation(){
       for(const [name,meta] of frozen){
         const bytes=await readPhasePrivateFile(name,meta.limit);

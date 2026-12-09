@@ -4,7 +4,7 @@ import {constants} from "node:fs";
 import {open,realpath} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
 import path from "node:path";
-import {isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,mlInvalidImageResultProfile,mlSettlementFindingReviewProfile,
+import {isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,mlInvalidImageResultProfile,mlQueueCapacityResultProfile,mlSettlementFindingReviewProfile,
   saasWordingReviewProfile,type PhaseResultReviewProfile} from "@egap/verify-runtime/review-inputs";
 import {createBoundedReadMcpServer,McpArchiveReader,type ArchiveRead,type ArchiveReadResult,type BoundedReadRegistry} from "./evidence-mcp.js";
 
@@ -69,10 +69,10 @@ export interface FreshPhaseResultPort {readFresh(grant:Readonly<PhaseResultGrant
 export type PhaseResultParent = Omit<PhaseResultGrant,"plan_binding_digest"|"permit_binding_digest"|"evidence_digest">;
 /** 仅供受信启动器发现已完成原件的摘要；MCP 不暴露此入口。 */
 export interface PhaseResultBootstrapPort extends FreshPhaseResultPort {bindCurrent(parent:PhaseResultParent):Promise<PhaseResultGrant>}
-type MlPhaseResultProtocol="ml-lease-v1"|"ml-lease-settlement-v1"|typeof mlInvalidImageResultProfile;
+type MlPhaseResultProtocol="ml-lease-v1"|"ml-lease-settlement-v1"|typeof mlInvalidImageResultProfile|typeof mlQueueCapacityResultProfile;
 export type NativePhaseResultProtocol="saas-phase-v1"|"saas-qa-approved-v1"|MlPhaseResultProtocol|PhaseResultReviewProfile;
 export const isMlPhaseResultProtocol=(protocol:unknown):protocol is MlPhaseResultProtocol=>
-  protocol==="ml-lease-v1"||protocol==="ml-lease-settlement-v1"||protocol===mlInvalidImageResultProfile;
+  protocol==="ml-lease-v1"||protocol==="ml-lease-settlement-v1"||protocol===mlInvalidImageResultProfile||protocol===mlQueueCapacityResultProfile;
 export interface PhaseResultMaterial {material_ref:string;kind:"CURRENT_PHASE_RESULT";title:string;sha256:string;content:string;
   provenance:{parent_run_id:string;parent_bundle_digest:string;permit_id:string;permit_binding_digest:string;plan_binding_digest:string;
     baseline_sha:string;candidate_sha:string;evidence_digest:string}}
@@ -105,6 +105,7 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
     // 协议仅由可信 Worker 的安装配置选择。模型、MCP 和候选均不能注入命令或环境变量。
     const settlement=this.protocol==="ml-lease-settlement-v1";
     const invalidImage=this.protocol===mlInvalidImageResultProfile;
+    const capacity=this.protocol===mlQueueCapacityResultProfile;
     const ml=isMlPhaseResultProtocol(this.protocol);
     const scopedSaas=isSaasPhaseResultReviewProfile(this.protocol);
     const wording=this.protocol===saasWordingReviewProfile;
@@ -114,7 +115,7 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
     const qaApproved=this.protocol==="saas-qa-approved-v1";
     const command=path.join(root,ml?"tools/product-boundary/.venv/bin/python":"services/genai-support-sut/.venv/bin/python");
     const args=ml ? [path.join(root,"tools/ml-inference",invalidImage?"invalid_image_result_handoff.py":
-      settlement?"lease_settlement_witness.py":"lease_result_handoff.py"),
+      capacity?"queue_capacity_result_handoff.py":settlement?"lease_settlement_witness.py":"lease_result_handoff.py"),
       "--config",config,"--permit-id",grant.permit_id,...(settlement?["--phase-source"]:[])] :
       scopedSaas?[path.join(root,"tools/platform-boundary",wording?"saas_wording_originals.py":"saas_reevaluation_admission.py"),
         "--config",config,"--permit-id",grant.permit_id,"--phase-source"] :
@@ -138,8 +139,9 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
     if(ml) {
       // ML 直接通过子进程私有管道交付原 PG/HTTP/Redis 重验结果，避免重复落盘。
       // 账本摘要来自原规范，JS 不重新定义数字序列化；后续每个投影按具体字节另建摘要。
+      const expectedProfile=settlement?"ml-lease-v1":this.protocol;
       requireThat(record(summary)&&summary.status==="PHASE_RESULT_HANDOFF_READY"&&hash(summary.evidence_digest)&&
-        record(summary.evidence)&&summary.evidence.result_profile===(invalidImage?mlInvalidImageResultProfile:"ml-lease-v1")&&
+        record(summary.evidence)&&summary.evidence.result_profile===expectedProfile&&
         settlement===Object.hasOwn(summary.evidence,"settlement_review")&&
         summary.evidence.run_id===grant.parent_run_id,"PHASE_RESULT_READER_BINDING_MISMATCH");
       return summary;
@@ -276,7 +278,7 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
         ...(evidence.transition_review?{transition_review:evidence.transition_review}:{}),
         ...(wording?{wording_review:wording.comparison}:{}),
         ...(controlComparison?{versioned_control_comparisons:controlComparison}:{}),
-        ...(evidence.result_profile==="ml-lease-v1"||evidence.result_profile===mlInvalidImageResultProfile?
+        ...(isMlPhaseResultProtocol(evidence.result_profile)?
           {result_profile:evidence.result_profile}:{}),
         final_eligible:false,release_authorized:false,scope:"SCOPED_OBSERVATIONS_NOT_FULL_BUSINESS_PASS"}],
       ["plan","原 Agent 计划及不变的业务断言",evidence.plan],

@@ -7,6 +7,7 @@ import type { DraftProposal } from "./planning-capability-registry.js";
 import { installedBusinessPack, ProjectReviewAdmission } from "./registered-review.js";
 import { bindMlLeaseFinding,mlLeasePairMatches,mlLeaseQaOriginal } from "./business-packs/ml-lease-recovery-finding.js";
 import {bindMlInvalidImageFinding,mlInvalidImageResultProfile} from "./business-packs/ml-invalid-image-finding.js";
+import {bindMlQueueCapacityFinding,mlQueueCapacityPreserved,mlQueueCapacityResultProfile} from "./business-packs/ml-queue-capacity-finding.js";
 import { bindMlLeaseSettlementFinding,mlLeaseSettlementPolicyDigest } from "./business-packs/ml-lease-settlement-evidence.js";
 import type {PhaseResultTaskBinding} from "./phase-result-source.js";
 import { digest, sha, type Json, type Material,type ReleaseBundle,type RunState } from "./types.js";
@@ -75,6 +76,26 @@ test("容量包按准确版本安装。满队列、空队列对照与独立断�
   assert.equal(actual.dispatch_qualified,false);
   assert.equal(actual.phase_plan?.fixture_digest,digest(capability.fixture));
   assert.equal((actual.phase_plan?.normative_assertion as Json).policy_ref,"ml-queue-capacity-assertions.v1");
+  const native=bindMlQueueCapacityFinding(bundle,actual.phase_plan!,{result_profile:mlQueueCapacityResultProfile});
+  assert.ok(native);
+  const paired={independent_verdict:mlQueueCapacityPreserved,observed_capacity_behavior:{baseline:true,candidate:true}};
+  const pass={main:true,control:true},fail={main:false,control:true};
+  assert.equal(native.matchesPair(paired,[pass,pass]),true);
+  assert.equal(native.matchesPair(paired,[fail,pass]),false);
+  assert.equal(native.matchesPair(paired,[pass,{main:true,control:false}]),false);
+  assert.equal(native.matchesPair({...paired,observed_capacity_behavior:{baseline:true,candidate:false}},[pass,pass]),false);
+  assert.equal(native.matchesPair({independent_verdict:"SCOPED_QUEUE_CAPACITY_REGRESSION",
+    observed_capacity_behavior:{baseline:true,candidate:false}},[pass,fail]),true);
+  const facts={capacity_preserved:true,first_http_status:202,full_http_status:503};
+  const qa={reviewer_ref:native.reviewer,input_digest:"a".repeat(64),facts_digest:digest(facts)};
+  const actionId=(i:number)=>"11111111-a1aa-4111-a111-"+String(i).padStart(12,"0");
+  const follow={...qa,action_id:actionId(0),output_sha256:digest(qa),observation:{facts},
+    source_operations:Object.fromEntries(["ml.prepare","ml.submit.original","ml.witness","ml.submit.control","ml.observe.pair"]
+      .map((op,i)=>[op,{action_id:actionId(i+1),source_digest:"b".repeat(64)}]))};
+  assert.equal(native.readQa(follow)?.capacity_preserved,true);
+  assert.equal(native.readQa({...follow,observation:{facts:{...facts,full_http_status:202}}}),undefined);
+  assert.equal(native.readQa({...follow,source_operations:{...follow.source_operations,
+    "ml.observe.pair":{action_id:actionId(1),source_digest:"b".repeat(64)}}}),undefined);
   Object.assign(draft,{inputs:[{name:"case",value:"below_configured_capacity"}],
     control_inputs:[{name:"case",value:"at_configured_capacity"}]});
   assert.ok(registry.compile(bundle,proposal).issues.some(issue=>issue.code==="ML_CAPACITY_REQUIRES_FULL_QUEUE_AND_BELOW_LIMIT_CONTROL"));

@@ -3,6 +3,7 @@ import {phaseContract} from "./business-packs/saas-support-contracts.js";
 import {bindPhaseAssertion,phaseAssertionPolicy} from "./phase-assertions.js";
 import {bindMlLeaseFinding} from "./business-packs/ml-lease-recovery-finding.js";
 import {bindMlInvalidImageFinding} from "./business-packs/ml-invalid-image-finding.js";
+import {bindMlQueueCapacityFinding,mlQueueCapacityPreserved} from "./business-packs/ml-queue-capacity-finding.js";
 import {bindMlLeaseSettlementFinding,mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-settlement-evidence.js";
 import {bindSaasReevaluationAdmission,saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reevaluation-admission-evidence.js";
 import {isSaasAdmissionProfile,saasWordingReviewProfile,validatePhaseResultBinding} from "./phase-result-source.js";
@@ -45,7 +46,8 @@ export interface PhaseFindingAssessment {
   /** 只有配对原件和定版计划相符，且缺唯一可用规则原文时给出。 */
   required_rule_material_ref?:string;
   /** 同一实验的主组与对照已由独立 QA 核对；范围不代表整个要求通过。 */
-  preservation?:{requirement_ref:string;obligation_ref:string;observation_field:string;verdict:"SCOPED_RECOVERY_PRESERVED";
+  preservation?:{requirement_ref:string;obligation_ref:string;observation_field:string;
+    verdict:"SCOPED_RECOVERY_PRESERVED"|typeof mlQueueCapacityPreserved;
     evidence_material_refs:string[];read_receipt_refs:string[]};
 }
 
@@ -90,7 +92,8 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
   }catch{return result("CONFLICTING_EVIDENCE","RESULT_JSON_INVALID");}
   const field=plan.observation_field,requirement=plan.requirement_ref;
   const ml=bundle.product_binding?.product_id==="ml-inference";
-  const native=ml?(bindMlLeaseFinding(bundle,plan,comparison)??bindMlInvalidImageFinding(bundle,plan,comparison)):undefined;
+  const capacity=ml?bindMlQueueCapacityFinding(bundle,plan,comparison):undefined;
+  const native=ml?(capacity??bindMlLeaseFinding(bundle,plan,comparison)??bindMlInvalidImageFinding(bundle,plan,comparison)):undefined;
   const legacy=ml?undefined:bindPhaseAssertion(bundle,typeof requirement==="string"?requirement:undefined,typeof field==="string"?field:undefined);
   const failedCheckMap=phaseFindingPolicy.allowed_failed_checks as Json;
   const assertion=native?.assertion??(legacy?.status==="BOUND"?legacy.assertion:undefined);
@@ -160,7 +163,7 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
       !object(observation)||observation.status!=="OBSERVED"||!boolPair(observation.actual))
       return result("INCOMPLETE","QA_OR_OBSERVATION_INCOMPLETE");
     const actual=observation.actual,stated=observation.assertion;
-    if(observation.observation_field!==field||!object(stated)||stated.authority!=="VERSION_BOUND_RULE_ASSERTION"||
+    if(observation.observation_field!==field||capacity&&nativeProof?.capacity_preserved!==actual.main||!object(stated)||stated.authority!=="VERSION_BOUND_RULE_ASSERTION"||
       stated.expected!==assertion.expected_value||stated.obligation_ref!==obligation||stated.complete_requirement_coverage!==false||
       stated.satisfied!==(String(actual.main)===assertion.expected_value)||
       !object(paired.actual)||digest(paired.actual[side!]??null)!==digest(actual)||
@@ -187,11 +190,13 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
   const readReceiptRefs=[...new Set([...receipts.flatMap(r=>r!),...ruleReads].map(r=>String(r.receipt_ref)))];
   if(String(values[1]!.main)===assertion.expected_value) {
     const observed=result("NO_CANDIDATE_ASSERTION_FAILURE","OBSERVED_MAIN_SATISFIES_SCOPED_ASSERTION_NOT_A_PASS");
-    // 这里只接受两侧均结清原 Job 且健康对照通过的原生比较。模型预测不会进入这个证明。
-    if(native&&requirement==="ML.JOB_RECOVERY"&&paired.independent_verdict==="SCOPED_RECOVERY_PRESERVED"&&
+    // 原生适配器已核对结果语义。两侧主组与对照均成立，才登记这一条保留观察。
+    const verdict=capacity?mlQueueCapacityPreserved:
+      native&&requirement==="ML.JOB_RECOVERY"?"SCOPED_RECOVERY_PRESERVED" as const:undefined;
+    if(typeof requirement==="string"&&verdict&&paired.independent_verdict===verdict&&
       values.every(value=>value.main&&value.control)&&proofs.every(proof=>proof.scoped_result==="PASS_SCOPED_DETERMINISTIC_CHECKS"))
       observed.preservation={requirement_ref:requirement,obligation_ref:String(obligation),observation_field:field,
-        verdict:"SCOPED_RECOVERY_PRESERVED",evidence_material_refs:evidenceMaterialRefs,read_receipt_refs:readReceiptRefs};
+        verdict,evidence_material_refs:evidenceMaterialRefs,read_receipt_refs:readReceiptRefs};
     return observed;
   }
   const facts={version:1,kind:"SCOPED_ASSERTION_FAILURE",run_id:state.run_id,candidate_epoch:state.candidate_epoch,

@@ -20,3 +20,15 @@
 `local-queue-capacity.v1` 将知识原件、执行能力与独立验收规则分别定版。原来的恢复与坏图审查继续使用各自的安装版本。Git-less 装配和运行时回归验证了准确目录版本、固定主对照、拒绝跨版本套用，以及规划接收后的 `dispatch_qualified=false`。原生派发入口在每个新操作前重新校验当前已接收的计划和原项目。
 
 [业务规则](../../../registry/packs/ml-inference/queue-capacity.txt) · [安装清单](../../../config/ml-inference-capacity-business-pack.v1.json) · [注册计划入口](../../../tools/ml-inference/registered_queue_capacity_trial.py) · [独立验收](../../../tools/ml-inference/queue_capacity_oracle.py)
+
+## 从新 diff 选测并读回原生结果
+
+另建候选 `33831a8c849340d2763d8b1f97ea453fd5d49f54`，仅把事务之外的容量预检改为“大于”，事务内仍是“达到即拒绝”。模型输入包含已登记规则和实际 Git 差异。预先封存的这一样本的判定依据未进入模型输入。
+
+真实 `qwen2.5:14b` 通过六次调用和两次材料读取选定满队列主组及低于容量的对照，接受计划 `056302ad-61f8-4aff-92b5-c29b7c43a35f`。已知输入 39,424 tokens、输出 2,877 tokens。模型预测基线不满足容量规则、候选满足。实际许可 `1bb2a4ba-9497-4f6f-9d31-6de1d33cf085` 拒绝错误计划摘要，两边均观察到先返回 202、满队列时返回 503，并且 Redis 中始终只有原 Job。独立验收确认两边满足，模型只预测对候选一侧。
+
+为验收结果回流，使用同一已接受计划及独立的新许可 `0d9c9899-02aa-4900-8534-69e05fd6b6e4` 在新环境复跑。执行账本有 12 项动作，清理后撤销许可。分离的只读 PostgreSQL 角色在移开写连接文件后重验两侧原件、同一已接受计划、已安装执行器和独立 QA，生成摘要 `2dfd99ed7b99a0b2052026c22bc1eec5798846e7540305f0c1f705399b9f8bfe`。Graph 结果 Run `9deafa9a-1046-5e2a-a305-0b84b2c0daf0` 读取四份 MCP 原件及一份业务规则，直接登记这个场景的 `SCOPED_QUEUE_CAPACITY_PRESERVED`。结果阶段模型调用 0 次。重放保持账本身份与事件序号，审计重新核对原结果，执行账本动作数仍为 12。临时数据库和专属业务容器已清理。
+
+评估分别记录选测、预测和业务结果。该样本只覆盖隔离环境中容量为 1 的两次顺序提交，候选全量覆盖、并发场景和发布均未取得资格。
+
+[只读原件适配器](../../../tools/ml-inference/queue_capacity_result_handoff.py) · [容量裁决绑定](../../../packages/verify-runtime/src/business-packs/ml-queue-capacity-finding.ts) · [结果 Worker](../../../apps/review-workbench/src/phase-result-worker.ts)
