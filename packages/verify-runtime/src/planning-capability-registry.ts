@@ -65,9 +65,10 @@ export class PlanningCapabilityRegistry {
     for (const entry of this.#entries) entry.verifyInstalledSource();
   }
 
+  /** 省略目录版本时仅认已安装合同的字节。任务立即通过 forTask 或带目录版本的准入限制使用范围。 */
   match(contract:Json,catalogRevision?:string):InstalledPlanningCapability|undefined {
     return this.#entries.find(entry => entry.contract.capability_ref === contract?.capability_ref &&
-      (entry.catalogRevision===undefined||entry.catalogRevision===catalogRevision)&&
+      (catalogRevision===undefined||entry.catalogRevision===undefined||entry.catalogRevision===catalogRevision)&&
       digest(entry.contract) === digest(contract));
   }
 
