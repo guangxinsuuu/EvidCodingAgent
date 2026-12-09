@@ -3,6 +3,7 @@ from copy import deepcopy
 import unittest
 
 from phase_evidence import EvidenceError
+from saas_claim_interval import project_claim_interval
 from saas_reevaluation_admission import POLICY, scope_admission_failure
 
 
@@ -65,3 +66,30 @@ class ReevaluationAdmissionTest(unittest.TestCase):
                 cases["candidate"]["cases"][profile].update(patch)
                 with self.assertRaisesRegex(EvidenceError, error):
                     scope_admission_failure(self.handoff, cases)
+
+    def test_claim_interval_cannot_read_reused_job_as_a_new_decision(self):
+        witness = self.sides["candidate"]["cases"][0]
+        case = {"case": {"label": "post_claim_usage"}}
+        actual = project_claim_interval(case, {"incomplete_cases": []}, witness, {})
+        self.assertEqual(actual["status"], "R3_REASSESSMENT_PRECONDITION_UNPROVEN")
+        self.assertNotIn("eligibility", actual)
+
+    def test_claim_interval_keeps_three_amounts_and_original_failed_checks(self):
+        witness = deepcopy(self.sides["baseline"]["cases"][0])
+        witness["qa_failed_checks"] = [{"stage": "after_seal", "name": "captured_decision_uses_claim_interval"}]
+        end = "2026-12-11T00:00:00+00:00"
+        sealed = {"status": "SEALED", "completeness_scope": "LOCAL_CONTROLLED_GENERATOR_ONLY",
+                  "interval": "CLOSED", "units": "0", "native_expected_units": "1", "period_end": end,
+                  "unit": "unit", "reconciliation": {"lago_units": "1.0"}}
+        case = {"case": {"label": "post_claim_usage", "claimed_at": end},
+                "after": {"context": {"commercial_source": {"coverage": deepcopy(sealed)}}, "snapshot_sha256": "e" * 64,
+                          "decision": {"usage_units": "1", "eligibility": "INELIGIBLE"}}}
+        actual = project_claim_interval(case, {"incomplete_cases": []}, witness, sealed)
+        self.assertEqual(actual["status"], "R3_USAGE_RELATION_OBSERVED")
+        self.assertEqual([actual[k] for k in ("claim_interval_units", "native_billing_units", "decision_usage_units")],
+                         ["0", "1.0", "1"])
+        self.assertFalse(actual["decision_usage_matches_claim_interval"])
+        self.assertEqual(actual["qa_failed_checks"], witness["qa_failed_checks"])
+        sealed["units"] = "1"
+        self.assertEqual(project_claim_interval(case, {"incomplete_cases": []}, witness, sealed)["status"],
+                         "R3_SEALED_SNAPSHOT_UNPROVEN")

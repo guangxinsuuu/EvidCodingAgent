@@ -15,4 +15,17 @@ SaaS 能力注册表在收到当前候选完整语法 READ 后，向主图提供
 
 只读回放真实第二轮的两张 READ 回执，成功取出 `_coverage_units` 的 `selected` 与 `total` 赋值关系。移除结构回执时提示消失。没有重放模型调用或业务动作。32 项阶段编译、能力选测及 ML 回归通过。
 
-[能力选测](../../../packages/verify-runtime/src/capability-selection.ts) · [客服语法投影](../../../packages/verify-runtime/src/business-packs/saas-usage-source-impact.ts) · [阶段编译回归](../../../packages/verify-runtime/src/phase-planning.test.ts)
+## 真实归档的前置条件回读
+
+`saas_claim_interval.py` 复用已结算的 R6 许可 `10bc0c9a-965d-458b-90eb-db2c3e846ae8` 和独立 QA 原件。它核对封存先于显式重评、普通重试的原 Job、新 Job 父关系和同一份封存快照。前提成立时，分别记录整账期累计、原申请区间用量和产品决策采用量。
+
+| 历史原件 | 整账期 | 申请区间 | 产品采用 | 资格结果 |
+| --- | ---: | ---: | ---: | --- |
+| 基线，申请前发生的迟到用量 | 1 | 1 | 1 | `INELIGIBLE` |
+| 基线，申请后用量 | 1 | 0 | 0 | `ELIGIBLE` |
+| 候选，申请前发生的迟到用量 | 1 | 1 | 1 | `INELIGIBLE` |
+| 候选，申请后用量 | — | — | — | 新 Job 前提未证实 |
+
+最后一组复用了旧 Job，没有合格的重评结果。总体记录 `R3_RELATIONS_INCOMPLETE`。这次只读复核没有触发业务操作，且没有给新候选登记覆盖。4 项相关回归通过。
+
+[能力选测](../../../packages/verify-runtime/src/capability-selection.ts) · [客服语法投影](../../../packages/verify-runtime/src/business-packs/saas-usage-source-impact.ts) · [原件回读](../../../tools/platform-boundary/saas_claim_interval.py)
