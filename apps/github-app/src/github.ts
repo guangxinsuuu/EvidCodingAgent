@@ -82,7 +82,8 @@ const permissions = {
   merge_group: { contents: "read", merge_queues: "read" },
 } as const;
 type TokenPurpose=keyof typeof permissions;
-const requiredAppPermissions={...permissions.source,...permissions.checks};
+/** 安装清单和真实性预检共用权限需求，短期令牌仍按每种用途缩小。 */
+export const advisoryAppPermissions=Object.freeze({...permissions.source,...permissions.checks});
 
 export function publicWebhookUrl(value:string):URL {
   let url:URL;
@@ -232,7 +233,7 @@ export class GitHubClient implements ProductGitSource {
     if(!Array.isArray(value.events)||!value.events.includes("pull_request")||!object(value.permissions))
       throw new GitHubAppError("GITHUB_PREFLIGHT_APP_CAPABILITY_MISSING",502);
     const effective=value.permissions;
-    if(Object.entries(requiredAppPermissions).some(([name,level])=>effective[name]!==level&&
+    if(Object.entries(advisoryAppPermissions).some(([name,level])=>effective[name]!==level&&
       !(level==="read"&&effective[name]==="write")))
       throw new GitHubAppError("GITHUB_PREFLIGHT_APP_CAPABILITY_MISSING",502);
     const repo=await this.requestJson(this.#repositoryPath,await this.token("source"),"GET");
@@ -242,7 +243,7 @@ export class GitHubClient implements ProductGitSource {
       throw new GitHubAppError("GITHUB_PREFLIGHT_REPOSITORY_MISMATCH",502);
     await this.token("checks");
     const excess=Object.keys(effective).filter(name=>name==="metadata"?effective[name]!=="read":
-      !Object.hasOwn(requiredAppPermissions,name)||effective[name]!==requiredAppPermissions[name as keyof typeof requiredAppPermissions]).sort();
+      !Object.hasOwn(advisoryAppPermissions,name)||effective[name]!==advisoryAppPermissions[name as keyof typeof advisoryAppPermissions]).sort();
     return {installation_id:this.#registration.installation_id,repository_id:this.#registration.repository_id,
       repository_selection:value.repository_selection,permissions:"SCOPED_SOURCE_AND_CHECKS_ISSUED",additional_app_permissions:excess} as const;
   }

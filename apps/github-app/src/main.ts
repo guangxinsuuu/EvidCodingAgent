@@ -21,6 +21,7 @@ import { GitHubReleaseAssembler, type ReviewRequestTemplate } from "./review-ass
 import { GitHubReviewStore } from "./review-store.js";
 import { cancelSupersededReview, planNextReview, type PlanningProject } from "./review-worker.js";
 import { createGitHubApp } from "./server.js";
+import { advisoryInstallManifest } from "./install-manifest.js";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
@@ -179,6 +180,10 @@ async function finalBranchPolicy(args:string[]) {
  * 外层 TLS 入口仅转发 Webhook；每个 Runtime 使用独立回环端口，Python 只拿单 Run token。
  */
 export async function main(argv = process.argv.slice(2)): Promise<void> {
+  if(argv[0]==="manifest") {
+    process.stdout.write(JSON.stringify(advisoryInstallManifest(argv.slice(1)),null,2)+"\n");
+    return;
+  }
   if(argv[0]==="preflight")return preflight(argv.slice(1));
   if(argv[0]==="final-preview")return finalPreview(argv.slice(1));
   if(argv[0]==="final-branch-policy")return finalBranchPolicy(argv.slice(1));
