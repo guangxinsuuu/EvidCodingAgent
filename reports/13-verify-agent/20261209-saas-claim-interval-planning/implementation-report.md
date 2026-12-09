@@ -28,4 +28,12 @@ SaaS 能力注册表在收到当前候选完整语法 READ 后，向主图提供
 
 最后一组复用了旧 Job，没有合格的重评结果。总体记录 `R3_RELATIONS_INCOMPLETE`。这次只读复核没有触发业务操作，且没有给新候选登记覆盖。4 项相关回归通过。
 
+## 超时定位与紧凑校准
+
+同一业务关系的另一个新提交 `ee7e3760a2ff17317a6cb9f1a0364f70f74c9baa` 读取原生回读值作为返回值。真实 Run `79d8019e-7ca7-4ab3-8dd4-5f8c6ea196ce` 完成了方向更新和两次原件读取，已知消耗为 20,598 输入与 1,499 输出 token。首次选测调用 180 秒内没有收到响应头，账本保留 `MODEL_TRANSPORT_TIMEOUT` 和未知消耗。原提交也停在相同决策阶段。
+
+源码摘录有完整回执时，工作证据使用明确的原文回看入口。解析器继续校验当轮引用，显式回看恢复原文。该调用输入从 74,077 降到 65,201 字节，R3 原规则及六种合法动作全部保留。39 项选测和工作证据回归通过。
+
+独立校准 `f25550f4-fff9-4e68-8391-006484bf839b` 用同一已知候选和紧凑上下文进行一次模型调用。耗时 175.5 秒，12,877 输入与 539 输出 token。模型提出 `R3 / experiment.usage_reassessment / final_eligibility`，只读通过运行时选测绑定校验。历史 Run 未改变。这次校准覆盖选测一轮，完整计划、独立新实验和稳定时延仍待验证。
+
 [能力选测](../../../packages/verify-runtime/src/capability-selection.ts) · [客服语法投影](../../../packages/verify-runtime/src/business-packs/saas-usage-source-impact.ts) · [原件回读](../../../tools/platform-boundary/saas_claim_interval.py)

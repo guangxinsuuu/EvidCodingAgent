@@ -39,6 +39,6 @@ export function usageCoverageReturnImpact(structure:Material):Json|undefined {
   const candidate=changedReturnedName(source.head,source.headMarker);
   if(!baseline||!candidate||baseline.returned_name===candidate.returned_name)return;
   return {kind:"USAGE_COVERAGE_RETURN_SOURCE",scope:usageFunction,baseline,candidate,
-    authority:"READ_SOURCE_SYNTAX_ONLY",reachability:"EXPERIMENT_REQUIRED",
+    authority:"READ_SOURCE_SYNTAX_ONLY",reachability:"EXPERIMENT_REQUIRED",source_body_recallable:true,
     unresolved:"Under which registered inputs can execution reach the edited return and distinguish those accumulator expressions?"};
 }

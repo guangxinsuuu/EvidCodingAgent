@@ -75,6 +75,20 @@ export function investigatedCapabilityImpacts(bundle:ReleaseBundle,state:RunStat
   });
 }
 
+/**
+ * 模型上下文与 READ 目录共用此查询，保证省略某份正文时仍提供它的回看入口。
+ * 已选能力如果看不到这项摘要，正文继续随工作证据传递。
+ */
+export function sourceSummaryForPlanning(bundle:ReleaseBundle,state:RunState):string|undefined {
+  const diffRef=bundle.changes.length===1?bundle.changes[0]?.diff_material_ref:undefined;
+  const selection=state.review_cycle?.selection;
+  if(bundle.schema_version!==2||state.review_planning_mode!=="CAPABILITY_FIRST"||
+    typeof diffRef!=="string"||selection&&selection.diff_ref!==diffRef)return;
+  const impact=investigatedCapabilityImpacts(bundle,state,diffRef).find(row=>row.source_body_recallable===true&&
+    (!selection||selection.capability_ref===row.capability_ref));
+  return typeof impact?.material_ref==="string"?impact.material_ref:undefined;
+}
+
 type DirectObservation = { requirement_ref: string; observation_field: string };
 type PrimarySourceImpact = DirectObservation & { capability_ref:string };
 

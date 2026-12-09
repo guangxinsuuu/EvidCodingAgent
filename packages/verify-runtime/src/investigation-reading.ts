@@ -2,7 +2,8 @@ import {assessReviewBasis} from "./review-planning.js";
 import {materialReadWindows,type ReadWindow} from "./read-windows.js";
 import {phaseResultReadStatus} from "./phase-result-source.js";
 import {repairRecheckReadStatus} from "./repair-recheck-source.js";
-import {directSelectionObservation,registeredContracts,selectableCapabilityDiffs,selectionOptions} from "./capability-selection.js";
+import {directSelectionObservation,registeredContracts,selectableCapabilityDiffs,selectionOptions,
+  sourceSummaryForPlanning} from "./capability-selection.js";
 import {sourceInvestigation} from "./source-investigation.js";
 import {digest,type Json,type Material,type ReleaseBundle,type RunState} from "./types.js";
 import {reviewWorkingEvidence} from "./working-evidence.js";
@@ -101,7 +102,8 @@ export function investigationReadCatalog(bundle:ReleaseBundle,state:RunState,gro
   (ReadWindow&{material_ref:string;window_ref:string;receipt_ref?:string})[] {
   const restricted=investigationReadingFocus(bundle,state,grounded).restricted_material_refs as string[]|null;
   // 精确回看由 Runtime 重新授权并命中原操作，保留已读回执与计划依据。
-  const recall=reviewWorkingEvidence(bundle,state).recall_windows.filter(w=>!restricted||restricted.includes(w.material_ref));
+  const recall=reviewWorkingEvidence(bundle,state,sourceSummaryForPlanning(bundle,state)).recall_windows
+    .filter(w=>!restricted||restricted.includes(w.material_ref));
   if(state.reads_used>=state.limits.reads)return recall;
   let remaining=12_000;
   const visibleDiffs=new Set<string>();

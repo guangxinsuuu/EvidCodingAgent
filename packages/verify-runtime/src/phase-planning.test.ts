@@ -9,7 +9,8 @@ import { PlanningCapabilityRegistry } from "./planning-capability-registry.js";
 import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { validateConfirmation, type PlanningConfirmation } from "./planning-confirmation.js";
 import { assessReviewBasis } from "./review-planning.js";
-import { investigatedCapabilityImpacts } from "./capability-selection.js";
+import { investigatedCapabilityImpacts, sourceSummaryForPlanning } from "./capability-selection.js";
+import { reviewWorkingEvidence } from "./working-evidence.js";
 import { digest, sha, type Json, type Material, type ReleaseBundle, type RunState } from "./types.js";
 
 type B = ReleaseBundle & { review_request: ReviewRequest };
@@ -82,7 +83,7 @@ test("客服用量返回值提示需要当前候选的完整语法 READ，复杂
     git_commit:b.candidate_sha,content:"",sha256:""};
   Object.assign(b.changes[0]!,{path,source_structure_material_ref:material.material_ref});
   b.materials[0]!.path=path;b.materials.push(material);
-  const state={candidate_epoch:1,read_receipts:[]} as unknown as RunState;
+  const state={run_id:"saas-usage-view",candidate_epoch:1,read_receipts:[],review_planning_mode:"CAPABILITY_FIRST"} as unknown as RunState;
   const marker=(side:string)=>({side,changed_source_lines:[15],changes_truncated:false});
   const sourceRow=(line:number,kind:string,expression:string)=>({line,kind,expression,expression_truncated:false,enclosing:[]});
   const assignment="inside = sum(row.units for row in expected if row.occurred_at <= end)";
@@ -110,6 +111,14 @@ test("客服用量返回值提示需要当前候选的完整语法 READ，复杂
   assert.equal((result?.candidate as Json).returned_name,"global_units");
   assert.equal(result?.source_sha256,material.sha256);
   assert.equal(result?.observation_field,undefined);
+  const view=()=>reviewWorkingEvidence(b,state,sourceSummaryForPlanning(b,state));
+  const working=view();
+  assert.equal(working.receipts[0]?.body_status,"OMITTED_RECALL_AVAILABLE");
+  assert.equal(working.recall_windows.length,1);
+  assert.equal(working.recall_windows[0]?.receipt_ref,exact.receipt_ref);
+  state.latest_feedback={status:"CACHE_REUSED",result:exact};
+  assert.equal(view().receipts[0]?.body_status,undefined);
+  state.latest_feedback=null;
   // 有复杂的作用域标记时保留旧读证路径，不输出看似确定的数据流关系。
   state.read_receipts=[read([...rows.slice(0,-1),sourceRow(14,"COMPLEX_CONTROL_FLOW_SOURCE_READ_REQUIRED","Try"),rows.at(-1)!])];
   assert.deepEqual(impacts(),[]);

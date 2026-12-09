@@ -29,16 +29,12 @@ export function planningReceiptContext(receipt:Json,material:Material|undefined)
 }
 
 /**
- * 只为当前 Run 中已完成且原文完整匹配冻结材料的回执开放回看。
- * UNKNOWN、旧 epoch、错原件/片段摘要、错行号、重复身份都不能变成可回放证据。
- * Runtime 缓存命中时也用它核验焦点；真正权限仍由 sourceAccess 再检查。
+ * 选测、证据工作集与 Runtime 缓存命中共用原件校验。
+ * 只认当前候选完整匹配的已读片段。使用前的实时授权仍由 Runtime.sourceAccess 执行。
  */
 export function verifiedReadReceipt(bundle:ReleaseBundle,state:RunState,receipt:Json):Material|undefined {
   const material=bundle.materials.find(m=>m.material_ref===receipt.material_ref);
-  // 实验结果 JSON 并非 Git 文件。phase-result-task 的 git_commit 只是材料接口
-  // 兼容字段，实际 READ 保存的是父 Run/permit/配对版本等 provenance。
-  // 只对已登记的此类材料采用完整来源绑定，不能因缺 Git 字段拒绝真实 MCP 回执，
-  // 也不能让普通内存读取通过填一个 candidate_sha 冒充实际结果。
+  // MCP 结果原件按 Run、许可与配对版本绑定。它的 git_commit 仅为材料接口的兼容字段。
   const sourceTransport=material?.kind==="CURRENT_PHASE_RESULT" ? "MCP_PHASE_RESULT" :
     material?.kind==="CURRENT_REPAIR_RECHECK" ? "MCP_REPAIR_RECHECK" : undefined;
   const sourceMatches=sourceTransport ?
@@ -186,7 +182,7 @@ function observedPhaseSummary(bundle:ReleaseBundle,state:RunState):Json|undefine
  * 源码按新到旧填充软预算。省略正文不改变观测，不生成模型摘要或新事实。
  * 焦点只影响模型视图/context_ref，不属于 reviewPlanBasis；回看不使计划失效。
  */
-export function reviewWorkingEvidence(bundle:ReleaseBundle,state:RunState):{
+export function reviewWorkingEvidence(bundle:ReleaseBundle,state:RunState,sourceSummaryRef?:string):{
   receipts:Json[]; recall_windows:RecallWindow[]; memory:Json|null; phase_summary?:Json;
 } {
   const phase=observedPhaseSummary(bundle,state);
@@ -204,13 +200,14 @@ export function reviewWorkingEvidence(bundle:ReleaseBundle,state:RunState):{
   const relevance = investigated?.invocation_relevance as Json | undefined;
   const contrast = uniqueAdmissionContrast(primaryAdmissionEffect(bundle,
     relevance?.admission_effect as Json | undefined,state.planning_confirmation));
+  const projectedStructure=contrast?investigated?.material_ref:sourceSummaryRef;
   const explicitlyRecalled = state.latest_feedback?.status === "CACHE_REUSED"
     ? (state.latest_feedback.result as Json | undefined)?.receipt_ref : undefined;
-  // 只有已读结构同时支持唯一主组和等价对照时，才用已投影的分支证明替代重复结构正文。
-  // 当前 diff、适用规则、分支证明和原回执引用继续给模型。明确回看时仍返回逐字原件。
+  // 已安装的源码投影可省略重复结构正文。当前 diff、适用规则、投影和原回执引用全部保留。
+  // 明确回看时，完整原件重新进入上下文。
   const alreadyProjected = (entry: typeof entries[number]): boolean => Boolean(entry.pageable&&
     entry.receipt.receipt_ref!==explicitlyRecalled&&(compactOriginals.has(entry.material?.material_ref)||
-      contrast&&entry.material?.material_ref===investigated?.material_ref));
+      projectedStructure&&entry.material?.material_ref===projectedStructure));
   const focus=entries.find(e=>e.pageable&&e.receipt.receipt_ref===state.working_evidence_focus)
     ?? [...entries].reverse().find(e=>e.pageable);
   const retained=new Set(entries.filter(e=>!e.pageable||e===focus&&!alreadyProjected(e)));
@@ -237,6 +234,6 @@ export function reviewWorkingEvidence(bundle:ReleaseBundle,state:RunState):{
     retained_body_receipt_bytes:used,projected_receipt_bytes:bytes(receipts),
     status:used>workingEvidenceBytes ? "PINNED_BODIES_EXCEED_SOFT_LIMIT" : "WITHIN_SOFT_LIMIT",
     active_receipt_ref:focus&&retained.has(focus)?focus.receipt.receipt_ref:null,omitted_receipt_refs:windows.map(w=>w.receipt_ref),
-    ...(contrast ? {projected_structure_material_ref:investigated?.material_ref} : {}),
+    ...(projectedStructure ? {projected_structure_material_ref:projectedStructure} : {}),
     qualification:"Omitted originals remain in the ledger. Recall exact bytes before relying on their details; metadata is not a content summary. Recall consumes a model decision, rechecks current access and adds no new evidence or READ reservation."}};
 }

@@ -6,11 +6,12 @@ import { planningContractView } from "./capability-authority.js";
 import { upstreamContext } from "./upstream-inputs.js";
 import { materialReadWindows, readWindowGaps } from "./read-windows.js";
 import {reviewWorkingEvidence} from "./working-evidence.js";
+import {sourceSummaryForPlanning} from "./capability-selection.js";
 
 /** 稳定材料只给目录；diff 有界投影，源码/规则必须通过 READ 才进入事实上下文。 */
 export function contextView(bundle: RuntimeBundle, state: RunState): Json {
   if (bundle.task_mode === "EVIDENCE_REVIEW") return evidenceContext(bundle, state);
-  const working=reviewWorkingEvidence(bundle,state);
+  const working=reviewWorkingEvidence(bundle,state,sourceSummaryForPlanning(bundle,state));
   const quality = state.check_repair?.quality;
   const issues = quality?.issues as {code:string;path:string;message:string}[] | undefined;
   // 大量同类缺项无损压缩为(code,path)+消息字典，不截断遗漏；数据库原回执不变。
