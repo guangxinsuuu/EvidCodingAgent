@@ -438,6 +438,7 @@ function renderRepairReview(main, view) {
     ...(reviewed.continuation_of ? [['原修复审查', el('code', {}, reviewed.continuation_of)]] : []),
     ['执行', effect], ...(result?.candidate_commit ? [[`新候选 ${outputLabel}`, el('code', {}, result.candidate_commit)]] : []),
     ...(result?.scope_request ? [['请求补齐', result.scope_request.kind], ['待审引用', el('code', {}, result.scope_request.ref)]] : []),
+    ...(result?.code ? [['执行原因码', el('code', {}, result.code)]] : []),
     ['到期', approval?.expires_at ? date(approval.expires_at) : '待批准']]), repairReviewControls(view)]));
 }
 function renderTasks(main, tasks) {
