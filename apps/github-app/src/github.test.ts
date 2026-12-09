@@ -77,6 +77,30 @@ test("安装预检核对 App、仓库、权限和 webhook；真实投递证明�
   assert.equal(minted,2);
 });
 
+test("仓库权限取证区分有效账户安装、仓库不可见和身份不一致，仅执行两个准确 GET",async()=>{
+  const calls:string[]=[];
+  let repositoryStatus=404,repositoryId=123;
+  const stub:typeof fetch=async(url,init)=>{
+    const address=new URL(String(url));
+    assert.equal(address.origin,"https://api.github.com");
+    assert.equal(init?.method,"GET");
+    assert.match(new Headers(init?.headers).get("authorization")??"",/^Bearer [\w-]+\.[\w-]+\.[\w-]+$/);
+    calls.push(address.pathname);
+    if(address.pathname==="/app/installations/123")return Response.json({id:123,app_id:100,suspended_at:null});
+    assert.equal(address.pathname,"/repos/example/support/installation");
+    if(repositoryStatus===404)return Response.json({message:"Untrusted original response"},{status:404});
+    return Response.json({id:repositoryId,app_id:100,suspended_at:null,repository_selection:"selected"});
+  };
+  const client=new GitHubClient("100",pem,registration,stub);
+  assert.deepEqual(await client.inspectInstallationScope(),{registered_installation:"ACTIVE",
+    repository_installation:"GITHUB_SOURCE_UNAVAILABLE"});
+  assert.deepEqual(calls.splice(0),["/app/installations/123","/repos/example/support/installation"]);
+  repositoryStatus=200;
+  assert.equal((await client.inspectInstallationScope()).repository_installation,"ACTIVE");
+  repositoryId=124;
+  assert.equal((await client.inspectInstallationScope()).repository_installation,"GITHUB_PREFLIGHT_INSTALLATION_MISMATCH");
+});
+
 test("GitHub App 按准确仓库缩小读令牌与 Checks 令牌，回执绑定 App、候选和操作", async () => {
   let minted = 0;
   let checkRequests = 0;

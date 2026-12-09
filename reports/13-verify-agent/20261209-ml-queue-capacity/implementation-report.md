@@ -31,6 +31,8 @@
 
 评估分别记录选测、预测和业务结果。该样本只覆盖隔离环境中容量为 1 的两次顺序提交，候选全量覆盖、并发场景和发布均未取得资格。
 
-容量实验已经接入通用的只读选测评估器。配置 `--permit-dsn-file` 使用与容量结果适配器相同的读取身份。评估器核对原 Run、许可与已接受计划摘要，独立输出选测、模型预测命中与业务裁决。回归验证了错误读取身份会在读取原许可前被拒绝，也覆盖两侧业务满足而模型预测错一侧的情况。这次接口回归使用受控原件，前述实际容量实验的临时数据库已清理。
+容量实验已经接入通用的只读选测评估器。配置 `--permit-dsn-file` 使用与容量结果适配器相同的读取身份。评估器核对原 Run、许可与已接受计划摘要，独立输出选测、模型预测命中与业务裁决。单元回归覆盖两侧业务满足而模型预测错一侧，以及错误读取身份在访问原许可前被拒绝。
+
+随后按原计划在独立工作树及 PostgreSQL 重跑真实 Gateway 与 Redis，签发新许可 `fa145cd5-01be-43a4-ba07-be2fe524229f`。撤回许可并移开写连接文件，实际评估 CLI 给出 `SCOPED_TEST_VALUE_OBSERVED`，独立结果仍为 `SCOPED_QUEUE_CAPACITY_PRESERVED`，预测只命中候选一侧。换用与原件冲突的评分标准时返回 `REFERENCE_WITNESS_MISMATCH`，原件摘要保持 `a381451027f01396c2cb3515235ef69d06e4136abba6e266120482fa08a4491a`。换用别的读取连接文件被拒绝。整个评估保持原 12 项动作，没有新增模型调用。专属业务资源和测试数据库均已清理。
 
 [只读原件适配器](../../../tools/ml-inference/queue_capacity_result_handoff.py) · [容量裁决绑定](../../../packages/verify-runtime/src/business-packs/ml-queue-capacity-finding.ts) · [结果 Worker](../../../apps/review-workbench/src/phase-result-worker.ts)

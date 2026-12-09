@@ -315,6 +315,25 @@ export class GitHubClient implements ProductGitSource {
     return value;
   }
 
+  /**
+   * CLI 预检失败后的只读诊断。账户存在有效安装时，指定仓库仍可能没有授权。
+   * 两份回执各自保留结果。这里只用 App JWT 查询，不能替代 verifyInstallation 的窄令牌核验。
+   */
+  async inspectInstallationScope() {
+    const [registered,repository]=await Promise.allSettled([
+      this.requestJson("/app/installations/"+this.#registration.installation_id,this.jwt(),"GET").then(value=>{
+        if(!object(value)||githubNumericId(value.id)!==this.#registration.installation_id||
+          githubNumericId(value.app_id)!==this.#appId||(value.suspended_at!==null&&typeof value.suspended_at!=="string"))
+          throw new GitHubAppError("GITHUB_PREFLIGHT_INSTALLATION_MISMATCH",502);
+        return value.suspended_at===null?"ACTIVE":"SUSPENDED";
+      }),
+      this.currentRepositoryInstallation(),
+    ]);
+    const errorCode=(cause:unknown)=>cause instanceof GitHubAppError?cause.code:"GITHUB_PREFLIGHT_UNAVAILABLE";
+    return {registered_installation:registered.status==="fulfilled"?registered.value:errorCode(registered.reason),
+      repository_installation:repository.status==="fulfilled"?"ACTIVE":errorCode(repository.reason)};
+  }
+
   /** 咨询 App 核对真实安装和事件，再用窄令牌验证当前仓库的来源读取与检查权限。 */
   async verifyInstallation() {
     const value=await this.currentRepositoryInstallation();

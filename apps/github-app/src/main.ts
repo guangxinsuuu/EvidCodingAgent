@@ -196,8 +196,12 @@ async function preflight(args:string[]) {
   const projects=[];
   for(const entry of clients) {
     try {projects.push({project_id:entry.project_id,...await entry.client.verifyInstallation()});}
-    catch(error) {projects.push({project_id:entry.project_id,installation_id:entry.repository.installation_id,
-      repository_id:entry.repository.repository_id,error_code:code(error)});}
+    catch(error) {
+      const errorCode=code(error);
+      const scopeEvidence=errorCode==="GITHUB_SOURCE_UNAVAILABLE"?await entry.client.inspectInstallationScope():null;
+      projects.push({project_id:entry.project_id,installation_id:entry.repository.installation_id,
+        repository_id:entry.repository.repository_id,error_code:errorCode,...(scopeEvidence?{scope_evidence:scopeEvidence}:{})});
+    }
   }
   const blocked=webhook.issues.length>0||projects.some(project=>"error_code" in project);
   process.stdout.write(JSON.stringify({status:blocked?"GITHUB_INSTALLATION_PREFLIGHT_GAPS":"GITHUB_INSTALLATION_PREFLIGHT_OK",
