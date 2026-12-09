@@ -7,4 +7,14 @@
 
 收件仍以原投递 ID 去重。验签指纹和收件写入同一事务，服务端不保留签名头本身。密钥轮换后，内容完全一致的重新投递可为同一收件留下新的验签指纹，审查身份和派发次数保持原样。
 
-GitHub API 响应使用协议替身，验签 HTTP、精确 Git 装配、PostgreSQL、LangGraph 和 Check 账本均经本地执行。全量回归 674 项通过，零失败和跳过，包含真实版本变化出现时审计报告 `GITHUB_REVIEW_SUPERSEDED`，以及错误指纹被拒绝。已连接的 GitHub 能读取目标代码仓库，连接器的可见安装里暂无本项目自有 App。外部 HTTPS 入口、真实 GitHub 投递及实际 Check 发布仍待具备该 App 安装配置信息后验收。
+首轮使用协议替身提供 GitHub API 响应，本地执行验签 HTTP、精确 Git 装配、PostgreSQL、LangGraph 和 Check 账本。全量回归 674 项通过，零失败和跳过。错误签名指纹被拒绝，审计期间版本变化返回 `GITHUB_REVIEW_SUPERSEDED`。
+
+## 专用 App 的实际复查
+
+使用项目自有 App 的本机 PEM 签名，GitHub 返回 PR 已订阅，框架仓库已按选定仓库范围安装。针对该仓库签发的 Contents／Pull requests 读取令牌和 Checks 写入令牌均已核验。客服被测仓库的安装查询仍返回 404。App 的 Webhook 域名已关联现有 HTTPS 隧道，探查时接收路径和签名密钥仍待在 GitHub 登记。
+
+在隧道指向的本机端口短暂运行实际 Webhook 路由，使用两个合成 ping 检查透传。无签名请求返回 401，使用本机配置签名的请求返回 202。临时监听器已停止。该结果覆盖 HTTPS 透传及接收端 HMAC，GitHub 原生签名投递和实际 Check 尚待验收。
+
+- `pnpm github:discover-installation` 用 App 身份查指定仓库的安装，并验收按仓库缩小的短期权限。
+- `pnpm github:preview-pr --config <private-file> --pull-request <repository-id>/<pr-number>` 通过同一个装配器预览准确 Git 树、业务包和变更意图。装配后重新读取 PR，移动的版本返回冲突。此入口只申请读取用途令牌，不启动模型或 PostgreSQL。
+- 23 项 GitHub App 回归在本地 PostgreSQL 完成，零失败和跳过。预览路径使用真实 Git 和 Python 装配，远端 PR 快照由测试替身提供。
