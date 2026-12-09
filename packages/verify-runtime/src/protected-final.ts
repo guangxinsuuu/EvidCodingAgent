@@ -67,9 +67,14 @@ function branch(value:unknown):value is string {
     !value.endsWith(".")&&value.split("/").every(part=>part&&!part.startsWith(".")&&!part.endsWith(".lock"));
 }
 
+/** Final 的目标必须是常规分支。队列临时分支只可作为候选 head。 */
+export function isFinalTargetBranch(target:unknown):target is string {
+  return branch(target)&&!target.startsWith("refs/heads/gh-readonly-queue/");
+}
+
 /** 合并队列使用目标分支下的临时 head；tag、普通 PR head 和别的目标分支不能充数。 */
 export function isFinalMergeQueueRef(target:unknown,head:unknown):boolean {
-  if(!branch(target)||!branch(head)||target.startsWith("refs/heads/gh-readonly-queue/"))return false;
+  if(!isFinalTargetBranch(target)||!branch(head))return false;
   const prefix="refs/heads/gh-readonly-queue/"+target.slice("refs/heads/".length)+"/";
   return head.startsWith(prefix)&&head.length>prefix.length;
 }
@@ -90,7 +95,7 @@ export function validateFinalCandidateScope(value:unknown):asserts value is Fina
   if(!Object.hasOwn(scope,"github_target"))return;
   const target=scope.github_target;
   requireThat(target&&[target.app_id,target.installation_id,target.repository_id].every(id=>typeof id==="string"&&githubId.test(id))&&
-    typeof target.delivery_id==="string"&&deliveryId.test(target.delivery_id)&&branch(target.target_ref),"FINAL_GITHUB_TARGET_INVALID",400);
+    typeof target.delivery_id==="string"&&deliveryId.test(target.delivery_id)&&isFinalTargetBranch(target.target_ref),"FINAL_GITHUB_TARGET_INVALID",400);
   const identity=["kind","app_id","installation_id","repository_id","delivery_id","target_ref"];
   const scoped=target.kind==="GITHUB_MERGE_GROUP" ? exact(target,[...identity,"head_ref"])&&isFinalMergeQueueRef(target.target_ref,target.head_ref) :
     target.kind==="GITHUB_PULL_REQUEST_TEST_MERGE"&&exact(target,[...identity,"pull_request","pull_request_head_sha"])&&

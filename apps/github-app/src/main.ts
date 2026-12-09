@@ -6,7 +6,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { installedBusinessPack, ProjectReviewAdmission, Runtime, type Limits, type RegisteredReviewProject,
   type RuntimeConfig } from "@egap/verify-runtime";
 import { createVerifyServer } from "@egap/verify-runtime/server";
-import { ProtectedFinalStore } from "@egap/verify-runtime/protected-final";
+import { isFinalTargetBranch,ProtectedFinalStore } from "@egap/verify-runtime/protected-final";
+import {assessActiveFinalBranchRules} from "./branch-policy.js";
 import { GitHubAppError } from "./errors.js";
 import { GitHubClient, publicWebhookUrl, type GitHubRepositoryRegistration } from "./github.js";
 import { localGraphDriver } from "./graph-driver.js";
@@ -155,6 +156,23 @@ async function finalPreview(args:string[]) {
   } finally {await final.close();}
 }
 
+/** 已登记安装和目标 → Metadata-read → 生效规则中准确的 Final Check 名称和 App。 */
+async function finalBranchPolicy(args:string[]) {
+  const [configFlag,name,repositoryFlag,repositoryId,targetFlag,targetRef,modeFlag,mode]=args;
+  if(args.length!==8||configFlag!=="--config"||repositoryFlag!=="--repository-id"||targetFlag!=="--target-ref"||
+    modeFlag!=="--mode"||!repositoryId||!/^[1-9][0-9]{0,19}$/.test(repositoryId)||!isFinalTargetBranch(targetRef)||
+    (mode!=="PULL_REQUEST_TEST_MERGE"&&mode!=="MERGE_GROUP"))throw new GitHubAppError("GITHUB_FINAL_BRANCH_POLICY_USAGE");
+  const filename=resolve(name!),config=await loadAppConfig(filename);
+  const project=config.projects.filter(entry=>entry.repository.repository_id===repositoryId&&entry.target_refs.includes(targetRef));
+  if(project.length!==1)throw new GitHubAppError("GITHUB_FINAL_BRANCH_POLICY_PROJECT_MISMATCH",403);
+  const pem=await privateText(resolve(dirname(filename),config.app_private_key_file));
+  const github=new GitHubClient(config.app_id,pem,project[0]!.repository);
+  const rules=await github.readActiveBranchRules(targetRef);
+  const result=assessActiveFinalBranchRules(rules,config.app_id,mode);
+  process.stdout.write(JSON.stringify({...result,repository_id:repositoryId,target_ref:targetRef,observed_at:new Date().toISOString()})+"\n");
+  if(result.issues.length)process.exitCode=2;
+}
+
 /**
  * 操作员私有配置 → 项目注册 → PostgreSQL/Runtime → 对外验签入口与四条后台队列。
  * 外层 TLS 入口仅转发 Webhook；每个 Runtime 使用独立回环端口，Python 只拿单 Run token。
@@ -162,6 +180,7 @@ async function finalPreview(args:string[]) {
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   if(argv[0]==="preflight")return preflight(argv.slice(1));
   if(argv[0]==="final-preview")return finalPreview(argv.slice(1));
+  if(argv[0]==="final-branch-policy")return finalBranchPolicy(argv.slice(1));
   if (argv.length !== 2 || argv[0] !== "--config") throw new GitHubAppError("GITHUB_CONFIG_FILE_REQUIRED");
   const path = resolve(argv[1]!);
   const config=await loadAppConfig(path);

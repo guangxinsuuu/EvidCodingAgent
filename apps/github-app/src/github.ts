@@ -1,5 +1,5 @@
 import { createPrivateKey, sign, type KeyObject } from "node:crypto";
-import { isFinalMergeQueueRef } from "@egap/verify-runtime/protected-final";
+import { isFinalMergeQueueRef,isFinalTargetBranch } from "@egap/verify-runtime/protected-final";
 import { GitHubAppError } from "./errors.js";
 import { fetchGitHubObjects, type ProductGitSource } from "./git-source.js";
 import { canonicalDeliveryId,deliverySignatureDigest,githubNumericId,type PullRequestDelivery } from "./webhook.js";
@@ -73,9 +73,11 @@ export type GitHubPullRequestMergeProof=GitHubDeliveryProof & {
 };
 
 export const advisoryCheckName = "EvidCodingAgent / Review advisory";
+export const protectedFinalCheckName = "EvidCodingAgent / Final";
 type InstallationToken = { token: string; expiry: number };
 const permissions = {
   source: { contents: "read", pull_requests: "read" },
+  policy: { metadata: "read" },
   checks: { checks: "write" },
   merge_group: { contents: "read", merge_queues: "read" },
 } as const;
@@ -191,6 +193,30 @@ export class GitHubClient implements ProductGitSource {
     if (!Number.isSafeInteger(number) || number < 1) throw new GitHubAppError("INVALID_PULL_REQUEST_NUMBER", 400);
     const value = await this.requestJson(`${this.#repositoryPath}/pulls/${number}`, await this.token("source"), "GET");
     return parsePullRequestSnapshot(value, this.#registration, number);
+  }
+
+  /**
+   * 策略预检 → 核对仓库数字 ID → 只读当前目标分支的 Active Rules。这里不发 Check，
+   * 不查询绕过名单或旧版保护配置。分页不完整时抛出，不能把不完整策略当成没有限制。
+   */
+  async readActiveBranchRules(targetRef:string):Promise<unknown[]> {
+    if(!isFinalTargetBranch(targetRef))throw new GitHubAppError("GITHUB_FINAL_TARGET_REF_INVALID",400);
+    const token=await this.token("policy"),repository=await this.requestJson(this.#repositoryPath,token,"GET");
+    if(!object(repository)||githubNumericId(repository.id)!==this.#registration.repository_id)
+      throw new GitHubAppError("GITHUB_BRANCH_POLICY_REPOSITORY_MISMATCH",502);
+    const branchName=encodeURIComponent(targetRef.slice("refs/heads/".length));
+    const result:unknown[]=[],seen=new Set<string>();
+    for(let page=1;page<=4;page++) {
+      const value=await this.requestJson(`${this.#repositoryPath}/rules/branches/${branchName}?per_page=100&page=${page}`,token,"GET");
+      if(!Array.isArray(value)||value.length>100||value.some(rule=>!object(rule)||typeof rule.type!=="string"))
+        throw new GitHubAppError("GITHUB_BRANCH_RULES_INVALID",502);
+      const identity=JSON.stringify(value);
+      if(seen.has(identity))throw new GitHubAppError("GITHUB_BRANCH_RULES_PAGINATION_INCOMPLETE",502);
+      result.push(...value);
+      if(value.length<100)return result;
+      seen.add(identity);
+    }
+    throw new GitHubAppError("GITHUB_BRANCH_RULES_PAGINATION_INCOMPLETE",502);
   }
 
   /**

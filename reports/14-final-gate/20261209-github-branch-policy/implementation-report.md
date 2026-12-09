@@ -1,0 +1,9 @@
+# GitHub 托管回归与 Final 分支规则预检
+
+GitHub Actions 已对 `be43fdc340bb644596c8b54e9fb91d20ca03ff0c` 完成第一次推送回归。托管 Linux Runner 使用 PostgreSQL 16，三个 Python 测试组分别通过 45、88 和 49 项。TypeScript 通过 707 项，独立 PostgreSQL 角色验收通过，私有归档用例因托管环境无归档跳过一项。该结果覆盖平台协议与数据库权限。 [GitHub Actions 原运行](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/48192634898/job/147924139232)
+
+运行 `pnpm github:final-branch-policy --config <私有安装配置> --repository-id <数字仓库 ID> --target-ref refs/heads/main --mode PULL_REQUEST_TEST_MERGE` 可检查已登记目标的生效 Rulesets。CLI 按仓库申请 Metadata-read 安装令牌，回读仓库数字 ID，再查询分支规则；最多检查四页。若有权限问题、重复页或响应结构不完整，报告失败。
+
+预检保留规则集数字 ID、实际配置的 Final App ID 和是否严格追随目标分支。合并队列使用 `MERGE_GROUP`，要求目标存在队列规则。如果 `EvidCodingAgent / Review advisory` 被误选为 required check、Final 未绑定到准确 App、选择了错误目标模式或普通 PR 使用宽松规则，分别给出问题代码。该入口没有 Checks 写入接口，旁路主体和经典分支保护需在部署验收中独立核对。 [生效分支规则 API](https://docs.github.com/en/rest/repos/rules?apiVersion=2026-03-10#get-rules-for-a-branch) [GitHub Required Checks 行为](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches#require-status-checks-before-merging)
+
+2026-12-09 的公开只读回查中，`EvidCodingAgent/main` 的保护字段为 `false`，生效规则列表有 0 条。当前测试证明工具可识别不同规则配置。项目专用 App 的真实安装、业务 Final Check 发布和分支拦截仍待验收。
