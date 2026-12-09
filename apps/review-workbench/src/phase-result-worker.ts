@@ -4,8 +4,9 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {ProjectReviewAdmission,Runtime,type RegisteredReviewProject,type RuntimeConfig,type Limits} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
-import {assessPhaseFinding,digest,phaseFindingPolicyDigest,phaseResultReadStatus,validateBundle,type Json,
-  type PlanningConfirmation,type SourceReader,type PhaseResultSourcePort,type PhaseResultReviewBundle,type RunState} from "@egap/verify-runtime/review-inputs";
+import {assessPhaseFinding,digest,mlSettlementFindingReviewProfile,phaseFindingPolicyDigest,phaseResultReadStatus,saasAdmissionReviewProfile,
+  saasReevaluationAdmissionPolicyDigest,validateBundle,type Json,
+  type PhaseResultReviewProfile,type PlanningConfirmation,type SourceReader,type PhaseResultSourcePort,type PhaseResultReviewBundle,type RunState} from "@egap/verify-runtime/review-inputs";
 import {PhaseResultLease,phaseLaunchCredential,publishPrivateOnce} from "./phase-result-launch-store.js";
 import {auditNativePhaseOutcome} from "./phase-outcome-audit.js";
 import {assemblePhaseResultTask,continueLocalPlanning,phaseResultRunId} from "./phase-result-task.js";
@@ -19,6 +20,7 @@ export interface PhaseResultWorkerInput {
   databaseUrl:string;phaseConfigFile:string;parentRunId:string;permitId:string;baselineSha:string;candidateSha:string;
   installationDigest:string;assertInstallation:()=>Promise<void>;
   nativeResultProtocol?:NativePhaseResultProtocol;registeredProject?:RegisteredReviewProject;
+  reviewProfile?:PhaseResultReviewProfile;
   intakePolicy?:RuntimeConfig["phaseResultIntake"];
   sourceReader?:SourceReader;model:RuntimeConfig["model"];limits:Limits;
 }
@@ -33,8 +35,10 @@ function workerBuild(protocol:NativePhaseResultProtocol):string {
   if(protocol==="ml-lease-v1"||protocol==="ml-lease-settlement-v1")paths.push("../../../tools/ml-inference/lease_result_handoff.py");
   if(protocol==="ml-lease-settlement-v1")paths.push("../../../tools/ml-inference/lease_settlement_witness.py",
     "../../../protocols/verify-agent/assertions/ml-lease-settlement-review.v1.json");
-  if(protocol==="saas-qa-approved-v1")paths.push("../../../tools/platform-boundary/qa_approved_phase.py",
+  if(protocol==="saas-qa-approved-v1"||protocol===saasAdmissionReviewProfile)paths.push("../../../tools/platform-boundary/qa_approved_phase.py",
     "phase-plan-admission-cli.js","phase-plan-source.js","phase-plan-reviews.js");
+  if(protocol===saasAdmissionReviewProfile)paths.push("../../../tools/platform-boundary/saas_reevaluation_admission.py",
+    "../../../tools/platform-boundary/saas_transition_witness.py","../../../protocols/verify-agent/assertions/saas-reevaluation-admission.v1.json");
   return digest(Object.fromEntries(paths.map(name=>[name,createHash("sha256").update(readFileSync(new URL(name,import.meta.url))).digest("hex")])));
 }
 
@@ -58,7 +62,9 @@ async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBun
   const {row,calls,planningCalls,operations}=await lease.auditSnapshot(task.phase_result_source.parent_run_id),state=row.state as unknown as RunState;
   requireThat(state.run_id===lease.runId&&digest(row.bundle)===row.bundle_digest&&row.bundle_digest===digest(task)&&
     digest(state.review_task??null)===digest(registeredTask??null),"PHASE_WORKER_AUDIT_SUBJECT_CHANGED");
-  const policyMatches=state.identities?.phase_finding_policy_sha256===phaseFindingPolicyDigest;
+  const policyMatches=state.identities?.phase_finding_policy_sha256===phaseFindingPolicyDigest&&
+    (task.phase_result_source.review_profile!==saasAdmissionReviewProfile||
+      state.identities?.saas_reevaluation_admission_policy_sha256===saasReevaluationAdmissionPolicyDigest);
   const assessment=policyMatches?assessPhaseFinding(task,state):undefined;
   const finding=state.review_cycle?.registered_finding_ref;
   const recorded=operations.find(op=>op.status==="COMPLETED"&&op.action_kind==="REPORT_FINDING"&&op.finding_ref&&op.finding_ref===finding);
@@ -91,7 +97,12 @@ async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBun
 export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"run"|"status"|"audit",options:{
   port?:PhaseResultBootstrapPort;graph?:GraphRunner;privateRoot?:string;signal?:AbortSignal;
 }={}):Promise<Json> {
-  const runId=phaseResultRunId(input.parentRunId,input.permitId);
+  const protocol=input.nativeResultProtocol??"saas-phase-v1";
+  const reviewProfile=input.reviewProfile;
+  requireThat((protocol===saasAdmissionReviewProfile)===(reviewProfile===saasAdmissionReviewProfile)&&
+    (reviewProfile!==mlSettlementFindingReviewProfile||protocol==="ml-lease-settlement-v1"),
+    "PHASE_WORKER_REVIEW_PROFILE_MISMATCH");
+  const runId=phaseResultRunId(input.parentRunId,input.permitId,reviewProfile);
   const lease=await PhaseResultLease.acquire(input.databaseUrl,runId);
   const signal=options.signal ? AbortSignal.any([lease.signal,options.signal]) : lease.signal;
   const fence=async()=>{
@@ -109,12 +120,12 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     const saved=await lease.parent(input.parentRunId),parent=validateBundle(saved.bundle);
     requireThat(digest(parent)===saved.bundle_digest&&parent.baseline_sha===input.baselineSha&&
       parent.candidate_sha===input.candidateSha,"PHASE_WORKER_PARENT_CHANGED");
-    const protocol=input.nativeResultProtocol??"saas-phase-v1";
     const nativeMl=protocol==="ml-lease-v1"||protocol==="ml-lease-settlement-v1";
     requireThat(nativeMl===Boolean(input.registeredProject),"PHASE_WORKER_RESULT_PROFILE_MISMATCH");
-    if(protocol==="saas-qa-approved-v1")requireThat(saved.state.status==="STOPPED","PHASE_WORKER_QA_APPROVED_PARENT_REQUIRED");
+    const approvedSaas=protocol==="saas-qa-approved-v1"||protocol===saasAdmissionReviewProfile;
+    if(approvedSaas)requireThat(saved.state.status==="STOPPED","PHASE_WORKER_QA_APPROVED_PARENT_REQUIRED");
     // 只有已登记的原生结果通道可自动读取；两类通道继续由各自的控制器逐次复核来源。
-    requireThat(input.intakePolicy===undefined||protocol==="saas-qa-approved-v1"||nativeMl,
+    requireThat(input.intakePolicy===undefined||approvedSaas||nativeMl,
       "PHASE_WORKER_INTAKE_PROFILE_MISMATCH");
     const project=input.registeredProject?new ProjectReviewAdmission(input.registeredProject):undefined;
     const originalTask=project?.admit(parent,saved.state.review_task);
@@ -123,11 +134,24 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
       "PHASE_WORKER_PARENT_PROJECT_MISMATCH");
     const port=options.port??new LocalPhaseResultPort(protocol);
     const grant=await port.bindCurrent({review_run_id:runId,parent_run_id:input.parentRunId,permit_id:input.permitId,
-      config_file:input.phaseConfigFile,baseline_sha:input.baselineSha,candidate_sha:input.candidateSha,parent_bundle_digest:saved.bundle_digest});
+      config_file:input.phaseConfigFile,baseline_sha:input.baselineSha,candidate_sha:input.candidateSha,parent_bundle_digest:saved.bundle_digest,
+      ...(reviewProfile?{review_profile:reviewProfile}:{})});
     requireThat(grant.review_run_id===runId&&grant.parent_run_id===input.parentRunId&&grant.permit_id===input.permitId&&
-      grant.config_file===input.phaseConfigFile,"PHASE_WORKER_BOOTSTRAP_CHANGED");
+      grant.config_file===input.phaseConfigFile&&grant.review_profile===reviewProfile,"PHASE_WORKER_BOOTSTRAP_CHANGED");
     const registry=new RegisteredPhaseResults(port);registry.register(grant);
     const task=await assemblePhaseResultTask(parent,grant,registry);
+    if(reviewProfile===mlSettlementFindingReviewProfile) {
+      // 定向补评只针对旧模型已经选定准确依据、却遗漏外层原件引用的已停止任务。
+      // 同一许可、四份原件和版本逐字复用。审计仍能检查原拒绝，旧预算没有回填。
+      const prior=await lease.parent(phaseResultRunId(input.parentRunId,input.permitId));
+      const bundle=validateBundle(prior.bundle);
+      const feedback=prior.state.latest_feedback as Json|undefined;
+      const {review_run_id:_correctedRun,review_profile:_profile,...evidenceIdentity}=task.phase_result_source;
+      requireThat(digest(bundle)===prior.bundle_digest&&bundle.phase_result_source&&prior.state.status==="STOPPED"&&
+        feedback?.error_code==="FINDING_ORIGINAL_REFERENCES_REQUIRED","PHASE_WORKER_ML_FINDING_CORRECTION_NOT_APPLICABLE");
+      const {review_run_id:_priorRun,...priorIdentity}=bundle.phase_result_source!;
+      requireThat(digest(priorIdentity)===digest(evidenceIdentity),"PHASE_WORKER_ML_FINDING_CORRECTION_SOURCE_CHANGED");
+    }
     const registeredTask=originalTask?project!.freezeTask(task,originalTask.source):undefined;
     if(mode==="audit") {
       await fence();

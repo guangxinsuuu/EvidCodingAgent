@@ -5,7 +5,8 @@ import {assessCapabilityGap} from "./capability-gap.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
 import {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} from "./phase-finding.js";
 import {mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-settlement-evidence.js";
-import {validatePhaseResultParent,type PhaseResultReviewBundle} from "./phase-result-source.js";
+import {saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reevaluation-admission-evidence.js";
+import {phaseResultRequestId,saasAdmissionReviewProfile,validatePhaseResultParent,type PhaseResultReviewBundle} from "./phase-result-source.js";
 import {repairRecheckPrompt,repairRecheckDiagnosticPrompt,repairRecheckReadStatus,repairRecheckDiagnosticRequestId,
   type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
 import { assessReviewBasis } from "./review-planning.js";
@@ -96,7 +97,7 @@ export class Runtime {
     modules["observation-definitions.js"]=sha(readFileSync(new URL("observation-definitions.js",import.meta.url),"utf8"));
     for (const path of ["planning-capability-registry.js", "profiled-phase-planning.js",
       "business-packs/saas-support-contracts.js", "business-packs/saas-support-planning.js",
-      "business-packs/saas-support-phase-fixtures.js",
+      "business-packs/saas-support-phase-fixtures.js", "business-packs/saas-reevaluation-admission-evidence.js",
       "business-packs/saas-support-admission-effect.js", "business-packs/ml-lease-recovery-planning.js",
       "business-packs/ml-lease-recovery-finding.js", "business-packs/ml-lease-settlement-evidence.js",
       "registered-review.js", "business-pack-installation.js", "../../contracts/dist/review-task.js"]) {
@@ -135,6 +136,8 @@ export class Runtime {
       phase_assertion_policy_sha256: phaseAssertionPolicyDigest,
       phase_finding_policy_sha256:phaseFindingPolicyDigest,
       ml_lease_settlement_policy_sha256:mlLeaseSettlementPolicyDigest,
+      ...(config.phaseResultSource?.identity.review_profile===saasAdmissionReviewProfile?
+        {saas_reevaluation_admission_policy_sha256:saasReevaluationAdmissionPolicyDigest}:{}),
       product_registry_sha256: sha(readFileSync(new URL("../../../config/external-products.v1.json", import.meta.url), "utf8")),
       source_registry_sha256: sha(readFileSync(new URL("../../../config/source-publications.v1.json", import.meta.url), "utf8")),
       additional_source_registries_sha256: Object.fromEntries(["phase-acceptance-publications.v1.json", "upstream-publications.v1.json", "upstream-review-request.v1.json"]
@@ -227,7 +230,9 @@ export class Runtime {
             [request.predecessor_run_id, scope]);
           const original = parent.rows[0],old = original?.request;
           const diagnostic=bundle.repair_recheck_source?.schema_version===2?bundle.repair_recheck_source:undefined;
-          const predecessorRequestId=old&&diagnostic?repairRecheckDiagnosticRequestId(old.request_id,diagnostic.permit_id):old?.request_id;
+          const phase=bundle.phase_result_source;
+          const predecessorRequestId=old&&diagnostic?repairRecheckDiagnosticRequestId(old.request_id,diagnostic.permit_id):
+            old&&phase?phaseResultRequestId(old.request_id,phase.permit_id,phase.review_profile):old?.request_id;
           requireThat(predecessorRequestId === request.request_id && old?.requester_ref === request.requester_ref && old.revision < request.revision,
             "REVIEW_PREDECESSOR_MISMATCH");
           if(bundle.phase_result_source) {
@@ -241,6 +246,11 @@ export class Runtime {
               const parentTask=this.project.admit(parentBundle,original.review_task);
               requireThat(digest(parentTask.source)===digest(task?.source),"REGISTERED_PHASE_RESULT_SOURCE_CHANGED",409);
               validatePhaseResultParent(parentBundle,bundle as PhaseResultReviewBundle);
+            }
+            if(phase?.review_profile===saasAdmissionReviewProfile) {
+              // 补充验收有独立任务键，业务范围、旧规则、父包与原许可仍须逐字相符。
+              validatePhaseResultParent(validateBundle(original.bundle),bundle as PhaseResultReviewBundle);
+              requireThat(!this.project&&original.status==="STOPPED","PHASE_RESULT_SCOPED_LOCAL_PARENT_REQUIRED",409);
             }
           }
           if(bundle.repair_recheck_source) {
@@ -863,7 +873,7 @@ export class Runtime {
     if(p.action_kind==="REPORT_FINDING")return {status:"NEEDS_REVISION",error_code:error,
       issues:[{code:error,path,message:"只能引用当前 finding_assessment.basis；不得扩大要求、遗漏原件或同步改写假设。"}],
       current_basis_ref:assessPhaseFinding(row.bundle,row.state).basis?.ref??null,
-      correction:"Use the current finding_assessment.basis ref, exact requirement and all evidence_material_refs. Keep hypothesis_updates empty. Summary and unresolved causes remain unverified annotations. Return a complete corrected action within the same finite repair allowance."};
+      correction:"Use the exact current finding_assessment.basis ref. In the model action omit the outer requirement_refs, evidence_refs and hypothesis_updates; Runtime expands the verified originals. Summary and unresolved causes remain unverified annotations. Return a corrected action within the same finite repair allowance."};
     const selected=currentSelection(row.bundle,row.state);
     return {status:"NEEDS_REVISION",error_code:error,issues:[{code:error,path,message:"修正当前规划引用或绑定；不要修改要求、伪造假设或复用过期选择。"}],
       allowed_references:{hypothesis_refs:row.state.hypotheses.map(h=>({ref:h.id,status:h.status})),requirement_refs:row.bundle.requirement_refs,

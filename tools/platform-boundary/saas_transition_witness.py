@@ -10,9 +10,33 @@ from pathlib import Path
 import sys
 from uuid import UUID
 
+from guarded_phase import executor_digest
 from phase_evidence import EvidenceError, digest, load_live, read_private, require
 from phase_result_handoff import SIDES
 from qa_approved_phase import ApprovedPhaseInstallation, ROOT
+
+
+# 4a25385 → 6d51778 在许可绑定的组件中只改了 product_repository.py 的 GitHub 来源绑定。
+# 仅识别这一对完整执行器摘要。实际重验仍经过原计划、许可、源 ACL 与独立 QA 回执。
+_READ_COMPATIBILITY = {
+    "d57b84e6fe7d2af57f937fd41a2f2f751b2fe22596e12eb60a38d772ade3f23e":
+        "2175f3071f7a252329e8e3ec5e09d41461b2f80c7af466ef10ce89a2b5420508",
+}
+
+
+class _RecordedPhaseOriginals(ApprovedPhaseInstallation):
+    """只供已结算来源读取入口使用。普通准入、恢复与派发继续要求现行准确执行器摘要。"""
+
+    def verified_plan(self, binding, *, historical=False):
+        require(historical is True, "TRANSITION_WITNESS_HISTORICAL_READ_ONLY")
+        current = executor_digest()
+        previous = _READ_COMPATIBILITY.get(current)
+        expected = binding["executor_digest"]
+        handoff = self.current_plan(historical=True)
+        require(handoff["binding_digest"] == binding["plan_binding_digest"] and
+                (expected == current or previous is not None and expected == previous),
+                "QA_PHASE_EXECUTION_BASIS_CHANGED")
+        return handoff
 
 
 def transition_witness(case, operations, qa, candidate_sha):
@@ -67,9 +91,9 @@ def transition_witness(case, operations, qa, candidate_sha):
                                  for check in qa["failed_checks"] if check["label"] == label]}
 
 
-def load_transition_witnesses(config_path, permit_id):
+def load_transition_originals(config_path, permit_id, *, refine_case=transition_witness):
     """重授权原许可及 QA → 读取当前原操作 → 复核 QA 使用过同一份输入 → 有界调查事实。"""
-    installation = ApprovedPhaseInstallation(config_path.absolute(), check_resources=False)
+    installation = _RecordedPhaseOriginals(config_path.absolute(), check_resources=False)
     phase = installation.phase
     descriptor = installation.results(permit_id)
     raw = read_private(ROOT / descriptor["output"], limit=2 * 1024 * 1024)
@@ -92,8 +116,14 @@ def load_transition_witnesses(config_path, permit_id):
         require(sha256(qa_raw).hexdigest() == receipt["input_sha256"] and json.loads(qa_raw) == request,
                 "TRANSITION_WITNESS_QA_INPUT_CHANGED")
         sides[side] = {"candidate_sha": result["candidate_sha"], "independent_qa": qa["original_ref"],
-                       "cases": [transition_witness(case, snapshot["operations"], qa, result["candidate_sha"])
+                       "cases": [refine_case(case, snapshot["operations"], qa, result["candidate_sha"])
                                  for case in request["cases"]]}
+    return handed, sides
+
+
+def load_transition_witnesses(config_path, permit_id):
+    handed, sides = load_transition_originals(config_path, permit_id)
+    evidence = handed["evidence"]
     witness = {"schema_version": 1, "status": "PAIRED_TRANSITION_EVIDENCE_REVALIDATED", "run_id": evidence["run_id"],
                "permit_id": str(permit_id), "paired_evidence_digest": handed["evidence_digest"],
                "sides": sides, "failure_attribution": "NOT_ESTABLISHED", "current_candidate_coverage": [],

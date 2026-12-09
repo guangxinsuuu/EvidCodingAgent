@@ -3,7 +3,8 @@ import {phaseContract} from "./business-packs/saas-support-contracts.js";
 import {bindPhaseAssertion,phaseAssertionPolicy} from "./phase-assertions.js";
 import {bindMlLeaseFinding,mlLeaseFindingPolicyDigest,mlLeasePairMatches,mlLeaseQaOriginal} from "./business-packs/ml-lease-recovery-finding.js";
 import {bindMlLeaseSettlementFinding,mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-settlement-evidence.js";
-import {validatePhaseResultBinding} from "./phase-result-source.js";
+import {bindSaasReevaluationAdmission,saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reevaluation-admission-evidence.js";
+import {saasAdmissionReviewProfile,validatePhaseResultBinding} from "./phase-result-source.js";
 import {verifiedReadReceipt} from "./working-evidence.js";
 import {assessReviewBasis} from "./review-planning.js";
 import {digest,sha,requireThat,type Json,type ReleaseBundle,type RunState,type Material} from "./types.js";
@@ -114,6 +115,10 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
     bindMlLeaseSettlementFinding(source,plan,comparison.settlement_review,paired,qa,contract.fixture):undefined;
   if(Object.hasOwn(comparison,"settlement_review")&&!settlement)
     return result("CONFLICTING_EVIDENCE","NATIVE_SETTLEMENT_WITNESS_SCOPE_MISMATCH");
+  const admission=source.review_profile===saasAdmissionReviewProfile?
+    bindSaasReevaluationAdmission(source,plan,comparison.transition_review,paired,qa):undefined;
+  if((Object.hasOwn(comparison,"transition_review")||source.review_profile===saasAdmissionReviewProfile)&&!admission)
+    return result("CONFLICTING_EVIDENCE","SAAS_ADMISSION_WITNESS_SCOPE_MISMATCH");
   if(!settlement&&paired.status!=="OBSERVED_PAIR")return result("INCOMPLETE","COMPLETE_PAIRED_OBSERVATIONS_REQUIRED");
   const values:{main:boolean;control:boolean}[]=settlement?[{main:true,control:true},{main:false,control:true}]:[];
   const proofs:Json[]=[];
@@ -154,10 +159,10 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
       !object(paired.assertion_results)||digest(paired.assertion_results[side!]??null)!==digest(stated)||
       (row.scoped_result==="PASS_SCOPED_DETERMINISTIC_CHECKS"&&stated.satisfied!==true))
       return result("CONFLICTING_EVIDENCE","ASSERTION_OR_PAIR_CONTRADICTS_ORIGINAL");
-    // 只接受当前观察对应的原生失败项；其余失败可能意味着环境、输入前提或
-    // 相邻业务义务损坏，需要回主图调查，不能直接当成该项代码反例。
+    // 默认拒绝当前观察之外的 QA 失败。客服受理见证已单独核验全部原 QA 项、
+    // 新事实时序和对照。只对它允许带着已分类的下游失败登记此项受理反例。
     if(!Array.isArray(follow.failed_checks)||!Array.isArray(follow.findings)||
-      follow.failed_checks.some(check=>!object(check)||check.status!=="FAIL"||check.stage!=="transition"||
+      !admission&&follow.failed_checks.some(check=>!object(check)||check.status!=="FAIL"||check.stage!=="transition"||
         !profiles.includes(String(check.label))||!(allowedChecks as string[]).includes(String(check.name))))
       return result("PRECONDITION_OR_OTHER_FAILURE","UNRELATED_OR_UNCLASSIFIED_QA_FAILURE");
     if((row.scoped_result==="FAIL")!==(follow.failed_checks.length>0))
@@ -181,12 +186,15 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
     observation_field:field,main_case:plan.main_case,control_case:plan.control_case,expected_value:assertion.expected_value,
     actual:{baseline:values[0],candidate:values[1]},assertion,
     baseline_relation:String(values[0]!.main)===assertion.expected_value?"BASELINE_SATISFIES_CANDIDATE_VIOLATES":"BOTH_SIDES_VIOLATE",
-    original_qa:proofs,finding_policy_digest:settlement?mlLeaseSettlementPolicyDigest:native?mlLeaseFindingPolicyDigest:phaseFindingPolicyDigest,
+    original_qa:proofs,finding_policy_digest:admission?saasReevaluationAdmissionPolicyDigest:
+      settlement?mlLeaseSettlementPolicyDigest:native?mlLeaseFindingPolicyDigest:phaseFindingPolicyDigest,
     ...(settlement?{independent_settlement_witness:settlement}:{}),
+    ...(admission?{independent_admission_witness:admission}:{}),
     evidence_material_refs:evidenceMaterialRefs,read_receipt_refs:readReceiptRefs,
     failure_attribution:"NOT_ESTABLISHED",model_forecast_is_evidence:false,full_requirement_verified:false,
     semantic_quality_status:"NOT_FULLY_EVALUATED",repair_authorized:false,release_authorized:false,final_eligible:false};
   const fingerprint=digest(facts);
-  return {status:"SCOPED_FAILURE_SUPPORTED",reason:settlement?"ORIGINAL_QUEUE_ENTRY_UNSETTLED_AT_DEADLINE":"CURRENT_NATIVE_OBSERVATION_VIOLATES_BOUND_RULE",basis:{
+  return {status:"SCOPED_FAILURE_SUPPORTED",reason:admission?"EXPLICIT_REEVALUATION_REUSED_ORIGINAL_JOB":
+    settlement?"ORIGINAL_QUEUE_ENTRY_UNSETTLED_AT_DEADLINE":"CURRENT_NATIVE_OBSERVATION_VIOLATES_BOUND_RULE",basis:{
     ...facts,ref:"finding-basis:"+fingerprint,digest:fingerprint}};
 }

@@ -4,6 +4,7 @@ import {constants} from "node:fs";
 import {open,realpath} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
 import path from "node:path";
+import {mlSettlementFindingReviewProfile,saasAdmissionReviewProfile,type PhaseResultReviewProfile} from "@egap/verify-runtime/review-inputs";
 import {createBoundedReadMcpServer,McpArchiveReader,type ArchiveRead,type ArchiveReadResult,type BoundedReadRegistry} from "./evidence-mcp.js";
 
 type Json=Record<string,unknown>;
@@ -61,12 +62,13 @@ export interface PhaseResultGrant {
   review_run_id:string; parent_run_id:string; permit_id:string; config_file:string;
   baseline_sha:string; candidate_sha:string; plan_binding_digest:string;
   permit_binding_digest:string; evidence_digest:string; parent_bundle_digest:string;
+  review_profile?:PhaseResultReviewProfile;
 }
 export interface FreshPhaseResultPort {readFresh(grant:Readonly<PhaseResultGrant>):Promise<unknown>}
 export type PhaseResultParent = Omit<PhaseResultGrant,"plan_binding_digest"|"permit_binding_digest"|"evidence_digest">;
 /** 仅供受信启动器发现已完成原件的摘要；MCP 不暴露此入口。 */
 export interface PhaseResultBootstrapPort extends FreshPhaseResultPort {bindCurrent(parent:PhaseResultParent):Promise<PhaseResultGrant>}
-export type NativePhaseResultProtocol="saas-phase-v1"|"saas-qa-approved-v1"|"ml-lease-v1"|"ml-lease-settlement-v1";
+export type NativePhaseResultProtocol="saas-phase-v1"|"saas-qa-approved-v1"|"ml-lease-v1"|"ml-lease-settlement-v1"|PhaseResultReviewProfile;
 export interface PhaseResultMaterial {material_ref:string;kind:"CURRENT_PHASE_RESULT";title:string;sha256:string;content:string;
   provenance:{parent_run_id:string;parent_bundle_digest:string;permit_id:string;permit_binding_digest:string;plan_binding_digest:string;
     baseline_sha:string;candidate_sha:string;evidence_digest:string}}
@@ -99,13 +101,18 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
     // 协议仅由可信 Worker 的安装配置选择。模型、MCP 和候选均不能注入命令或环境变量。
     const settlement=this.protocol==="ml-lease-settlement-v1";
     const ml=this.protocol==="ml-lease-v1"||settlement;
+    const scopedAdmission=this.protocol===saasAdmissionReviewProfile;
+    requireThat(scopedAdmission===(grant.review_profile===saasAdmissionReviewProfile),"PHASE_RESULT_REVIEW_PROFILE_MISMATCH");
+    requireThat(grant.review_profile!==mlSettlementFindingReviewProfile||settlement,"PHASE_RESULT_REVIEW_PROFILE_MISMATCH");
     const qaApproved=this.protocol==="saas-qa-approved-v1";
     const command=path.join(root,ml?"tools/product-boundary/.venv/bin/python":"services/genai-support-sut/.venv/bin/python");
     const args=ml ? [path.join(root,"tools/ml-inference",settlement?"lease_settlement_witness.py":"lease_result_handoff.py"),
       "--config",config,"--permit-id",grant.permit_id,...(settlement?["--phase-source"]:[])] :
-      [path.join(root,"tools/platform-boundary",qaApproved?"qa_approved_phase.py":"phase_review.py"),
-        "results","--config",config,"--permit-id",grant.permit_id];
-    const limit=ml?512_000:16_384;
+      scopedAdmission?[path.join(root,"tools/platform-boundary","saas_reevaluation_admission.py"),
+        "--config",config,"--permit-id",grant.permit_id,"--phase-source"] :
+        [path.join(root,"tools/platform-boundary",qaApproved?"qa_approved_phase.py":"phase_review.py"),
+          "results","--config",config,"--permit-id",grant.permit_id];
+    const limit=ml||scopedAdmission?512_000:16_384;
     const raw=await new Promise<string>((resolve,reject)=>{
       const child=spawn(command,args,{cwd:root,detached:true,stdio:["ignore","pipe","ignore"],env:{
         PATH:process.env.PATH,LANG:process.env.LANG ?? "en_US.UTF-8",PYTHONNOUSERSITE:"1",PYTHONDONTWRITEBYTECODE:"1"}});
@@ -129,6 +136,13 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
         summary.evidence.run_id===grant.parent_run_id,"PHASE_RESULT_READER_BINDING_MISMATCH");
       return summary;
     }
+    if(scopedAdmission) {
+      requireThat(record(summary)&&summary.status==="PHASE_RESULT_HANDOFF_READY"&&hash(summary.evidence_digest)&&
+        record(summary.evidence)&&record(summary.evidence.transition_review)&&summary.evidence.run_id===grant.parent_run_id,
+        "PHASE_RESULT_READER_BINDING_MISMATCH");
+      this.assertQaApproval(summary);
+      return summary;
+    }
     requireThat(record(summary) && summary.status==="PHASE_RESULT_HANDOFF_READY" && summary.run_id===grant.parent_run_id &&
       hash(summary.evidence_digest) && hash(summary.output_sha256) && typeof summary.output==="string" &&
       /^artifacts\/phase-review-executions\/[a-f0-9]{32}\/paired-result\.private\.json$/.test(summary.output),"PHASE_RESULT_READER_BINDING_MISMATCH");
@@ -139,13 +153,14 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
     requireThat(createHash("sha256").update(bytes).digest("hex")===summary.output_sha256,"PHASE_RESULT_ORIGINAL_BYTES_CHANGED");
     const value:unknown=JSON.parse(bytes.toString("utf8"));
     requireThat(record(value) && value.evidence_digest===summary.evidence_digest,"PHASE_RESULT_READER_BINDING_MISMATCH");
-    if(qaApproved) {
-      const doc=value as Json,body=doc.evidence;
-      requireThat(doc.plan_approval_authority==="LOCAL_QA_REVIEWED_SCOPED_PHASE"&&record(body)&&record(body.plan_approval)&&
-        body.plan_approval.authority===doc.plan_approval_authority&&hash(body.plan_approval.review_id)&&
-        uuid(body.plan_approval.decision_command_id)&&hash(body.plan_approval.draft_binding_digest),"PHASE_RESULT_QA_PLAN_APPROVAL_REQUIRED");
-    }
+    if(qaApproved)this.assertQaApproval(value as Json);
     return value as Json;
+  }
+  private assertQaApproval(doc:Json):void {
+    const body=doc.evidence;
+    requireThat(doc.plan_approval_authority==="LOCAL_QA_REVIEWED_SCOPED_PHASE"&&record(body)&&record(body.plan_approval)&&
+      body.plan_approval.authority===doc.plan_approval_authority&&hash(body.plan_approval.review_id)&&
+      uuid(body.plan_approval.decision_command_id)&&hash(body.plan_approval.draft_binding_digest),"PHASE_RESULT_QA_PLAN_APPROVAL_REQUIRED");
   }
 }
 
@@ -156,6 +171,7 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
   register(grant:PhaseResultGrant):void {
     const keys=["review_run_id","parent_run_id","permit_id","config_file","baseline_sha","candidate_sha",
       "plan_binding_digest","permit_binding_digest","evidence_digest","parent_bundle_digest"];
+    if(grant.review_profile===saasAdmissionReviewProfile||grant.review_profile===mlSettlementFindingReviewProfile)keys.push("review_profile");
     requireThat(record(grant) && Object.keys(grant).length===keys.length && keys.every(key=>Object.hasOwn(grant,key)) &&
       [grant.review_run_id,grant.parent_run_id,grant.permit_id].every(uuid) && grant.review_run_id!==grant.parent_run_id &&
       [grant.baseline_sha,grant.candidate_sha].every(v=>/^[a-f0-9]{40}$/.test(v)) &&
@@ -175,6 +191,10 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
       original.source_access==="REAUTHORIZED_FOR_THIS_READ_ONLY" && original.fresh_business_execution===false &&
       record(original.evidence),"PHASE_RESULT_FRESH_ORIGINAL_REQUIRED");
     const evidence=(original as Json).evidence as Json;
+    requireThat(Object.hasOwn(evidence,"transition_review")===(grant!.review_profile===saasAdmissionReviewProfile),
+      "PHASE_RESULT_REVIEW_PROFILE_MISMATCH");
+    requireThat(grant!.review_profile!==mlSettlementFindingReviewProfile||record(evidence.settlement_review),
+      "PHASE_RESULT_REVIEW_PROFILE_MISMATCH");
     requireThat(evidence.schema_version===1 && evidence.kind==="PAIRED_PHASE_OBSERVATIONS" &&
       evidence.authority==="LOCAL_TRUSTED_CONTROLLER_ORIGINAL_COMPLETIONS" && evidence.run_id===grant!.parent_run_id &&
       evidence.parent_bundle_digest===grant!.parent_bundle_digest &&
@@ -206,6 +226,7 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
       ["comparison","B/C 实际观察、业务断言与预测比较",{comparison:evidence.comparison,sides:evidence.sides,
         ...(evidence.plan_approval?{plan_approval:evidence.plan_approval}:{}),
         ...(evidence.settlement_review?{settlement_review:evidence.settlement_review}:{}),
+        ...(evidence.transition_review?{transition_review:evidence.transition_review}:{}),
         ...(controlComparison?{versioned_control_comparisons:controlComparison}:{}),
         ...(evidence.result_profile==="ml-lease-v1"?{result_profile:evidence.result_profile}:{}),
         final_eligible:false,release_authorized:false,scope:"SCOPED_OBSERVATIONS_NOT_FULL_BUSINESS_PASS"}],

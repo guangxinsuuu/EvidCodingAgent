@@ -1,5 +1,9 @@
 import {digest,requireThat,type Json,type ReleaseBundle,type EvidenceReadPort,type RunState} from "./types.js";
 
+export const saasAdmissionReviewProfile = "saas-reevaluation-admission-v1" as const;
+export const mlSettlementFindingReviewProfile = "ml-settlement-finding-v2" as const;
+export type PhaseResultReviewProfile = typeof saasAdmissionReviewProfile | typeof mlSettlementFindingReviewProfile;
+
 export interface PhaseResultTaskBinding {
   schema_version:1;kind:"PAIRED_PHASE_RESULT_REVIEW";
   review_run_id:string;parent_run_id:string;parent_bundle_digest:string;
@@ -7,6 +11,7 @@ export interface PhaseResultTaskBinding {
   baseline_sha:string;candidate_sha:string;materials:{material_ref:string;sha256:string}[];
   authority:"LOCAL_TRUSTED_CONTROLLER_ORIGINAL_COMPLETIONS";
   business_execution_authorized:false;inherits_parent_coverage:false;release_authorized:false;
+  review_profile?:PhaseResultReviewProfile;
 }
 export type PhaseResultReviewBundle=ReleaseBundle & {phase_result_source:PhaseResultTaskBinding};
 /** 仅受信启动器可注入；模型不能提供 endpoint/token、结果原件或授权回执。 */
@@ -18,6 +23,11 @@ const uuid=(v:unknown)=>typeof v==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f
 const hash=(v:unknown)=>typeof v==="string"&&/^[a-f0-9]{64}$/.test(v);
 const record=(v:unknown):v is Json=>v!==null&&typeof v==="object"&&!Array.isArray(v);
 
+/** 一次指定验收版本的补充审查使用同一许可的独立任务身份。模型、种子与预算不进入键。 */
+export function phaseResultRequestId(parentRequestId:string,permitId:string,profile?:PhaseResultReviewProfile):string {
+  return profile ? "phase-result-review:"+digest({parentRequestId,permitId,profile}) : parentRequestId;
+}
+
 /** 纯结构门禁；来源真实权限与原 QA 完成事实仍由 PhaseResultSourcePort 现场核验。 */
 export function validatePhaseResultBinding(bundle:ReleaseBundle):void {
   const source=(bundle as ReleaseBundle & {phase_result_source?:unknown}).phase_result_source;
@@ -28,6 +38,10 @@ export function validatePhaseResultBinding(bundle:ReleaseBundle):void {
   const keys=["schema_version","kind","review_run_id","parent_run_id","parent_bundle_digest","permit_id","permit_binding_digest",
     "plan_binding_digest","evidence_digest","baseline_sha","candidate_sha","materials","authority","business_execution_authorized",
     "inherits_parent_coverage","release_authorized"];
+  const product=bundle.product_binding?.product_id;
+  if(record(source)&&(source.review_profile===saasAdmissionReviewProfile&&product==="evid-support"||
+      source.review_profile===mlSettlementFindingReviewProfile&&product==="ml-inference"))
+    keys.push("review_profile");
   requireThat(record(source)&&Object.keys(source).length===keys.length&&keys.every(key=>Object.hasOwn(source,key))&&
     source.schema_version===1&&source.kind==="PAIRED_PHASE_RESULT_REVIEW"&&bundle.schema_version===2&&
     [source.review_run_id,source.parent_run_id,source.permit_id].every(uuid)&&source.review_run_id!==source.parent_run_id&&
@@ -55,10 +69,11 @@ export function phaseResultBinding(bundle:ReleaseBundle):PhaseResultTaskBinding|
 export function validatePhaseResultParent(parent:ReleaseBundle,next:PhaseResultReviewBundle):void {
   const {phase_result_source:source,...rest}=next;
   requireThat(parent.review_request&&next.review_request&&!parent.phase_result_source&&
+    next.review_request.request_id===phaseResultRequestId(parent.review_request.request_id,source.permit_id,source.review_profile)&&
     next.review_request.revision===parent.review_request.revision+1&&
     next.review_request.predecessor_run_id===source.parent_run_id,"PHASE_TASK_RULE_SCOPE_CHANGED",409);
   const restored={...rest,materials:next.materials.filter(m=>m.kind!=="CURRENT_PHASE_RESULT"),
-    review_request:{...next.review_request,revision:parent.review_request.revision,
+    review_request:{...next.review_request,request_id:parent.review_request.request_id,revision:parent.review_request.revision,
       predecessor_run_id:parent.review_request.predecessor_run_id}};
   const parentDigest=digest(parent);
   requireThat(parentDigest===source.parent_bundle_digest&&digest(restored)===parentDigest,"PHASE_TASK_RULE_SCOPE_CHANGED",409);

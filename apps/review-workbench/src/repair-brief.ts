@@ -12,7 +12,7 @@ const findingId=/^finding:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/;
 
 /** 同一只读 PG 截面固定原审查、原始 Finding 动作及已消费提案。 */
 async function readRepairBasis(input:PhaseResultWorkerInput) {
-  const runId=phaseResultRunId(input.parentRunId,input.permitId);
+  const runId=phaseResultRunId(input.parentRunId,input.permitId,input.reviewProfile);
   const client=new pg.Client({connectionString:input.databaseUrl,connectionTimeoutMillis:3500,
     statement_timeout:4000,query_timeout:4500,application_name:"egap_repair_brief_readonly"});
   try {
@@ -64,7 +64,8 @@ export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput) {
   requireThat(digest(prior.source)===digest(followUp.source),"REPAIR_BRIEF_REVIEW_SOURCE_CHANGED");
   const port=new LocalPhaseResultPort(input.nativeResultProtocol);
   const grant=await port.bindCurrent({review_run_id:run.id,parent_run_id:parent.id,permit_id:input.permitId,config_file:input.phaseConfigFile,
-    baseline_sha:input.baselineSha,candidate_sha:input.candidateSha,parent_bundle_digest:parent.bundle_digest});
+    baseline_sha:input.baselineSha,candidate_sha:input.candidateSha,parent_bundle_digest:parent.bundle_digest,
+    ...(input.reviewProfile?{review_profile:input.reviewProfile}:{})});
   const registry=new RegisteredPhaseResults(port);
   registry.register(grant);
   const reconstructed=await assemblePhaseResultTask(parentBundle,grant,registry);

@@ -6,7 +6,8 @@ import {createServer} from "node:http";
 import type {AddressInfo} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {digest,validateBundle,phaseResultReadStatus,type ReleaseBundle,type Json,type RunState} from "@egap/verify-runtime/review-inputs";
+import {digest,validateBundle,phaseResultReadStatus,phaseResultRequestId,saasAdmissionReviewProfile,type ReleaseBundle,
+  type Json,type RunState} from "@egap/verify-runtime/review-inputs";
 import {Runtime,type RuntimeConfig} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
 import {launchGraph} from "./evidence-worker.js";
@@ -163,6 +164,38 @@ test("result task uses one stable run, increments request revision and preserves
   assert.throws(()=>continueLocalPlanning(parent,changed,{...confirmation,bundle_digest:digest(parent)}),/RULE_SCOPE_CHANGED/);
   assert.equal((await authorizePhaseResultTask(task,f.registry)).reusable_authorization,false);
   f.deny();await assert.rejects(authorizePhaseResultTask(task,f.registry),/SOURCE_ACCESS_DENIED/);
+});
+
+test("versioned admission review can share a permit with the original task without sharing its revision identity",async()=>{
+  const parent=parentBundle(),url="https://github.com/guangxinsuuu/EvidSupportSUT.git",prefix="services/genai-support-sut/";
+  parent.input_provenance="REGISTERED_EXTERNAL_PRODUCT";
+  parent.product_binding={schema_version:1,product_id:"evid-support",logical_prefix:prefix,repository_url:url,
+    baseline:{commit:parent.baseline_sha,tree:"1".repeat(40)},candidate:{commit:parent.candidate_sha,tree:"2".repeat(40)},
+    egap_commit:"3".repeat(40),authority:"OPERATOR_REGISTERED_LOCAL_CHECKOUT",remote_attestation:false};
+  const request=parent.review_request!;
+  parent.review_request={...request,baseline:{...request.baseline,source_ref:url},candidate:{...request.candidate,source_ref:url}};
+  Object.assign(parent.materials[0]!,{path:prefix+"src/example.py",source_path:"src/example.py",repository_id:"evid-support"});
+  const f=fixture(digest(parent));
+  const legacy={...f.grant,review_run_id:phaseResultRunId(f.grant.parent_run_id,f.grant.permit_id)};
+  f.registry.register(legacy);
+  const original=await assemblePhaseResultTask(parent,legacy,f.registry);
+  const review_profile=saasAdmissionReviewProfile;
+  const grant={...legacy,review_profile,review_run_id:phaseResultRunId(legacy.parent_run_id,legacy.permit_id,review_profile),
+    evidence_digest:"9".repeat(64)};
+  const fresh={...f.original,evidence_digest:grant.evidence_digest,
+    evidence:{...f.original.evidence,transition_review:{status:"UNIT_TEST_SOURCE_FIXTURE"}}};
+  const scoped=new RegisteredPhaseResults({async readFresh(){return fresh;}});
+  scoped.register(grant);
+  const task=await assemblePhaseResultTask(parent,grant,scoped);
+  assert.notEqual(grant.review_run_id,legacy.review_run_id);
+  assert.notEqual(task.review_request!.request_id,original.review_request!.request_id);
+  assert.equal(task.review_request!.revision,original.review_request!.revision);
+  assert.equal(task.review_request!.request_id,phaseResultRequestId(parent.review_request!.request_id,legacy.permit_id,review_profile));
+  assert.deepEqual(task.review_request!.requirements,original.review_request!.requirements);
+  assert.equal((await authorizePhaseResultTask(task,scoped)).reusable_authorization,false);
+  await assert.rejects(authorizePhaseResultTask(task,f.registry),/PHASE_RESULT_SCOPE_DENIED/);
+  const missing=structuredClone(task);delete missing.phase_result_source.review_profile;
+  await assert.rejects(authorizePhaseResultTask(missing,scoped),/PHASE_TASK_MANIFEST_CHANGED/);
 });
 
 for(const revokeDuringModel of [false,true])test(revokeDuringModel

@@ -19,6 +19,7 @@ export class McpPhaseResultSource implements PhaseResultSourcePort {
     const modules=Object.fromEntries(["phase-result-mcp.js","phase-result-task.js","phase-result-source.js","evidence-mcp.js"].map(name=>
       [name,createHash("sha256").update(readFileSync(new URL(name,import.meta.url))).digest("hex")]));
     this.identity={kind:"LOCAL_PHASE_RESULT_MCP",protocol:"2025-06-18",binding_digest:digest(boundTask.phase_result_source),
+      ...(boundTask.phase_result_source.review_profile?{review_profile:boundTask.phase_result_source.review_profile}:{}),
       adapter_build_sha256:digest(modules)};
   }
   async authorize(bundle:PhaseResultReviewBundle) {

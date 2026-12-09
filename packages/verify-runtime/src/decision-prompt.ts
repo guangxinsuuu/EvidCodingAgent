@@ -168,7 +168,13 @@ function projectFindingEvidence(assessment:Json):Json {
   if(assessment.status!=="SCOPED_FAILURE_SUPPORTED"||!basis||!Array.isArray(originals)||originals.length!==2||
     !originals.every(row=>row&&typeof row==="object"&&!Array.isArray(row)&&typeof row.side==="string"&&row.qa_receipt&&
       Array.isArray(row.failed_checks)&&Array.isArray(row.semantic_review_items)))return assessment;
-  return {...assessment,basis:{...basis,original_qa:originals.map(row=>({
+  const admission=basis.independent_admission_witness as Json|undefined;
+  // 本机原件中保留五步回执；模型先获得独立见证、对照及原 QA 缺项，可按精确坐标回看。
+  const projectedAdmission=admission?{status:admission.status,witness_digest:admission.witness_digest,
+    original_result_digest:admission.original_result_digest,actual:admission.actual,
+    scope:"SEALED_NEW_FACTS_EXPLICIT_REEVALUATION_ADMISSION_ONLY"}:undefined;
+  return {...assessment,basis:{...basis,...(projectedAdmission?{independent_admission_witness:projectedAdmission}:{}),
+    original_qa:originals.map(row=>({
     side:row.side,qa_binding_digest:row.qa_binding_digest,qa_receipt:row.qa_receipt,scoped_result:row.scoped_result,
     failed_checks:row.failed_checks,semantic_review_count:row.semantic_review_items.length,
     ...(Array.isArray(row.incomplete_cases)?{incomplete_cases:row.incomplete_cases}:{}),

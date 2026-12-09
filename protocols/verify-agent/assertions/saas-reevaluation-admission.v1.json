@@ -1,0 +1,21 @@
+{
+  "id": "saas-reevaluation-admission.v1",
+  "schema_version": 1,
+  "authority_scope": "LOCAL_CALIBRATION",
+  "assertion_policy_ref": "phase-r6-assertions.v1",
+  "obligation_ref": "R6:NEW_FACTS_NEW_ASSESSMENT",
+  "observation_field": "new_job_created",
+  "required_profiles": ["late_usage", "post_claim_usage"],
+  "required_transition_failures": ["reevaluation_new_job_and_parent", "reevaluation_uses_changed_facts"],
+  "retained_after_seal_failures": [
+    "eligibility",
+    "proposed_action",
+    "complete_case_has_no_missing_evidence",
+    "frozen_usage_matches_native_readback",
+    "coverage_sealed_finite_scope",
+    "expected_sent_received_sets_closed",
+    "independent_source_coverage_content",
+    "captured_decision_reason_matches_facts",
+    "captured_decision_uses_claim_interval"
+  ]
+}

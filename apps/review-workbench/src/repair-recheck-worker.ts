@@ -84,7 +84,7 @@ function bindOriginal(original:unknown,runId:string,permitId:string,protocol:Rep
 export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"status",abort:AbortSignal):Promise<Json> {
   const installation=await loadInstallation(filename);
   const {prior,permitId,port,protocol}=installation;
-  const findingRun=phaseResultRunId(prior.parentRunId,prior.permitId);
+  const findingRun=phaseResultRunId(prior.parentRunId,prior.permitId,prior.reviewProfile);
   const runId=repairRecheckReviewRunId(findingRun,permitId,protocol===2);
   const lease=await PhaseResultLease.acquire(prior.databaseUrl,runId);
   const signal=AbortSignal.any([abort,lease.signal]);

@@ -58,6 +58,13 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
       reportAttempts++;
       assert.ok((view.allowed_actions as string[]).includes(action));
       assert.match(request.messages[0].content,/REPORT_FINDING is available only/);
+      if(fault==="bound_rule_intake") {
+        const branch=(request.format.oneOf as Json[]).find(item=>((item.properties as Json).action_kind as Json).const===action)!;
+        for(const field of ["requirement_refs","evidence_refs"]) {
+          assert.equal(Object.hasOwn(branch.properties as Json,field),false);
+          delete body[field];
+        }
+      }
       if(fault==="report_unknown"){
         // 第三次模型请求已收到。主动关闭连接，让 Runtime 保留原派发和已证实的独立观察。
         res.destroy();
@@ -181,6 +188,9 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
     assert.equal(((first.finding_assessment as Json).basis as Json).ref,basis.ref);
     assert.ok((first.allowed_actions as unknown[]).includes("REPORT_FINDING"));
     assert.equal(bodies[0]!.action_kind,"REPORT_FINDING");
+    assert.equal(Object.hasOwn(bodies[0]!,"evidence_refs"),false);
+    assert.deepEqual((findings[0]!.proposal as Json).requirement_refs,[basis.requirement_ref]);
+    assert.deepEqual((findings[0]!.proposal as Json).evidence_refs,basis.evidence_material_refs);
   } else if(automaticIntake){
     assert.equal(contexts.length,3);
     const first=contexts[0]!,summary=first.current_paired_observations as Json,close=contexts.at(-1)!;

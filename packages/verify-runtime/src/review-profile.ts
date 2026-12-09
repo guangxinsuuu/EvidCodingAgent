@@ -688,11 +688,12 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
   // 曾把既有假设 ID 写进更新数组。接收端只补缺失的 []，显式错误仍原样拒绝。
   const omit = (action: string, key: string): boolean => key === "requirement_refs" && action === "PLAN_DRAFT" || capabilityFirst(state) && (
     ["SELECT_CAPABILITY","PLAN_DRAFT","NOVEL_CHECK"].includes(action) && ["requirement_refs","hypothesis_refs"].includes(key) ||
+    action === "REPORT_FINDING" && ["requirement_refs","evidence_refs"].includes(key) ||
     ["SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN","REOPEN_PLANNING","NOVEL_CHECK","REPORT_FINDING"].includes(action) && key === "hypothesis_updates" ||
     state.hypotheses.length === 0 && key === "hypothesis_refs");
   const oneOf = branches.filter(b => allowed.includes(b.if.properties.action_kind.const)).map(b => ({
-    // PLAN 的范围只有 draft.requirement_ref 一个来源；外层重复引用由 Runtime 复制。
-    // 这不替模型选择规则，也不扩大范围。其他动作仍需要独立声明涉及的要求。
+    // 计划和限定 Finding 各有唯一已绑定的规则来源，外层重复引用由 Runtime 展开。
+    // 模型继续选择当前依据和撰写观察注解；已有引用仍会进入完整提交校验。
     type: "object", additionalProperties: false,
     required: required.filter(key => !omit(b.if.properties.action_kind.const,key)),
     properties: { decision_frame: shared.decision_frame, action_kind: { const: capabilityFirst(state)?modelActionName(b.if.properties.action_kind.const):b.if.properties.action_kind.const },
@@ -742,6 +743,15 @@ export function expandReviewModelBody(body: Json, bundle?: ReleaseBundle, state?
     if (!selection || typeof selection !== "object") return body;
     return {...body, ...(!("requirement_refs" in body) && typeof selection.requirement_ref === "string" ? {requirement_refs:[selection.requirement_ref]} : {}),
       ...(!("hypothesis_refs" in body) && typeof selection.hypothesis_ref === "string" ? {hypothesis_refs:[selection.hypothesis_ref]} : {})};
+  }
+  if(body.action_kind==="REPORT_FINDING"&&bundle&&state&&capabilityFirst(state)) {
+    const assessment=assessPhaseFinding(bundle,state),basis=assessment.basis;
+    // 只展开本轮已经重验的精确依据。显式提交的旧引用、缺项或额外材料仍原样校验，
+    // 不借机械展开修正模型给错的引用。模型原始回执也独立保存在 calls。
+    if(assessment.status!=="SCOPED_FAILURE_SUPPORTED"||!basis||(payload as Json).basis_ref!==basis.ref)return body;
+    return {...body,
+      ...(!("requirement_refs" in body)?{requirement_refs:[basis.requirement_ref]}:{}),
+      ...(!("evidence_refs" in body)?{evidence_refs:basis.evidence_material_refs}:{})};
   }
   if (body.action_kind !== "PLAN_DRAFT") return body;
   const draft = (payload as Json).draft;
@@ -875,7 +885,7 @@ When normative_assertions is present, its expected_value is the unchanged, versi
 For PURE_FIXTURE, use input_encoding=PAIRED_OVERRIDES_V1. input_contrasts lists 1 to 4 factors: each has one exact input name, main_value and control_value. Choose values that distinguish the changed business relationship, with at least one genuinely different pair. shared_inputs contains only necessary common overrides, usually an empty array; defaults are already retained. Runtime expands these exact values into two independent fixture copies; it does not choose values for you. Do not copy the default input catalog or repeat a name across shared_inputs/input_contrasts. For phase capabilities keep the registered inputs/control_inputs case profiles instead. B versus C predicts the code change; main versus control varies the experimental condition. expected_value is an actual value of the chosen output type, never the output field's name.
 For boolean and enumerated behavior outputs, v2 requires an exact EQUALS assertion. Merely finding a field present cannot distinguish correct and incorrect truth values or business states. If admission_forecast_basis is present, use its axes_ref as source_forecast_axes_ref. Runtime binds separate comparisons for main versus control within a version and control across versions. Omit fields supplied by that binding and retain the separate rule-backed expected_value. Explain the changed guard, main/control contrast and what would falsify the source forecast. Without a source binding give your own uncertain predictions. Real experiments establish behavior.
 Use decision_frame to name the current evidence gap, select its question and give two distinguishable possible observations with their implications/next actions. Explanations are brief auditable work products, not evidence.
-REPORT_FINDING is available only when finding_assessment has a current SCOPED_FAILURE_SUPPORTED basis. That status confirms the original rule, paired observations and independent QA needed for this behavior-level finding. Consider another READ only if a specific gap could change the scoped conclusion. An unresolved implementation cause can be named in unresolved_causes without delaying the finding. Refer to the exact basis_ref, require only its requirement_ref, and cite every evidence_material_ref. Omit hypothesis_updates; Runtime supplies the fixed empty array. Summarize the scoped behavior conflict; model annotations remain unverified. Model forecast errors are not business failures. Incomplete observations, unrelated QA failures and unknown operations require investigation. A finding does not establish root cause, complete coverage, repair permission or release eligibility.
+REPORT_FINDING is available only when finding_assessment has a current SCOPED_FAILURE_SUPPORTED basis. That status confirms the original rule, paired observations and independent QA needed for this behavior-level finding. Consider another READ only if a specific gap could change the scoped conclusion. An unresolved implementation cause can be named in unresolved_causes without delaying the finding. Use the exact basis_ref; Runtime copies its verified requirement and original evidence references. Omit requirement_refs, evidence_refs and hypothesis_updates from the outer action object. Summarize the scoped behavior conflict; model annotations remain unverified. Model forecast errors are not business failures. Incomplete observations, unrelated QA failures and unknown operations require investigation. A finding does not establish root cause, complete coverage, repair permission or release eligibility.
 Discovery, shared finite repair and one review-close call are within the same total budget. The last two discovery turns preserve selection then draft. A repair must be a complete replacement, never a field-only patch. Reads, invalid output and unsuccessful retries still cost budget. Re-selecting does not reset repair allowance. Never fabricate results to finish. CLARIFY and STOP retain uncertainty; neither sends a message or passes the candidate.`;
 
 export const reviewPrompt = `You are EGAP's evidence-driven Test Agent for LOCAL_SYNTHETIC_PLANNING.
