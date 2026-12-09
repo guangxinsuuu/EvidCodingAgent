@@ -255,7 +255,7 @@ test("签名 Final 授权锁定候选和原裁决，预约后撤回立即阻断�
     let active=true;
     const release=new ProtectedFinalReleaseApprovals(database!,final,()=>active?[
       {key_id:"release-owner",reviewer_ref:"owner:release",tenant_id:scope.tenant_id,project_id:scope.project_id,public_key:key.publicKey}]:[]);
-    const ids=[randomUUID(),randomUUID(),randomUUID()];
+    const ids=[randomUUID(),randomUUID(),randomUUID(),randomUUID()];
     t.after(async()=>{
       await release.close();await final.close();
       try {
@@ -288,7 +288,9 @@ test("签名 Final 授权锁定候选和原裁决，预约后撤回立即阻断�
     assert.deepEqual(await release.register(scope,authorization),registered);
     const publisher={app_id:"31",installation_id:"51",repository_id:"22"};
     const prepare=()=>release.prepareCheck(scope,ids[0]!,decision.decision_ref,publisher);
+    const inspect=()=>release.inspectPreparedCheck(scope,ids[0]!,decision.decision_ref);
     await assert.rejects(prepare(),/FINAL_RELEASE_RESERVATION_REQUIRED/);
+    await assert.rejects(inspect(),/FINAL_RELEASE_PUBLICATION_PREPARATION_NOT_FOUND/);
     const [left,right]=await Promise.all(ids.slice(0,2).map(()=>release.reserve(scope,ids[0]!,decision.decision_ref)));
     assert.deepEqual(left,right);
     assert.equal(left!.status,"FINAL_CHECK_RESERVED_FOR_REVALIDATION");
@@ -298,6 +300,14 @@ test("签名 Final 授权锁定候选和原裁决，预约后撤回立即阻断�
     assert.equal(preparations[0].operation_ref,preparations[1].operation_ref);
     assert.equal(preparations[0].prepared_at,preparations[1].prepared_at);
     assert.equal(preparations[0].check_published,false);
+    const staged=await inspect();
+    assert.equal(staged.status,"FINAL_CHECK_PREPARED_FOR_REVALIDATION");
+    assert.equal(staged.operation_ref,preparations[0].operation_ref);
+    assert.equal(staged.prepared_at,preparations[0].prepared_at);
+    await assert.rejects(release.inspectPreparedCheck({...scope,candidate_epoch:2},ids[0]!,decision.decision_ref),
+      /FINAL_RELEASE_APPROVAL_MISMATCH/);
+    await assert.rejects(release.inspectPreparedCheck(scope,ids[0]!,"final:"+"3".repeat(64)),
+      /FINAL_RELEASE_PUBLICATION_PREPARATION_CONFLICT/);
     await assert.rejects(release.prepareCheck(scope,ids[0]!,decision.decision_ref,{...publisher,installation_id:"52"}),
       /FINAL_RELEASE_PUBLICATION_PREPARATION_CONFLICT/);
 
@@ -312,11 +322,22 @@ test("签名 Final 授权锁定候选和原裁决，预约后撤回立即阻断�
       [ids[0]])).rows;
     assert.deepEqual(withdrawn,[{operation_ref:preparations[0].operation_ref}]);
     assert.equal((await sql.query("SELECT reserved_at, revoked_at FROM protected_final_release.approvals WHERE approval_id=$1",[ids[0]])).rowCount,1);
+    const history=await inspect();
+    assert.equal(history.status,"FINAL_CHECK_PREPARATION_WITHDRAWN");
+    assert.equal(history.operation_ref,staged.operation_ref);
+    assert.equal(history.revoked_at,revoked.revoked_at);
+    assert.equal(history.check_published,false);
+    assert.equal(history.release_authorized,false);
 
     const later=(await sql.query<{now:Date}>("SELECT clock_timestamp() AS now")).rows[0]!.now.getTime();
     const expires=new Date(later+1_500);
     const short=signed({...identity,approval_id:ids[1]!,action:"APPROVE",issued_at:new Date(later-500).toISOString(),expires_at:expires.toISOString()});
     await release.register(scope,short);
+    // 一个批准在同一窗口内完成准备，另一个等锁到过期，用同一次时钟推进核验两种状态。
+    const expiresPrepared=signed({...short.authorization,approval_id:ids[3]!});
+    await release.register(scope,expiresPrepared);
+    await release.reserve(scope,ids[3]!,decision.decision_ref);
+    const shortPreparation=await release.prepareCheck(scope,ids[3]!,decision.decision_ref,publisher);
     const blocker=await sql.connect();
     let pending:Promise<unknown>|undefined;
     try{
@@ -327,6 +348,10 @@ test("签名 Final 授权锁定候选和原裁决，预约后撤回立即阻断�
       await blocker.query("COMMIT");
       await pending;
     } finally {await blocker.query("ROLLBACK");blocker.release();await pending;}
+    const expired=await release.inspectPreparedCheck(scope,ids[3]!,decision.decision_ref);
+    assert.equal(expired.status,"FINAL_CHECK_PREPARATION_EXPIRED");
+    assert.equal(expired.operation_ref,shortPreparation.operation_ref);
+    assert.equal(expired.release_authorized,false);
 
     const extra=signed({...identity,approval_id:ids[2]!,action:"APPROVE",issued_at:new Date(current-1000).toISOString(),
       expires_at:new Date(current+30_000).toISOString()});

@@ -291,8 +291,9 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
         repository:registration,target_refs:[f.target.target_ref],comparison:{basis:"PULL_REQUEST_MERGE_BASE"}}]}),
     writePrivate("request.private.json",request),writeFile(join(scratch,"test.pem"),pem,{mode:0o600}),
     writeFile(join(scratch,request.final_database_url_file),database!,{mode:0o600}),
+    writeFile(join(scratch,"release-dsn.private"),database!,{mode:0o600}),
     writePrivate("approval.private.json",{schema_version:1,approval_id:approvalId,publisher_config_file:"publisher.private.json",
-      release_database_url_file:request.final_database_url_file,keys_file:"release-keys.private.json"}),
+      release_database_url_file:"release-dsn.private",keys_file:"release-keys.private.json"}),
     writePrivate("publisher.private.json",{schema_version:1,app_id:f.target.final_check_app_id,installation_id:"51",
       repository_id:f.target.repository_id,app_private_key_file:"publisher.pem"}),
     writeFile(join(scratch,"publisher.pem"),generateKeyPairSync("rsa",{modulusLength:2048}).privateKey.export({format:"pem",type:"pkcs8"}),{mode:0o600}),
@@ -337,6 +338,12 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
     };
     await assert.rejects(auditReservation(),/FINAL_RELEASE_APPROVAL_INACTIVE/);
     github.readActiveBranchRules=normalRules;
+    // 历史入口只用本地登记和批准账本。移除实时预检所需的原件连接与两个 App 私钥后仍可回读。
+    await Promise.all(["test.pem","publisher.pem","publisher.private.json",request.final_database_url_file].map(name=>rm(join(scratch,name))));
+    const offline=t.mock.method(globalThis,"fetch",async()=>assert.fail("本地准备账本回读不能查询 GitHub"));
+    try {await main(["final-publication-inspect","--config",appFile,"--request",requestFile,"--approval",approvalFile]);}
+    finally {offline.mock.restore();}
+    assert.equal(offline.mock.callCount(),0);
     // 故障注入只修改本测试的原件正文，保留 scope、ref、期望摘要与签名。
     await db.query("UPDATE protected_final.originals SET bytes=$4 WHERE scope_sha256=$1 AND evidence_ref=$2 AND evidence_sha256=$3",
       [scopeHash,assertion.evidence_ref,evidenceHash,Buffer.from("different evidence bytes")]);

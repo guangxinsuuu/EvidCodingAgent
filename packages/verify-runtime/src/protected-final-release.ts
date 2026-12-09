@@ -67,6 +67,17 @@ function checkedScope(scope:FinalCandidateScope){
   return structuredClone(scope);
 }
 
+/** 准备与历史回读共用同一份外部操作身份。它绑定发布者的真实安装及准确的合并树。 */
+function checkPreparation(scope:FinalCandidateScope,approvalId:string,decisionRef:string,publisher:FinalPublisherIdentity|undefined){
+  const target=scope.github_target!;
+  requireThat(publisher&&exact(publisher,["app_id","installation_id","repository_id"])&&
+    typeof publisher.installation_id==="string"&&/^[1-9][0-9]{0,19}$/.test(publisher.installation_id)&&
+    publisher.app_id===target.final_check_app_id&&publisher.repository_id===target.repository_id,
+    "FINAL_RELEASE_PUBLICATION_TARGET_INVALID",400);
+  return {schema_version:1,purpose:"PREPARE_PROTECTED_FINAL_CHECK",approval_id:approvalId,decision_ref:decisionRef,
+    scope_sha256:digest(scope),candidate_sha:scope.candidate_commit,candidate_tree:scope.candidate_tree,publisher:{...publisher}};
+}
+
 /**
  * Final 资格确认与人员发布授权分别留证。发布岗位加载独立签名公钥，用本库事务
  * 保存原授权、预约和撤回。预约只固定待复核动作，未取得 GitHub 发布资格。
@@ -242,15 +253,10 @@ export class ProtectedFinalReleaseApprovals {
    * 相同批准只登记一次。此表只接受追加，后续派发仍必须读取批准当前状态和实时门禁。
    */
   async prepareCheck(scope:FinalCandidateScope,approvalId:string,decisionRef:string,publisher:FinalPublisherIdentity){
-    const subject=checkedScope(scope),target=subject.github_target!;
+    const subject=checkedScope(scope);
     requireThat(typeof approvalId==="string"&&uuid.test(approvalId)&&typeof decisionRef==="string"&&ref.test(decisionRef),
       "FINAL_RELEASE_RESERVATION_INPUT_INVALID",400);
-    requireThat(exact(publisher,["app_id","installation_id","repository_id"])&&
-      typeof publisher.installation_id==="string"&&/^[1-9][0-9]{0,19}$/.test(publisher.installation_id)&&
-      publisher.app_id===target.final_check_app_id&&publisher.repository_id===target.repository_id,
-      "FINAL_RELEASE_PUBLICATION_TARGET_INVALID",400);
-    const binding={schema_version:1,purpose:"PREPARE_PROTECTED_FINAL_CHECK",approval_id:approvalId,decision_ref:decisionRef,
-      scope_sha256:digest(subject),candidate_sha:subject.candidate_commit,candidate_tree:subject.candidate_tree,publisher:{...publisher}};
+    const binding=checkPreparation(subject,approvalId,decisionRef,publisher);
     const operationRef="final-check:"+digest(binding);
     requireThat(this.final,"FINAL_RELEASE_FINAL_READER_REQUIRED");
     const proof=await this.final.verifyPublicationOriginals(subject,decisionRef);
@@ -270,6 +276,47 @@ export class ProtectedFinalReleaseApprovals {
       return {status:"FINAL_CHECK_PREPARED_FOR_REVALIDATION",operation_ref:operationRef,approval_id:approvalId,
         decision_ref:decisionRef,scope_sha256:binding.scope_sha256,prepared_at:saved.prepared_at.toISOString(),
         replayed:!inserted.rowCount,check_published:false,release_authorized:false};
+    });
+  }
+
+  /**
+   * 已登记对象和原授权取同一次数据库读截面。撤回仍能按原操作 ID 查看，且不再具备准备资格。
+   * 结果仅描述本地待派发记录。GitHub 远端状态仍由独立对账入口读取。
+   */
+  async inspectPreparedCheck(scope:FinalCandidateScope,approvalId:string,decisionRef:string){
+    const subject=checkedScope(scope);
+    requireThat(typeof approvalId==="string"&&uuid.test(approvalId)&&typeof decisionRef==="string"&&ref.test(decisionRef),
+      "FINAL_RELEASE_RESERVATION_INPUT_INVALID",400);
+    return this.db.transaction(async client=>{
+      await client.query("SET TRANSACTION READ ONLY");
+      await client.query("SET LOCAL statement_timeout = '5s'");
+      type Row=LedgerRow&{operation_ref:string;prepared_binding:ReturnType<typeof checkPreparation>;prepared_at:Date;checked_at:Date};
+      const row=(await client.query<Row>(`SELECT a.approval,a.approval_sha256,a.scope,a.reserved_at,a.revocation,a.revoked_at,
+        p.operation_ref,p.binding AS prepared_binding,p.prepared_at,clock_timestamp() AS checked_at
+        FROM protected_final_release.approvals a JOIN protected_final_release.prepared_checks p USING(approval_id)
+        WHERE approval_id=$1`,[approvalId])).rows[0];
+      requireThat(row,"FINAL_RELEASE_PUBLICATION_PREPARATION_NOT_FOUND",404);
+      this.checkRow(row,approvalId,subject);
+      const auth=this.verifyOwner(subject,row.approval,"APPROVE");
+      const binding=checkPreparation(subject,approvalId,decisionRef,row.prepared_binding?.publisher);
+      const prepared=row.prepared_at.getTime(),checked=row.checked_at.getTime();
+      requireThat(auth.action==="APPROVE"&&auth.decision_ref===decisionRef&&row.reserved_at&&
+        instant(auth.issued_at)<=row.reserved_at.getTime()&&row.reserved_at.getTime()<=prepared&&
+        prepared<instant(auth.expires_at)&&prepared<=checked&&
+        digest(row.prepared_binding)===digest(binding)&&row.operation_ref==="final-check:"+digest(binding),
+        "FINAL_RELEASE_PUBLICATION_PREPARATION_CONFLICT",409);
+      if(row.revoked_at) {
+        requireThat(row.revocation,"FINAL_RELEASE_REVOCATION_MISMATCH",409);
+        const revoked=this.verifyOwner(subject,row.revocation,"REVOKE"),at=row.revoked_at.getTime();
+        requireThat(revoked.approval_id===approvalId&&revoked.decision_ref===decisionRef&&revoked.reviewer_ref===auth.reviewer_ref&&
+          instant(auth.issued_at)<=instant(revoked.issued_at)&&instant(revoked.issued_at)<=at&&prepared<=at&&at<=checked,
+          "FINAL_RELEASE_REVOCATION_MISMATCH",409);
+      }
+      return {status:row.revoked_at?"FINAL_CHECK_PREPARATION_WITHDRAWN" as const:
+        checked>=instant(auth.expires_at)?"FINAL_CHECK_PREPARATION_EXPIRED" as const:"FINAL_CHECK_PREPARED_FOR_REVALIDATION" as const,
+        operation_ref:row.operation_ref,approval_id:approvalId,decision_ref:decisionRef,scope_sha256:binding.scope_sha256,
+        prepared_at:row.prepared_at.toISOString(),revoked_at:row.revoked_at?.toISOString()??null,
+        checked_at:row.checked_at.toISOString(),check_published:false,release_authorized:false};
     });
   }
 

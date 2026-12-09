@@ -203,17 +203,27 @@ async function preflight(args:string[]) {
   if(blocked)process.exitCode=2;
 }
 
-/** 三种预检及批准审计共用同一准确项目、投递和只读 Registry 装配。 */
-async function loadFinalSubject(filename:string,requestFile:string) {
+/** 所有 Final 入口按部署选择唯一安装、项目和目标分支。历史回读只需要这一层登记信息。 */
+async function loadFinalRegistration(filename:string,requestFile:string) {
   const [config,source]=await Promise.all([loadAppConfig(filename),privateText(requestFile)]);
   const request=parseFinalPreviewRequest(JSON.parse(source));
+  const scope=request.expected_scope;
   const target=request.expected_scope.github_target!;
   const scoped=config.projects.filter(project=>project.repository.installation_id===target.installation_id&&
     project.repository.repository_id===target.repository_id);
   if(config.app_id!==target.app_id||scoped.length!==1)throw new GitHubAppError("GITHUB_FINAL_PREVIEW_INSTALLATION_MISMATCH",403);
+  const entry=scoped[0]!;
+  if(scope.tenant_id!==entry.tenant_id||scope.project_id!==entry.project_id||!entry.target_refs.includes(target.target_ref))
+    throw new GitHubAppError("GITHUB_FINAL_PREVIEW_PROJECT_MISMATCH",403);
+  return {config,request,entry};
+}
+
+/** 实时预检与准备使用独立只读 Registry 和原咨询 App 客户端，历史回读无需访问两者。 */
+async function loadFinalSubject(filename:string,requestFile:string) {
+  const {config,request,entry}=await loadFinalRegistration(filename,requestFile);
   const [pem,dsn]=await Promise.all([privateText(resolve(dirname(filename),config.app_private_key_file)),
     privateText(resolve(dirname(requestFile),request.final_database_url_file))]);
-  const entry=scoped[0]!,github=new GitHubClient(config.app_id,pem,entry.repository);
+  const github=new GitHubClient(config.app_id,pem,entry.repository);
   return {config,request,github,project:projectAdmission(entry,github.repositoryUrl),final:new ProtectedFinalStore(dsn)};
 }
 
@@ -277,11 +287,8 @@ async function finalPublisherPreflight(args:string[]) {
   process.stdout.write(JSON.stringify(await publisher.verifyFinalPublisherInstallation(installed.app_id))+"\n");
 }
 
-/**
- * 本机批准索引 → 两套 App 身份、准确合并树和当前规则 → 当前批准。
- * 只有 final-publication-prepare 入口可以把审计通过的这一份对象登记到本地账本。
- */
-async function finalReservationAudit(args:string[],prepare=false) {
+/** 三个批准入口共用同一私有请求索引。按用途读取相应凭据。 */
+async function loadFinalApprovalRequest(args:string[]) {
   if(args.length!==6||args[0]!=="--config"||args[2]!=="--request"||args[4]!=="--approval")
     throw new GitHubAppError("GITHUB_FINAL_RESERVATION_AUDIT_USAGE",400);
   const approvalFile=resolve(args[5]!),readPath=(name:string)=>resolve(dirname(approvalFile),name);
@@ -292,14 +299,39 @@ async function finalReservationAudit(args:string[],prepare=false) {
     typeof value.approval_id!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.approval_id)||
     !files.every(key=>Object.hasOwn(value,key)&&typeof value[key]==="string"&&value[key].trim()))
     throw new GitHubAppError("GITHUB_FINAL_RESERVATION_AUDIT_CONFIG_INVALID",400);
-  const {config,request,project,github,final}=await loadFinalSubject(resolve(args[1]!),resolve(args[3]!));
+  return {configFile:resolve(args[1]!),requestFile:resolve(args[3]!),approvalId:value.approval_id,
+    publisherFile:readPath(value.publisher_config_file),dsnFile:readPath(value.release_database_url_file),
+    keysNow:async()=>parseActiveReleaseKeys(JSON.parse(await privateText(readPath(value.keys_file))))};
+}
+
+/** 私有批准索引 → 已登记项目 → 只读账本，返回同一操作身份的撤回或到期状态。 */
+async function inspectFinalPreparation(args:string[]) {
+  const {configFile,requestFile,approvalId,dsnFile,keysNow}=await loadFinalApprovalRequest(args);
+  const {request}=await loadFinalRegistration(configFile,requestFile);
+  const [dsn,keys]=await Promise.all([privateText(dsnFile),keysNow()]);
+  const reader=new ProtectedFinalReleaseApprovals(dsn,undefined,()=>keys);
+  try {
+    const result=await reader.inspectPreparedCheck(request.expected_scope,approvalId,request.decision_ref);
+    process.stdout.write(JSON.stringify(result)+"\n");
+  } catch(error){
+    if(error instanceof Error&&/^FINAL_RELEASE_[A-Z_]+$/.test(error.message))throw new GitHubAppError(error.message,409);
+    throw error;
+  } finally {await reader.close();}
+}
+
+/**
+ * 本机批准索引 → 两套 App 身份、准确合并树和当前规则 → 当前批准。
+ * 只有 final-publication-prepare 入口可以把审计通过的这一份对象登记到本地账本。
+ */
+async function finalReservationAudit(args:string[],prepare=false) {
+  const {configFile,requestFile,approvalId,publisherFile,dsnFile,keysNow}=await loadFinalApprovalRequest(args);
+  const {config,request,project,github,final}=await loadFinalSubject(configFile,requestFile);
   try {
     const target=request.expected_scope.github_target!;
     if(!target.final_check_app_id)throw new GitHubAppError("GITHUB_FINAL_QUALIFICATION_PUBLISHER_UNBOUND",409);
-    const [publisher,dsn]=await Promise.all([loadFinalPublisher(config,readPath(value.publisher_config_file),{
-      app_id:target.final_check_app_id,repository_id:target.repository_id}),privateText(readPath(value.release_database_url_file))]);
-    const keysNow=async()=>parseActiveReleaseKeys(JSON.parse(await privateText(readPath(value.keys_file))));
-    const result=await auditGitHubFinalReservation(request,value.approval_id,project,github,publisher,final,{
+    const [publisher,dsn]=await Promise.all([loadFinalPublisher(config,publisherFile,{
+      app_id:target.final_check_app_id,repository_id:target.repository_id}),privateText(dsnFile)]);
+    const result=await auditGitHubFinalReservation(request,approvalId,project,github,publisher,final,{
       async readReservation(scope,id,decisionRef) {
         // 前后都读当前公钥配置，不能依赖远端网络请求开始前缓存的人员权限。
         const keys=await keysNow();
@@ -313,7 +345,7 @@ async function finalReservationAudit(args:string[],prepare=false) {
       const keys=await keysNow();
       const writer=new ProtectedFinalReleaseApprovals(dsn,final,()=>keys);
       try {
-        const staged=await writer.prepareCheck(request.expected_scope,value.approval_id,request.decision_ref,
+        const staged=await writer.prepareCheck(request.expected_scope,approvalId,request.decision_ref,
           {app_id,installation_id,repository_id});
         process.stdout.write(JSON.stringify(staged)+"\n");
       } finally {await writer.close();}
@@ -347,6 +379,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if(argv[0]==="final-publisher-preflight")return finalPublisherPreflight(argv.slice(1));
   if(argv[0]==="final-reservation-audit")return finalReservationAudit(argv.slice(1));
   if(argv[0]==="final-publication-prepare")return finalReservationAudit(argv.slice(1),true);
+  if(argv[0]==="final-publication-inspect")return inspectFinalPreparation(argv.slice(1));
   if (argv.length !== 2 || argv[0] !== "--config") throw new GitHubAppError("GITHUB_CONFIG_FILE_REQUIRED");
   const path = resolve(argv[1]!);
   const config=await loadAppConfig(path);

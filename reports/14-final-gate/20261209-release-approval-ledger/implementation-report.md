@@ -31,3 +31,9 @@
 `github:final-publication-prepare` 经过同一联合审计及 Final 原件重验，再围绕同一批准行锁登记准确合并提交、树、决定和发布 App 安装。并发重试得到同一操作身份。换装同名 App 的不同安装会发生冲突。预约后撤回保留原记录，之后的准备被拒绝。
 
 隔离 PostgreSQL 和实际 CLI 验收展示了只读审计、首次登记、幂等回读及撤回。登记回执为 `FINAL_CHECK_PREPARED_FOR_REVALIDATION`，`check_published=false`，`release_authorized=false`。远端派发、写回执对账与实际保护配置尚待接通。
+
+## 已登记对象的历史回读
+
+`github:final-publication-inspect` 根据安装、项目、候选与原决定查同一批准下的准备记录。一次只读查询取得准备记录和批准，重新校验两份签名、操作摘要、预约与撤回时间。有效、已到期和已撤回分别返回不同状态，使用相同的操作 ID。命令只需要发布账本和公钥，适用于 GitHub 无法访问时的本地查账。
+
+隔离 PostgreSQL 与实际 CLI 的 14 项测试通过。覆盖错误候选及决定、撤回后读取、批准过期和等待行锁过期。在移除两套 App 的私钥、发布 App 配置和 Final 原件连接文件后，CLI 仍读到撤回记录，GitHub 请求次数为 0。回执仅代表本地账本状态，远端 Check 状态需另外核对。
