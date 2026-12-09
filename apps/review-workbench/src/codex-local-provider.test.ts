@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import test from "node:test";
-import {expandCheckedScopeProposal,expandLocalCodexEdits,followUpProposalSchema,LocalCodexProposalPort} from "./codex-local-provider.js";
-import {projectRepairEditAnchors} from "./repair-edit-context.js";
+import {expandCheckedScopeProposal,expandLocalCodexEdits,expandReferenceEditProposal,followUpProposalSchema,
+  LocalCodexProposalPort} from "./codex-local-provider.js";
+import {projectRepairEditAnchors,projectRepairEditReferences} from "./repair-edit-context.js";
 
 const file={path:"src/lease.py",source:"def delay():\n    return base_ms * 12\n",sha256:"a".repeat(64)};
 
@@ -23,6 +24,27 @@ test("Code proposal 拒绝文件越界、重复文本位置和没有编辑的变
   assert.throws(()=>expandLocalCodexEdits({outcome:"PROPOSE_CHANGES",reason:"要求批准变更",edits:[]},[file]),/REPAIR_CODEX_SCHEMA_INVALID/);
 });
 
+test("修复可以引用一条较长且确切的已批准变更，宿主保留下一行与路径",()=>{
+  const sha=(text:string)=>createHash("sha256").update(text).digest("hex");
+  const long="    threshold = max(1, "+("configured_value + ".repeat(28))+"0)";
+  const old="    threshold = configured_value";
+  const source="def delay():\n"+long+"\n    return threshold\n";
+  const diff="@@ -1,3 +1,3 @@\n def delay():\n-"+old+"\n+"+long+"\n     return threshold\n";
+  const input:Parameters<typeof expandReferenceEditProposal>[1]={files:[{path:file.path,source,sha256:sha(source)}],
+    task:{requirement_ref:"rule:test",obligation_ref:"test:delay",observation_field:"delay",expected_value:1,observed:2},
+    comparison:{baseline_commit:"a".repeat(40),repair_input_commit:"b".repeat(40),retained_assertion:{},original_evidence_digest:"c".repeat(64),
+      files:[{path:file.path,status:"COMPLETE",diff_sha256:sha(diff),unified_diff:diff}]}};
+  assert.deepEqual(projectRepairEditAnchors(input),[]);
+  const [anchor]=projectRepairEditReferences(input);
+  assert.equal(anchor?.before,long+"\n");
+  const body={outcome:"PROPOSE_CHANGES",reason:"缩短接管时间",edits:[{anchor_ref:anchor?.anchor_ref,after:old}]};
+  assert.deepEqual(expandReferenceEditProposal(body,input),{...body,edits:[{path:file.path,content:"def delay():\n"+old+"\n    return threshold\n"}]});
+  assert.throws(()=>expandReferenceEditProposal({...body,edits:[{...body.edits[0],anchor_ref:"edit-anchor:forged"}]},input),
+    /REPAIR_CODEX_EDIT_REFERENCE_INVALID/);
+  assert.throws(()=>expandReferenceEditProposal(body,{...input,files:[{path:file.path,source,sha256:"0".repeat(64)}]}),
+    /REPAIR_CODEX_EDIT_REFERENCE_INVALID/);
+});
+
 test("基线对照和前次复验分别绑定编码通道，历史批准仍绑定原输入形状",()=>{
   const config={docker_binary:"/usr/bin/docker",docker_socket:"/tmp/docker.sock",image_id:"sha256:"+"1".repeat(64),
     model:{endpoint:"http://127.0.0.1:11434",name:"local",digest:"2".repeat(64),timeoutMs:10000,maxOutputTokens:500}};
@@ -32,6 +54,7 @@ test("基线对照和前次复验分别绑定编码通道，历史批准仍绑�
   const verifiedBehavior=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V1"});
   const checkedScope=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V2"});
   const anchored=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V3"});
+  const referenced=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V4"});
   assert.equal(old.identity.adapter,"codex-local-stdio.v1");
   assert.equal(versioned.identity.adapter,"codex-local-stdio.v2");
   assert.equal(followUp.identity.adapter,"codex-local-stdio.v3");
@@ -39,7 +62,8 @@ test("基线对照和前次复验分别绑定编码通道，历史批准仍绑�
   assert.equal(verifiedBehavior.identity.adapter,"codex-local-stdio.v5");
   assert.equal(checkedScope.identity.adapter,"codex-local-stdio.v6");
   assert.equal(anchored.identity.adapter,"codex-local-stdio.v7");
-  assert.equal(new Set([old,versioned,followUp,strictFollowUp,verifiedBehavior,checkedScope,anchored].map(port=>port.identity.identity_digest)).size,7);
+  assert.equal(referenced.identity.adapter,"codex-local-stdio.v8");
+  assert.equal(new Set([old,versioned,followUp,strictFollowUp,verifiedBehavior,checkedScope,anchored,referenced].map(port=>port.identity.identity_digest)).size,8);
 });
 
 test("编辑锚点要求真实候选行、白名单文件与唯一原文",()=>{

@@ -11,7 +11,7 @@ const maxAnchors=16;
  * 给编码器可直接引用的 before 文本，减少已经取得的行又被当成缺项。输出仍由宿主重新校验。
  * 缺失、仅删除、重复锚点和超限内容由完整获批源码处理。
  */
-export function projectRepairEditAnchors(input:Pick<CodingInput,"files"|"comparison">):Anchor[]{
+export function projectRepairEditAnchors(input:Pick<CodingInput,"files"|"comparison">,maxAnchorBytes=512):Anchor[]{
   const anchors:Anchor[]=[];
   for(const file of input.files){
     const changes=input.comparison?.files.filter(row=>row.path===file.path);
@@ -30,7 +30,7 @@ export function projectRepairEditAnchors(input:Pick<CodingInput,"files"|"compari
       if(text.startsWith("+")&&current.trim().length){
         const before=current+(line<candidate.length?"\n":"");
         const at=file.source.indexOf(before);
-        if(Buffer.byteLength(before)<=512&&file.source.indexOf(before,at+1)<0)
+        if(Buffer.byteLength(before)<=maxAnchorBytes&&file.source.indexOf(before,at+1)<0)
           matched.push({path:file.path,line,before});
       }
       line++;
@@ -40,3 +40,12 @@ export function projectRepairEditAnchors(input:Pick<CodingInput,"files"|"compari
   }
   return anchors;
 }
+
+/** 原文本保留给宿主，只要求模型引用唯一坐标。摘要固定在已批准的文件字节和候选位置上。 */
+export function projectRepairEditReferences(input:Pick<CodingInput,"files"|"comparison">) {
+  return projectRepairEditAnchors(input,2048).map(anchor=>({...anchor,
+    anchor_ref:"edit-anchor:"+sha(JSON.stringify([anchor.path,anchor.line,anchor.before,
+      input.files.find(file=>file.path===anchor.path)!.sha256])).slice(0,32)}));
+}
+
+export type RepairEditReference=ReturnType<typeof projectRepairEditReferences>[number];

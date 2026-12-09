@@ -2,8 +2,12 @@ export const checkedScopeRepairAdapter="codex-local-stdio.v6";
 export const checkedScopeRepairContext="VERSIONED_OBSERVED_CONTRACT_V2";
 export const anchoredScopeRepairAdapter="codex-local-stdio.v7";
 export const anchoredScopeRepairContext="VERSIONED_OBSERVED_CONTRACT_V3";
-export const usesCheckedScopeAdapter=(adapter?:string)=>adapter===checkedScopeRepairAdapter||adapter===anchoredScopeRepairAdapter;
-export const usesCheckedScopeContext=(context?:string)=>context===checkedScopeRepairContext||context===anchoredScopeRepairContext;
+export const referenceScopeRepairAdapter="codex-local-stdio.v8";
+export const referenceScopeRepairContext="VERSIONED_OBSERVED_CONTRACT_V4";
+export const usesCheckedScopeAdapter=(adapter?:string)=>adapter===checkedScopeRepairAdapter||adapter===anchoredScopeRepairAdapter||
+  adapter===referenceScopeRepairAdapter;
+export const usesCheckedScopeContext=(context?:string)=>context===checkedScopeRepairContext||context===anchoredScopeRepairContext||
+  context===referenceScopeRepairContext;
 export const repairScopeKinds=["READ_SOURCE","WRITE_SOURCE","BUSINESS_EVIDENCE"] as const;
 
 export interface RepairScopeRequest {kind:typeof repairScopeKinds[number];ref:string}
