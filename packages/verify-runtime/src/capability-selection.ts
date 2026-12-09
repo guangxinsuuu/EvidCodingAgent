@@ -90,6 +90,26 @@ export function knownSourceContrastLimits(bundle:ReleaseBundle,state:RunState,di
   });
 }
 
+/** 精确规则的全部已安装且适用能力缺同一工况时，保留这项限定结论。未知工具和其他规则仍待判断。 */
+export function completeSourceContrastGaps(bundle:ReleaseBundle,state:RunState,grounded:readonly string[]) {
+  const diff=bundle.changes.length===1?bundle.changes[0]?.diff_material_ref:undefined;
+  if(state.review_planning_mode!=="CAPABILITY_FIRST"||bundle.phase_result_source||bundle.repair_recheck_source||
+    typeof diff!=="string"||!state.hypotheses.some(row=>row.status==="OPEN"&&row.evidence_refs.includes(diff)))return [];
+  const eligible=assessReviewBasis(bundle,state.planning_confirmation).eligible_requirement_refs;
+  const possible=registeredContracts(bundle).filter(contract=>selectableCapabilityDiffs(bundle,contract).includes(diff));
+  return eligible.filter(requirement=>grounded.includes(requirement)).flatMap(requirement=>{
+    const contracts=possible.filter(contract=>strings(contract.supported_requirements).includes(requirement));
+    const limits=contracts.flatMap(contract=>knownSourceContrastLimits(bundle,state,diff,String(contract.capability_ref))
+      .filter(limit=>limit.requirement_ref===requirement).map(limit=>({capability_ref:String(contract.capability_ref),
+        contract_digest:digest(contract),...limit})));
+    const required=limits[0]?.required_contrast;
+    if(!required||limits.length!==contracts.length||new Set(limits.map(limit=>limit.capability_ref)).size!==contracts.length||
+      limits.some(limit=>limit.required_contrast!==required))return [];
+    return [{diff_ref:diff,requirement_ref:requirement,required_contrast:required,baseline_sha:bundle.baseline_sha,
+      candidate_sha:bundle.candidate_sha,registered_interface_limits:limits,business_outcome_observed:false}];
+  });
+}
+
 /**
  * 模型上下文与 READ 目录共用此查询，保证省略某份正文时仍提供它的回看入口。
  * 已选能力如果看不到这项摘要，正文继续随工作证据传递。

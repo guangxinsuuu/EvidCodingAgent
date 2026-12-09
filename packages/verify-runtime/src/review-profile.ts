@@ -404,7 +404,8 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
   }
   const cycle = state.review_cycle;
   // 额度耗尽时只允许目录中的精确回看。原 proposal 的重放在 submit 查找原操作时处理。
-  const readActions=state.reads_used<state.limits.reads||investigationReadCatalog(bundle,state,grounded).length ? ["READ"] : [];
+  const hasRead=!capabilityFirst(state)&&state.reads_used<state.limits.reads||investigationReadCatalog(bundle,state,grounded).length>0;
+  const readActions=hasRead?["READ"]:[];
   const basis = assessReviewBasis(bundle, state.planning_confirmation);
   const planReady = currentPlanReady(bundle,state);
   const findingReady=assessPhaseFinding(bundle,state).status === "SCOPED_FAILURE_SUPPORTED";

@@ -1,6 +1,6 @@
 import { validateConfirmation } from "./planning-confirmation.js";
 import { allowedReviewActions, capabilityFirst, capabilityFirstPrompt, canUseReviewClosure, currentSelection, currentPlanReady, canReviewRetainedPlan, expandReviewModelBody, phasePlanReviewScope, reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
-import { assessCapabilitySelection } from "./capability-selection.js";
+import { assessCapabilitySelection,completeSourceContrastGaps } from "./capability-selection.js";
 import {assessCapabilityGap} from "./capability-gap.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
 import {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} from "./phase-finding.js";
@@ -632,6 +632,19 @@ export class Runtime {
       const closing=reviewMode&&!pendingRepair&&discoveryStopped&&canUseReviewClosure(row.bundle as ReleaseBundle,s);
       const exhausted = pendingRepair ? pendingRepair.attempts_used >= pendingRepair.attempts_limit : discoveryStopped&&!closing;
       if (exhausted) {
+        const bundle=row.bundle;
+        const missingContrast=!pendingRepair&&bundle.task_mode==="RELEASE_VERIFICATION"?
+          completeSourceContrastGaps(bundle,s,groundedRequirements(bundle,s)):[];
+        if(missingContrast.length&&bundle.task_mode==="RELEASE_VERIFICATION"){
+          // 即使模型在探索预算内没登记缺口，也应保留已验证的具体接口限制。其他义务仍待审查。
+          s.status="BLOCKED";s.stop_reason="REGISTERED_CONTRAST_UNAVAILABLE";
+          s.latest_feedback={status:s.stop_reason,limitations:missingContrast,
+            other_requirement_refs:bundle.requirement_refs.filter(ref=>!missingContrast.some(item=>item.requirement_ref===ref)),
+            business_executed:false,release_authorized:false};
+          await this.store.event(c,s,"REGISTERED_CONTRAST_UNAVAILABLE",s.latest_feedback);
+          await this.store.save(c,s);
+          return null;
+        }
         s.status = "STOPPED"; s.stop_reason = pendingRepair ? "CHECK_REPAIR_LIMIT" :
           s.no_progress>=s.limits.no_progress ? "NO_PROGRESS_LIMIT" : "DISCOVERY_BUDGET_EXHAUSTED";
         if (pendingRepair) pendingRepair.status = "EXHAUSTED";

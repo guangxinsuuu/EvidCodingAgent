@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {parseReviewDecisionProposal,type ReviewDecisionProposal} from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
-import { assessCapabilitySelection, capabilitySelectionCatalog, knownSourceContrastLimits, selectableCapabilityDiffs, selectionOptions,
+import { assessCapabilitySelection, capabilitySelectionCatalog, completeSourceContrastGaps, knownSourceContrastLimits, selectableCapabilityDiffs, selectionOptions,
   visibleDiffAnchors } from "./capability-selection.js";
 import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
 import { sourceInvestigation, validateSourceStructures } from "./source-investigation.js";
@@ -97,6 +97,9 @@ test("用量窗口的单端点变化需要等点工况，已有 before/after 与
   assert.ok(assessCapabilitySelection(bundle,state,choice,grounded,observed).issues.some(issue=>issue.code==="SELECTION_REQUIRED_CONTRAST_UNAVAILABLE"));
   assert.deepEqual(selectionOptions(bundle,state,grounded),[]);
   assert.ok(allowedReviewActions(bundle,state,grounded).includes("NOVEL_CHECK"));
+  assert.ok(!allowedReviewActions(bundle,state,grounded).includes("READ"));
+  assert.equal(completeSourceContrastGaps(bundle,state,grounded)[0]?.registered_interface_limits.length,2);
+  assert.equal(investigationReadingFocus(bundle,state,grounded).status,"REGISTERED_CONTRAST_UNAVAILABLE");
   const pureLimits=knownSourceContrastLimits(bundle,state,diffRef,String(capabilityContract.capability_ref));
   assert.equal(pureLimits[0]?.input_name,"commercial_source.coverage.expected_events");
   assert.equal(digest(pureLimits),digest(JSON.parse(JSON.stringify(pureLimits))));

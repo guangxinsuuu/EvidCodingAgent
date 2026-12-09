@@ -2,7 +2,7 @@ import {assessReviewBasis} from "./review-planning.js";
 import {materialReadWindows,type ReadWindow} from "./read-windows.js";
 import {phaseResultReadStatus} from "./phase-result-source.js";
 import {repairRecheckReadStatus} from "./repair-recheck-source.js";
-import {directSelectionObservation,registeredContracts,selectableCapabilityDiffs,selectionOptions,
+import {completeSourceContrastGaps,directSelectionObservation,registeredContracts,selectableCapabilityDiffs,selectionOptions,
   sourceSummaryForPlanning} from "./capability-selection.js";
 import {sourceInvestigation} from "./source-investigation.js";
 import {digest,type Json,type Material,type ReleaseBundle,type RunState} from "./types.js";
@@ -59,6 +59,15 @@ export function investigationReadingFocus(bundle:ReleaseBundle,state:RunState,gr
       if (required.length) return { status:"DIRECT_OBSERVATION_RULE_READ_REQUIRED", required,
         restricted_material_refs:[...new Set(required.map(row => row.material_ref))],
         next_question:"Read the version-bound rule for this observed source relationship before selecting the experiment. The registered observation can obtain a result; its current outcome is still unknown." };
+      const gaps=completeSourceContrastGaps(bundle,state,grounded);
+      if(gaps.length){
+        // 已读代码和安装工况足以确认这项测试能力缺失。保留其他规则入口，避免花预算重复读同一代码。
+        const otherRules=(bundle.catalog.requirements as Json[]).filter(row=>basis.eligible_requirement_refs.includes(String(row.id))&&
+          !grounded.includes(String(row.id))&&bundle.materials.some(material=>material.material_ref===row.material_ref));
+        return {status:"REGISTERED_CONTRAST_UNAVAILABLE",gaps,
+          restricted_material_refs:[...new Set(otherRules.map(row=>String(row.material_ref)))],
+          next_question:"These installed interfaces cannot express the required contrast for the grounded rule. Record a precise capability gap, or read a remaining rule for a separate obligation."};
+      }
     }
     return {status:"RULE_GROUNDED",restricted_material_refs:null,
       next_question:"Which remaining unknown actually prevents selecting a useful experiment? Reading all source files is not required."};
