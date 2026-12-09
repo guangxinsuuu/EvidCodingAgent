@@ -105,7 +105,7 @@ test("决策提示：未知动作、缺失合同和未知执行方式均不能�
   }
 });
 
-test("收口投影保留草案、证据和材料缺口；有其他合法动作时保留完整视图", () => {
+test("收口投影保留草案、证据、材料缺口和人员澄清；可继续调查时保留完整视图", () => {
   const evidence = {
     planning_stage: "REVIEW_BOUND_PLAN",
     changes: [{ diff_excerpt: "核对实际变化" }],
@@ -130,7 +130,16 @@ test("收口投影保留草案、证据和材料缺口；有其他合法动作�
   for (const key of ["allowed_actions", "changes", "read_receipts", "review_cycle", "normative_assertions", "known_gaps"] as const) {
     assert.deepEqual(projected.view[key], original[key]);
   }
-  for (const action of ["READ", "CLARIFY", "REPORT_FINDING", "REOPEN_PLANNING"]) {
+  const clarification={available:true,global_gap:false,requirement_refs:["R5"],
+    targets:[{requirement_ref:"R5",reason:"RECORDED_BASIS_GAP"}],empirical_scope:{requirement_ref:"R6"}};
+  const withClarification={...original,allowed_actions:["ACCEPT_PLAN","STOP","CLARIFY"],clarification_policy:clarification};
+  const scoped=projectBoundPlanCloseContext(withClarification);
+  assert.deepEqual(scoped?.view.allowed_actions,withClarification.allowed_actions);
+  assert.deepEqual(scoped?.view.clarification_policy,clarification);
+  assert.deepEqual(scoped?.view.read_receipts,original.read_receipts);
+  assert.equal(scoped?.receipt.clarification_retained,true);
+  assert.equal(projectBoundPlanCloseContext({...withClarification,clarification_policy:undefined}),null);
+  for (const action of ["READ", "REPORT_FINDING", "REOPEN_PLANNING"]) {
     assert.equal(projectBoundPlanCloseContext({ ...original, allowed_actions: ["ACCEPT_PLAN", "STOP", action] }), null);
   }
   assert.equal(projectBoundPlanCloseContext({ ...original, planning_stage: "REVIEW_SCOPED_FINDING" }), null);

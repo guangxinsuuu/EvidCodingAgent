@@ -46,7 +46,7 @@ export interface DecisionPromptProjection {
     included_sections:readonly string[];omitted_sections:readonly string[];reason:string|null;action_name_encoding:string|null};
 }
 
-export const boundPlanCloseContextVersion = "BOUND_PLAN_CLOSE_V1";
+export const boundPlanCloseContextVersion = "BOUND_PLAN_CLOSE_V2";
 export const phaseResultContextVersion = "BOUND_PHASE_RESULT_CONTEXT_V2";
 export const scopedFindingContextVersion = "BOUND_SCOPED_FINDING_CONTEXT_V1";
 export const repairRecheckContextVersion = "BOUND_REPAIR_RECHECK_CONTEXT_V1";
@@ -55,13 +55,17 @@ const phaseResultActions=new Set(["UPDATE_DIRECTION","READ","REPORT_FINDING","CL
 
 /**
  * Runtime.decide 仅在已预留的收口调用使用此模型视图。保留完整草案、差异、选中的
- * 能力、独立断言、已读回执和未决项。目录只保留仍有缺项的材料及需求，减少模型
- * 无法使用的导航。账本的 context_ref 仍绑定完整状态，另存实际发送的字节和投影回执。
+ * 能力、独立断言、已读回执和未决项。有限的人员澄清同样使用投影，保留完整澄清范围。
+ * READ、重开等动作需要导航，仍使用完整视图。账本另存实际发送的字节和投影回执。
  */
 export function projectBoundPlanCloseContext(view: Json) {
   const actions = view.allowed_actions;
+  const clarify = Array.isArray(actions) && actions.includes("CLARIFY");
+  const clarification = view.clarification_policy as Json|undefined;
   if (view.planning_stage !== "REVIEW_BOUND_PLAN" || !Array.isArray(actions) ||
-      actions.length !== 2 || !actions.includes("ACCEPT_PLAN") || !actions.includes("STOP")) return null;
+      actions.length !== (clarify ? 3 : 2) || !actions.includes("ACCEPT_PLAN") || !actions.includes("STOP") ||
+      (clarify && (clarification?.available!==true || !Array.isArray(clarification.targets) ||
+        !Array.isArray(clarification.requirement_refs)))) return null;
 
   const { capability_catalog, material_index, catalog, reopen_targets, reopening_allowance, ...basis } = view;
   if (!Array.isArray(material_index) || !catalog || typeof catalog !== "object" || Array.isArray(catalog)) return null;
@@ -79,7 +83,7 @@ export function projectBoundPlanCloseContext(view: Json) {
   return {
     view: projected,
     receipt: { version: boundPlanCloseContextVersion, full_bytes: fullBytes, projected_bytes: projectedBytes,
-      material_gaps_retained: materialGaps.length },
+      material_gaps_retained: materialGaps.length,clarification_retained:clarify },
   };
 }
 
