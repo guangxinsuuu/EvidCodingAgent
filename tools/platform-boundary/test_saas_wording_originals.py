@@ -4,6 +4,7 @@ import json
 import unittest
 
 from saas_wording_originals import trace_case
+from saas_wording_review_packet import reference_r5, stage_original
 
 
 class WordOriginalTests(unittest.TestCase):
@@ -49,6 +50,20 @@ class WordOriginalTests(unittest.TestCase):
         self.assertIsNone(result["provider_text_equals_stored"])
         self.assertIsNone(result["stored_text_in_private_note"])
         self.assertEqual(result["gaps"], ["PROVIDER_DRAFT_UNAVAILABLE", "PRIVATE_NOTE_LINK_UNVERIFIED"])
+
+    def test_targeted_review_receives_only_selected_stage_and_keeps_unknown_usage(self):
+        self.observation["decision"].update(usage_within_limit=None, missing_evidence=["USAGE_COMPLETENESS"])
+        later = deepcopy(self.observation)
+        later["model_output"] = None
+        request = {"case": {"label": "late_usage", "conversation_id": 7}, "before": self.observation, "after": later}
+        review = stage_original(request, [], self.qa, self.version, "initial")
+        self.assertEqual(review["model_and_stored_draft"], self.message)
+        self.assertIn(self.message, review["delivered_private_note"])
+        self.assertIsNone(review["structured_facts"]["usage_within_limit"])
+        self.assertEqual(review["structured_facts"]["missing_evidence"], ["USAGE_COMPLETENESS"])
+        self.assertEqual(reference_r5()["applicability"], "INDEPENDENT_REVIEW_REQUIRED")
+        with self.assertRaisesRegex(ValueError, "WORDING_REVIEW_STAGE_ORIGINALS_INCOMPLETE"):
+            stage_original(request, [], self.qa, self.version, "after_seal")
 
     def test_cross_conversation_note_and_different_stored_text_are_distinct_findings(self):
         after = deepcopy(self.observation)
