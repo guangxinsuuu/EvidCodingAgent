@@ -1,6 +1,6 @@
 import { reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
 import { assessReviewBasis } from "./review-planning.js";
-import { capabilitySelectionCatalog, selectionOptions, visibleDiffAnchors } from "./capability-selection.js";
+import { capabilitySelectionCatalog, investigatedCapabilityImpacts, selectionOptions, visibleDiffAnchors } from "./capability-selection.js";
 import { bindInstalledAssertion,bindInstalledExperimentContrast } from "./capability-authority.js";
 import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./paired-inputs.js";
 import { sourceInvestigation } from "./source-investigation.js";
@@ -315,7 +315,12 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
         !bundle.changes.some(change=>change.path===(c.entrypoint as Json).path) ? {
           capability_ref:c.capability_ref,contract_ref:c.contract_ref,source_scope:c.source_scope,
           selection_status:"NO_CHANGED_ENTRYPOINT_IN_THIS_TASK",execution_authorized:false} : c), current_selection: selected ? cycle.selection : null,
-      source_investigation: bundle.changes.map(c => sourceInvestigation(bundle,state,String(c.diff_material_ref))),
+      source_investigation: bundle.changes.map(c=>{
+        const diffRef=String(c.diff_material_ref),source=sourceInvestigation(bundle,state,diffRef);
+        if(selected||source.status!=="READ_COMPLETE")return source;
+        const impacts=investigatedCapabilityImpacts(bundle,state,diffRef);
+        return impacts.length?{...source,impact_signals:impacts}:source;
+      }),
       investigation_focus:investigationReadingFocus(bundle,state,grounded),
       ...(bundle.phase_result_source ? {phase_result_review:phaseResultReadStatus(bundle,state),
         finding_assessment:assessPhaseFinding(bundle,state)} : {}),

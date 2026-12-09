@@ -3,6 +3,7 @@ import { planningForBundle } from "./capability-authority.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { sourceInvestigation } from "./source-investigation.js";
 import { primaryAdmissionEffect } from "./business-packs/saas-support-admission-effect.js";
+import { verifiedReadReceipt } from "./working-evidence.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 type SelectionProposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
@@ -49,6 +50,27 @@ export function selectableCapabilityDiffs(bundle: ReleaseBundle, contract: Json)
         paths.length && !paths.includes(String(change.path))) return [];
     return [material.material_ref];
   }))];
+}
+
+/** 给 SELECT_CAPABILITY 提供当前源码坐标支持的观察方向。未读、错片、旧 epoch 均无此提示。 */
+export function investigatedCapabilityImpacts(bundle:ReleaseBundle,state:RunState,diffRef:string):Json[] {
+  const change=bundle.changes.find(row=>row.diff_material_ref===diffRef);
+  const material=bundle.materials.find(row=>row.material_ref===change?.source_structure_material_ref&&row.kind==="STATIC_SOURCE_STRUCTURE");
+  if(!material)return [];
+  const reads=state.read_receipts.filter(row=>row.material_ref===material.material_ref&&verifiedReadReceipt(bundle,state,row))
+    .sort((a,b)=>Number(a.start_line)-Number(b.start_line));
+  let through=0;
+  for(const row of reads){
+    if(Number(row.start_line)>through+1)break;
+    through=Math.max(through,Number(row.end_line));
+  }
+  if(through<material.content.split("\n").length)return [];
+  return planningForBundle(bundle).forTask(bundle).flatMap(entry=>{
+    if(!entry.describeSourceImpact||!selectableCapabilityDiffs(bundle,entry.contract).includes(diffRef))return [];
+    const impact=entry.describeSourceImpact(material);
+    return impact?[{...impact,capability_ref:entry.contract.capability_ref,diff_ref:diffRef,
+      material_ref:material.material_ref,source_sha256:material.sha256}]:[];
+  });
 }
 
 type DirectObservation = { requirement_ref: string; observation_field: string };

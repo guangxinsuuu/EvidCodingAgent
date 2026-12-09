@@ -2,14 +2,14 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { bindInstalledExperimentContrast,capabilityContract, planningContractView, planningForBundle, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
-import { selectableCapabilityDiffs } from "./capability-selection.js";
+import { investigatedCapabilityImpacts,selectableCapabilityDiffs } from "./capability-selection.js";
 import type { DraftProposal } from "./planning-capability-registry.js";
 import { installedBusinessPack, ProjectReviewAdmission } from "./registered-review.js";
 import { bindMlLeaseFinding,mlLeasePairMatches,mlLeaseQaOriginal } from "./business-packs/ml-lease-recovery-finding.js";
 import {bindMlInvalidImageFinding,mlInvalidImageResultProfile} from "./business-packs/ml-invalid-image-finding.js";
 import { bindMlLeaseSettlementFinding,mlLeaseSettlementPolicyDigest } from "./business-packs/ml-lease-settlement-evidence.js";
 import type {PhaseResultTaskBinding} from "./phase-result-source.js";
-import { digest, sha, type Json, type ReleaseBundle } from "./types.js";
+import { digest, sha, type Json, type Material,type ReleaseBundle,type RunState } from "./types.js";
 
 const rulePath = "registry/packs/ml-inference/lease-recovery.txt";
 const contract = JSON.parse(readFileSync(new URL("../../../protocols/verify-agent/capabilities/ml-lease-recovery-plan.v1.json",
@@ -139,6 +139,43 @@ test("坏图片验收只绑定 v2 发布的规则，预测失败时仍要求自�
   bundle.catalog_commit=legacy.knowledge.revision;
   assert.deepEqual(selectableCapabilityDiffs(bundle,capability),[]);
   assert.equal(planningForBundle(bundle).compile(bundle,proposal).status,"NEEDS_REVISION");
+});
+
+test("坏图优先观察提示绑定已读异常路径，保留可选的相邻租约实验",()=>{
+  const {bundle}=fixture(),pack=installedBusinessPack("ml-inference","local-advisory.v2");
+  const capability=JSON.parse(readFileSync(new URL("../../../protocols/verify-agent/capabilities/ml-invalid-image-plan.v1.json",
+    import.meta.url),"utf8")) as Json;
+  const path=String((capability.entrypoint as Json).path),diff="diff:queue";
+  const call=(line:number,expression:string,branch="EXCEPT_BODY")=>({line,kind:"CHANGED_CALL",expression,expression_truncated:false,
+    enclosing:[{line:40,branch}]});
+  const functionRow={scope:"run_once",start_line:20,end_line:64};
+  const prior=call(45,"owner.update(r, entry_id, key, JobStatus.FAILED.value, 'error', str(exc))");
+  const later=call(46,"owner.update(r, entry_id, key, JobStatus.FAILED.value, 'error', type(exc).__name__)");
+  const rows=[{schema_version:1},{side:"baseline"},functionRow,prior,{side:"candidate"},{same_baseline_rows:[1,1]},later];
+  const content=rows.map(row=>JSON.stringify(row)).join("\n");
+  const material:Material={path,kind:"STATIC_SOURCE_STRUCTURE",material_ref:"structure:worker",title:"已装配源码坐标",
+    git_commit:bundle.candidate_sha,content,sha256:sha(content)};
+  Object.assign(bundle,{catalog_commit:pack.knowledge.revision,planning_contracts:[contract,capability]});
+  Object.assign(bundle.changes[0]!,{path,source_structure_material_ref:material.material_ref});
+  bundle.materials[1]!.path=path;bundle.materials.push(material);
+  const read={status:"COMPLETED",candidate_epoch:1,receipt_ref:"read:worker",source_sha256:material.sha256,
+    material_ref:material.material_ref,git_commit:material.git_commit,start_line:1,end_line:rows.length,fragment_sha256:sha(content),content};
+  const state={candidate_epoch:1,read_receipts:[]} as unknown as RunState;
+  const impacts=()=>investigatedCapabilityImpacts(bundle,state,diff);
+  assert.deepEqual(impacts(),[]);
+  state.read_receipts=[{...read,candidate_epoch:0}];assert.deepEqual(impacts(),[]);
+  const partial=content.split("\n").slice(0,-1).join("\n");
+  state.read_receipts=[{...read,end_line:rows.length-1,content:partial,fragment_sha256:sha(partial)}];assert.deepEqual(impacts(),[]);
+  state.read_receipts=[read];
+  assert.equal(impacts().length,1);
+  assert.equal(impacts()[0]!.capability_ref,"experiment.ml_invalid_image_settlement");
+  assert.equal(impacts()[0]!.candidate_line,46);
+  assert.equal(impacts()[0]!.reachability,"STATIC_SOURCE_SCOPE_ONLY");
+  assert.deepEqual(selectableCapabilityDiffs(bundle,contract),[diff]);
+  material.content=content.replaceAll("EXCEPT_BODY","TRY_ELSE");
+  material.sha256=sha(material.content);
+  state.read_receipts=[{...read,content:material.content,source_sha256:material.sha256,fragment_sha256:material.sha256}];
+  assert.deepEqual(impacts(),[]);
 });
 
 test("ML Finding 绑定原验收身份和主对照角色，拒绝收据重放及对照失败",()=>{

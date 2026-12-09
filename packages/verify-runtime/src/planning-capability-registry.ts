@@ -2,7 +2,7 @@ import type { ReviewDecisionProposal } from "@egap/contracts";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
 import type { PlanDraftCompilation } from "./review-planning.js";
 import type { ProfileAssertionBinding } from "./profiled-phase-planning.js";
-import { digest, requireThat, type Json, type ReleaseBundle } from "./types.js";
+import { digest, requireThat, type Json, type Material, type ReleaseBundle } from "./types.js";
 
 export type DraftProposal = Extract<ReviewDecisionProposal, { action_kind: "PLAN_DRAFT" }>;
 export type CapabilitySourceScope = "FROZEN_ENTRYPOINT_MODULE" | "DECLARED_PHASE_RELATION";
@@ -19,6 +19,8 @@ export interface InstalledPlanningCapability {
   readonly catalogRevision?:string;
   verifyInstalledSource(): void;
   describeObservation(): Json;
+  /** 业务包可从已读的定版源码结构提供选测依据。此接口没有过滤动作或登记结果的权限。 */
+  describeSourceImpact?(structure:Material):Json|undefined;
   planningView(): Json;
   bindAssertion?(bundle: ReleaseBundle, requirement: string | undefined, observation: string | undefined): ProfileAssertionBinding;
   bindExperimentContrast?(bundle:ReleaseBundle,requirement:string,observation:string):InstalledExperimentContrast|undefined;
