@@ -8,7 +8,7 @@ import { compilePlanDraft } from "../review-planning.js";
 import { requireThat, sha, type Json } from "../types.js";
 import { capabilityContract, phaseContract } from "./saas-support-contracts.js";
 import { phaseUsageInputsView } from "./saas-support-phase-fixtures.js";
-import { usageCoverageReturnImpact } from "./saas-usage-source-impact.js";
+import { usageClaimEndpointImpact,usageCoverageReturnImpact } from "./saas-usage-source-impact.js";
 
 const root = new URL("../../../../", import.meta.url);
 
@@ -46,6 +46,16 @@ export const saasSupportPlanning = new PlanningCapabilityRegistry([
     describeObservation() {
       return { observation_scope: "Calls the frozen commercial_decision module with a supplied context; cannot observe upstream caller, Job admission or queue transitions." };
     },
+    describeSourceImpact(structure){
+      const impact=usageClaimEndpointImpact(structure);
+      if(!impact)return;
+      const name="commercial_source.coverage.expected_events",inputs=capabilityContract.inputs as Json[];
+      const context=(capabilityContract.fixture as {context:{commercial_source:{coverage:{expected_events:unknown[]}}}}).context;
+      const fixedEmpty=context.commercial_source.coverage.expected_events.length===0&&
+        !inputs.some(input=>String(input.name)===name||String(input.name).startsWith(name+".")||name.startsWith(String(input.name)+"."));
+      return {...impact,...(fixedEmpty?{known_contrast_limit:{kind:"INPUT_FIELD_MISSING",input_name:name,
+        proof:"The installed pure fixture has zero events and no override for the event list or its timestamps."}}:{})};
+    },
     planningView: commercialPlanningView,
     compileDraft(bundle, proposal, confirmation) {
       return compilePlanDraft(bundle, proposal, capabilityContract, confirmation);
@@ -54,7 +64,18 @@ export const saasSupportPlanning = new PlanningCapabilityRegistry([
   {
     contract: phaseContract,
     sourceScope: "DECLARED_PHASE_RELATION",
-    describeSourceImpact: usageCoverageReturnImpact,
+    describeSourceImpact(structure){
+      const impact=usageClaimEndpointImpact(structure);
+      if(!impact)return usageCoverageReturnImpact(structure);
+      const inputs=phaseUsageInputsView(),profiles=inputs.profiles as Json[];
+      const renew=impact.required_contrast==="EVENT_OCCURRED_AT_RENEWAL";
+      const endpoint=renew?0:(inputs.shared as Json).claim_offset_seconds_from_billing_start;
+      const noEquality=profiles.length>0&&Number.isSafeInteger(endpoint)&&profiles.every(row=>
+        Number.isSafeInteger(row.selected_event_offset_seconds_from_billing_start)&&row.selected_event_offset_seconds_from_billing_start!==endpoint);
+      return {...impact,...(noEquality?{known_contrast_limit:{kind:"INPUT_VALUE_UNSUPPORTED",input_name:"case",
+        required_value:renew?"event_at_renewal":"event_at_original_claim",
+        proof:"None of the installed event offsets equals the changed endpoint."}}:{})};
+    },
     verifyInstalledSource() {
       for (const [path, expected] of Object.entries(phaseContract.source_files as Json)) {
         requireThat(sha(readFileSync(new URL(path, root), "utf8")) === expected, "PHASE_CAPABILITY_SOURCE_DRIFT");

@@ -19,7 +19,7 @@ export interface InstalledPlanningCapability {
   readonly catalogRevision?:string;
   verifyInstalledSource(): void;
   describeObservation(): Json;
-  /** 业务包可从已读的定版源码结构提供选测依据。此接口没有过滤动作或登记结果的权限。 */
+  /** 业务包可从已读结构和安装侧工况报告可区分的来源条件或输入限制，业务结果仍需独立裁决。 */
   describeSourceImpact?(structure:Material):Json|undefined;
   planningView(): Json;
   bindAssertion?(bundle: ReleaseBundle, requirement: string | undefined, observation: string | undefined): ProfileAssertionBinding;

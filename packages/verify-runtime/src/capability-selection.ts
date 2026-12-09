@@ -75,6 +75,21 @@ export function investigatedCapabilityImpacts(bundle:ReleaseBundle,state:RunStat
   });
 }
 
+/** 只有本地安装侧从当前已读源码推导的明确限制进入准入。尚未运行或不确定的输入不会生成此限制。 */
+export function knownSourceContrastLimits(bundle:ReleaseBundle,state:RunState,diffRef:string,capabilityRef:string) {
+  return investigatedCapabilityImpacts(bundle,state,diffRef).flatMap(impact=>{
+    const limit=impact.known_contrast_limit as Json|undefined;
+    return impact.capability_ref===capabilityRef&&typeof impact.requirement_ref==="string"&&typeof impact.required_contrast==="string"&&
+      typeof impact.material_ref==="string"&&typeof impact.source_sha256==="string"&&
+      (limit?.kind==="INPUT_FIELD_MISSING"||limit?.kind==="INPUT_VALUE_UNSUPPORTED")&&typeof limit.input_name==="string"&&
+      typeof limit.proof==="string"&&(limit.kind==="INPUT_FIELD_MISSING"||typeof limit.required_value==="string")?
+      [{kind:limit.kind,input_name:limit.input_name,proof:limit.proof,
+        ...(typeof limit.required_value==="string"?{required_value:limit.required_value}:{}),
+        requirement_ref:impact.requirement_ref,required_contrast:impact.required_contrast,
+        material_ref:impact.material_ref,source_sha256:impact.source_sha256}]:[];
+  });
+}
+
 /**
  * 模型上下文与 READ 目录共用此查询，保证省略某份正文时仍提供它的回看入口。
  * 已选能力如果看不到这项摘要，正文继续随工作证据传递。
@@ -145,12 +160,14 @@ export function selectionOptions(bundle: ReleaseBundle, state: RunState, grounde
       if (source.status === "READ_REQUIRED") return [];
       const relevance = source.invocation_relevance as Json | undefined;
       const excluded = relevance?.capability_ref === contract.capability_ref ? strings(relevance?.excluded_observations) : [];
+      const limitedRequirements=knownSourceContrastLimits(bundle,state,diffRef,String(contract.capability_ref));
       const direct = first??directSelectionObservation(bundle, state, contract, diffRef);
       const groups = new Map<string, { requirements: string[]; fields: string[] }>();
       for (const output of objects(contract.outputs)) {
         if (typeof output.field !== "string" || excluded.includes(output.field) || direct && output.field !== direct.observation_field)
           continue;
-        const requirements = supported.filter(ref => (!direct || ref === direct.requirement_ref) &&
+        const requirements = supported.filter(ref => !limitedRequirements.some(limit=>limit.requirement_ref===ref)&&
+          (!direct || ref === direct.requirement_ref) &&
           (!Array.isArray(output.requirement_refs) || output.requirement_refs.includes(ref)));
         if (!requirements.length) continue;
         const key = JSON.stringify(requirements);
@@ -263,6 +280,10 @@ export function assessCapabilitySelection(bundle: ReleaseBundle, state: RunState
   const relevance=investigation.invocation_relevance as Json|undefined;
   if(relevance?.capability_ref===selection.capability_ref&&strings(relevance.excluded_observations).includes(selection.observation_field))
     add("SELECTION_CHANGE_MASKED_BY_INVOCATION", "observation_field", "已读源码分析表明：产生这个观察的所有已登记调用前提都使实际修改的表达式贡献相同标量。该观察不能区分这处变化；检查 invocation_relevance 的实参前提和原表达式，重新选择或登记能力缺口。其他字段并不因此自动合格。");
+  const limit=knownSourceContrastLimits(bundle,state,selection.diff_ref,selection.capability_ref)
+    .find(row=>row.requirement_ref===selection.requirement_ref);
+  if(limit)add("SELECTION_REQUIRED_CONTRAST_UNAVAILABLE","capability_ref",
+    `该源码变化需要的区分工况为 ${limit.required_contrast}。已登记能力无法提供对应输入 ${String(limit.input_name)}，引用已读结构声明接口缺口或选择具备这一工况的能力。`);
   const first=primarySourceImpact(bundle,state,selection.diff_ref,eligible);
   if(first&&(selection.capability_ref!==first.capability_ref||selection.requirement_ref!==first.requirement_ref||
     selection.observation_field!==first.observation_field))

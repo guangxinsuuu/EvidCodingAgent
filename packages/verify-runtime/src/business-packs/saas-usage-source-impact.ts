@@ -42,3 +42,34 @@ export function usageCoverageReturnImpact(structure:Material):Json|undefined {
     authority:"READ_SOURCE_SYNTAX_ONLY",reachability:"EXPERIMENT_REQUIRED",source_body_recallable:true,
     unresolved:"Under which registered inputs can execution reach the edited return and distinguish those accumulator expressions?"};
 }
+
+const claimUsageExpression=/^selected = sum\(\(number\(row\['units'\]\) for row in expected if start (<=|<) instant\(row\['occurred_at'\]\) (<=|<) end\), Decimal\(0\)\)$/;
+
+function changedClaimComparator(rows:Json[],marker:Json) {
+  const changed=marker.changed_source_lines;
+  if(marker.changes_truncated!==false||!Array.isArray(changed)||changed.length!==1||!Number.isSafeInteger(changed[0]))return;
+  const line=Number(changed[0]);
+  const scopes=rows.filter(row=>row.scope===usageFunction&&Number.isSafeInteger(row.start_line)&&Number.isSafeInteger(row.end_line)&&
+    Number(row.start_line)<line&&line<=Number(row.end_line));
+  if(scopes.length!==1)return;
+  const edits=rows.filter(row=>row.kind==="ASSIGN"&&row.line===line&&row.expression_truncated===false&&
+    Array.isArray(row.enclosing)&&!row.enclosing.length&&typeof row.expression==="string");
+  if(edits.length!==1)return;
+  const expression=String(edits[0]!.expression),match=claimUsageExpression.exec(expression);
+  if(match)return {line,expression,start_operator:match[1],end_operator:match[2]};
+}
+
+/** 只识别同一用量表达式的闭区间/半开区间变化，定位唯一能区分这两个比较的事件时点。 */
+export function usageClaimEndpointImpact(structure:Material):Json|undefined {
+  if(structure.path!==usageModule)return;
+  const source=comparedSource(structure);
+  if(!source)return;
+  const baseline=changedClaimComparator(source.base,source.baseMarker),candidate=changedClaimComparator(source.head,source.headMarker);
+  if(!baseline||!candidate)return;
+  const lower=baseline.start_operator!==candidate.start_operator,upper=baseline.end_operator!==candidate.end_operator;
+  if(lower===upper)return;
+  return {kind:"USAGE_CLAIM_ENDPOINT_COMPARISON",scope:usageFunction,baseline,candidate,requirement_ref:"R3",
+    required_contrast:lower?"EVENT_OCCURRED_AT_RENEWAL":"EVENT_OCCURRED_AT_ORIGINAL_CLAIM",
+    authority:"READ_SOURCE_SYNTAX_ONLY",source_body_recallable:true,
+    unresolved:"The edited comparators differ only when the event time equals the changed endpoint. Verify source completeness and the business outcome independently."};
+}

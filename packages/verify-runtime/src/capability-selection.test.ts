@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {parseReviewDecisionProposal,type ReviewDecisionProposal} from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
-import { assessCapabilitySelection, capabilitySelectionCatalog, selectableCapabilityDiffs, visibleDiffAnchors } from "./capability-selection.js";
+import { assessCapabilitySelection, capabilitySelectionCatalog, knownSourceContrastLimits, selectableCapabilityDiffs, selectionOptions,
+  visibleDiffAnchors } from "./capability-selection.js";
 import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
 import { sourceInvestigation, validateSourceStructures } from "./source-investigation.js";
 import {invocationPolicy,invocationRelevance,validateInvocationAnalysis} from "./invocation-relevance.js";
@@ -62,6 +63,57 @@ function fixture(pure = false): { bundle: ReleaseBundle; state: RunState; propos
       discrimination_reason: "比较相同输入在基线和候选上的观察差异以区分假设。" } } };
   return { bundle, state, proposal, grounded: [requirement], observed: new Set(["diff:changed", "rule:" + requirement]) };
 }
+
+test("用量窗口的单端点变化需要等点工况，已有 before/after 与空事件夹具不能冒充区分实验",()=>{
+  const f=fixture(true),{bundle,state,proposal,grounded,observed}=f;
+  const diffRef="diff:changed",structureRef="structure:commercial",path=bundle.changes[0]!.path as string;
+  state.review_planning_mode="CAPABILITY_FIRST";
+  state.review_cycle={directions:[{proposal_id:proposal.proposal_id,focus:"H:changed",evidence_refs:[diffRef]}]};
+  const expression=(start:string,end:string)=>`selected = sum((number(row['units']) for row in expected if start ${start} instant(row['occurred_at']) ${end} end), Decimal(0))`;
+  const setSource=(lower:boolean)=>{
+    const baseline=expression("<=","<="),candidate=lower?expression("<","<="):expression("<=","<");
+    const diff="-"+baseline+"\n+"+candidate;
+    Object.assign(bundle.materials[0]!,{content:diff,sha256:sha(diff)});
+    Object.assign(bundle.changes[0]!,{source_structure_material_ref:structureRef});
+    bundle.materials=bundle.materials.filter(material=>material.material_ref!==structureRef);
+    const data=[{schema_version:1},{side:"baseline",changes_truncated:false,changed_source_lines:[18]},
+      {scope:"_coverage_units",start_line:10,end_line:22},
+      {kind:"ASSIGN",line:18,expression:baseline,expression_truncated:false,enclosing:[]},
+      {side:"candidate",changes_truncated:false,changed_source_lines:[18]},
+      {scope:"_coverage_units",start_line:10,end_line:22},
+      {kind:"ASSIGN",line:18,expression:candidate,expression_truncated:false,enclosing:[]}];
+    const content=data.map(row=>JSON.stringify(row)).join("\n"),sha256=sha(content);
+    bundle.materials.push({path,title:"结构",kind:"STATIC_SOURCE_STRUCTURE",material_ref:structureRef,
+      git_commit:bundle.candidate_sha,sha256,content});
+    return {status:"COMPLETED",receipt_ref:"read:structure",candidate_epoch:1,material_ref:structureRef,content,
+      git_commit:bundle.candidate_sha,source_sha256:sha256,fragment_sha256:sha256,start_line:1,end_line:data.length};
+  };
+  const read=setSource(false);
+  assert.deepEqual(knownSourceContrastLimits(bundle,state,diffRef,String(capabilityContract.capability_ref)),[]);
+  state.read_receipts.push({...read,candidate_epoch:0});
+  assert.deepEqual(knownSourceContrastLimits(bundle,state,diffRef,String(capabilityContract.capability_ref)),[]);
+  state.read_receipts[1]=read;
+  const choice={...proposal,payload:{selection:{...proposal.payload.selection,changed_fields:["occurred_at","end"]}}};
+  assert.ok(assessCapabilitySelection(bundle,state,choice,grounded,observed).issues.some(issue=>issue.code==="SELECTION_REQUIRED_CONTRAST_UNAVAILABLE"));
+  assert.deepEqual(selectionOptions(bundle,state,grounded),[]);
+  assert.ok(allowedReviewActions(bundle,state,grounded).includes("NOVEL_CHECK"));
+  const pureLimits=knownSourceContrastLimits(bundle,state,diffRef,String(capabilityContract.capability_ref));
+  assert.equal(pureLimits[0]?.input_name,"commercial_source.coverage.expected_events");
+  assert.equal(digest(pureLimits),digest(JSON.parse(JSON.stringify(pureLimits))));
+  const phase=String(phaseContract.capability_ref);
+  const [limit]=knownSourceContrastLimits(bundle,state,diffRef,phase);
+  assert.equal(limit?.required_value,"event_at_original_claim");
+  const gap={...proposal,action_kind:"NOVEL_CHECK",payload:{objective:"核实恰好在原申请时间的用量行为",capability_gap:"当前两个工况均不等于申请时间",
+    gap_spec:{kind:"INPUT_VALUE_UNSUPPORTED",requirement_ref:"R3",hypothesis_ref:"H:changed",diff_ref:diffRef,capability_ref:phase,
+      input_name:"case",required_value:"event_at_original_claim",reason:"早或晚都无法区分这两个比较符。"}}} as unknown as
+      Extract<ReviewDecisionProposal,{action_kind:"NOVEL_CHECK"}>;
+  const receipt=assessCapabilityGap(bundle,state,gap,grounded,observed);
+  assert.equal(receipt.status,"INTERFACE_LIMIT_IDENTIFIED");
+  assert.equal((receipt.binding?.current_source_contrast_limit as Json|undefined)?.required_contrast,"EVENT_OCCURRED_AT_ORIGINAL_CLAIM");
+  assert.equal(receipt.execution_authorized,false);
+  state.read_receipts[1]=setSource(true);
+  assert.equal(knownSourceContrastLimits(bundle,state,diffRef,phase)[0]?.required_value,"event_at_renewal");
+});
 const assess = (f: ReturnType<typeof fixture>) => assessCapabilitySelection(f.bundle, f.state, f.proposal, f.grounded, f.observed);
 const codes = (f: ReturnType<typeof fixture>) => assess(f).issues.map(issue => issue.code);
 

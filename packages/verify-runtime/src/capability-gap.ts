@@ -1,5 +1,5 @@
 import type {ReviewDecisionProposal} from "@egap/contracts";
-import {directSelectionObservation,registeredContracts,selectableCapabilityDiffs} from "./capability-selection.js";
+import {directSelectionObservation,knownSourceContrastLimits,registeredContracts,selectableCapabilityDiffs} from "./capability-selection.js";
 import {assessReviewBasis} from "./review-planning.js";
 import {sourceInvestigation} from "./source-investigation.js";
 import {digest,type Json,type ReleaseBundle,type RunState} from "./types.js";
@@ -129,9 +129,14 @@ export function assessCapabilityGap(bundle:ReleaseBundle,state:RunState,p:GapPro
       break;
     }
   }
+  const contrast=knownSourceContrastLimits(bundle,state,spec.diff_ref,spec.capability_ref).find(row=>
+    row.requirement_ref===spec.requirement_ref&&(spec.kind==="INPUT_FIELD_MISSING"||spec.kind==="INPUT_VALUE_UNSUPPORTED")&&
+    row.kind===spec.kind&&row.input_name===spec.input_name&&
+    (spec.kind!=="INPUT_VALUE_UNSUPPORTED"||row.required_value===spec.required_value));
   binding={kind:spec.kind,capability_ref:spec.capability_ref,contract_ref:contract.id,contract_digest:digest(contract),
     requirement_ref:spec.requirement_ref,diff_ref:spec.diff_ref,baseline_sha:bundle.baseline_sha,candidate_sha:bundle.candidate_sha,
     alternatives_to_assess:applicable.filter(c=>c.capability_ref!==spec.capability_ref).map(c=>c.capability_ref),
+    ...(contrast?{current_source_contrast_limit:contrast}:{}),
     limitation:"Interface limitation only; business necessity and alternative tools remain unverified."};
   return finish();
 }
