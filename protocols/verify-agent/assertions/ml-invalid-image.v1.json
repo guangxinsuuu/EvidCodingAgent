@@ -1,0 +1,13 @@
+{
+  "id": "ml-invalid-image-assertions.v1",
+  "authority_scope": "LOCAL_CALIBRATION",
+  "contract_ref": "ml-invalid-image-plan.v1",
+  "requirement_ref": "ML.INVALID_IMAGE",
+  "material_ref": "rule:ML.INVALID_IMAGE",
+  "observation_field": "input_handled_and_entry_settled",
+  "obligation_ref": "ML.INVALID_IMAGE:FAILED_JOB_AND_HEALTHY_CONTROL",
+  "operator": "EQUALS",
+  "expected_value": "true",
+  "main_case": "accepted_invalid_image",
+  "control_case": "valid_image_after_invalid"
+}

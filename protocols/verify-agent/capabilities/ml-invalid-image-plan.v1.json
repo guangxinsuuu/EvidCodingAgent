@@ -1,0 +1,49 @@
+{
+  "id": "ml-invalid-image-plan.v1",
+  "capability_ref": "experiment.ml_invalid_image_settlement",
+  "execution_mode": "DECLARED_PHASE_SEQUENCE",
+  "dispatch_enabled": false,
+  "supported_requirements": ["ML.INVALID_IMAGE"],
+  "entrypoint": {
+    "path": "sut/ml-inference/src/inference_service/worker/main.py",
+    "symbol": "run_once"
+  },
+  "change_paths": [
+    "sut/ml-inference/src/inference_service/gateway/app.py",
+    "sut/ml-inference/src/inference_service/worker/main.py",
+    "sut/ml-inference/src/inference_service/worker/model.py",
+    "sut/ml-inference/src/inference_service/worker/queue.py"
+  ],
+  "stages": [
+    "prepare", "submit.invalid", "observe.invalid_terminal_and_entry", "submit.valid_control",
+    "observe.control_terminal_and_entry"
+  ],
+  "preconditions": [
+    "fresh Redis scope in each exact deployment and pinned ONNX model",
+    "same accepted image media type for malformed bytes and normal synthetic PNG",
+    "bind each accepted Job and stream entry before attributing its terminal state",
+    "run the valid control with the same worker instance after the malformed job observation",
+    "separate trusted execution permit and independent receipt verification"
+  ],
+  "inputs": [{"name": "case", "enum": ["accepted_invalid_image", "valid_image_after_invalid"]}],
+  "outputs": [{
+    "field": "input_handled_and_entry_settled",
+    "type": "boolean",
+    "requirement_refs": ["ML.INVALID_IMAGE"],
+    "obligation_ref": "ML.INVALID_IMAGE:FAILED_JOB_AND_HEALTHY_CONTROL",
+    "observation_meaning": "The observed Job reaches the profile-specific terminal shape within its own window and its exact stream entry is settled. The malformed input requires failed, error present, no predictions. The subsequent valid control requires done, five predictions, no error.",
+    "operators": ["EQUALS"]
+  }],
+  "fixture": {
+    "worker_lease_ms": 750,
+    "observation_seconds": 15,
+    "valid_control_prediction_count": 5,
+    "model_sha256": "c0c3f76d93fa3fd6580652a45618618a220fced18babf65774ed169de0432ad5",
+    "input_fixture": "synthetic_png_and_undecodable_image_bytes.v1"
+  },
+  "cost": {"queue_submissions_per_side": 2, "simulated_worker_departures_per_side": 0},
+  "limitations": [
+    "The protocol is scoped to accepted jobs. A change to Gateway admission requires separately established request and response requirements.",
+    "The control measures availability and result isolation for the accepted healthy request. Synthetic color pixels have no class-accuracy oracle."
+  ]
+}
