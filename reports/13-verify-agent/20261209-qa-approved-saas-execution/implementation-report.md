@@ -26,3 +26,9 @@ TypeScript、PostgreSQL、Workbench 与 GitHub App 全量回归 674 项通过，
 ## 真实模型读取结果
 
 后续 LangGraph Run `a2de970a-90fa-5278-b429-97c14e5e0c72` 绑定同一原配对结果和零继承覆盖。在同一 Runtime 中用本地 `qwen2.5:14b` 完成一次方向更新、两次原件读取。前三次调用合计 26,253 个输入 token 和 1,285 个输出 token。第四次调用等待响应头满 180 秒，账本保持 `UNKNOWN`，Run 为 `BLOCKED / MODEL_EXECUTION_UNCERTAIN`。原调用用量未知，未重发。独立 QA 原件仍可读，Agent 尚未登记 Finding，当前业务覆盖和 Final 仍未形成。
+
+## 直接展示 R6 受理见证
+
+归档限定审查 Run `e3a03696-1c75-5476-82cf-0161d4580eea` 已取得独立反例依据。模型两次选择回看，分别命中原基线 QA 和配对正文缓存，之后 `NO_PROGRESS_LIMIT` 停止，未登记 Finding。Runtime 继续保留原依据及该模型实际出口。
+
+新版模型上下文在范围匹配时展示四组经独立 QA 验证的事实。四组均先封存新事实，同键重试返回旧 Job。只有候选主组的显式重评返回旧 Job 且读回旧快照，其余组形成了对应新 Job。原 QA、见证摘要和回看入口继续可用。用实际账本只读重建了上述四组，这次重建未派发模型。13 项决策提示及上下文测试通过。
