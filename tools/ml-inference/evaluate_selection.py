@@ -75,7 +75,10 @@ def evaluate(args):
     handoff = validate_snapshot(snapshot, {"run_id": args.run_id, "baseline_sha": rubric["baseline_sha"],
                                           "candidate_sha": rubric["candidate_sha"]}, registered_local_project=project)
     plan = handoff["binding"]["plan"]
-    chosen = plan["capability_ref"]
+    # 编译后的计划绑定合同 ID，能力名称从同一已重验任务的登记合同恢复。
+    matches = [contract["capability_ref"] for contract in bundle["planning_contracts"] if contract["id"] == plan["contract_ref"]]
+    require(len(matches) == 1, "ML_EVAL_PLAN_CONTRACT_MISSING")
+    chosen, = matches
     matched = chosen == rubric["target_capability"] and plan["requirement_ref"] == requirement
     report.update(planning_status=state["status"], selected_capability=chosen,
                   selection="TARGET_MATCHED" if matched else "TARGET_MISSED", plan_binding_digest=handoff["binding_digest"])
