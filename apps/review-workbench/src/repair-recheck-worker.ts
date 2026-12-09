@@ -88,6 +88,11 @@ function summarizeRepairRecheckAudit(task:RepairRecheckReviewBundle,state:RunSta
   const source=task.repair_recheck_source,proof=repairRecheckReadStatus(task,state);
   const remaining=(proof.unread_material_refs as string[]).length;
   const verdict=String(proof.business_verdict??"NOT_EVALUATED");
+  const recorded=state.scoped_recheck_closure;
+  if(recorded)requireThat(source.schema_version===4&&state.status==="STOPPED"&&!unsettled&&remaining===0&&
+    recorded.candidate_sha===source.candidate.commit&&recorded.permit_id===source.permit_id&&
+    recorded.evidence_digest===source.evidence_digest&&recorded.verdict_material_ref===proof.verdict_material_ref&&
+    recorded.business_verdict===verdict&&recorded.release_authorized===false,"REPAIR_RECHECK_WORKER_CLOSURE_SCOPE_CHANGED");
   const imageVerdict=source.schema_version===4&&mlInvalidImageRecheckVerdict.outcomes.some(outcome=>outcome===verdict);
   const status=unsettled?"OPERATION_RECONCILIATION_REQUIRED":remaining?"ORIGINAL_READ_REQUIRED":
     state.status!=="STOPPED"?"REVIEW_NOT_FINISHED":imageVerdict?verdict:verdict==="SCOPED_RECOVERY_REGRESSION"?
@@ -98,7 +103,7 @@ function summarizeRepairRecheckAudit(task:RepairRecheckReviewBundle,state:RunSta
     previous_repair_input:source.repair_input,current_candidate:source.candidate,
     requirement_ref:source.requirement_ref,obligation_ref:source.obligation_ref,evidence_digest:source.evidence_digest,
     read_status:proof.status,verdict:proof.business_verdict??"NOT_EVALUATED",remaining_materials:remaining,
-    materials:source.materials,full_coverage:false,repair_authorized:false,final_eligible:false,release_authorized:false};
+    materials:source.materials,...(recorded?{closure:recorded}:{}),full_coverage:false,repair_authorized:false,final_eligible:false,release_authorized:false};
   return {...scope,audit_scope_digest:digest(scope)};
 }
 
@@ -184,7 +189,8 @@ export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMod
       async authorize(bundle){await fence();const result=await source.authorize(bundle);await fence();return result;},
       async read(request){await fence();const result=await source.read(request);await fence();return result;}};
     runtime=new Runtime({databaseUrl:prior.databaseUrl,model:prior.model,plannerPrompt:"REPAIR_RECHECK_REVIEW_V1",
-      registeredProject:project.profile,repairRecheckSource:fenced,repairRecheckIntake:"BOUND_ORIGINALS_V1"});
+      registeredProject:project.profile,repairRecheckSource:fenced,repairRecheckIntake:"BOUND_ORIGINALS_V1",
+      ...(protocol===4?{repairRecheckClosure:"SCOPED_NATIVE_QA_V1" as const}:{})});
     const directory=path.join(PHASE_WORKER_ROOT,"artifacts/repair-recheck-review",runId);
     const spec={schema_version:1,run_id:runId,installation_digest:installation.installationDigest,task_digest:digest(task),
       limits:prior.limits,runtime_config_digest:runtime.configDigest,worker_build:build};

@@ -56,6 +56,8 @@ export interface RuntimeConfig {
   repairRecheckSource?:RepairRecheckSourcePort;
   /** 由复验启动器选择，使用相同 READ 预算和出箱核对 C1 的执行状态或独立 QA。 */
   repairRecheckIntake?:"BOUND_ORIGINALS_V1";
+  /** 受信复验 Worker 可在确定性原件齐备后登记限定收尾。模型、请求和候选不能设置此策略。 */
+  repairRecheckClosure?:"SCOPED_NATIVE_QA_V1";
   /** 仅受信启动器可提供；不从 bundle/HTTP/模型读取确认权限。 */
   planningConfirmation?: PlanningConfirmation;
   /** 受信启动配置选择；默认先选能力。DIRECT_DRAFT 仅保留历史接口的对比/兼容路径。 */
@@ -92,6 +94,8 @@ export interface RunState {
   /** Runtime 已完成 READ/缓存回看的当前正文焦点；只改变工作视图，不改变观察或计划依据。 */
   working_evidence_focus?:string;
   latest_feedback: Json | null; stop_reason: string | null;
+  scoped_recheck_closure?:{command_id:string;based_on_decision_revision:number;candidate_sha:string;permit_id:string;
+    evidence_digest:string;verdict_material_ref:string;business_verdict:string;release_authorized:false};
   review_task?: ReviewTask;
   project_scope_sha256?: string;
   identities?: Json;

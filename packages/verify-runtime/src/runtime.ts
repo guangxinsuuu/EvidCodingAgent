@@ -8,7 +8,7 @@ import {mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-settlemen
 import {saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reevaluation-admission-evidence.js";
 import {isSaasPhaseResultReviewProfile,phaseResultRequestId,saasAdmissionReviewProfile,validatePhaseResultParent,
   type PhaseResultReviewBundle} from "./phase-result-source.js";
-import {repairRecheckPrompt,repairRecheckDiagnosticPrompt,repairRecheckReadStatus,repairRecheckDiagnosticRequestId,
+import {mlInvalidImageRecheckVerdict,repairRecheckPrompt,repairRecheckDiagnosticPrompt,repairRecheckReadStatus,repairRecheckDiagnosticRequestId,
   type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { buildEvidenceResponse, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint } from "./evidence-profile.js";
@@ -84,6 +84,8 @@ export class Runtime {
       "PHASE_INTAKE_REQUIRES_CURRENT_RESULT_SOURCE",400);
     requireThat(config.repairRecheckIntake===undefined||config.repairRecheckIntake==="BOUND_ORIGINALS_V1"&&config.repairRecheckSource,
       "REPAIR_RECHECK_INTAKE_REQUIRES_SOURCE",400);
+    requireThat(config.repairRecheckClosure===undefined||config.repairRecheckClosure==="SCOPED_NATIVE_QA_V1"&&
+      config.repairRecheckIntake==="BOUND_ORIGINALS_V1","REPAIR_RECHECK_CLOSURE_REQUIRES_INTAKE",400);
     this.store = new Store(config.databaseUrl);
     const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
       "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "phase-assertions.js", "plan-semantics.js", "capability-selection.js", "source-investigation.js", "read-windows.js", "investigation-reading.js", "phase-result-source.js", "paired-inputs.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
@@ -123,6 +125,7 @@ export class Runtime {
         repair_recheck_read_transport:"MCP_REPAIR_RECHECK",repair_recheck_prompt_sha256:sha(repairRecheckPrompt),
         repair_recheck_diagnostic_prompt_sha256:sha(repairRecheckDiagnosticPrompt)}:{}),
       ...(config.repairRecheckIntake?{repair_recheck_intake:config.repairRecheckIntake,repair_recheck_context:repairRecheckContextVersion}:{}),
+      ...(config.repairRecheckClosure?{repair_recheck_closure:config.repairRecheckClosure}:{}),
       capability_contract_sha256: capabilityContractDigest,
       phase_contract_sha256: digest(phaseContract),
       planning_registry_sha256: planningForProduct(productId).identity,
@@ -502,8 +505,30 @@ export class Runtime {
     if (call.run_status === "CANCELLED") return { ...receipt, run_status: "CANCELLED" };
     return { ...receipt, ...(call.proposal ? { proposal: call.proposal } : {}) };
   }
+  /** Graph 请求下一步时，复验只剩关闭动作可用。用当前原件登记 QA 限定结论，无需预留模型请求。 */
+  private async recordScopedNativeRecheck(client:PoolClient,row:RunRow,
+    command:{command_id:string;based_on_decision_revision:number}){
+    if(this.config.repairRecheckClosure!=="SCOPED_NATIVE_QA_V1"||row.bundle.task_mode!=="RELEASE_VERIFICATION")return;
+    const bundle=row.bundle,source=bundle.repair_recheck_source,state=row.state;
+    if(source?.schema_version!==4)return;
+    const proof=repairRecheckReadStatus(bundle,state);
+    if(proof.status!=="REPAIR_RECHECK_READ_COMPLETE"||typeof proof.verdict_material_ref!=="string"||
+      !mlInvalidImageRecheckVerdict.outcomes.some(verdict=>verdict===proof.business_verdict))return;
+    const receipt={command_id:command.command_id,based_on_decision_revision:command.based_on_decision_revision,
+      candidate_sha:source.candidate.commit,permit_id:source.permit_id,
+      evidence_digest:source.evidence_digest,verdict_material_ref:proof.verdict_material_ref,
+      business_verdict:String(proof.business_verdict),release_authorized:false as const};
+    // 与 Run 终态同事务保存。已派发模型、未结算读取和旧 epoch 无法进入本分支。
+    state.scoped_recheck_closure=receipt;
+    state.status="STOPPED";
+    state.stop_reason="SCOPED_NATIVE_QA_RECHECK_RECORDED";
+    state.decision_basis_revision+=1;
+    await this.store.event(client,state,"SCOPED_NATIVE_QA_RECHECK_RECORDED",receipt);
+    await this.store.save(client,state);
+    return {status:"SCOPED_RECHECK_RECORDED" as const,run_status:"STOPPED",closure:receipt};
+  }
   /**
-   * 先原子预留预算/调用/outbox，再提交 DISPATCHED，最后发送请求。
+   * 检查可独立收尾的复验后，再原子预留预算/调用/outbox、提交 DISPATCHED 和发送请求。
    * 崩溃在发送前但 DISPATCHED 已登记也会保守 UNKNOWN；不声称 exactly-once。
    */
   async decide(id: string, command: { command_id: string; based_on_decision_revision: number },executionLease?:string): Promise<Json> {
@@ -523,10 +548,17 @@ export class Runtime {
         return { ...existing.rows[0], run_status: s.status };
       }
       if (!mayDispatch) return null;
+      const recorded=s.scoped_recheck_closure;
+      if(recorded?.command_id===command.command_id) {
+        requireThat(recorded.based_on_decision_revision===command.based_on_decision_revision,"COMMAND_ID_CONFLICT");
+        return {status:"SCOPED_RECHECK_RECORDED" as const,run_status:"STOPPED",closure:recorded};
+      }
       this.active(row);
       requireThat(command.based_on_decision_revision === s.decision_basis_revision && command.command_id === this.nextCommand(s), "STALE_DECISION");
       const pending = await c.query("SELECT id FROM verify_runtime.calls WHERE run_id=$1 AND (status IN ('RESERVED','DISPATCHED') OR (status='COMPLETED' AND applied=false)) UNION ALL SELECT id FROM verify_runtime.operations WHERE run_id=$1 AND status IN ('QUEUED','DISPATCHED')", [id]);
       requireThat(pending.rowCount === 0, "DECISION_ALREADY_PENDING");
+      const closed=await this.recordScopedNativeRecheck(c,row,command);
+      if(closed)return closed;
       if (s.model_calls_used >= s.limits.model_calls) {
         s.status = "STOPPED"; s.stop_reason = "DISCOVERY_BUDGET_EXHAUSTED";
         await this.store.event(c, s, "STOPPED", { reason: s.stop_reason }); await this.store.save(c, s);
@@ -607,6 +639,7 @@ export class Runtime {
       if (state.status === "CANCELLED") return { status: "CANCELLED", run_status: "CANCELLED" };
       return { status: "BLOCKED", reason: state.stop_reason };
     }
+    if("closure" in registered)return registered;
     if (registered.status !== "RESERVED") return this.callProjection(registered);
     const dispatch = await this.store.transaction(async c => {
       const mayDispatch = await this.registeredReviewCurrent(c,id,executionLease);

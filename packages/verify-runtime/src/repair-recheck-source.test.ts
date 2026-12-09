@@ -156,10 +156,19 @@ test("C1 结算上下文保留完整原件、差异和失败回执，仍有调�
 });
 
 const databaseUrl=process.env.EGAP_VERIFY_TEST_DATABASE_URL;
-for(const scenario of ["complete","unknown","budget"] as const)test("PG 原件入库先于 C1 模型调用: "+scenario,
+for(const scenario of ["complete","unknown","budget","native-closure"] as const)test("PG 原件入库先于 C1 审查: "+scenario,
   {skip:!databaseUrl,timeout:15_000},async t=>{
-    const {bundle}=scope(),source=bundle.repair_recheck_source;
-    const pack=installedBusinessPack("ml-inference");
+    const native=scenario==="native-closure";
+    const {bundle}=scope(native?"ML.INVALID_IMAGE":"ML.JOB_RECOVERY"),source=bundle.repair_recheck_source;
+    const pack=installedBusinessPack("ml-inference",native?"local-advisory.v2":undefined);
+    if(native){
+      source.schema_version=4;
+      const verdict=bundle.materials[1]!;
+      verdict.content=JSON.stringify({verdict:"SCOPED_INVALID_IMAGE_BEHAVIOR_PRESERVED",authority:mlInvalidImageRecheckVerdict.authority,
+        coverage:[],final_eligible:false,release_authorized:false});
+      verdict.sha256=sha(verdict.content);
+      source.materials[1]!.sha256=verdict.sha256;
+    }
     bundle.catalog_commit=pack.knowledge.revision;
     const repository={kind:"LOCAL_REGISTERED_GIT",repository_ref:"ml-inference"} as const;
     const project=new ProjectReviewAdmission({tenant_id:"fixture:"+randomUUID(),project_id:"ml-recheck",product_id:"ml-inference",
@@ -178,7 +187,8 @@ for(const scenario of ["complete","unknown","budget"] as const)test("PG 原件�
     const calls:string[]=[];
     const runtime=new Runtime({databaseUrl:databaseUrl!,registeredProject:project.profile,plannerPrompt:"fixture",
       model:{name:"unused",endpoint:"http://127.0.0.1:9",digest:sha("unused"),timeoutMs:1000,maxOutputTokens:128},
-      repairRecheckIntake:"BOUND_ORIGINALS_V1",repairRecheckSource:{identity:{fixture:true},async authorize(){return {fixture:true};},
+      repairRecheckIntake:"BOUND_ORIGINALS_V1",...(native?{repairRecheckClosure:"SCOPED_NATIVE_QA_V1" as const}:{}),
+      repairRecheckSource:{identity:{fixture:true},async authorize(){return {fixture:true};},
         async read(request){
           calls.push(request.operation_id);
           if(scenario==="unknown")throw new Error("FIXTURE_SOCKET_CLOSED");
@@ -204,19 +214,38 @@ for(const scenario of ["complete","unknown","budget"] as const)test("PG 原件�
       {action_kind:"REPORT_FINDING"},{status:"SCOPED_FINDING_REGISTERED_FOR_REVIEW",finding:originalFinding}]);
     await runtime.acceptRun(bundle,token,{model_calls:2,reads:scenario==="budget"?3:4,no_progress:2,plan_repairs:0},ids[1],
       project.freezeTask(bundle,repository));
-    const expected=scenario==="complete"?"INTAKE_ORIGINALS_COMPLETE":scenario==="unknown"?
+    const complete=scenario==="complete"||native;
+    const expected=complete?"INTAKE_ORIGINALS_COMPLETE":scenario==="unknown"?
       "INTAKE_ORIGINAL_NOT_CONFIRMED":"INTAKE_SCOPE_REQUIRES_TARGETED_READ";
     assert.equal((await runtime.intakeRepairRecheckOriginals(ids[1]!)).status,expected);
     assert.equal((await runtime.intakeRepairRecheckOriginals(ids[1]!)).status,scenario==="unknown"?"INTAKE_NOT_ADMITTED":expected);
     const state=await runtime.reconcileProjection(ids[1]!);
-    const count=scenario==="complete"?4:scenario==="unknown"?1:0;
+    const count=complete?4:scenario==="unknown"?1:0;
     assert.equal(calls.length,count);
     assert.equal(new Set(calls).size,count);
     assert.equal(state.model_calls_used,0);
     assert.equal(state.reads_used,count);
     assert.equal(state.stop_reason,scenario==="unknown"?"MCP_READ_UNCERTAIN":null);
-    assert.equal((state.repair_recheck_read_status as Json).status,scenario==="complete"?"REPAIR_RECHECK_READ_COMPLETE":"REPAIR_RECHECK_READ_REQUIRED");
-    assert.deepEqual((state.read_receipts as Json[]).map(row=>row.read_origin),scenario==="complete"?Array(4).fill("REPAIR_RECHECK_INTAKE"):[]);
+    assert.equal((state.repair_recheck_read_status as Json).status,complete?"REPAIR_RECHECK_READ_COMPLETE":"REPAIR_RECHECK_READ_REQUIRED");
+    assert.deepEqual((state.read_receipts as Json[]).map(row=>row.read_origin),complete?Array(4).fill("REPAIR_RECHECK_INTAKE"):[]);
     assert.deepEqual(state.current_candidate_coverage,[]);
     assert.equal((state.final_eligibility as Json).eligible,false);
+    if(native){
+      const command={command_id:String(state.next_command_id),based_on_decision_revision:Number(state.decision_basis_revision)};
+      const [result,replayed]=await Promise.all([runtime.decide(ids[1]!,command),runtime.decide(ids[1]!,command)]);
+      assert.deepEqual(result,replayed);
+      assert.equal(result.status,"SCOPED_RECHECK_RECORDED");
+      assert.equal((result.closure as Json).evidence_digest,source.evidence_digest);
+      assert.equal((result.closure as Json).candidate_sha,source.candidate.commit);
+      assert.equal((result.closure as Json).business_verdict,"SCOPED_INVALID_IMAGE_BEHAVIOR_PRESERVED");
+      const stopped=await runtime.reconcileProjection(ids[1]!);
+      assert.equal(stopped.status,"STOPPED");
+      assert.equal(stopped.model_calls_used,0);
+      assert.deepEqual(stopped.model_calls,[]);
+      assert.deepEqual(stopped.current_candidate_coverage,[]);
+      assert.equal((stopped.final_eligibility as Json).eligible,false);
+      const events=await runtime.store.pool.query("SELECT 1 FROM verify_runtime.events WHERE run_id=$1 AND kind='SCOPED_NATIVE_QA_RECHECK_RECORDED'",[ids[1]]);
+      assert.equal(events.rowCount,1);
+      await assert.rejects(runtime.decide(ids[1]!,{...command,based_on_decision_revision:command.based_on_decision_revision+1}),/COMMAND_ID_CONFLICT/);
+    }
   });
