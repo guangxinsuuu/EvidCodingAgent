@@ -13,6 +13,7 @@ import {createVerifyServer} from "@egap/verify-runtime/server";
 import {launchGraph} from "./evidence-worker.js";
 import {phaseResultRunId,assemblePhaseResultTask,authorizePhaseResultTask,continueLocalPlanning} from "./phase-result-task.js";
 import {McpPhaseResultSource} from "./phase-result-source.js";
+import {auditWordingReview} from "./phase-outcome-audit.js";
 import {RegisteredPhaseResults,createPhaseResultMcpServer,McpPhaseResultReader,readPhasePrivateFile,
   type PhaseResultGrant} from "./phase-result-mcp.js";
 
@@ -207,9 +208,12 @@ test("wording review binds both candidate and QA identities without creating a s
   const parent=registeredSaasParent(),f=fixture(digest(parent)),review_profile=saasWordingReviewProfile;
   const grant={...f.grant,review_profile,review_run_id:phaseResultRunId(f.grant.parent_run_id,f.grant.permit_id,review_profile)};
   const {evidence}=f.original,main="late_usage",control="post_claim_usage";
+  const stage=(flags:string[])=>({gaps:[] as string[],qa_review_items:flags,
+    provider_text_equals_stored:true,stored_text_in_private_note:true});
   const sides=Object.fromEntries((["baseline","candidate"] as const).map(side=>[side,{
     candidate_sha:evidence.sides[side].candidate_sha,independent_qa:evidence.qa_follow_up[side].original_ref,
-    cases:[{case:main},{case:control}],
+    cases:[{case:main,stages:{initial:stage(side==="baseline"?["COMMON"]:["COMMON","CANDIDATE_REVIEW"]),after_seal:stage([])}},
+      {case:control,stages:{initial:stage([]),after_seal:stage([])}}],
   }]));
   const wording={schema_version:1,status:"SAAS_WORDING_ORIGINALS_AUDITED",run_id:grant.parent_run_id,permit_id:grant.permit_id,
     paired_evidence_digest:"4".repeat(64),wording_evidence_digest:"5".repeat(64),sides,semantic_verdict:"NOT_EVALUATED",
@@ -223,6 +227,13 @@ test("wording review binds both candidate and QA identities without creating a s
   assert.equal(task.phase_result_source.review_profile,review_profile);
   const original=(await registry.snapshot(grant.review_run_id))[3]!;
   assert.deepEqual(JSON.parse(original.content).wording_review,sides.candidate);
+  const audit=auditWordingReview(task);
+  assert.equal(audit?.semantic_verdict,"NOT_EVALUATED");
+  assert.deepEqual(audit?.candidate_review_items.map(item=>[item.case_stage,item.code,item.baseline_flag_observed]),[
+    ["late_usage/initial","COMMON",true],["late_usage/initial","CANDIDATE_REVIEW",false]]);
+  sides.baseline!.cases[0]!.stages.initial.gaps=["PROVIDER_DRAFT_UNAVAILABLE"];
+  const partial=auditWordingReview(await assemblePhaseResultTask(parent,grant,registry));
+  assert.deepEqual(partial?.candidate_review_items.map(item=>item.baseline_flag_observed),[null,null]);
   sides.candidate!.independent_qa=sides.baseline!.independent_qa;
   await assert.rejects(authorizePhaseResultTask(task,registry),/PHASE_RESULT_WORDING_SCOPE_MISMATCH/);
 });

@@ -9,7 +9,7 @@ import {assessPhaseFinding,digest,isSaasPhaseResultReviewProfile,mlSettlementFin
   saasReevaluationAdmissionPolicyDigest,validateBundle,type Json,
   type PhaseResultReviewProfile,type PlanningConfirmation,type SourceReader,type PhaseResultSourcePort,type PhaseResultReviewBundle,type RunState} from "@egap/verify-runtime/review-inputs";
 import {PhaseResultLease,phaseLaunchCredential,publishPrivateOnce} from "./phase-result-launch-store.js";
-import {auditNativePhaseOutcome} from "./phase-outcome-audit.js";
+import {auditNativePhaseOutcome,auditWordingReview} from "./phase-outcome-audit.js";
 import {assemblePhaseResultTask,continueLocalPlanning,phaseResultRunId} from "./phase-result-task.js";
 import {LocalPhaseResultPort,RegisteredPhaseResults,createPhaseResultMcpServer,McpPhaseResultReader,type PhaseResultBootstrapPort,
   type NativePhaseResultProtocol} from "./phase-result-mcp.js";
@@ -71,6 +71,7 @@ async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBun
       state.identities?.saas_reevaluation_admission_policy_sha256===saasReevaluationAdmissionPolicyDigest);
   const assessment=policyMatches?assessPhaseFinding(task,state):undefined;
   const finding=state.review_cycle?.registered_finding_ref;
+  const wordingAudit=auditWordingReview(task);
   const recorded=operations.find(op=>op.status==="COMPLETED"&&op.action_kind==="REPORT_FINDING"&&op.finding_ref&&op.finding_ref===finding);
   const usage=(rows:typeof calls)=>{
     const tokenCount=(key:string)=>rows.reduce((sum,{usage})=>{
@@ -84,6 +85,7 @@ async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBun
     baseline_sha:task.baseline_sha,permit_id:task.phase_result_source.permit_id,
     evidence_digest:task.phase_result_source.evidence_digest,original_read_status:phaseResultReadStatus(task,state).status,
     native_outcome:auditNativePhaseOutcome(task),planning_model_usage:usage(planningCalls),
+    ...(wordingAudit?{wording_review:wordingAudit}:{}),
     independent_evidence_status:assessment?.status??"RECORDED_POLICY_UNAVAILABLE",reason:assessment?.reason??null,
     basis_ref:assessment?.basis?.ref??null,
     evidence_material_refs:assessment?.basis?.evidence_material_refs??[],recorded_finding_ref:recorded?.finding_ref??null,
