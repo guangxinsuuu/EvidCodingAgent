@@ -77,7 +77,8 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
         subject:recheck.subject,subject_digest:recheck.subject_digest,verified_git_repository:recheck.repository,
         original_phase_file:previous?.original_phase_file??input!.phaseConfigFile,
         original_permit_id:previous?.original_permit_id??input!.permitId,
-        ...(previous?{prior_recheck_ticket_file:previous.prior_recheck_ticket_file,
+        ...(previous?{workbench_dsn_file:resolveSource(config.workbench_dsn_file),
+          prior_recheck_ticket_file:previous.prior_recheck_ticket_file,
           prior_recheck_permit_id:previous.prior_recheck_permit_id}:{})};
       const output=path.join(folder,"recheck-input.private.json"),bytes=Buffer.from(JSON.stringify(ticket)+"\n");
       await publishPrivateOnce(output,bytes);

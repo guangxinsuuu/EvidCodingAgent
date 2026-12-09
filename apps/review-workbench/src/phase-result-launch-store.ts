@@ -80,8 +80,8 @@ export class PhaseResultLease {
         const op=call.proposal_id?byProposal.get(call.proposal_id):undefined;
         return {call_status:call.status,action_kind:stableCode(call.action_kind),applied:call.applied,
           operation_status:op?.status??null,error_code:stableCode(op?.error_code??call.error_code),
-          ...(call.transport_phase?{transport_phase:stableCode(call.transport_phase)}:{}),
-          ...(call.transport_failure?{transport_failure:stableCode(call.transport_failure)}:{})};
+          ...(call.transport_failure?{transport_phase:stableCode(call.transport_phase),
+            transport_failure:stableCode(call.transport_failure)}:{})};
       });
       return {row,calls:ownCalls,planningCalls:calls.filter(call=>call.run_id===parentRunId),operations,modelDecisions};
     } finally {await this.client.query("ROLLBACK");}

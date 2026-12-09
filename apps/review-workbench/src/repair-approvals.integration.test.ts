@@ -6,11 +6,13 @@ import {tmpdir} from "node:os";
 import path from "node:path";
 import {execFileSync} from "node:child_process";
 import {digest,installedBusinessPack} from "@egap/verify-runtime/review-inputs";
-import {bindRepairReservation,RepairApprovalStore,type LocalRepairPolicy} from "./repair-approvals.js";
+import {bindRepairReservation,localRepairReservation,RepairApprovalStore,type LocalRepairPolicy} from "./repair-approvals.js";
 import {createReviewServer} from "./server.js";
 import {ReviewStore} from "./store.js";
 import {ReviewError,type Actor} from "./types.js";
 import type {PhaseRepairBrief} from "./repair-brief.js";
+import type {LocalRepairBrief} from "./repair-follow-up.js";
+import {verifyFollowUpCustody} from "./repair-follow-up-custody.js";
 import {runLocalRepair,type CodingProposalPort} from "./repair-worker.js";
 import {prepareLocalRepairRecheck} from "./repair-recheck.js";
 
@@ -41,14 +43,14 @@ function briefFor(tenant:string):PhaseRepairBrief {
 }
 
 async function setup(t:TestContext,ttl=3600,source?:Pick<PhaseRepairBrief,"source"|"proposed_source_paths">,
-  maxRunSeconds=90,provider?:LocalRepairPolicy["provider"]) {
+  maxRunSeconds=90,provider?:LocalRepairPolicy["provider"],followUp?:LocalRepairBrief["follow_up"]) {
   const webStore=new ReviewStore(databaseUrl!),store=new RepairApprovalStore(webStore.pool);
   const owner:Actor={id:"repair-source:"+randomUUID(),display_name:"协议测试负责人",role:"SOURCE",tenant_id:"repair-test:"+randomUUID()};
   const policy:LocalRepairPolicy={approver_actor_id:owner.id,allowed_paths:[sourcePath],approval_ttl_seconds:ttl,max_run_seconds:maxRunSeconds,
     ...(provider?{provider}:{})};
   const initial=briefFor(owner.tenant_id);
   const {brief_ref:_ref,brief_digest:_digest,...body}=initial;
-  const exact={...body,...source},fingerprint=digest(exact);
+  const exact={...body,...source,...(followUp?{follow_up:followUp}:{})},fingerprint=digest(exact);
   const brief={...exact,brief_ref:"repair-brief:"+fingerprint,brief_digest:fingerprint};
   let original=brief,available=true;
   const read=async()=>{if(!available)throw new Error("ORIGINAL_SOURCE_UNAVAILABLE");return original;};
@@ -208,6 +210,51 @@ pgTest("真实编码通道只接受已审通道，旧校准授权不能变成模
   await assert.rejects(scoped.store.settleDispatch(request,granted.dispatch_id!,receipt),code("REPAIR_PROVIDER_OUTSIDE_APPROVAL"));
   await scoped.store.settleDispatch(request,granted.dispatch_id!,{...receipt,provider});
   assert.deepEqual((await scoped.store.outcome(request))?.provider,provider);
+});
+
+pgTest("后续实验从原批准和已封存回执确认 C2，未结算或换树的票据不能准入",async t=>{
+  const provider={adapter:"codex-local-stdio.v4",execution_mode:"live",identity_digest:"8".repeat(64)} as const;
+  const evidence_digest="6".repeat(64),brief_digest="9".repeat(64);
+  const followUp:LocalRepairBrief["follow_up"]={brief_ref:"repair-followup:"+brief_digest,brief_digest,
+    previous_repair_input:{commit:"c".repeat(40),tree:"c".repeat(40)},model_review_status:"STOPPED",
+    model_unknown_calls:0,model_reconciliation_required:false,
+    recurrence:{requirement_ref:"ML.JOB_RECOVERY",obligation_ref:"test:deadline",verdict:"SCOPED_RECOVERY_REGRESSION",
+      experiment_run_id:randomUUID(),permit_id:randomUUID(),evidence_digest,subject_digest:"7".repeat(64),
+      observations:{},evidence:[],root_cause:"NOT_ESTABLISHED"}};
+  const f=await setup(t,3600,undefined,90,provider,followUp);
+  const reviewed=f.store.executionObject(f.id),attempt=localRepairReservation(reviewed);
+  await f.store.decide(f.id,f.owner,f.approval());
+  await f.store.reserve(attempt);
+  const dispatch=await f.store.beginDispatch(attempt,provider);
+  assert(dispatch.dispatch_authorized&&dispatch.dispatch_id);
+  const output={status:"CANDIDATE_PROPOSED",candidate_digest:"5".repeat(64),candidate_commit:"d".repeat(40),
+    candidate_tree:"e".repeat(40)} as const;
+  const folder=await mkdtemp(path.join(await realpath(tmpdir()),"egap-c2-custody-test-"));
+  t.after(()=>rm(folder,{recursive:true,force:true}));
+  const workbench_dsn_file=path.join(folder,"db.private");
+  await writeFile(workbench_dsn_file,databaseUrl!,{mode:0o600});
+  const subject={schema_version:2,attempt_id:attempt.attempt_id,dispatch_id:dispatch.dispatch_id,reviewed_object_digest:f.id,
+    original_review_run_id:f.brief.review_run_id,project:f.brief.project,source:{comparison_baseline:f.brief.source.baseline,
+      repair_input:f.brief.source.candidate,candidate:{commit:output.candidate_commit,tree:output.candidate_tree},
+      candidate_digest:output.candidate_digest,changed_paths:[sourcePath]},prior_recheck:{
+      review_bundle_digest:f.brief.review_bundle_digest,follow_up_brief_digest:brief_digest,evidence_digest}};
+  const ticket=async(name:string,value:typeof subject)=>{
+    const filename=path.join(folder,name+".private.json");
+    await writeFile(filename,JSON.stringify({classification:"LOCAL_LIVE_CODEX_CALIBRATION_FOLLOW_UP",
+      subject:value,subject_digest:digest(value),workbench_dsn_file}),{mode:0o600});
+    return filename;
+  };
+  const original=await ticket("original",subject);
+  await assert.rejects(verifyFollowUpCustody(original),/REPAIR_FOLLOWUP_CUSTODY_NOT_FOUND/);
+  // 测试以合成收集回执驱动真实 PG 授权链。候选运行质量由独立 ML 原件验证。
+  await f.store.settleDispatch(attempt,dispatch.dispatch_id,{provider,result:output,
+    usage:{input_tokens:2,output_tokens:1},business_verified:false,release_authorized:false});
+  await f.store.revoke(f.id,f.owner,{command_id:randomUUID(),reviewed_object_digest:f.id,reason:"已结算的原派发保留回执。"});
+  assert.deepEqual(await verifyFollowUpCustody(original),
+    {status:"REPAIR_FOLLOWUP_CUSTODY_VERIFIED",subject_digest:digest(subject),release_authorized:false});
+  const altered=await ticket("tree-changed",{...subject,source:{...subject.source,
+    candidate:{...subject.source.candidate,tree:"f".repeat(40)}}});
+  await assert.rejects(verifyFollowUpCustody(altered),/REPAIR_FOLLOWUP_CUSTODY_CANDIDATE_CONFLICT/);
 });
 
 async function localCandidate(t:TestContext,maxRunSeconds=90) {

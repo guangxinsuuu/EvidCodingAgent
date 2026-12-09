@@ -5,17 +5,32 @@ from __future__ import annotations
 import argparse
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from lease_codex_recheck import CodexC1Scope, CodexCandidateTrial, REPAIR_PATH
 from lease_codex_recheck_status import completed_originals, recheck_status
 from lease_followup_source import source_for_followup
-from lease_lab_assets import GIT_SHA, digest, read_private, require, within_assets
+from lease_lab_assets import GIT_SHA, ROOT, digest, read_private, require, within_assets
 from lease_lab_environment import source_bytes
 from registered_lease_trial import SIDES
+
+REVIEW_CUSTODY = ROOT / "apps/review-workbench/dist/repair-follow-up-custody.js"
+
+
+def verify_custody(path, subject_digest):
+    """TS 只读适配器核对工作台账本原尝试。Python 验收不用源库写权限。"""
+    proc = subprocess.run(("node", str(REVIEW_CUSTODY), str(path)), cwd=ROOT,
+                          env={key: value for key, value in os.environ.items() if key in {"PATH", "LANG", "LC_ALL"}},
+                          capture_output=True, timeout=10, check=False)
+    require(proc.returncode == 0 and len(proc.stdout) < 4096, "ML_FOLLOWUP_CUSTODY_UNVERIFIED")
+    require(json.loads(proc.stdout) == {"status": "REPAIR_FOLLOWUP_CUSTODY_VERIFIED",
+                                        "subject_digest": subject_digest, "release_authorized": False},
+            "ML_FOLLOWUP_CUSTODY_UNVERIFIED")
 
 
 class CodexFollowUpScope(CodexC1Scope):
@@ -27,7 +42,7 @@ class CodexFollowUpScope(CodexC1Scope):
         self.ticket = json.loads(read_private(self.path, limit=65_536))
         require(isinstance(self.ticket, dict) and set(self.ticket) == {
             "classification", "subject", "subject_digest", "verified_git_repository",
-            "original_phase_file", "original_permit_id", "prior_recheck_ticket_file", "prior_recheck_permit_id",
+            "original_phase_file", "original_permit_id", "workbench_dsn_file", "prior_recheck_ticket_file", "prior_recheck_permit_id",
         } and self.ticket["classification"] == "LOCAL_LIVE_CODEX_CALIBRATION_FOLLOW_UP", "ML_FOLLOWUP_TICKET_INVALID")
         self.subject, self.subject_digest = self.ticket["subject"], self.ticket["subject_digest"]
         require(self.subject["schema_version"] == 2 and self.subject["kind"] == "LOCAL_REPAIR_RECHECK_SOURCE" and
@@ -64,6 +79,7 @@ class CodexFollowUpScope(CodexC1Scope):
         self.repo = within_assets(self.ticket["verified_git_repository"])
         self.original_config, self.oracle = self.previous.original_config, self.previous.oracle
         self.qa_actor = self.previous.qa_actor
+        verify_custody(self.path, self.subject_digest)
         self.run_id = uuid5(NAMESPACE_URL, "egap.invalid/local-ml-codex-followup/1/" + self.subject_digest)
         self.scope = "ml-" + self.run_id.hex
         self.folder = self.path.parent / "independent-lease-followup"
@@ -79,6 +95,7 @@ class CodexFollowUpScope(CodexC1Scope):
         self.binding = {**previous_binding, "run_id": str(self.run_id), "plan_binding_digest": self.subject_digest,
                         "execution_config_digest": digest(self.ticket),
                         "executor_digest": digest([previous_binding["executor_digest"], sha256(Path(__file__).read_bytes()).hexdigest(),
+                                                   sha256(REVIEW_CUSTODY.read_bytes()).hexdigest(),
                                                    sha256(Path(__file__).with_name("lease_followup_source.py").read_bytes()).hexdigest()]),
                         **{side: {"experiment_id": basis["experiment_id"], "candidate_sha": basis["commit"],
                                   "deployment_binding_digest": digest(basis), "model_call_cap": 2}

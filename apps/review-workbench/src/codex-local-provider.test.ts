@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {expandLocalCodexEdits,LocalCodexProposalPort} from "./codex-local-provider.js";
+import {expandLocalCodexEdits,followUpProposalSchema,LocalCodexProposalPort} from "./codex-local-provider.js";
 
 const file={path:"src/lease.py",source:"def delay():\n    return base_ms * 12\n",sha256:"a".repeat(64)};
 
@@ -26,8 +26,19 @@ test("基线对照和前次复验分别绑定编码通道，历史批准仍绑�
     model:{endpoint:"http://127.0.0.1:11434",name:"local",digest:"2".repeat(64),timeoutMs:10000,maxOutputTokens:500}};
   const old=new LocalCodexProposalPort(config),versioned=new LocalCodexProposalPort({...config,source_context:"VERSIONED_DIFF_V1"});
   const followUp=new LocalCodexProposalPort({...config,source_context:"VERSIONED_FOLLOWUP_V1"});
+  const strictFollowUp=new LocalCodexProposalPort({...config,source_context:"VERSIONED_FOLLOWUP_V2"});
   assert.equal(old.identity.adapter,"codex-local-stdio.v1");
   assert.equal(versioned.identity.adapter,"codex-local-stdio.v2");
   assert.equal(followUp.identity.adapter,"codex-local-stdio.v3");
-  assert.equal(new Set([old,versioned,followUp].map(port=>port.identity.identity_digest)).size,3);
+  assert.equal(strictFollowUp.identity.adapter,"codex-local-stdio.v4");
+  assert.equal(new Set([old,versioned,followUp,strictFollowUp].map(port=>port.identity.identity_digest)).size,4);
+});
+
+test("后续修复让拟修改与请求变更范围进入互斥的生成分支",()=>{
+  const [patch,terminal]=followUpProposalSchema([file]).oneOf;
+  assert.deepEqual(patch?.properties.outcome,{const:"PROPOSE_CHANGES"});
+  assert.equal(patch?.properties.edits.minItems,1);
+  assert.equal(patch?.properties.edits.maxItems,1);
+  assert.deepEqual(terminal?.properties.outcome,{enum:["NO_CHANGE","SCOPE_CHANGE"]});
+  assert.deepEqual(terminal?.properties.edits,{const:[]});
 });
