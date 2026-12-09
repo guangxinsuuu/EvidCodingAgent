@@ -3,11 +3,15 @@ import {validateFinalCandidateScope,type FinalCandidateScope,
 import type {ProjectReviewAdmission} from "@egap/verify-runtime";
 import {GitHubAppError} from "./errors.js";
 import type {GitHubClient,GitHubMergeGroupProof,GitHubPullRequestMergeProof} from "./github.js";
+import {assessActiveFinalBranchRules,type FinalTargetMode} from "./branch-policy.js";
 
 type FinalPreviewRequest={
   schema_version:1;webhook_url:string;delivery_number:string;final_database_url_file:string;
   expected_scope:FinalCandidateScope;decision_ref:string;
 };
+type FinalPreviewClient=Pick<GitHubClient,"verifyWebhookConfiguration"|"readMergeGroupDeliveryProof"|"readMergeGroupTree"|
+  "readPullRequestMergeDeliveryProof"|"readPullRequestTestMergeTree">;
+type FinalReceiptReader=Pick<ProtectedFinalStore,"receiptFreshness">;
 
 /** 操作员只选择待核对的原投递和已登记收据。预检接口不接受自报结论或证据正文。 */
 export function parseFinalPreviewRequest(value:unknown):FinalPreviewRequest {
@@ -30,9 +34,7 @@ export function parseFinalPreviewRequest(value:unknown):FinalPreviewRequest {
  * 此处没有 Check Publisher、权限写入或业务执行接口。
  */
 export async function previewGitHubFinal(request:FinalPreviewRequest,project:ProjectReviewAdmission,
-  github:Pick<GitHubClient,"verifyWebhookConfiguration"|"readMergeGroupDeliveryProof"|"readMergeGroupTree"|
-    "readPullRequestMergeDeliveryProof"|"readPullRequestTestMergeTree">,
-  final:Pick<ProtectedFinalStore,"receiptFreshness">) {
+  github:FinalPreviewClient,final:FinalReceiptReader) {
   const {expected_scope:scope,decision_ref:decisionRef,delivery_number:deliveryNumber,webhook_url:webhookUrl}=parseFinalPreviewRequest(request);
   const target=scope.github_target!,profile=project.profile,repository=profile.repository;
   if(repository.kind!=="GITHUB_PULL_REQUEST"||scope.tenant_id!==profile.tenant_id||scope.project_id!==profile.project_id||
@@ -73,4 +75,31 @@ export async function previewGitHubFinal(request:FinalPreviewRequest,project:Pro
     candidate_sha:scope.candidate_commit,target_kind:target.kind,
     decision_ref:decisionRef,receipt_status:receipt.status,recorded_status:receipt.recorded_status,
     registry_revision:receipt.current_revision,checked_at:receipt.checked_at,check_published:false,release_authorized:false};
+}
+
+/**
+ * GitHub 安装 → 准确候选和 Final 收据 → 分支生效规则 → 重新核对候选与规则。
+ * 这两次观察给未来发布 Worker 提供资格诊断。GitHub 与 Registry 分属两个系统，
+ * 此入口没有锁定远端规则、检查绕过名单、发 Check 或消耗人员批准的权限。
+ */
+export async function qualifyGitHubFinal(request:FinalPreviewRequest,project:ProjectReviewAdmission,
+  github:FinalPreviewClient&Pick<GitHubClient,"readActiveBranchRules">,final:FinalReceiptReader) {
+  const preview=()=>previewGitHubFinal(request,project,github,final);
+  let receipt=await preview();
+  const target=request.expected_scope.github_target!;
+  const mode:FinalTargetMode=target.kind==="GITHUB_MERGE_GROUP"?"MERGE_GROUP":"PULL_REQUEST_TEST_MERGE";
+  type Policy=ReturnType<typeof assessActiveFinalBranchRules>;
+  let branch:Policy|null=null;
+  const checkPolicy=async()=>assessActiveFinalBranchRules(await github.readActiveBranchRules(target.target_ref),target.app_id,mode);
+  if(receipt.status==="GITHUB_FINAL_SHADOW_MATCHED") {
+    branch=await checkPolicy();
+    if(branch.status==="GITHUB_FINAL_REQUIRED_CHECK_OBSERVED") {
+      receipt=await preview();
+      if(receipt.status==="GITHUB_FINAL_SHADOW_MATCHED")branch=await checkPolicy();
+    }
+  }
+  return {status:receipt.status!=="GITHUB_FINAL_SHADOW_MATCHED"?"GITHUB_FINAL_QUALIFICATION_RECEIPT_UNAVAILABLE":
+    branch?.status!=="GITHUB_FINAL_REQUIRED_CHECK_OBSERVED"?"GITHUB_FINAL_QUALIFICATION_RULE_GAPS":
+      "GITHUB_FINAL_QUALIFICATION_OBSERVED",
+    receipt,branch,check_published:false,release_authorized:false};
 }

@@ -14,7 +14,7 @@ import { localGraphDriver } from "./graph-driver.js";
 import { GitHubInbox } from "./inbox.js";
 import { refreshNextPullRequest, type IntakeProject } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
-import {parseFinalPreviewRequest,previewGitHubFinal} from "./final-preview.js";
+import {parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal} from "./final-preview.js";
 import { GitHubPublicationStore } from "./publication-store.js";
 import { publishNextAdvisory } from "./publication-worker.js";
 import { GitHubReleaseAssembler, type ReviewRequestTemplate } from "./review-assembly.js";
@@ -138,7 +138,7 @@ async function preflight(args:string[]) {
 }
 
 /** 只读预检使用独立 Final Registry 连接。日常评审 Worker 无需接触这一套配置。 */
-async function finalPreview(args:string[]) {
+async function finalPreview(args:string[],qualify=false) {
   if(args.length!==4||args[0]!=="--config"||args[2]!=="--request")throw new GitHubAppError("GITHUB_FINAL_PREVIEW_USAGE");
   const filename=resolve(args[1]!),requestFile=resolve(args[3]!);
   const [config,source]=await Promise.all([loadAppConfig(filename),privateText(requestFile)]);
@@ -152,9 +152,10 @@ async function finalPreview(args:string[]) {
   const entry=scoped[0]!,github=new GitHubClient(config.app_id,pem,entry.repository);
   const final=new ProtectedFinalStore(dsn);
   try {
-    const result=await previewGitHubFinal(request,projectAdmission(entry,github.repositoryUrl),github,final);
+    const project=projectAdmission(entry,github.repositoryUrl);
+    const result=qualify?await qualifyGitHubFinal(request,project,github,final):await previewGitHubFinal(request,project,github,final);
     process.stdout.write(JSON.stringify(result)+"\n");
-    if(result.status!=="GITHUB_FINAL_SHADOW_MATCHED")process.exitCode=2;
+    if(result.status!=="GITHUB_FINAL_SHADOW_MATCHED"&&result.status!=="GITHUB_FINAL_QUALIFICATION_OBSERVED")process.exitCode=2;
   } finally {await final.close();}
 }
 
@@ -186,6 +187,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
   if(argv[0]==="preflight")return preflight(argv.slice(1));
   if(argv[0]==="final-preview")return finalPreview(argv.slice(1));
+  if(argv[0]==="final-qualification")return finalPreview(argv.slice(1),true);
   if(argv[0]==="final-branch-policy")return finalBranchPolicy(argv.slice(1));
   if (argv.length !== 2 || argv[0] !== "--config") throw new GitHubAppError("GITHUB_CONFIG_FILE_REQUIRED");
   const path = resolve(argv[1]!);

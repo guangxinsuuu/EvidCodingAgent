@@ -8,8 +8,8 @@ import pg from "pg";
 import {digest,installedBusinessPack,ProjectReviewAdmission} from "@egap/verify-runtime";
 import {finalAssertionSigningBytes,ProtectedFinalStore,type FinalAssertionReceipt,
   type FinalCandidateScope,type ProtectedAcceptanceProfile} from "@egap/verify-runtime/protected-final";
-import {parseFinalPreviewRequest,previewGitHubFinal} from "./final-preview.js";
-import {GitHubClient} from "./github.js";
+import {parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal} from "./final-preview.js";
+import {GitHubClient,protectedFinalCheckName} from "./github.js";
 import {main} from "./main.js";
 
 const registration={installation_id:"11",repository_id:"33",owner:"example",name:"support"};
@@ -75,6 +75,30 @@ test("队列预检拒绝普通 PR、其他仓库、不同候选和错 Git 树",a
   f.moveHead("2".repeat(40));
   await assert.rejects(previewGitHubFinal(f.request,f.project,f.github,final),/GITHUB_MERGE_GROUP_HEAD_MOVED/);
   assert.deepEqual(f.counts,{reads:2,tokens:1});
+});
+
+test("Final 资格诊断要求源收据和正确 App 的生效规则都保持可用",async()=>{
+  const good=(appId:number)=>[{type:"merge_queue"},
+    {type:"required_status_checks",ruleset_id:12,parameters:{strict_required_status_checks_policy:false,
+      required_status_checks:[{context:protectedFinalCheckName,integration_id:appId}]}}];
+  for(const scenario of ["current","wrong_app","rules_move","receipt_revoked"] as const) {
+    const f=fixture();let calls=0,revoked=false;
+    const github=Object.assign(f.github,{async readActiveBranchRules(branch:string){
+      assert.equal(branch,f.target.target_ref);calls++;
+      if(scenario==="receipt_revoked")revoked=true;
+      return scenario==="wrong_app"||scenario==="rules_move"&&calls===2?good(22):good(21);
+    }});
+    const final={async receiptFreshness(scope:FinalCandidateScope,ref:string){
+      return {status:revoked?"REGISTRY_RECEIPT_SUPERSEDED" as const:"REGISTRY_RECEIPT_CURRENT" as const,recorded_status:"ELIGIBLE",
+        expected_scope_sha256:digest(scope),recorded_scope_sha256:digest(scope),recorded_at:"2026-12-08T00:00:00Z",
+        checked_at:"2026-12-09T00:00:00Z",decision_ref:ref,recorded_revision:"1",current_revision:revoked?"2":"1",release_authorized:false};
+    }};
+    const result=await qualifyGitHubFinal(f.request,f.project,github,final);
+    assert.equal(result.status,scenario==="current"?"GITHUB_FINAL_QUALIFICATION_OBSERVED":
+      scenario==="receipt_revoked"?"GITHUB_FINAL_QUALIFICATION_RECEIPT_UNAVAILABLE":"GITHUB_FINAL_QUALIFICATION_RULE_GAPS");
+    assert.equal(calls,scenario==="wrong_app"||scenario==="receipt_revoked"?1:2);
+    assert.equal(result.release_authorized,false);assert.equal(result.check_published,false);
+  }
 });
 
 test("普通受保护 PR 核对 GitHub 测试合并提交和两个父版本，单独的 PR head 不适用",async()=>{
