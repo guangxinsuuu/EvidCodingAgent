@@ -77,11 +77,12 @@ def side_originals(snapshot, side, trial):
             "references":{key:{"action_id":row["action_id"],"source_digest":digest(row)} for key,row in records.items()}}
 
 
-def result_handoff(config_file, permit_id):
+def result_handoff(config_file, permit_id, *, expected_reader=None):
     """当前 Runtime 计划 → 原许可和动作 → 已完成 QA → 四份结果材料所需的原件。
 
     全程通过只读连接重验。执行后的许可即使已撤回，也能核对既有事实。
     汇总稿和模型预测都无法替代原 PostgreSQL、HTTP、Redis 回执。
+    评估器传入已取许可计数的连接文件，用同一份配置同时校验身份和选择连接。
     """
     config = json.loads(read_private(within_assets(config_file), limit=16384))
     require(isinstance(config, dict) and set(config) == CONFIG and config["schema_version"] == 1 and
@@ -89,6 +90,8 @@ def result_handoff(config_file, permit_id):
                 for key in ("registered_trial_config_file","permit_reader_dsn_file")),
             "ML_CAPACITY_RESULT_CONFIG_INVALID")
     reader = within_assets(config["permit_reader_dsn_file"])
+    if expected_reader is not None:
+        require(reader == within_assets(expected_reader), "ML_CAPACITY_RESULT_READER_CHANGED")
     registered = json.loads(read_private(within_assets(config["registered_trial_config_file"]), limit=16384))
     require(isinstance(registered,dict) and set(registered) == REGISTERED_FIELDS and registered["schema_version"] == 1,
             "ML_CAPACITY_RESULT_REGISTERED_CONFIG_INVALID")

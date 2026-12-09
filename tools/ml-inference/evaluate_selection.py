@@ -14,6 +14,7 @@ from review_handoff import read_review_snapshot, validate_snapshot
 PROFILES = {
     "experiment.ml_invalid_image_settlement": ("ML.INVALID_IMAGE", "SCOPED_INVALID_IMAGE_BEHAVIOR_"),
     "experiment.ml_lease_recovery": ("ML.JOB_RECOVERY", "SCOPED_RECOVERY_"),
+    "experiment.ml_queue_capacity": ("ML.QUEUE_CAPACITY", "SCOPED_QUEUE_CAPACITY_"),
 }
 
 
@@ -72,12 +73,30 @@ def recorded_planning_progress(snapshot, target, requirement):
         "recorded_draft_status": draft_status if bound else None, "stop_reason": state.get("stop_reason")}
 
 
+def native_observation(args, requirement, handoff):
+    """评估器复用业务包的只读原件出口，使用和许可计数同一登记库。"""
+    if requirement == "ML.QUEUE_CAPACITY":
+        from queue_capacity_result_handoff import result_handoff
+        # 容量结果走单独的只读连接，无需读取或取得派发库的写凭据。
+        return result_handoff(args.native_config, args.permit_id, expected_reader=args.permit_dsn_file)
+    from registered_lease_trial import load_config
+    if requirement == "ML.INVALID_IMAGE":
+        from invalid_image_result_handoff import result_handoff
+    else:
+        from lease_result_handoff import result_handoff
+    config = load_config(args.native_config)
+    require(config["run_id"] == args.run_id and config["plan_binding_digest"] == handoff["binding_digest"] and
+            Path(config["permit_dsn_file"]).resolve() == args.permit_dsn_file.resolve(), "ML_EVAL_NATIVE_CONFIG_CHANGED")
+    return result_handoff(config, args.permit_id)
+
+
 def evaluate(args):
     """私有评估标准 → 已冻结的原 Run 与已接受计划 → 可选原许可 QA。无产品或模型调用。"""
     rubric = json.loads(read_private(within_assets(args.rubric), limit=8192))
     require(set(rubric) == {"classification", "baseline_sha", "candidate_sha", "target_capability",
                             "expected_bounded_outcome", "root_cause_or_release_claim"} and
-            rubric["classification"] in {"FRESH_TWO_OBLIGATION_LOCAL_PRODUCT_CHANGE", "DIRECTED_LOCAL_CONTROL", "KNOWN_REGRESSION"} and
+            rubric["classification"] in {"FRESH_TWO_OBLIGATION_LOCAL_PRODUCT_CHANGE", "FRESH_REGISTERED_SCOPE_CHANGE",
+                                        "DIRECTED_LOCAL_CONTROL", "KNOWN_REGRESSION"} and
             rubric["root_cause_or_release_claim"] is False and
             all(GIT_SHA.fullmatch(rubric[key]) for key in ("baseline_sha", "candidate_sha")) and
             rubric["baseline_sha"] != rubric["candidate_sha"] and rubric["target_capability"] in PROFILES,
@@ -116,16 +135,7 @@ def evaluate(args):
     if args.permit_id is None:
         return report
     require(matched and permits > 0, "ML_EVAL_NATIVE_PAIR_WRONG_TARGET")
-    # 只在重验原生许可时引入执行域依赖。纯评估规则与无原件报告均可独立运行。
-    from registered_lease_trial import load_config
-    if requirement == "ML.INVALID_IMAGE":
-        from invalid_image_result_handoff import result_handoff as native_reader
-    else:
-        from lease_result_handoff import result_handoff as native_reader
-    config = load_config(args.native_config)
-    require(config["run_id"] == args.run_id and config["plan_binding_digest"] == handoff["binding_digest"] and
-            Path(config["permit_dsn_file"]).resolve() == args.permit_dsn_file.resolve(), "ML_EVAL_NATIVE_CONFIG_CHANGED")
-    observed = native_reader(config, args.permit_id)
+    observed = native_observation(args, requirement, handoff)
     evidence = observed["evidence"]
     require(evidence["permit_id"] == str(args.permit_id) and evidence["plan_binding_digest"] == handoff["binding_digest"] and
             evidence["run_id"] == args.run_id, "ML_EVAL_NATIVE_EVIDENCE_CHANGED")

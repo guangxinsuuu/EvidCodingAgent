@@ -65,6 +65,7 @@ jobs:
           test "$(pnpm --version)" = '11.7.0'
           pnpm install --frozen-lockfile
           uv sync --project services/verify-agent --locked
+          uv sync --project tools/product-boundary --locked
           python -m venv tools/registry/.venv
           tools/registry/.venv/bin/python -m pip install --require-hashes --only-binary=:all: -r tools/registry/requirements.lock
           pnpm build
@@ -72,8 +73,8 @@ jobs:
         run: |
           pnpm test:verify:python
           pnpm test:registry
-          PYTHONPATH=tools/ml-inference:tools/platform-boundary services/verify-agent/.venv/bin/python \
-            -m unittest -q test_lease_oracle test_lease_settlement_witness test_invalid_image_oracle
+          PYTHONPATH=tools/ml-inference:tools/platform-boundary tools/product-boundary/.venv/bin/python \
+            -m unittest -q test_lease_oracle test_lease_settlement_witness test_invalid_image_oracle test_queue_capacity_trial
           PYTHONPATH=tools/platform-boundary services/verify-agent/.venv/bin/python \
             -m unittest -q test_saas_transition_witness test_saas_reevaluation_admission test_saas_wording_originals
       - name: Test persisted Runtime and GitHub protocol

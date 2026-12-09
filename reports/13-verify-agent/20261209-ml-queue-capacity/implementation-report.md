@@ -31,4 +31,6 @@
 
 评估分别记录选测、预测和业务结果。该样本只覆盖隔离环境中容量为 1 的两次顺序提交，候选全量覆盖、并发场景和发布均未取得资格。
 
+容量实验已经接入通用的只读选测评估器。配置 `--permit-dsn-file` 使用与容量结果适配器相同的读取身份。评估器核对原 Run、许可与已接受计划摘要，独立输出选测、模型预测命中与业务裁决。回归验证了错误读取身份会在读取原许可前被拒绝，也覆盖两侧业务满足而模型预测错一侧的情况。这次接口回归使用受控原件，前述实际容量实验的临时数据库已清理。
+
 [只读原件适配器](../../../tools/ml-inference/queue_capacity_result_handoff.py) · [容量裁决绑定](../../../packages/verify-runtime/src/business-packs/ml-queue-capacity-finding.ts) · [结果 Worker](../../../apps/review-workbench/src/phase-result-worker.ts)
