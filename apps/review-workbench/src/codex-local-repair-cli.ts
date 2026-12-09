@@ -65,7 +65,8 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
   try{
     const approvals=new RepairApprovalStore(workbench.pool);
     await approvals.migrate();
-    const id=await approvals.install(async()=>input?exportPhaseRepairBrief(input):(await currentFollowUp()).brief,policy,config.approval_id);
+    const id=await approvals.install(async()=>input?exportPhaseRepairBrief(input,policy.provider?.adapter):(await currentFollowUp()).brief,
+      policy,config.approval_id);
     if(argv[0]==="prepare-recheck") {
       const reservation=localRepairReservation(approvals.executionObject(id));
       const folder=path.join(config.attempt_root,reservation.attempt_id);

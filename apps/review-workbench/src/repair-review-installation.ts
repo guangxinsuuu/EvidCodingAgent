@@ -21,7 +21,7 @@ export async function installLocalRepairReviews(store:RepairApprovalStore,entrie
     const input=followUp?undefined:await loadPhaseResultWorker(filename);
     // 安装、人员决定与派发都从真实来源重建同一对象，并核对同租户 QA 身份。
     await store.install(async()=>{
-      const brief=input?await exportPhaseRepairBrief(input):
+      const brief=input?await exportPhaseRepairBrief(input,policy.provider?.adapter):
         (await runLocalRepairRecheckReview(filename,"load-follow-up",new AbortController().signal)).brief;
       if(!identities.some(identity=>identity.actor.id===policy.approver_actor_id&&
         identity.actor.tenant_id===brief.project.tenant_id&&identity.actor.role==="SOURCE"))

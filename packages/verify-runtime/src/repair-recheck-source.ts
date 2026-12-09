@@ -3,7 +3,7 @@ import {verifiedReadReceipt} from "./working-evidence.js";
 
 interface CommitIdentity {commit:string;tree:string}
 export interface RepairRecheckSourceBinding {
-  schema_version:1|2|3;kind:"LOCAL_CURRENT_REPAIR_RECHECK"|"LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC";
+  schema_version:1|2|3|4;kind:"LOCAL_CURRENT_REPAIR_RECHECK"|"LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC";
   review_run_id:string;original_finding_run_id:string;original_bundle_digest:string;finding_ref:string;
   experiment_run_id:string;permit_id:string;subject_digest:string;evidence_digest:string;
   baseline:CommitIdentity;repair_input:CommitIdentity;candidate:CommitIdentity;
@@ -23,6 +23,8 @@ const git=/^[a-f0-9]{40}$/;
 const record=(v:unknown):v is Json=>!!v&&typeof v==="object"&&!Array.isArray(v);
 const stringsMatch=(regex:RegExp,values:unknown[])=>values.every(v=>typeof v==="string"&&regex.test(v));
 const commit=(v:unknown):v is CommitIdentity=>record(v)&&Object.keys(v).length===2&&stringsMatch(git,[v.commit,v.tree]);
+export const mlInvalidImageRecheckVerdict={authority:"ORIGINAL_COMPLETIONS_FROM_LOCAL_CODEX_INVALID_IMAGE_RECHECK",
+  outcomes:["SCOPED_INVALID_IMAGE_BEHAVIOR_PRESERVED","SCOPED_INVALID_IMAGE_BEHAVIOR_REGRESSION"]} as const;
 
 export const repairRecheckPrompt=`You are reviewing an independently executed repair recheck for current candidate C1.
 Inspect the current receipts first. If a needed original is unread and READ is offered, select its exact window_ref. Cite each evidence reference at most once per list.
@@ -53,7 +55,8 @@ export function validateRepairRecheckSource(bundle:ReleaseBundle):void {
   const diagnostic=source?.schema_version===2&&source.kind==="LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC";
   const suffixes=diagnostic?["scope","baseline-status","candidate-status"]:["scope","verdict","baseline-qa","candidate-qa"];
   requireThat(record(source)&&Object.keys(source).length===fields.length&&fields.every(field=>Object.hasOwn(source,field))&&
-    (diagnostic||[1,3].includes(source.schema_version)&&source.kind==="LOCAL_CURRENT_REPAIR_RECHECK")&&
+    (diagnostic||[1,3,4].includes(source.schema_version)&&source.kind==="LOCAL_CURRENT_REPAIR_RECHECK")&&
+    (source.schema_version!==4||source.requirement_ref==="ML.INVALID_IMAGE")&&
     bundle.schema_version===2&&!bundle.phase_result_source&&
     !bundle.external_sources&&
     stringsMatch(uuid,[source.review_run_id,source.original_finding_run_id,source.experiment_run_id,source.permit_id])&&
@@ -99,7 +102,7 @@ export function repairRecheckReadStatus(bundle:ReleaseBundle,state:RunState):Jso
   }).map(entry=>entry.material_ref);
   return {status:unread.length?"REPAIR_RECHECK_READ_REQUIRED":"REPAIR_RECHECK_READ_COMPLETE",unread_material_refs:unread,
     ...(source.schema_version===2?{purpose:"EXECUTION_DIAGNOSTIC",business_verdict:"NOT_EVALUATED"}:{}),
-    ...(source.schema_version===3?{purpose:"CURRENT_CANDIDATE_RECHECK",
+    ...(source.schema_version>=3?{purpose:"CURRENT_CANDIDATE_RECHECK",
       ...(!unread.length?liveRepairQaVerdict(bundle,source):{business_verdict:"NOT_EVALUATED"})}:{}),
     current_candidate_coverage:[],final_eligible:false};
 }
@@ -109,10 +112,14 @@ function liveRepairQaVerdict(bundle:ReleaseBundle,source:RepairRecheckSourceBind
   const reference=source.materials.find(entry=>entry.material_ref.endsWith(":verdict"));
   const material=reference&&bundle.materials.find(row=>row.material_ref===reference.material_ref&&row.sha256===reference.sha256);
   if(!material)return {business_verdict:"NOT_EVALUATED"};
+  const badImage=source.schema_version===4;
+  const authority=badImage?mlInvalidImageRecheckVerdict.authority:
+    "ORIGINAL_COMPLETIONS_FROM_LOCAL_CODEX_REPAIR_CALIBRATION";
+  const outcomes=badImage?mlInvalidImageRecheckVerdict.outcomes:
+    ["SCOPED_RECOVERY_PRESERVED","SCOPED_RECOVERY_REGRESSION"];
   try {
     const value:unknown=JSON.parse(material.content);
-    if(record(value)&&value.authority==="ORIGINAL_COMPLETIONS_FROM_LOCAL_CODEX_REPAIR_CALIBRATION"&&
-      ["SCOPED_RECOVERY_PRESERVED","SCOPED_RECOVERY_REGRESSION","INCONCLUSIVE"].includes(String(value.verdict))&&
+    if(record(value)&&value.authority===authority&&[...outcomes,"INCONCLUSIVE"].includes(String(value.verdict))&&
       Array.isArray(value.coverage)&&!value.coverage.length&&value.final_eligible===false&&value.release_authorized===false)
       return {business_verdict:value.verdict,verdict_material_ref:material.material_ref};
   } catch { /* 受信来源的结构发生变化时，保留待判断。 */ }

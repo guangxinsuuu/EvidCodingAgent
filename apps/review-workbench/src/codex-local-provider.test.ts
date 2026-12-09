@@ -27,11 +27,13 @@ test("基线对照和前次复验分别绑定编码通道，历史批准仍绑�
   const old=new LocalCodexProposalPort(config),versioned=new LocalCodexProposalPort({...config,source_context:"VERSIONED_DIFF_V1"});
   const followUp=new LocalCodexProposalPort({...config,source_context:"VERSIONED_FOLLOWUP_V1"});
   const strictFollowUp=new LocalCodexProposalPort({...config,source_context:"VERSIONED_FOLLOWUP_V2"});
+  const verifiedBehavior=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V1"});
   assert.equal(old.identity.adapter,"codex-local-stdio.v1");
   assert.equal(versioned.identity.adapter,"codex-local-stdio.v2");
   assert.equal(followUp.identity.adapter,"codex-local-stdio.v3");
   assert.equal(strictFollowUp.identity.adapter,"codex-local-stdio.v4");
-  assert.equal(new Set([old,versioned,followUp,strictFollowUp].map(port=>port.identity.identity_digest)).size,4);
+  assert.equal(verifiedBehavior.identity.adapter,"codex-local-stdio.v5");
+  assert.equal(new Set([old,versioned,followUp,strictFollowUp,verifiedBehavior].map(port=>port.identity.identity_digest)).size,5);
 });
 
 test("后续修复让拟修改与请求变更范围进入互斥的生成分支",()=>{

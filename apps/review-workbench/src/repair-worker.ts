@@ -6,6 +6,7 @@ import {readPhasePrivateFile} from "./phase-result-mcp.js";
 import {assertRepairProvider,localRepairReservation,validateRepairDispatchReceipt,type RepairApprovalStore,type RepairAttemptResult,type RepairDispatchReceipt,type RepairReservation} from "./repair-approvals.js";
 import {freezeRepairCandidate,prepareRepairWorkspace,readApprovedComparison,readSealedRepairCandidate,validateRepairEdits,
   type ApprovedComparisonDelta,type RepairWorkspace} from "./repair-candidate.js";
+import {observedContractRepairContext,type ScopedRepairBehavior} from "./repair-behavior-context.js";
 
 export interface CodingInput {
   task:{requirement_ref:string;obligation_ref:string;observation_field:string;expected_value:unknown;observed:unknown};
@@ -14,12 +15,13 @@ export interface CodingInput {
   dispatch_id:string;
   comparison?:{baseline_commit:string;repair_input_commit:string;files:ApprovedComparisonDelta[];
     retained_assertion:unknown;original_evidence_digest:string;
+    verified_behavior?:ScopedRepairBehavior;
     previous_repair?:{input_commit:string;verdict:string;observations:unknown;evidence_digest:string}};
   recordProviderEvidence(kind:"launch"|"model-request"|"model-response"|"cleanup",value:unknown):Promise<void>;
 }
 export interface CodingProposalPort {
   identity:RepairDispatchReceipt["provider"];
-  readonly sourceContext?:"VERSIONED_DIFF_V1"|"VERSIONED_FOLLOWUP_V1"|"VERSIONED_FOLLOWUP_V2";
+  readonly sourceContext?:"VERSIONED_DIFF_V1"|"VERSIONED_FOLLOWUP_V1"|"VERSIONED_FOLLOWUP_V2"|typeof observedContractRepairContext;
   propose(input:CodingInput,signal:AbortSignal):Promise<{proposal:unknown;usage:RepairDispatchReceipt["usage"]}>;
 }
 /** 适配器可能已收取模型回执，但后续的提案格式或沙盒终态失败。原消耗独立结算。 */
@@ -88,6 +90,9 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
   const followUpContext=provider.sourceContext==="VERSIONED_FOLLOWUP_V1"||provider.sourceContext==="VERSIONED_FOLLOWUP_V2";
   if(Boolean(reviewed.brief.follow_up)!==followUpContext)
     throw new Error("REPAIR_FOLLOWUP_PROVIDER_CONTEXT_MISMATCH");
+  const verifiedBehavior=reviewed.brief.recheck.behavior_context;
+  if(Boolean(verifiedBehavior)!==(provider.sourceContext===observedContractRepairContext))
+    throw new Error("REPAIR_BEHAVIOR_PROVIDER_CONTEXT_MISMATCH");
   const request=localRepairReservation(reviewed);
   const attemptFolder=path.join(artifactRoot,request.attempt_id);
   const settled=await store.outcome(request);
@@ -108,6 +113,7 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
     const comparison=provider.sourceContext?{baseline_commit:workspace.baseline,repair_input_commit:workspace.parent,
       files:await readApprovedComparison(workspace),retained_assertion:reviewed.brief.recheck.acceptance_assertion,
       original_evidence_digest:reviewed.brief.recheck.evidence_digest,
+      ...(verifiedBehavior?{verified_behavior:verifiedBehavior}:{}),
       ...(latest?{previous_repair:{input_commit:latest.previous_repair_input.commit,verdict:String(latest.recurrence.verdict),
         observations:latest.recurrence.observations,evidence_digest:latest.recurrence.evidence_digest}}:{})}:undefined;
     const dispatch=await store.beginDispatch(request,providerIdentity);

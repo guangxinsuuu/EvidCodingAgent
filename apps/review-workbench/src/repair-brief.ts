@@ -4,6 +4,7 @@ import {assessPhaseFinding,digest,ProjectReviewAdmission,validateBundle,
 import type {PhaseResultWorkerInput} from "./phase-result-worker.js";
 import {assemblePhaseResultTask,phaseResultRunId} from "./phase-result-task.js";
 import {LocalPhaseResultPort,RegisteredPhaseResults} from "./phase-result-mcp.js";
+import {buildInvalidImageRepairContext,observedContractRepairAdapter,type ScopedRepairBehavior} from "./repair-behavior-context.js";
 
 interface SavedRun {id:string;bundle:unknown;bundle_digest:string;state:RunState}
 interface FindingOperation {id:string;status:string;proposal:Json;result:Json}
@@ -46,7 +47,7 @@ async function readRepairBasis(input:PhaseResultWorkerInput) {
  * 原受信包若不能逐字义重建就停止。文件范围来自本次已验证差异，授权者仍须另行
  * 裁定实际可写路径与预算。此入口只读 PG 和原件，不启动 Codex、创建分支或推进发布。
  */
-export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput) {
+export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput,approvedAdapter?:string) {
   const protocol=input.nativeResultProtocol;
   const settlement=protocol==="ml-lease-settlement-v1",invalidImage=protocol==="ml-invalid-image-v1";
   requireThat((protocol==="ml-lease-v1"||settlement||invalidImage)&&input.registeredProject,
@@ -94,6 +95,11 @@ export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput) {
   const origin:{source_result_protocol?:"ml-lease-settlement-v1"|"ml-invalid-image-v1";settlement_witness_digest?:string}=
     settlement?{source_result_protocol:protocol,settlement_witness_digest:String(witness!.witness_digest)}:
       invalidImage?{source_result_protocol:protocol}:{};
+  const context:{behavior_context?:ScopedRepairBehavior}={};
+  if(approvedAdapter===observedContractRepairAdapter) {
+    requireThat(invalidImage,"REPAIR_BRIEF_BEHAVIOR_PROFILE_UNSUPPORTED");
+    context.behavior_context=buildInvalidImageRepairContext(reconstructed,basis.evidence_material_refs,grant.evidence_digest);
+  }
   const body={
     schema_version:1,kind:"PROPOSED_REPAIR_BRIEF",authority:"LOCAL_SCOPED_VERIFICATION",
     review_run_id:run.id,original_plan_run_id:parent.id,review_bundle_digest:run.bundle_digest,
@@ -108,6 +114,7 @@ export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput) {
       expected_value:basis.expected_value,main_case:basis.main_case,control_case:basis.control_case,
       acceptance_assertion:basis.assertion,evidence_digest:grant.evidence_digest,
       ...origin,
+      ...context,
       materials:bundle.materials.filter(item=>basis.evidence_material_refs.includes(item.material_ref))
         .map(item=>({material_ref:item.material_ref,sha256:item.sha256})),
       requires_new_candidate_and_independent_run:true},

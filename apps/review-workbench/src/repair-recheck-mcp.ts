@@ -4,6 +4,7 @@ import {realpath} from "node:fs/promises";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
+import {mlInvalidImageRecheckVerdict} from "@egap/verify-runtime/review-inputs";
 import {createBoundedReadMcpServer,McpArchiveReader,type ArchiveRead,type ArchiveReadResult,type BoundedReadRegistry} from "./evidence-mcp.js";
 import {readPhasePrivateFile} from "./phase-result-mcp.js";
 
@@ -19,7 +20,7 @@ function record(value:unknown):value is Json {return value!==null&&typeof value=
 function requireThat(ok:unknown,code:string):asserts ok {if(!ok)throw new Error(code);}
 
 interface CommitIdentity {readonly commit:string;readonly tree:string}
-export type RepairRecheckProtocol=1|2|3;
+export type RepairRecheckProtocol=1|2|3|4;
 /** 受信启动器按已核验的 C1、实验许可和独立 QA 原件登记一个读取对象。 */
 export interface RepairRecheckEvidenceBinding {
   review_run_id:string;
@@ -27,7 +28,7 @@ export interface RepairRecheckEvidenceBinding {
   permit_id:string;
   subject_digest:string;
   evidence_digest:string;
-  /** v1 为脚本校准 QA，v2 为真实复验状态，v3 为真实 Codex 候选的完整 QA。 */
+  /** v1 为脚本校准，v2 为真实复验状态，v3/v4 分别读取租约与坏图的完整 QA。 */
   protocol:RepairRecheckProtocol;
   baseline:CommitIdentity;
   repair_input:CommitIdentity;
@@ -43,7 +44,7 @@ export interface RepairRecheckOriginalPort {
  */
 export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort {
   constructor(private readonly ticketFile:string,private readonly protocol:RepairRecheckProtocol,private readonly runnerDigest?:string) {
-    requireThat(path.isAbsolute(ticketFile)&&[1,2,3].includes(protocol)&&
+    requireThat(path.isAbsolute(ticketFile)&&[1,2,3,4].includes(protocol)&&
       (protocol===1?typeof runnerDigest==="string"&&hash.test(runnerDigest):runnerDigest===undefined),
       "REPAIR_RECHECK_INSTALLATION_INVALID");
   }
@@ -56,6 +57,7 @@ export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort
   async loadOriginal(permitId:string):Promise<unknown> {
     requireThat(uuid.test(permitId),"REPAIR_RECHECK_PERMIT_INVALID");
     const command=this.protocol===1 ? ["lease_recheck_result.py","--runner-sha256",this.runnerDigest!] :
+      this.protocol===4?["invalid_image_recheck_handoff.py"]:
       ["lease_codex_recheck_status.py",this.protocol===2?"--review-originals":"--completed-originals"];
     return this.readNative(command,permitId);
   }
@@ -91,7 +93,8 @@ type MaterialPart=[key:string,title:string,value:unknown];
 /** 真实 C1 即使与 B 树一致，也必须保留修复输入到 C1 的原始差异。 */
 function diffScope(evidence:Json,binding:Readonly<RepairRecheckEvidenceBinding>) {
   const deltas=evidence.deltas;
-  requireThat(evidence.file==="src/inference_service/worker/queue.py"&&record(deltas)&&Object.keys(deltas).length===2&&
+  const filename=binding.protocol===4?"src/inference_service/worker/main.py":"src/inference_service/worker/queue.py";
+  requireThat(evidence.file===filename&&record(deltas)&&Object.keys(deltas).length===2&&
     typeof deltas.baseline==="string"&&Boolean(deltas.baseline)===(binding.baseline.tree!==binding.candidate.tree)&&
     typeof deltas.repair_input==="string"&&deltas.repair_input.length>0&&[deltas.baseline,deltas.repair_input]
       .every(text=>Buffer.byteLength(text)<=16_384&&!text.includes("\0")),"REPAIR_RECHECK_GIT_DIFF_SCOPE_INVALID");
@@ -132,7 +135,7 @@ export class RegisteredRepairRecheckEvidence implements BoundedReadRegistry {
   constructor(binding:RepairRecheckEvidenceBinding,private readonly port:RepairRecheckOriginalPort,
     private readonly assertReadAllowed:(binding:Readonly<RepairRecheckEvidenceBinding>)=>Promise<void>) {
     requireThat([binding.review_run_id,binding.experiment_run_id,binding.permit_id].every(id=>uuid.test(id))&&
-      [1,2,3].includes(binding.protocol)&&
+      [1,2,3,4].includes(binding.protocol)&&
       binding.review_run_id!==binding.experiment_run_id&&[binding.subject_digest,binding.evidence_digest].every(value=>hash.test(value))&&
       [binding.baseline,binding.repair_input,binding.candidate].every(commit=>gitId.test(commit.commit)&&gitId.test(commit.tree))&&
       new Set([binding.baseline.commit,binding.repair_input.commit,binding.candidate.commit]).size===3,"REPAIR_RECHECK_BINDING_INVALID");
@@ -150,7 +153,7 @@ export class RegisteredRepairRecheckEvidence implements BoundedReadRegistry {
     requireThat(record(original)&&original.status===expectedStatus&&
       original.evidence_digest===binding.evidence_digest&&record(original.evidence),"REPAIR_RECHECK_ORIGINAL_REQUIRED");
     const evidence=original.evidence;
-    requireThat(evidence.schema_version===(binding.protocol===3?2:1)&&
+    requireThat(evidence.schema_version===(binding.protocol>=3?2:1)&&
       evidence.run_id===binding.experiment_run_id&&evidence.permit_id===binding.permit_id&&
       evidence.recheck_subject_digest===binding.subject_digest&&matchesCommit(evidence.candidate,binding.candidate)&&
       matchesCommit(evidence.repair_input,binding.repair_input)&&matchesCommit(evidence.comparison_baseline,binding.baseline)&&
@@ -189,11 +192,13 @@ export class RegisteredRepairRecheckEvidence implements BoundedReadRegistry {
 }
 
 function completedQaParts(evidence:Json,binding:Readonly<RepairRecheckEvidenceBinding>):MaterialPart[] {
-  const live=binding.protocol===3;
-  requireThat(evidence.kind==="ML_LOCAL_REPAIR_RECHECK_OBSERVATIONS"&&
-    evidence.authority===(live?"ORIGINAL_COMPLETIONS_FROM_LOCAL_CODEX_REPAIR_CALIBRATION":"ORIGINAL_COMPLETIONS_FROM_LOCAL_SCRIPTED_REPAIR_CALIBRATION")&&
-    record(evidence.independent_qa)&&
-    ["SCOPED_RECOVERY_PRESERVED","SCOPED_RECOVERY_REGRESSION","INCONCLUSIVE"].includes(String(evidence.verdict)),
+  const live=binding.protocol>=3,invalidImage=binding.protocol===4;
+  const authority=invalidImage?mlInvalidImageRecheckVerdict.authority:
+    live?"ORIGINAL_COMPLETIONS_FROM_LOCAL_CODEX_REPAIR_CALIBRATION":"ORIGINAL_COMPLETIONS_FROM_LOCAL_SCRIPTED_REPAIR_CALIBRATION";
+  const outcomes=invalidImage?mlInvalidImageRecheckVerdict.outcomes:
+    ["SCOPED_RECOVERY_PRESERVED","SCOPED_RECOVERY_REGRESSION"];
+  requireThat(evidence.kind===(invalidImage?"ML_INVALID_IMAGE_RECHECK_OBSERVATIONS":"ML_LOCAL_REPAIR_RECHECK_OBSERVATIONS")&&
+    evidence.authority===authority&&record(evidence.independent_qa)&&[...outcomes,"INCONCLUSIVE"].includes(String(evidence.verdict)),
     "REPAIR_RECHECK_ORIGINAL_SCOPE_MISMATCH");
   for(const side of sides){
     const qa=evidence.independent_qa[side];

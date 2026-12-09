@@ -5,11 +5,11 @@ import {test} from "node:test";
 import {projectRepairRecheckContext,repairRecheckContextVersion} from "./decision-prompt.js";
 import {installedBusinessPack,ProjectReviewAdmission} from "./registered-review.js";
 import {allowedReviewActions} from "./review-profile.js";
-import {repairRecheckReadStatus,type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
+import {mlInvalidImageRecheckVerdict,repairRecheckReadStatus,type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
 import {Runtime} from "./runtime.js";
 import {digest,sha,validateBundle,type Json,type Material,type ReleaseBundle,type RunState} from "./types.js";
 
-function scope() {
+function scope(requirement="ML.JOB_RECOVERY") {
   const products=JSON.parse(readFileSync(new URL("../../../config/external-products.v1.json",import.meta.url),"utf8")).products;
   const ml=products.find((product:Json)=>product.id==="ml-inference");
   const commit=(letter:string,tree:string)=>({commit:letter.repeat(40),tree:tree.repeat(40)});
@@ -24,7 +24,6 @@ function scope() {
       provenance:{candidate_sha:candidate.commit,experiment_run_id:experiment,permit_id:permit,evidence_digest:evidence}};
   });
   const goal="复验当前候选的同一推理 Job 恢复";
-  const requirement="ML.JOB_RECOVERY";
   const bundle:RepairRecheckReviewBundle={
     schema_version:2,task_mode:"RELEASE_VERIFICATION",scope:"LOCAL_SYNTHETIC_PLANNING",
     input_provenance:"REGISTERED_EXTERNAL_PRODUCT",goal,baseline_sha:baseline.commit,candidate_sha:candidate.commit,
@@ -113,6 +112,28 @@ test("真实 C1 的独立 QA 判定只来自同一候选四份已读取原件",(
     purpose:"CURRENT_CANDIDATE_RECHECK",business_verdict:"SCOPED_RECOVERY_PRESERVED",verdict_material_ref:verdict.material_ref,
     current_candidate_coverage:[],final_eligible:false});
   assert.equal(repairRecheckReadStatus(bundle,{...state,candidate_epoch:2}).business_verdict,"NOT_EVALUATED");
+});
+
+test("坏图片 C1 不采用租约裁决。范围、来源和本轮读取须相符",()=>{
+  const foreign=scope().bundle;
+  foreign.repair_recheck_source.schema_version=4;
+  assert.throws(()=>validateBundle(foreign),/REPAIR_RECHECK_BINDING_INVALID/);
+  const {bundle,state}=scope("ML.INVALID_IMAGE");
+  bundle.repair_recheck_source.schema_version=4;
+  const verdict=bundle.materials[1]!;
+  for(const [authority,value,expected] of [
+    ["ORIGINAL_COMPLETIONS_FROM_LOCAL_CODEX_REPAIR_CALIBRATION","SCOPED_RECOVERY_PRESERVED","NOT_EVALUATED"],
+    [mlInvalidImageRecheckVerdict.authority,mlInvalidImageRecheckVerdict.outcomes[0],mlInvalidImageRecheckVerdict.outcomes[0]],
+  ]) {
+    verdict.content=JSON.stringify({verdict:value,authority,coverage:[],final_eligible:false,release_authorized:false});
+    verdict.sha256=sha(verdict.content);
+    bundle.repair_recheck_source.materials[1]!.sha256=verdict.sha256;
+    validateBundle(bundle);
+    state.read_receipts=bundle.materials.map(m=>receipt(m,1,m.content.split("\n").length));
+    const result=repairRecheckReadStatus(bundle,state);
+    assert.equal(result.business_verdict,expected);
+    assert.deepEqual(result.current_candidate_coverage,[]);
+  }
 });
 
 test("C1 结算上下文保留完整原件、差异和失败回执，仍有调查动作时使用原视图",()=>{
