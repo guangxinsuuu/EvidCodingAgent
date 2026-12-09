@@ -19,8 +19,10 @@ export function bindMlLeaseFinding(bundle:ReleaseBundle,plan:Json,comparison:Jso
     plan.fixture_digest!==digest(contract.fixture))return undefined;
   const binding=bindInstalledAssertion(bundle,nativeProfile.capability_ref,String(plan.requirement_ref),String(plan.observation_field));
   if(binding.status!=="BOUND")return undefined;
+  const reviewer=installedBusinessPack("ml-inference").acceptance.publisher_ref;
   return {contract,assertion:binding.assertion,profiles:[nativeProfile.main_case,nativeProfile.control_case],
-    failedChecks:[nativeProfile.failed_check],reviewer:installedBusinessPack("ml-inference").acceptance.publisher_ref};
+    failedChecks:[nativeProfile.failed_check],reviewer,readQa:(follow:Json)=>mlLeaseQaOriginal(follow,reviewer),
+    matchesPair:mlLeasePairMatches,policyDigest:mlLeaseFindingPolicyDigest,allowsSettlementWitness:true};
 }
 
 /**
@@ -28,11 +30,16 @@ export function bindMlLeaseFinding(bundle:ReleaseBundle,plan:Json,comparison:Jso
  * 结构和原动作链，避免用新的投影覆盖原裁决。原件中的小数摘要由 Python 核验。
  */
 export function mlLeaseQaOriginal(follow:Json,reviewer:string):Json|undefined {
+  return mlPhaseQaOriginal(follow,reviewer,nativeProfile.source_operations);
+}
+
+/** 各 ML 业务义务复用同一签发者、动作链与原件摘要校验，操作集合由安装侧传入。 */
+export function mlPhaseQaOriginal(follow:Json,reviewer:string,operations:readonly string[]):Json|undefined {
   const {reviewer_ref,input_digest,facts_digest,action_id,source_operations}=follow;
   if(reviewer_ref!==reviewer||!hash(input_digest)||!hash(facts_digest)||!uuid(action_id)||
     follow.output_sha256!==digest({reviewer_ref,input_digest,facts_digest})||
-    !object(source_operations)||Object.keys(source_operations).length!==nativeProfile.source_operations.length)return undefined;
-  const links=nativeProfile.source_operations.map(key=>source_operations[key]);
+    !object(source_operations)||Object.keys(source_operations).length!==operations.length)return undefined;
+  const links=operations.map(key=>source_operations[key]);
   if(!links.every(row=>object(row)&&uuid(row.action_id)&&hash(row.source_digest))||
     new Set([action_id,...links.map(row=>(row as Json).action_id)]).size!==links.length+1)return undefined;
   return {reviewer_ref,action_id,source_operations,input_digest,facts_digest};

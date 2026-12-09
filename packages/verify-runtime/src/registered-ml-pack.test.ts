@@ -6,6 +6,7 @@ import { selectableCapabilityDiffs } from "./capability-selection.js";
 import type { DraftProposal } from "./planning-capability-registry.js";
 import { installedBusinessPack, ProjectReviewAdmission } from "./registered-review.js";
 import { bindMlLeaseFinding,mlLeasePairMatches,mlLeaseQaOriginal } from "./business-packs/ml-lease-recovery-finding.js";
+import {bindMlInvalidImageFinding,mlInvalidImageResultProfile} from "./business-packs/ml-invalid-image-finding.js";
 import { bindMlLeaseSettlementFinding,mlLeaseSettlementPolicyDigest } from "./business-packs/ml-lease-settlement-evidence.js";
 import type {PhaseResultTaskBinding} from "./phase-result-source.js";
 import { digest, sha, type Json, type ReleaseBundle } from "./types.js";
@@ -121,6 +122,20 @@ test("坏图片验收只绑定 v2 发布的规则，预测失败时仍要求自�
   assert.equal(built.phase_plan?.expected_value,"true");
   assert.equal(built.phase_plan?.expected_candidate,"false");
   assert.equal(built.dispatch_qualified,false);
+  const comparison={result_profile:mlInvalidImageResultProfile,independent_verdict:"SCOPED_INVALID_IMAGE_BEHAVIOR_REGRESSION"};
+  const native=bindMlInvalidImageFinding(bundle,built.phase_plan!,comparison)!;
+  assert.equal(native.allowsSettlementWitness,false);
+  assert.equal(bindMlLeaseFinding(bundle,built.phase_plan!,comparison),undefined);
+  assert.equal(native.matchesPair(comparison,[{main:true,control:true},{main:false,control:true}]),true);
+  assert.equal(native.matchesPair(comparison,[{main:true,control:true},{main:false,control:false}]),false);
+  const operations=["ml.prepare","ml.submit.original","ml.worker.start","ml.witness","ml.submit.control","ml.observe.pair"];
+  const facts={invalid:{http_status:200,elapsed_ms:569},valid:{http_status:200,elapsed_ms:410}};
+  const ids=Array.from({length:7},(_,i)=>"11111111-a1aa-4111-a111-"+String(i).padStart(12,"0"));
+  const receipt={reviewer_ref:native.reviewer,input_digest:"a".repeat(64),facts_digest:digest(facts)};
+  const follow={...receipt,output_sha256:digest(receipt),observation:{facts},action_id:ids[6],
+    source_operations:Object.fromEntries(operations.map((key,i)=>[key,{action_id:ids[i],source_digest:"b".repeat(64)}]))};
+  assert.ok(native.readQa(follow));
+  assert.equal(native.readQa({...follow,observation:{facts:{...facts,invalid:{http_status:200,elapsed_ms:800}}}}),undefined);
   bundle.catalog_commit=legacy.knowledge.revision;
   assert.deepEqual(selectableCapabilityDiffs(bundle,capability),[]);
   assert.equal(planningForBundle(bundle).compile(bundle,proposal).status,"NEEDS_REVISION");

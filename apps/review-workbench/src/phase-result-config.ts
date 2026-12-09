@@ -1,6 +1,6 @@
 import path from "node:path";
 import {createHash} from "node:crypto";
-import {digest,mlSettlementFindingReviewProfile,ProjectReviewAdmission,saasAdmissionReviewProfile,saasWordingReviewProfile,SourceReaderSet,validateModelConfig,
+import {digest,mlInvalidImageResultProfile,mlSettlementFindingReviewProfile,ProjectReviewAdmission,saasAdmissionReviewProfile,saasWordingReviewProfile,SourceReaderSet,validateModelConfig,
   type Json,type RegisteredReviewProject} from "@egap/verify-runtime/review-inputs";
 import type {RuntimeConfig,Limits} from "@egap/verify-runtime";
 import {assertLocalDatabase} from "./config.js";
@@ -38,13 +38,15 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     exact(config,[...common,"native_result_protocol","intake_policy","review_profile"]);
   const settlementSource=revisedMl||settlement&&record(config)&&config.schema_version===6&&
     exact(config,[...common,"native_result_protocol","intake_policy"]);
+  const invalidImage=record(config)&&config.native_result_protocol===mlInvalidImageResultProfile&&config.schema_version===10&&
+    config.intake_policy==="BOUND_ORIGINALS_AND_RULE_V1"&&exact(config,[...common,"native_result_protocol","intake_policy"]);
   // 文案原件只用于诊断。历史 R6 规则的读取回执不能充作文案的语义验收标准。
   const scopedSaas=record(config)&&exact(config,[...common,"native_result_protocol","intake_policy"])?
     config.schema_version===7&&config.native_result_protocol===saasAdmissionReviewProfile&&
       config.intake_policy==="BOUND_ORIGINALS_AND_RULE_V1"?saasAdmissionReviewProfile:
     config.schema_version===9&&config.native_result_protocol===saasWordingReviewProfile&&
       config.intake_policy==="BOUND_ORIGINALS_V1"?saasWordingReviewProfile:undefined:undefined;
-  const ml=settlementSource||record(config)&&config.native_result_protocol==="ml-lease-v1"&&(intake||legacyNative&&config.schema_version===2);
+  const ml=invalidImage||settlementSource||record(config)&&config.native_result_protocol==="ml-lease-v1"&&(intake||legacyNative&&config.schema_version===2);
   const approved=Boolean(scopedSaas)||record(config)&&config.native_result_protocol==="saas-qa-approved-v1"&&
     (intake||legacyNative&&config.schema_version===3);
   requireThat(ml||approved||exact(config,common)&&(config as Json).schema_version===1,"PHASE_WORKER_CONFIG_INVALID");
@@ -82,7 +84,8 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     const permitDsn=await read(p.permit_dsn_file,16384);assertLocalDatabase(permitDsn.bytes.toString("utf8").trim());
     const project=JSON.parse((await read(p.registered_project_file,32768)).bytes.toString("utf8")) as RegisteredReviewProject;
     // 本机 ML 许可只消费已登记本地项目；GitHub PR 必须另经安装身份和当前修订的准入。
-    requireThat(project?.repository?.kind==="LOCAL_REGISTERED_GIT"&&project.business_pack?.pack_id==="ml-inference",
+    requireThat(project?.repository?.kind==="LOCAL_REGISTERED_GIT"&&project.business_pack?.pack_id==="ml-inference"&&
+      (!invalidImage||project.business_pack.revision==="local-advisory.v2"),
       "PHASE_WORKER_REGISTERED_ML_PROJECT_REQUIRED");
     registeredProject=new ProjectReviewAdmission(project).profile;
   } else {
@@ -93,9 +96,10 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     baselineSha:String(p.baseline_sha),candidateSha:String(p.candidate_sha),model,limits,installationDigest,
     ...(sourcePaths.length?{sourceReader:SourceReaderSet.fromFiles(sourcePaths)}:{}),
     ...(approved?{nativeResultProtocol:scopedSaas??"saas-qa-approved-v1" as const}:{}),
-    ...(intake||settlementSource||scopedSaas?{intakePolicy:c.intake_policy as RuntimeConfig["phaseResultIntake"]}:{}),
+    ...(intake||settlementSource||scopedSaas||invalidImage?{intakePolicy:c.intake_policy as RuntimeConfig["phaseResultIntake"]}:{}),
     ...(revisedMl?{reviewProfile:mlSettlementFindingReviewProfile}:scopedSaas?{reviewProfile:scopedSaas}:{}),
-    ...(registeredProject?{registeredProject,nativeResultProtocol:settlementSource?"ml-lease-settlement-v1" as const:"ml-lease-v1" as const}:{}),
+    ...(registeredProject?{registeredProject,nativeResultProtocol:invalidImage?mlInvalidImageResultProfile:
+      settlementSource?"ml-lease-settlement-v1" as const:"ml-lease-v1" as const}:{}),
     async assertInstallation(){
       for(const [name,meta] of frozen){
         const bytes=await readPhasePrivateFile(name,meta.limit);

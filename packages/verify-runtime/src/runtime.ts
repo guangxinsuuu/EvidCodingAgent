@@ -101,6 +101,7 @@ export class Runtime {
       "business-packs/saas-support-phase-fixtures.js", "business-packs/saas-reevaluation-admission-evidence.js",
       "business-packs/saas-support-admission-effect.js", "business-packs/ml-inference-planning.js",
       "business-packs/ml-lease-recovery-finding.js", "business-packs/ml-lease-settlement-evidence.js",
+      "business-packs/ml-invalid-image-finding.js",
       "registered-review.js", "business-pack-installation.js", "../../contracts/dist/review-task.js"]) {
       modules[path] = sha(readFileSync(new URL(path, import.meta.url), "utf8"));
     }

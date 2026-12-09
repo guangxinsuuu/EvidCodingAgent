@@ -4,14 +4,14 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {ProjectReviewAdmission,Runtime,type RegisteredReviewProject,type RuntimeConfig,type Limits} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
-import {assessPhaseFinding,digest,isSaasPhaseResultReviewProfile,mlSettlementFindingReviewProfile,phaseFindingPolicyDigest,
+import {assessPhaseFinding,digest,isSaasPhaseResultReviewProfile,mlInvalidImageResultProfile,mlSettlementFindingReviewProfile,phaseFindingPolicyDigest,
   phaseResultReadStatus,saasAdmissionReviewProfile,saasWordingReviewProfile,
   saasReevaluationAdmissionPolicyDigest,validateBundle,type Json,
   type PhaseResultReviewProfile,type PlanningConfirmation,type SourceReader,type PhaseResultSourcePort,type PhaseResultReviewBundle,type RunState} from "@egap/verify-runtime/review-inputs";
 import {PhaseResultLease,phaseLaunchCredential,publishPrivateOnce} from "./phase-result-launch-store.js";
 import {auditNativePhaseOutcome,auditWordingReview} from "./phase-outcome-audit.js";
 import {assemblePhaseResultTask,continueLocalPlanning,phaseResultRunId} from "./phase-result-task.js";
-import {LocalPhaseResultPort,RegisteredPhaseResults,createPhaseResultMcpServer,McpPhaseResultReader,type PhaseResultBootstrapPort,
+import {LocalPhaseResultPort,RegisteredPhaseResults,createPhaseResultMcpServer,McpPhaseResultReader,isMlPhaseResultProtocol,type PhaseResultBootstrapPort,
   type NativePhaseResultProtocol} from "./phase-result-mcp.js";
 import {McpPhaseResultSource} from "./phase-result-source.js";
 import {launchGraph,type GraphRunner} from "./evidence-worker.js";
@@ -36,6 +36,8 @@ function workerBuild(protocol:NativePhaseResultProtocol):string {
   if(protocol==="ml-lease-v1"||protocol==="ml-lease-settlement-v1")paths.push("../../../tools/ml-inference/lease_result_handoff.py");
   if(protocol==="ml-lease-settlement-v1")paths.push("../../../tools/ml-inference/lease_settlement_witness.py",
     "../../../protocols/verify-agent/assertions/ml-lease-settlement-review.v1.json");
+  if(protocol===mlInvalidImageResultProfile)paths.push("../../../tools/ml-inference/invalid_image_result_handoff.py",
+    "../../../tools/ml-inference/registered_invalid_image_trial.py","../../../tools/ml-inference/invalid_image_oracle.py");
   if(protocol==="saas-qa-approved-v1"||isSaasPhaseResultReviewProfile(protocol))paths.push("../../../tools/platform-boundary/qa_approved_phase.py",
     "../../../tools/platform-boundary/saas_transition_witness.py",
     "phase-plan-admission-cli.js","phase-plan-source.js","phase-plan-reviews.js");
@@ -127,7 +129,7 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     const saved=await lease.parent(input.parentRunId),parent=validateBundle(saved.bundle);
     requireThat(digest(parent)===saved.bundle_digest&&parent.baseline_sha===input.baselineSha&&
       parent.candidate_sha===input.candidateSha,"PHASE_WORKER_PARENT_CHANGED");
-    const nativeMl=protocol==="ml-lease-v1"||protocol==="ml-lease-settlement-v1";
+    const nativeMl=isMlPhaseResultProtocol(protocol);
     requireThat(nativeMl===Boolean(input.registeredProject),"PHASE_WORKER_RESULT_PROFILE_MISMATCH");
     const approvedSaas=protocol==="saas-qa-approved-v1"||scopedSaas;
     if(approvedSaas)requireThat(saved.state.status==="STOPPED","PHASE_WORKER_QA_APPROVED_PARENT_REQUIRED");

@@ -1,7 +1,8 @@
 import {readFileSync} from "node:fs";
 import {phaseContract} from "./business-packs/saas-support-contracts.js";
 import {bindPhaseAssertion,phaseAssertionPolicy} from "./phase-assertions.js";
-import {bindMlLeaseFinding,mlLeaseFindingPolicyDigest,mlLeasePairMatches,mlLeaseQaOriginal} from "./business-packs/ml-lease-recovery-finding.js";
+import {bindMlLeaseFinding} from "./business-packs/ml-lease-recovery-finding.js";
+import {bindMlInvalidImageFinding} from "./business-packs/ml-invalid-image-finding.js";
 import {bindMlLeaseSettlementFinding,mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-settlement-evidence.js";
 import {bindSaasReevaluationAdmission,saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reevaluation-admission-evidence.js";
 import {saasAdmissionReviewProfile,saasWordingReviewProfile,validatePhaseResultBinding} from "./phase-result-source.js";
@@ -86,7 +87,7 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
   }catch{return result("CONFLICTING_EVIDENCE","RESULT_JSON_INVALID");}
   const field=plan.observation_field,requirement=plan.requirement_ref;
   const ml=bundle.product_binding?.product_id==="ml-inference";
-  const native=ml?bindMlLeaseFinding(bundle,plan,comparison):undefined;
+  const native=ml?(bindMlLeaseFinding(bundle,plan,comparison)??bindMlInvalidImageFinding(bundle,plan,comparison)):undefined;
   const legacy=ml?undefined:bindPhaseAssertion(bundle,typeof requirement==="string"?requirement:undefined,typeof field==="string"?field:undefined);
   const failedCheckMap=phaseFindingPolicy.allowed_failed_checks as Json;
   const assertion=native?.assertion??(legacy?.status==="BOUND"?legacy.assertion:undefined);
@@ -114,7 +115,7 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
   if(!object(sides)||!object(paired)||
     comparison.final_eligible!==false||comparison.release_authorized!==false)
     return result("INCOMPLETE","COMPLETE_PAIRED_OBSERVATIONS_REQUIRED");
-  const settlement=Object.hasOwn(comparison,"settlement_review")&&native?
+  const settlement=Object.hasOwn(comparison,"settlement_review")&&native?.allowsSettlementWitness?
     bindMlLeaseSettlementFinding(source,plan,comparison.settlement_review,paired,qa,contract.fixture):undefined;
   if(Object.hasOwn(comparison,"settlement_review")&&!settlement)
     return result("CONFLICTING_EVIDENCE","NATIVE_SETTLEMENT_WITNESS_SCOPE_MISMATCH");
@@ -135,7 +136,7 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
       !object(receipt)||typeof receipt.attempt_id!=="string"||!/^[a-f0-9]{32}$/.test(receipt.attempt_id)||
       !hash(receipt.output_sha256)||follow.original_ref!=="qa:"+receipt.attempt_id||follow.output_sha256!==receipt.output_sha256)
       return result("CONFLICTING_EVIDENCE","ORIGINAL_QA_IDENTITY_MISMATCH");
-    const nativeProof=native?mlLeaseQaOriginal(follow,native.reviewer):undefined;
+    const nativeProof=native?.readQa(follow);
     if(native&&!nativeProof)return result("CONFLICTING_EVIDENCE","NATIVE_QA_COMPLETION_MISMATCH");
     const proof={side,qa_binding_digest:row.qa_binding_digest,qa_receipt:receipt,
       scoped_result:row.scoped_result,failed_checks:follow.failed_checks,semantic_review_items:follow.findings,
@@ -176,7 +177,7 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
   }
   if(proofs[0]!.qa_binding_digest!==proofs[1]!.qa_binding_digest)
     return result("CONFLICTING_EVIDENCE","PAIRED_QA_AUTHORITY_MISMATCH");
-  if(native&&!settlement&&!mlLeasePairMatches(paired,values))
+  if(native&&!settlement&&!native.matchesPair(paired,values))
     return result("CONFLICTING_EVIDENCE","PAIR_DOES_NOT_MATCH_NATIVE_ORACLE");
   if(String(values[1]!.main)===assertion.expected_value)
     return result("NO_CANDIDATE_ASSERTION_FAILURE","OBSERVED_MAIN_SATISFIES_SCOPED_ASSERTION_NOT_A_PASS");
@@ -190,7 +191,7 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
     actual:{baseline:values[0],candidate:values[1]},assertion,
     baseline_relation:String(values[0]!.main)===assertion.expected_value?"BASELINE_SATISFIES_CANDIDATE_VIOLATES":"BOTH_SIDES_VIOLATE",
     original_qa:proofs,finding_policy_digest:admission?saasReevaluationAdmissionPolicyDigest:
-      settlement?mlLeaseSettlementPolicyDigest:native?mlLeaseFindingPolicyDigest:phaseFindingPolicyDigest,
+      settlement?mlLeaseSettlementPolicyDigest:native?.policyDigest??phaseFindingPolicyDigest,
     ...(settlement?{independent_settlement_witness:settlement}:{}),
     ...(admission?{independent_admission_witness:admission}:{}),
     evidence_material_refs:evidenceMaterialRefs,read_receipt_refs:readReceiptRefs,
