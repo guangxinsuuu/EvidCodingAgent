@@ -18,3 +18,13 @@
 ## 结果 Graph 的实际停止位置
 
 结果 Run `703de748-0ac8-56fe-b201-0a6a29159478` 使用旧启动配置中的本机模型端点，首次模型调用在身份核验阶段以 `MODEL_TRANSPORT_ERROR` 停止。客户端观测约 3.267 毫秒，未获得模型用量，账本保留 `UNKNOWN`。本次结果 Graph 读取 0 份原件，尚未登记 Finding、更新当前候选覆盖或取得 Final 资格。原生对照证据与该结果 Run 的传输状态均保留。
+
+## 新候选的保留行为对照
+
+另一个从同一 B 切出的候选 `d6b4d5259f03f63f036b89ea6efd91be16e7f8ad` 使用两倍配置租约，取代前一个候选的额外 60 秒宽限。本轮预先封存独立评分标准。模型 Run `d1f15956-8c8c-41c7-ac04-9eff68e2bff1` 首次启动时报告路径不属于当前工作树，在原 Run、原预算下修正路径后完成。共 6 次模型调用和 2 次读取，计量 43,869 输入与 3,342 输出 token。模型选择租约接管，预测 B/C 均能结清原 Job。已发送的选测、起草和计划审查请求均包含已读源码支持的 750 ms、1,500 ms 和 15 秒三个量。Redis 的待处理条目时钟与 Runner 的观察窗有不同起点，实际业务证据仍以独立观察为准。
+
+两个真实 Worker 环境的原 Job 都在时限内完成，原队列条目结清，健康请求均完成。独立 QA 得到 `SCOPED_RECOVERY_PRESERVED`。已结算 16 个动作，许可 `118dbab6-7ffb-46bd-a021-8ca5a6c21f59` 已撤销，专属容器及网络均为零。两侧模型预测均与原生观察相符。证据摘要为 `9c3037a42422a8e3e725f2f1c5d2e8058bf43a9179a04d396c5c79dfca3247fc`。
+
+通过正常结果命令实测错误模型摘要时提前拒绝，数据库中尚无结果 Run。同一许可换回已登记的正确摘要后，结果 Graph `6aa69927-ad32-57e5-929f-20e35627c5a9` 取得四份当前结果材料与一份规则原件。Runtime 登记一条 `SCOPED_NATIVE_LEASE_PRESERVATION_RECORDED`，按原资料完成该场景，结果模型调用为 0。再次运行读取同一结果，Graph 未重发，账本事件数保持 16。只读审计重新验证了保留结论与全部原件引用。此次结论覆盖固定夹具下的同一 Job 恢复和结清，候选通用覆盖与 Final 资格保持空缺。
+
+[规划业务适配](../../../packages/verify-runtime/src/business-packs/ml-inference-planning.ts) · [结果启动入口](../../../apps/review-workbench/src/phase-result-worker.ts) · [Runtime 限定裁决](../../../packages/verify-runtime/src/phase-finding.ts)
