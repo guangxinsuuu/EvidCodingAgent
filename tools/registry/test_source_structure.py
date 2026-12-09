@@ -84,6 +84,17 @@ class SourceStructureTests(unittest.TestCase):
         self.assertIn('"status":"ROW_LIMIT"', material["content"])
         self.assertLess(len(material["content"].encode()), 61000)
 
+    def test_changed_calls_keep_their_exception_arm_without_predicting_reachability(self):
+        before = ("def deliver(item):\n    try:\n        process(item)\n    except OSError:\n"
+                  "        mark(item, LOST)\n    else:\n        mark(item, DONE)\n")
+        after = before.replace("mark(item, LOST)", "mark(item, RETRY)")
+        rows = [json.loads(line) for line in build(before, after)["content"].splitlines()]
+        calls = [row for row in rows if row.get("kind") == "CHANGED_CALL"]
+        self.assertEqual([row["expression"] for row in calls], ["mark(item, LOST)", "mark(item, RETRY)"])
+        self.assertTrue(all(row["enclosing"] == [{"line": 4, "branch": "EXCEPT_BODY"}] for row in calls))
+        self.assertTrue(any(row.get("kind") == "EXCEPT_HANDLER" and row["expression"] == "OSError" for row in rows))
+        self.assertTrue(any(row.get("kind") == "COMPLEX_CONTROL_FLOW_SOURCE_READ_REQUIRED" for row in rows))
+
     def test_new_deleted_and_module_level_changes_preserve_missing_side(self):
         added = source_structure_material({"path": "new.py", "candidate_material_ref": "candidate:new"},
             [{"material_ref": "candidate:new", "content": "LIMIT = 20\n", "sha256": "d" * 64}], "a" * 40, "b" * 40)

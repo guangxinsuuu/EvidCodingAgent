@@ -165,9 +165,22 @@ def _structure(source, changed):
                 elif isinstance(node, (ast.With, ast.AsyncWith)):
                     emit(node, "WITH", ", ".join(ast.unparse(item.context_expr) for item in node.items), guards)
                     walk(node.body, [*guards, {"line": node.lineno, "branch": "WITH_BODY"}])
-                elif isinstance(node, (ast.For, ast.AsyncFor, ast.While, ast.Try, ast.Match)):
-                    # 异常、迭代和 match 的完备控制流不在本版本支持范围内；明确留下
-                    # 盲区，不能把遗漏的 return 显示成“没有提前退出”。
+                elif isinstance(node, ast.Try):
+                    # 区分同一函数的正常路径与异常处理。保留复杂控制流的读证提示；
+                    # 词法归属不证明异常类型一定出现，也不求值 finally 或跨函数调用。
+                    emit(node, "COMPLEX_CONTROL_FLOW_SOURCE_READ_REQUIRED", "Try", guards)
+                    walk(node.body, [*guards, {"line": node.lineno, "branch": "TRY_BODY"}])
+                    for handler in node.handlers:
+                        emit(handler, "EXCEPT_HANDLER", handler.type or "bare except", guards)
+                        walk(handler.body, [*guards, {"line": handler.lineno, "branch": "EXCEPT_BODY"}])
+                    walk(node.orelse, [*guards, {"line": node.lineno, "branch": "TRY_ELSE"}])
+                    walk(node.finalbody, [*guards, {"line": node.lineno, "branch": "TRY_FINALLY"}])
+                elif isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and any(
+                    line in changed for line in range(node.lineno, node.end_lineno + 1)
+                ):
+                    emit(node, "CHANGED_CALL", node.value, guards)
+                elif isinstance(node, (ast.For, ast.AsyncFor, ast.While, ast.Match)):
+                    # 迭代和 match 仍须阅读原件；保持显式缺口，不从遗漏推断没有提前退出。
                     emit(node, "COMPLEX_CONTROL_FLOW_SOURCE_READ_REQUIRED", type(node).__name__, guards)
                 elif isinstance(node, (ast.Break, ast.Continue)):
                     emit(node, type(node).__name__.upper(), type(node).__name__, guards)
