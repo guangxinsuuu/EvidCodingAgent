@@ -119,10 +119,12 @@ for(const loseLease of [false,true])test(loseLease
   const parent=parentBundle();parent.review_request={...parent.review_request!,request_id:"review:worker-"+randomUUID()};
   const f=fixture(digest(parent)),id=phaseResultRunId(f.grant.parent_run_id,f.grant.permit_id);
   const root=path.join(process.cwd(),"artifacts/phase-result-worker-tests",randomUUID());
-  let calls=0;
+  let calls=0,modelIdentity="e".repeat(64),identityReads=0;
   const model=createServer(async(req,res)=>{
     res.setHeader("content-type","application/json");
-    if(req.url==="/api/tags"){res.end(JSON.stringify({models:[{name:"phase-worker-protocol-stub",digest:"f".repeat(64)}]}));return;}
+    if(req.url==="/api/tags"){
+      identityReads++;res.end(JSON.stringify({models:[{name:"phase-worker-protocol-stub",digest:modelIdentity}]}));return;
+    }
     let raw="";for await(const chunk of req)raw+=String(chunk);
     const context=JSON.parse(JSON.parse(raw).messages[1].content).context_view as Json;calls++;
     if(loseLease) {
@@ -152,7 +154,15 @@ for(const loseLease of [false,true])test(loseLease
     installationDigest:"a".repeat(64),async assertInstallation(){},model:base.model,limits:{model_calls:10,reads:6,no_progress:2,plan_repairs:0}};
   const port:PhaseResultBootstrapPort={...f.port,async bindCurrent(expected){return {...f.grant,...expected};}};
   const options={port,privateRoot:root};
-  await assert.rejects(runPhaseResultWorker(input,"status",options),/RUN_NOT_STARTED/);assert.equal(calls,0);
+  await assert.rejects(runPhaseResultWorker(input,"status",options),/RUN_NOT_STARTED/);
+  assert.equal(identityReads,0);
+  // 已验证来源可在修好模型后用同一许可启动。身份不符时，账本和私有凭据都仍未创建。
+  await assert.rejects(runPhaseResultWorker(input,"run",options),/PHASE_WORKER_MODEL_IDENTITY_UNAVAILABLE/);
+  assert.equal(calls,0);assert.equal(identityReads,1);
+  assert.equal((await runtime.store.pool.query("SELECT 1 FROM verify_runtime.runs WHERE id=$1",[id])).rowCount,0);
+  assert.equal((await runtime.store.pool.query("SELECT 1 FROM verify_runtime.calls WHERE run_id=$1",[id])).rowCount,0);
+  await assert.rejects(readFile(path.join(root,id,"launch.private.json")),{code:"ENOENT"});
+  modelIdentity=input.model.digest;
   if(loseLease) {
     await assert.rejects(runPhaseResultWorker(input,"run",options),/PHASE_WORKER_STOPPED|PHASE_WORKER_LEASE_LOST/);
     const saved=(await runtime.store.pool.query<{state:Json}>("SELECT state FROM verify_runtime.runs WHERE id=$1",[id])).rows[0]!.state;
@@ -175,7 +185,9 @@ for(const loseLease of [false,true])test(loseLease
   }});
   assert.equal(first.run_status,"ACTIVE");assert.equal(first.graph_interrupted,true);assert.equal(calls,1);
   const credential=await readFile(path.join(root,id,"launch.private.json"),"utf8");
+  const identityReadsBeforeStatus=identityReads;
   const status=await runPhaseResultWorker(input,"status",options);assert.equal(status.graph_started,false);assert.equal(calls,1);
+  assert.equal(identityReads,identityReadsBeforeStatus);
   await assert.rejects(runPhaseResultWorker({...input,limits:{...input.limits,model_calls:11}},"run",options),/LAUNCH_CONFLICT/);
   await assert.rejects(runPhaseResultWorker({...input,model:{...input.model,seed:11}},"run",options),/LAUNCH_CONFLICT/);assert.equal(calls,1);
   const resumed=await runPhaseResultWorker(input,"run",options);

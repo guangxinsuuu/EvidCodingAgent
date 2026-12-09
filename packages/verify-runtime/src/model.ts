@@ -36,6 +36,21 @@ export function validateModelConfig(model: RuntimeConfig["model"]): void {
     Number.isInteger(model.maxOutputTokens) && model.maxOutputTokens >= 128 && model.maxOutputTokens <= 3000,
   "MODEL_LIMITS_INVALID", 400);
 }
+
+/**
+ * 结果启动器在建立新 Run 前调用；Runtime 在实际生成请求前再调用一次。
+ * GET /api/tags 只验证已装载的模型名称和摘要，使用独立三秒期限，不发送提示词。
+ */
+export async function verifyLocalModelIdentity(config:RuntimeConfig["model"],cancelled?:AbortSignal):Promise<void> {
+  validateModelConfig(config);
+  const deadline=AbortSignal.timeout(3000);
+  const response=await fetch(new URL("/api/tags",config.endpoint),{redirect:"error",
+    signal:cancelled?AbortSignal.any([cancelled,deadline]):deadline});
+  const tags=await response.json() as {models?:{name:string;digest:string}[]}|null;
+  requireThat(response.ok&&Array.isArray(tags?.models)&&tags.models.some(model=>
+    model&&model.name===config.name&&model.digest===config.digest),"MODEL_DIGEST_DRIFT");
+}
+
 /**
  * Runtime 的 DISPATCHED 提交 → 此单次 POST → 原始响应回执。网络不在 DB 事务内。
  * 返回 HTTP 状态、原响应及单调时钟观察；异常也携带已观察阶段，供 Runtime 独立落账。
@@ -52,12 +67,7 @@ export async function invokeLocalModel(config: RuntimeConfig["model"], requestTe
     dispatch_started_elapsed_ms:null,response_headers_elapsed_ms:null,first_body_byte_elapsed_ms:null,
     elapsed_ms:0,response_bytes_received:0,http_status:null};
   try {
-    const preflightDeadline=AbortSignal.timeout(3000);
-    const tagsResponse = await fetch(new URL("/api/tags", config.endpoint), { redirect: "error",
-      signal:cancelled?AbortSignal.any([cancelled,preflightDeadline]):preflightDeadline });
-    const tags = await tagsResponse.json() as { models?: { name: string; digest: string }[] } | null;
-    requireThat(tagsResponse.ok && Array.isArray(tags?.models) && tags.models.some(m =>
-      m && m.name === config.name && m.digest === config.digest), "MODEL_DIGEST_DRIFT");
+    await verifyLocalModelIdentity(config,cancelled);
     observation.identity_check_elapsed_ms=elapsed();
     observation.phase="AWAITING_RESPONSE_HEADERS";
     observation.dispatch_started_elapsed_ms=elapsed();

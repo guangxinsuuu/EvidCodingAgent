@@ -6,7 +6,7 @@ import {ProjectReviewAdmission,Runtime,type RegisteredReviewProject,type Runtime
 import {createVerifyServer} from "@egap/verify-runtime/server";
 import {assessPhaseFinding,digest,isSaasPhaseResultReviewProfile,mlInvalidImageResultProfile,mlSettlementFindingReviewProfile,phaseFindingPolicyDigest,
   phaseResultReadStatus,saasAdmissionReviewProfile,saasWordingReviewProfile,
-  saasReevaluationAdmissionPolicyDigest,validateBundle,type Json,
+  saasReevaluationAdmissionPolicyDigest,validateBundle,verifyLocalModelIdentity,type Json,
   type PhaseResultReviewProfile,type PlanningConfirmation,type SourceReader,type PhaseResultSourcePort,type PhaseResultReviewBundle,type RunState} from "@egap/verify-runtime/review-inputs";
 import {PhaseResultLease,phaseLaunchCredential,publishPrivateOnce} from "./phase-result-launch-store.js";
 import {auditNativePhaseOutcome,auditWordingReview} from "./phase-outcome-audit.js";
@@ -99,7 +99,7 @@ async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBun
 
 /**
  * CLI → 原父 Run → 固定 results 端口 → 新任务 → 私有凭据 → 同一 LangGraph。
- * 先拿 PG session 锁，再冻结启动规格；中断后的 run/status 都沿用原 Run/预算。
+ * 先拿 PG session 锁，对新任务探测模型身份，再冻结启动规格；恢复沿用原 Run/预算。
  * 默认依赖只读真实账本；测试注入端口与 Graph 仅验证协议，不能构成业务通过证据。
  */
 export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"run"|"status"|"audit",options:{
@@ -125,7 +125,8 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
   const monitor=setInterval(()=>{void lease.assertHeld().catch(()=>{});},1000);
   try {
     await fence();
-    if(mode!=="run")requireThat(await lease.exists(),"PHASE_WORKER_RUN_NOT_STARTED");
+    const started=await lease.exists();
+    if(mode!=="run")requireThat(started,"PHASE_WORKER_RUN_NOT_STARTED");
     const saved=await lease.parent(input.parentRunId),parent=validateBundle(saved.bundle);
     requireThat(digest(parent)===saved.bundle_digest&&parent.baseline_sha===input.baselineSha&&
       parent.candidate_sha===input.candidateSha,"PHASE_WORKER_PARENT_CHANGED");
@@ -174,6 +175,14 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
       if(task.external_sources)await input.sourceReader!.authorize(task);
       await fence();
       return audit;
+    }
+    if(mode==="run"&&!started){
+      // 旧端口或不同权重属于启动问题。此时尚未冻结凭据、创建 Run 或预留模型额度，
+      // 操作员可修复配置后用同一原生许可启动。已存在 Run 继续遵循原有对账语义。
+      await fence();
+      try {await verifyLocalModelIdentity(input.model,signal);}
+      catch {await fence();throw new Error("PHASE_WORKER_MODEL_IDENTITY_UNAVAILABLE");}
+      await fence();
     }
     const confirmation=saved.state.planning_confirmation ?
       continueLocalPlanning(parent,task,saved.state.planning_confirmation as PlanningConfirmation) : undefined;
