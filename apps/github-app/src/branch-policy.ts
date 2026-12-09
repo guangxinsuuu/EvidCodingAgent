@@ -45,6 +45,7 @@ export function assessActiveFinalBranchRules(rules:readonly unknown[],appId:stri
 }
 
 type FinalContexts=ReturnType<typeof assessActiveFinalBranchRules>["matched_contexts"];
+export type ProtectionEvidenceReader=Pick<GitHubClient,"readFinalRuleset"|"readClassicBranchProtection">;
 export const finalRuleContextsDigest=(contexts:FinalContexts)=>digest(contexts.map(row=>JSON.stringify(row)).sort());
 
 /** 核对准确 ruleset 的 Final 规则，汇总可见的绕过模式。隐藏字段必须显示为未确认。 */
@@ -75,13 +76,13 @@ function classicView(value:unknown){
 
 /** 生效规则 → 原 ruleset 与经典保护 → 再读生效规则。结果描述当时可见的规则范围。 */
 export async function auditFinalBranchProtection(
-  github:Pick<GitHubClient,"readActiveBranchRules"|"readFinalRuleset"|"readClassicBranchProtection">,
-  targetRef:string,appId:string,mode:FinalTargetMode) {
+  github:Pick<GitHubClient,"readActiveBranchRules">&ProtectionEvidenceReader,
+  targetRef:string,appId:string,mode:FinalTargetMode,observer:ProtectionEvidenceReader=github) {
   const scan=async()=>assessActiveFinalBranchRules(await github.readActiveBranchRules(targetRef),appId,mode);
   const before=await scan(),ids=[...new Set(before.matched_contexts.map(row=>row.ruleset_id))].sort((a,b)=>a-b);
   if(before.issues.length||ids.length>8)return {...before,status:"GITHUB_FINAL_PROTECTION_AUDIT_GAPS",
     issues:[...before.issues,...(ids.length>8?["FINAL_RULESET_AUDIT_LIMIT"]:[])]};
-  const rows=await Promise.allSettled([github.readClassicBranchProtection(targetRef),...ids.map(id=>github.readFinalRuleset(id))]);
+  const rows=await Promise.allSettled([observer.readClassicBranchProtection(targetRef),...ids.map(id=>observer.readFinalRuleset(id))]);
   const after=await scan();
   if(after.status!==before.status||after.pull_request_rule_observed!==before.pull_request_rule_observed||
     finalRuleContextsDigest(after.matched_contexts)!==finalRuleContextsDigest(before.matched_contexts))

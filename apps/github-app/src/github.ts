@@ -96,6 +96,43 @@ function repositoryPath(owner:string,name:string):string {
   return "/repos/"+owner+"/"+name;
 }
 
+function finalRulesetPath(repository:string,id:number) {
+  if(!Number.isSafeInteger(id)||id<1)throw new GitHubAppError("GITHUB_FINAL_RULESET_ID_INVALID",400);
+  return `${repository}/rulesets/${id}?includes_parents=true`;
+}
+function classicProtectionPath(repository:string,targetRef:string) {
+  if(!isFinalTargetBranch(targetRef))throw new GitHubAppError("GITHUB_FINAL_TARGET_REF_INVALID",400);
+  return `${repository}/branches/${encodeURIComponent(targetRef.slice("refs/heads/".length))}/protection`;
+}
+
+/**
+ * 运维可提供单独的规则观察凭据。GitHub 可能只对具有规则访问权限的人员显示绕过名单。
+ * 此客户端只允许登记仓库的三种 GET。咨询 App、发布器、Graph 与模型都不会收到该凭据。
+ */
+export class GitHubProtectionObserver {
+  readonly #repo:string;
+  readonly #token:string;
+  readonly #request:typeof fetch;
+  private constructor(repo:string,token:string,request:typeof fetch) {
+    this.#repo=repo;this.#token=token;this.#request=request;
+  }
+
+  static async forRepository(registration:GitHubRepositoryRegistration,token:string,request:typeof fetch=fetch) {
+    if(!/^[A-Za-z0-9_.-]{20,1024}$/.test(token))throw new GitHubAppError("GITHUB_PROTECTION_OBSERVER_TOKEN_INVALID",400);
+    const repo=repositoryPath(registration.owner,registration.name);
+    const value=await githubRequestJson(request,repo,token,"GET");
+    if(!object(value)||githubNumericId(value.id)!==registration.repository_id)
+      throw new GitHubAppError("GITHUB_PROTECTION_OBSERVER_REPOSITORY_MISMATCH",403);
+    return new GitHubProtectionObserver(repo,token,request);
+  }
+  readFinalRuleset(rulesetId:number):Promise<unknown> {
+    return githubRequestJson(this.#request,finalRulesetPath(this.#repo,rulesetId),this.#token,"GET");
+  }
+  readClassicBranchProtection(targetRef:string):Promise<unknown> {
+    return githubRequestJson(this.#request,classicProtectionPath(this.#repo,targetRef),this.#token,"GET");
+  }
+}
+
 function appSigner(pem:string):KeyObject {
   let key:KeyObject;
   try {key=createPrivateKey(pem);}
@@ -260,15 +297,12 @@ export class GitHubClient implements ProductGitSource {
 
   /** 只读原 ruleset。未获得绕过名单时，保留 GitHub 返回的字段缺失。 */
   async readFinalRuleset(rulesetId:number):Promise<unknown> {
-    if(!Number.isSafeInteger(rulesetId)||rulesetId<1)throw new GitHubAppError("GITHUB_FINAL_RULESET_ID_INVALID",400);
-    return this.requestJson(`${this.#repositoryPath}/rulesets/${rulesetId}?includes_parents=true`,await this.token("policy"),"GET");
+    return this.requestJson(finalRulesetPath(this.#repositoryPath,rulesetId),await this.token("policy"),"GET");
   }
 
   /** 只有显式审计会申请 Administration: read 令牌，日常咨询权限保持独立。 */
   async readClassicBranchProtection(targetRef:string):Promise<unknown> {
-    if(!isFinalTargetBranch(targetRef))throw new GitHubAppError("GITHUB_FINAL_TARGET_REF_INVALID",400);
-    const branchName=encodeURIComponent(targetRef.slice("refs/heads/".length));
-    return this.requestJson(`${this.#repositoryPath}/branches/${branchName}/protection`,await this.token("classic_protection_read"),"GET");
+    return this.requestJson(classicProtectionPath(this.#repositoryPath,targetRef),await this.token("classic_protection_read"),"GET");
   }
 
   /** 咨询与独立 Final 各用当前 App JWT，按登记仓库检查未暂停的安装。 */

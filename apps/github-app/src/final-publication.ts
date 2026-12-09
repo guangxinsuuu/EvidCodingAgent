@@ -1,6 +1,6 @@
 import type {ProjectReviewAdmission} from "@egap/verify-runtime";
 import type {ProtectedFinalReleaseApprovals} from "@egap/verify-runtime/protected-final-release";
-import {auditFinalBranchProtection,finalRuleContextsDigest} from "./branch-policy.js";
+import {auditFinalBranchProtection,finalRuleContextsDigest,type ProtectionEvidenceReader} from "./branch-policy.js";
 import {auditGitHubFinalReservation,parseFinalPreviewRequest} from "./final-preview.js";
 import type {GitHubClient} from "./github.js";
 
@@ -15,7 +15,8 @@ type PublicationLedger=Pick<ProtectedFinalReleaseApprovals,"inspectPreparedCheck
  */
 export async function dispatchGitHubFinalPublication(request:ReturnType<typeof parseFinalPreviewRequest>,approvalId:string,
   project:ProjectReviewAdmission,github:ReservationClient&Pick<GitHubClient,"readFinalRuleset"|"readClassicBranchProtection"|"findProtectedFinalCheck">,
-  publisher:Pick<GitHubClient,"verifyFinalPublisherInstallation"|"createProtectedFinalCheck">,final:Finals,ledger:PublicationLedger) {
+  publisher:Pick<GitHubClient,"verifyFinalPublisherInstallation"|"createProtectedFinalCheck">,final:Finals,ledger:PublicationLedger,
+  observer?:ProtectionEvidenceReader) {
   const captured=parseFinalPreviewRequest(request),scope=captured.expected_scope,decision=captured.decision_ref,target=scope.github_target!;
   const prepared=await ledger.inspectPreparedCheck(scope,approvalId,decision);
   const operationRef=prepared.operation_ref;
@@ -24,7 +25,7 @@ export async function dispatchGitHubFinalPublication(request:ReturnType<typeof p
   if(prepared.dispatch)return withheld("FINAL_CHECK_ALREADY_REQUIRES_RECONCILIATION");
   if(prepared.status!=="FINAL_CHECK_PREPARED_FOR_REVALIDATION")return withheld(prepared.status);
   const mode=target.kind==="GITHUB_MERGE_GROUP"?"MERGE_GROUP":"PULL_REQUEST_TEST_MERGE";
-  const protection=await auditFinalBranchProtection(github,target.target_ref,prepared.publisher.app_id,mode);
+  const protection=await auditFinalBranchProtection(github,target.target_ref,prepared.publisher.app_id,mode,observer);
   if(protection.status!=="GITHUB_FINAL_PROTECTION_OBSERVED")return {...withheld("GITHUB_FINAL_PROTECTION_INCOMPLETE"),issues:protection.issues};
   // 此时已有同一外部 ID 的 Check 却无本地派发，必须暂停调查。这一步也要求完整的远端可见性。
   if(await github.findProtectedFinalCheck(scope.candidate_commit,prepared.publisher.app_id,operationRef))

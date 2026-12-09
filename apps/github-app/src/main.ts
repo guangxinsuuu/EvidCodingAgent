@@ -13,7 +13,7 @@ import {parseActiveReleaseKeys,ProtectedFinalReleaseApprovals} from "@egap/verif
 import {assessActiveFinalBranchRules,auditFinalBranchProtection} from "./branch-policy.js";
 import {dispatchGitHubFinalPublication} from "./final-publication.js";
 import { GitHubAppError } from "./errors.js";
-import { GitHubClient, publicWebhookUrl, type GitHubRepositoryRegistration } from "./github.js";
+import { GitHubClient, GitHubProtectionObserver, publicWebhookUrl, type GitHubRepositoryRegistration } from "./github.js";
 import { localGraphDriver } from "./graph-driver.js";
 import { GitHubInbox } from "./inbox.js";
 import { refreshNextPullRequest, type IntakeProject } from "./intake-worker.js";
@@ -226,7 +226,7 @@ async function loadFinalSubject(filename:string,requestFile:string) {
   const [pem,dsn]=await Promise.all([privateText(resolve(dirname(filename),config.app_private_key_file)),
     privateText(resolve(dirname(requestFile),request.final_database_url_file))]);
   const github=new GitHubClient(config.app_id,pem,entry.repository);
-  return {config,request,github,project:projectAdmission(entry,github.repositoryUrl),final:new ProtectedFinalStore(dsn)};
+  return {config,request,entry,github,project:projectAdmission(entry,github.repositoryUrl),final:new ProtectedFinalStore(dsn)};
 }
 
 /** 只读预检使用独立 Final Registry 连接。日常评审 Worker 无需接触这一套配置。 */
@@ -244,9 +244,12 @@ async function finalPreview(args:string[],mode:"preview"|"qualify"|"audit-checks
 
 /** 已登记安装和目标 → Metadata-read → 对照期望的 Check 发布者。无发布者参数仅观测旧规则。 */
 async function finalBranchPolicy(args:string[]) {
-  const [configFlag,name,repositoryFlag,repositoryId,targetFlag,targetRef,modeFlag,mode,publisherFlag,publisher,protectionFlag]=args;
-  const auditProtection=args.length===11&&protectionFlag==="--audit-protection";
+  const [configFlag,name,repositoryFlag,repositoryId,targetFlag,targetRef,modeFlag,mode,publisherFlag,publisher,protectionFlag,
+    observerFlag,observerFile]=args;
+  const auditProtection=(args.length===11||args.length===13)&&protectionFlag==="--audit-protection";
+  const observerSupplied=args.length===13&&observerFlag==="--observer-token-file"&&Boolean(observerFile?.trim());
   if((args.length!==8&&((args.length!==10&&!auditProtection)||publisherFlag!=="--publisher-app-id"||!publisher||!/^[1-9][0-9]{0,19}$/.test(publisher)))||
+    (args.length===13&&!observerSupplied)||
     configFlag!=="--config"||repositoryFlag!=="--repository-id"||targetFlag!=="--target-ref"||
     modeFlag!=="--mode"||!repositoryId||!/^[1-9][0-9]{0,19}$/.test(repositoryId)||!isFinalTargetBranch(targetRef)||
     (mode!=="PULL_REQUEST_TEST_MERGE"&&mode!=="MERGE_GROUP"))throw new GitHubAppError("GITHUB_FINAL_BRANCH_POLICY_USAGE");
@@ -257,7 +260,8 @@ async function finalBranchPolicy(args:string[]) {
   const pem=await privateText(resolve(dirname(filename),config.app_private_key_file));
   const github=new GitHubClient(config.app_id,pem,project[0]!.repository);
   const targetAppId=publisher??config.app_id;
-  const result=auditProtection?await auditFinalBranchProtection(github,targetRef,targetAppId,mode):
+  const observer=observerSupplied?await GitHubProtectionObserver.forRepository(project[0]!.repository,await privateText(resolve(observerFile!))):undefined;
+  const result=auditProtection?await auditFinalBranchProtection(github,targetRef,targetAppId,mode,observer):
     assessActiveFinalBranchRules(await github.readActiveBranchRules(targetRef),targetAppId,mode);
   process.stdout.write(JSON.stringify({...result,repository_id:repositoryId,target_ref:targetRef,
     independent_publisher_requested:Boolean(publisher),observed_at:new Date().toISOString()})+"\n");
@@ -296,15 +300,16 @@ async function loadFinalApprovalRequest(args:string[]) {
   if(args.length!==6||args[0]!=="--config"||args[2]!=="--request"||args[4]!=="--approval")
     throw new GitHubAppError("GITHUB_FINAL_RESERVATION_AUDIT_USAGE",400);
   const approvalFile=resolve(args[5]!),readPath=(name:string)=>resolve(dirname(approvalFile),name);
-  const value=JSON.parse(await privateText(approvalFile)) as {schema_version:1;approval_id:string;publisher_config_file:string;
-    release_database_url_file:string;keys_file:string};
-  const files=["publisher_config_file","release_database_url_file","keys_file"] as const;
-  if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==5||value.schema_version!==1||
+  const value=JSON.parse(await privateText(approvalFile)) as {schema_version:1|2;approval_id:string;publisher_config_file:string;
+    release_database_url_file:string;keys_file:string;protection_token_file?:string};
+  const files=["publisher_config_file","release_database_url_file","keys_file",...(value?.schema_version===2?["protection_token_file" as const]:[])] as const;
+  if(!value||typeof value!=="object"||Array.isArray(value)||Object.keys(value).length!==files.length+2||![1,2].includes(value.schema_version)||
     typeof value.approval_id!=="string"||!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(value.approval_id)||
     !files.every(key=>Object.hasOwn(value,key)&&typeof value[key]==="string"&&value[key].trim()))
     throw new GitHubAppError("GITHUB_FINAL_RESERVATION_AUDIT_CONFIG_INVALID",400);
   return {configFile:resolve(args[1]!),requestFile:resolve(args[3]!),approvalId:value.approval_id,
     publisherFile:readPath(value.publisher_config_file),dsnFile:readPath(value.release_database_url_file),
+    protectionTokenFile:value.schema_version===2?readPath(value.protection_token_file!):undefined,
     keysNow:async()=>parseActiveReleaseKeys(JSON.parse(await privateText(readPath(value.keys_file))))};
 }
 
@@ -331,8 +336,8 @@ async function finalPublicationReadback(args:string[],remote=false) {
  * 只有 final-publication-prepare 入口可以把审计通过的这一份对象登记到本地账本。
  */
 async function finalReservationAudit(args:string[],mode:"audit"|"prepare"|"dispatch"="audit") {
-  const {configFile,requestFile,approvalId,publisherFile,dsnFile,keysNow}=await loadFinalApprovalRequest(args);
-  const {config,request,project,github,final}=await loadFinalSubject(configFile,requestFile);
+  const {configFile,requestFile,approvalId,publisherFile,dsnFile,keysNow,protectionTokenFile}=await loadFinalApprovalRequest(args);
+  const {config,request,entry,project,github,final}=await loadFinalSubject(configFile,requestFile);
   try {
     const target=request.expected_scope.github_target!;
     if(!target.final_check_app_id)throw new GitHubAppError("GITHUB_FINAL_QUALIFICATION_PUBLISHER_UNBOUND",409);
@@ -346,12 +351,13 @@ async function finalReservationAudit(args:string[],mode:"audit"|"prepare"|"dispa
       finally {await store.close();}
     };
     if(mode==="dispatch"){
+      const observer=protectionTokenFile?await GitHubProtectionObserver.forRepository(entry.repository,await privateText(protectionTokenFile)):undefined;
       const result=await dispatchGitHubFinalPublication(request,approvalId,project,github,publisher,final,{
         inspectPreparedCheck:(...call)=>withLedger(store=>store.inspectPreparedCheck(...call)),
         readReservation:(...call)=>withLedger(store=>store.readReservation(...call)),
         beginPreparedCheck:(...call)=>withLedger(store=>store.beginPreparedCheck(...call)),
         recordPreparedCheckObservation:(...call)=>withLedger(store=>store.recordPreparedCheckObservation(...call)),
-      });
+      },observer);
       process.stdout.write(JSON.stringify(result)+"\n");
       if(result.status!=="GITHUB_FINAL_CHECK_PUBLISHED")process.exitCode=2;
       return;

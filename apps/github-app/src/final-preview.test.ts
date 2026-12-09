@@ -299,9 +299,16 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
     writeFile(join(scratch,"publisher.pem"),generateKeyPairSync("rsa",{modulusLength:2048}).privateKey.export({format:"pem",type:"pkcs8"}),{mode:0o600}),
     writePrivate("release-keys.private.json",[{key_id:"release-1",reviewer_ref:ownerRef,tenant_id:f.scope.tenant_id,
       project_id:f.scope.project_id,active:true,public_key_pem:owner.publicKey.export({format:"pem",type:"spki"})}])]);
-    let checkRows:unknown[]=[],checkCreates=0,protectionVisible=false;
+    const governanceToken="test_only_governance_observer_fixture";
+    let checkRows:unknown[]=[],checkCreates=0,governanceReads=0;
     const auditFetch:typeof fetch=async(url,init)=>{
       const {pathname}=new URL(String(url));
+      const governance=new Headers(init?.headers).get("authorization")==="Bearer "+governanceToken;
+      if(governance){
+        assert.equal(init?.method,"GET");
+        assert.ok(["/repos/example/support","/repos/example/support/branches/main/protection","/repos/example/support/rulesets/5"].includes(pathname));
+        governanceReads++;
+      }
       if(pathname==="/repos/example/support/installation")return Response.json({id:51,app_id:Number(f.target.final_check_app_id),
         suspended_at:null,repository_selection:"selected",permissions:{checks:"write",metadata:"read"}});
       if(pathname.endsWith("/access_tokens")){
@@ -317,7 +324,7 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
       if(pathname==="/repos/example/support/branches/main/protection")return Response.json({enforce_admins:{enabled:true},required_status_checks:null});
       if(pathname==="/repos/example/support/rulesets/5"){
         return Response.json({id:5,target:"branch",enforcement:"active",rules:await normalRules(),
-          ...(protectionVisible?{bypass_actors:[]}:{})});
+          ...(governance?{bypass_actors:[]}:{})});
       }
       if(pathname==="/repos/example/support/check-runs"){
         assert.equal(init?.method,"POST");
@@ -367,7 +374,14 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
       process.exitCode=undefined;
       assert.equal(checkCreates,0);
       assert.equal((await approvalStore.inspectPreparedCheck(f.scope,approvalId,request.decision_ref)).dispatch,null);
-      protectionVisible=true;
+      // 缺少治理可见性时使用独立只读入口。两个 App 的权限和原签名批准保持原身份。
+      await writeFile(join(scratch,"governance-token.private"),governanceToken,{mode:0o600});
+      await writePrivate("approval.private.json",{schema_version:2,approval_id:approvalId,publisher_config_file:"publisher.private.json",
+        release_database_url_file:"release-dsn.private",keys_file:"release-keys.private.json",protection_token_file:"governance-token.private"});
+      await main(["final-branch-policy","--config",appFile,"--repository-id",f.target.repository_id,"--target-ref",f.target.target_ref,
+        "--mode","MERGE_GROUP","--publisher-app-id",preparedPublisher.app_id,"--audit-protection","--observer-token-file",
+        join(scratch,"governance-token.private")]);
+      assert.equal(process.exitCode,undefined);
       // 已有未登记远端结果同样不能派发。
       await main(dispatch);
       assert.equal(process.exitCode,2);
@@ -379,6 +393,7 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
       process.exitCode=undefined;
       assert.equal(checkCreates,1);
       assert.equal((await approvalStore.inspectPreparedCheck(f.scope,approvalId,request.decision_ref)).dispatch?.status,"UNKNOWN");
+      assert.ok(governanceReads>=6);
       await main(dispatch);
       assert.equal(process.exitCode,2);
       process.exitCode=undefined;
@@ -410,7 +425,8 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
       assert.equal(checkCreates,1);
     } finally {reconciliationFetch.mock.restore();}
     // 历史入口只用本地登记和批准账本。移除实时预检所需的原件连接与两个 App 私钥后仍可回读。
-    await Promise.all(["test.pem","publisher.pem","publisher.private.json",request.final_database_url_file].map(name=>rm(join(scratch,name))));
+    await Promise.all(["test.pem","publisher.pem","publisher.private.json","governance-token.private",request.final_database_url_file]
+      .map(name=>rm(join(scratch,name))));
     const offline=t.mock.method(globalThis,"fetch",async()=>assert.fail("本地准备账本回读不能查询 GitHub"));
     try {await main(["final-publication-inspect","--config",appFile,"--request",requestFile,"--approval",approvalFile]);}
     finally {offline.mock.restore();}

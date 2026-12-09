@@ -57,3 +57,5 @@
 `github:final-publication-dispatch` 读取同一准备对象及目标分支规则，检查原操作 ID 在 GitHub 的可见状态，再核对真实测试合并树、独立 Final 原件、发布 App 安装和人员批准。只有本地账本首次登记该准确操作时，独立 App 才提交固定名称、候选 SHA 和操作 ID 的成功 Check。超时、无效响应或本地进程退出均保留原派发身份，随后使用只读对账接口。[GitHub 创建 Check Run](https://docs.github.com/en/rest/checks/runs#create-a-check-run)
 
 25 项隔离 PostgreSQL 和 GitHub 协议测试通过。夹具验证了缺规则可见性以及远端已有无账本 Check 时的拒绝，模拟接收成功但响应丢失时仅一条 POST，重复派发未增加请求，撤回后经 GET 找到同一 Check 并结算。部署仓库的签名投递、保护规则完整可见性和发布 App 实际写入仍待验收。
+
+GitHub 隐藏绕过角色时，可通过已具备相应可见性的独立观察身份读取。审计入口支持私有 `--observer-token-file`，派发索引 v2 可引用 `protection_token_file`。观察客户端先核对登记仓库数字 ID，只从固定 GitHub API GET 仓库、规则集及经典保护。Scope 变更、缺权限或缺数据保留派发阻断。夹具验证了观察凭据与两个 App 分开使用，只有独立发布 App 发出 Check POST，且只发一次。[GitHub 规则集字段可见性](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset)
