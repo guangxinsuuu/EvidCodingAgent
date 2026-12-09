@@ -1,10 +1,10 @@
 import {digest,type Json,type ReleaseBundle} from "@egap/verify-runtime/review-inputs";
-import {checkedScopeRepairAdapter} from "./repair-scope-request.js";
+import {usesCheckedScopeAdapter} from "./repair-scope-request.js";
 
 export const observedContractRepairAdapter="codex-local-stdio.v5";
 export const observedContractRepairContext="VERSIONED_OBSERVED_CONTRACT_V1";
 export const usesVerifiedRepairBehavior=(adapter?:string)=>
-  adapter===observedContractRepairAdapter||adapter===checkedScopeRepairAdapter;
+  adapter===observedContractRepairAdapter||usesCheckedScopeAdapter(adapter);
 const record=(value:unknown):value is Json=>!!value&&typeof value==="object"&&!Array.isArray(value);
 function requireThat(value:unknown,code:string):asserts value {if(!value)throw new Error(code);}
 

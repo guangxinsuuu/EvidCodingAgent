@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import {createHash} from "node:crypto";
 import test from "node:test";
 import {expandCheckedScopeProposal,expandLocalCodexEdits,followUpProposalSchema,LocalCodexProposalPort} from "./codex-local-provider.js";
+import {projectRepairEditAnchors} from "./repair-edit-context.js";
 
 const file={path:"src/lease.py",source:"def delay():\n    return base_ms * 12\n",sha256:"a".repeat(64)};
 
@@ -29,13 +31,31 @@ test("基线对照和前次复验分别绑定编码通道，历史批准仍绑�
   const strictFollowUp=new LocalCodexProposalPort({...config,source_context:"VERSIONED_FOLLOWUP_V2"});
   const verifiedBehavior=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V1"});
   const checkedScope=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V2"});
+  const anchored=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V3"});
   assert.equal(old.identity.adapter,"codex-local-stdio.v1");
   assert.equal(versioned.identity.adapter,"codex-local-stdio.v2");
   assert.equal(followUp.identity.adapter,"codex-local-stdio.v3");
   assert.equal(strictFollowUp.identity.adapter,"codex-local-stdio.v4");
   assert.equal(verifiedBehavior.identity.adapter,"codex-local-stdio.v5");
   assert.equal(checkedScope.identity.adapter,"codex-local-stdio.v6");
-  assert.equal(new Set([old,versioned,followUp,strictFollowUp,verifiedBehavior,checkedScope].map(port=>port.identity.identity_digest)).size,6);
+  assert.equal(anchored.identity.adapter,"codex-local-stdio.v7");
+  assert.equal(new Set([old,versioned,followUp,strictFollowUp,verifiedBehavior,checkedScope,anchored].map(port=>port.identity.identity_digest)).size,7);
+});
+
+test("编辑锚点要求真实候选行、白名单文件与唯一原文",()=>{
+  const sha=(text:string)=>createHash("sha256").update(text).digest("hex");
+  const diff="@@ -1,2 +1,2 @@\n def delay():\n-    return base_ms\n+    return base_ms * 12\n";
+  const delta={path:file.path,status:"COMPLETE" as const,unified_diff:diff,diff_sha256:sha(diff)};
+  const comparison={baseline_commit:"1".repeat(40),repair_input_commit:"2".repeat(40),files:[delta],
+    retained_assertion:null,original_evidence_digest:"a".repeat(64)};
+  const approved={...file,sha256:sha(file.source)};
+  assert.deepEqual(projectRepairEditAnchors({files:[approved],comparison}),
+    [{path:file.path,line:2,before:"    return base_ms * 12\n"}]);
+  const extra=file.source+"    return base_ms * 12\n";
+  assert.deepEqual(projectRepairEditAnchors({files:[{...file,source:extra,sha256:sha(extra)}],comparison}),[]);
+  for(const changed of [{...approved,path:"outside.py"},file,{...approved,source:"# moved\n"+file.source,sha256:sha("# moved\n"+file.source)}])
+    assert.deepEqual(projectRepairEditAnchors({files:[changed],comparison}),[]);
+  assert.deepEqual(projectRepairEditAnchors({files:[approved],comparison:{...comparison,files:[{...delta,diff_sha256:"b".repeat(64)}]}}),[]);
 });
 
 test("新版范围请求须指出具体缺项。已提供文件、已观察字段和非法地址均被拒绝",()=>{

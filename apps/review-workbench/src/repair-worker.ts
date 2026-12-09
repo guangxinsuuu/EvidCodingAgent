@@ -7,7 +7,8 @@ import {assertRepairProvider,localRepairReservation,validateRepairDispatchReceip
 import {freezeRepairCandidate,prepareRepairWorkspace,readApprovedComparison,readSealedRepairCandidate,validateRepairEdits,
   type ApprovedComparisonDelta,type RepairWorkspace} from "./repair-candidate.js";
 import {observedContractRepairContext,type ScopedRepairBehavior} from "./repair-behavior-context.js";
-import {checkedScopeRepairContext,isRepairScopeRequest,type RepairScopeRequest} from "./repair-scope-request.js";
+import {anchoredScopeRepairContext,checkedScopeRepairContext,usesCheckedScopeContext,isRepairScopeRequest,
+  type RepairScopeRequest} from "./repair-scope-request.js";
 
 export interface CodingInput {
   task:{requirement_ref:string;obligation_ref:string;observation_field:string;expected_value:unknown;observed:unknown};
@@ -23,7 +24,7 @@ export interface CodingInput {
 export interface CodingProposalPort {
   identity:RepairDispatchReceipt["provider"];
   readonly sourceContext?:"VERSIONED_DIFF_V1"|"VERSIONED_FOLLOWUP_V1"|"VERSIONED_FOLLOWUP_V2"|
-    typeof observedContractRepairContext|typeof checkedScopeRepairContext;
+    typeof observedContractRepairContext|typeof checkedScopeRepairContext|typeof anchoredScopeRepairContext;
   propose(input:CodingInput,signal:AbortSignal):Promise<{proposal:unknown;usage:RepairDispatchReceipt["usage"]}>;
 }
 /** 适配器可能已收取模型回执，但后续的提案格式或沙盒终态失败。原消耗独立结算。 */
@@ -93,7 +94,7 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
   if(Boolean(reviewed.brief.follow_up)!==followUpContext)
     throw new Error("REPAIR_FOLLOWUP_PROVIDER_CONTEXT_MISMATCH");
   const verifiedBehavior=reviewed.brief.recheck.behavior_context;
-  const checkedScope=provider.sourceContext===checkedScopeRepairContext;
+  const checkedScope=usesCheckedScopeContext(provider.sourceContext);
   if(Boolean(verifiedBehavior)!==(checkedScope||provider.sourceContext===observedContractRepairContext))
     throw new Error("REPAIR_BEHAVIOR_PROVIDER_CONTEXT_MISMATCH");
   const request=localRepairReservation(reviewed);

@@ -3,7 +3,7 @@ import type {Pool,PoolClient} from "pg";
 import {digest} from "@egap/verify-runtime/review-inputs";
 import {ReviewError,type Actor} from "./types.js";
 import type {LocalRepairBrief} from "./repair-follow-up.js";
-import {checkedScopeRepairAdapter,isRepairScopeRequest,type RepairScopeRequest} from "./repair-scope-request.js";
+import {usesCheckedScopeAdapter,isRepairScopeRequest,type RepairScopeRequest} from "./repair-scope-request.js";
 
 export interface LocalRepairPolicy {
   approver_actor_id:string;
@@ -108,7 +108,7 @@ export function validateRepairDispatchReceipt(value:unknown):asserts value is Re
   } else if(result.status==="PROPOSAL_REJECTED"||result.status==="UNKNOWN") {
     requireThat(exact(result,["status","code"])&&typeof result.code==="string"&&/^REPAIR_[A-Z0-9_]{1,90}$/.test(result.code),
       "REPAIR_OUTCOME_INVALID",400);
-  } else if(result.status==="SCOPE_CHANGE_REQUEST"&&value.provider.adapter===checkedScopeRepairAdapter) {
+  } else if(result.status==="SCOPE_CHANGE_REQUEST"&&usesCheckedScopeAdapter(value.provider.adapter)) {
     requireThat(exact(result,["status","scope_request"])&&isRepairScopeRequest(result.scope_request),
       "REPAIR_OUTCOME_INVALID",400);
   } else {
@@ -251,7 +251,7 @@ export class RepairApprovalStore {
       digest(prior.brief.source)===digest(next.brief.source)&&digest(prior.brief.finding)===digest(next.brief.finding)&&
       prior.brief.review_bundle_digest===next.brief.review_bundle_digest&&
       digest(prior.allowed_paths)===digest(next.allowed_paths)&&next.budget.max_run_seconds<=prior.budget.max_run_seconds&&
-      next.approval_ttl_seconds<=prior.approval_ttl_seconds&&next.approved_provider?.adapter===checkedScopeRepairAdapter&&
+      next.approval_ttl_seconds<=prior.approval_ttl_seconds&&usesCheckedScopeAdapter(next.approved_provider?.adapter)&&
       digest(prior.approved_provider??null)!==digest(next.approved_provider),"REPAIR_CONTINUATION_OUTSIDE_SCOPE");
     const {behavior_context:_old,...oldObligation}=prior.brief.recheck;
     const {behavior_context:context,...newObligation}=next.brief.recheck;

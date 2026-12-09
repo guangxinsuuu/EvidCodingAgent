@@ -23,3 +23,9 @@
 C1 票据入口对三次原尝试均返回 `REPAIR_RECHECK_CANDIDATE_REQUIRED`。回查读取了原账本，未重新调用模型。
 
 C1 原生复验适配器会核验实际授权、发送回执和封存 Bundle，再分配新实验身份与许可。读取端按当前候选重建 B/C1 原件和修复前后两段 Git 差异，由现有 LangGraph 消费。目前三次真实编码均未产生 C1，因此坏图片复验适配器仍待真实候选的正向验收。旧租约 C1 的历史读取仍能重建原回执和原模型 `UNKNOWN`。本轮修复接入的 25 项定向用例及后续续单的 16 项用例全部通过，其中包含 PostgreSQL 并发、旧批准与范围协议。 [新 C1 原生复验入口](../../../tools/ml-inference/invalid_image_codex_recheck.py) [复验 Graph 入口](../../../apps/review-workbench/src/repair-recheck-worker.ts)
+
+## 从同一候选原件定位编辑
+
+`codex-local-stdio.v7` 认证新的模型输入形状。它从已批准文件的 B/C0 Git 差异计算候选行号，再逐字核对候选 Blob，选出可唯一定位的 `before` 文本。缺原件、重复文本、摘要冲突时不给锚点。所有编辑仍由宿主核验可写文件和准确替换。旧批准继续绑定原通道，新的通道需要自己的审批身份。
+
+在真实隔离候选 `4fccee1bd20b4f02cef9c9f09e2ec8863cffd53d` 的 Git 版本上取得一个唯一锚点，位于 Worker 第 61 行。17 项编码协议与 PostgreSQL 批准回归通过。 [源码锚定](../../../apps/review-workbench/src/repair-edit-context.ts)
