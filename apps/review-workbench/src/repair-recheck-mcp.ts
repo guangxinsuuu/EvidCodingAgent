@@ -47,14 +47,22 @@ export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort
       (protocol===1?typeof runnerDigest==="string"&&hash.test(runnerDigest):runnerDigest===undefined),
       "REPAIR_RECHECK_INSTALLATION_INVALID");
   }
+  /** 供可信操作员导出后续草案；原件与业务执行的调用端口保持分离。 */
+  async loadFollowUpSource(permitId:string):Promise<unknown> {
+    requireThat(this.protocol===3&&uuid.test(permitId),"REPAIR_RECHECK_FOLLOWUP_LIVE_PERMIT_REQUIRED");
+    return this.readNative(["lease_followup_source.py"],permitId);
+  }
   /** 启动时从独立 QA 账本发现确切范围。HTTP/MCP 调用者没有这个入口。 */
   async loadOriginal(permitId:string):Promise<unknown> {
     requireThat(uuid.test(permitId),"REPAIR_RECHECK_PERMIT_INVALID");
+    const command=this.protocol===1 ? ["lease_recheck_result.py","--runner-sha256",this.runnerDigest!] :
+      ["lease_codex_recheck_status.py",this.protocol===2?"--review-originals":"--completed-originals"];
+    return this.readNative(command,permitId);
+  }
+  private async readNative(command:string[],permitId:string):Promise<unknown> {
     const root=await realpath(rootPath);
     await readPhasePrivateFile(this.ticketFile,65_536);
     try {
-      const command=this.protocol===1 ? ["lease_recheck_result.py","--runner-sha256",this.runnerDigest!] :
-        ["lease_codex_recheck_status.py",this.protocol===2?"--review-originals":"--completed-originals"];
       const {stdout}=await runNative(path.join(root,"tools/product-boundary/.venv/bin/python"),
         [path.join(root,"tools/ml-inference",command[0]!),...command.slice(1),"--ticket",this.ticketFile,"--permit-id",permitId],
         {cwd:root,encoding:"utf8",timeout:18_000,maxBuffer:256*1024,env:{PATH:process.env.PATH,

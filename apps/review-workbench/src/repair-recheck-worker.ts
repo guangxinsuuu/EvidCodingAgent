@@ -13,6 +13,7 @@ import {readPhasePrivateFile} from "./phase-result-mcp.js";
 import {phaseResultRunId} from "./phase-result-task.js";
 import {PHASE_WORKER_ROOT,phaseWorkerSummary} from "./phase-result-worker.js";
 import {exportPhaseRepairBrief} from "./repair-brief.js";
+import {buildRepairFollowUpDraft} from "./repair-follow-up.js";
 import {createRepairRecheckMcpServer,LocalRepairRecheckOriginalPort,McpRepairRecheckReader,
   RegisteredRepairRecheckEvidence,type RepairRecheckEvidenceBinding,type RepairRecheckProtocol} from "./repair-recheck-mcp.js";
 import {assembleRepairRecheckReview,McpRepairRecheckSource,repairRecheckReviewRunId} from "./repair-recheck-review.js";
@@ -101,7 +102,8 @@ function summarizeRepairRecheckAudit(task:RepairRecheckReviewBundle,state:RunSta
  * PG 锁和私有启动规格组成恢复身份。run 可以启动 Graph，status 使用原运行身份对账，
  * audit 只重验已固定的原件和 PG 账本，能在 Worker 构建变化后审读历史复验。
  */
-export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"status"|"audit",abort:AbortSignal):Promise<Json> {
+type ReviewMode="run"|"status"|"audit"|"draft-follow-up";
+export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMode,abort:AbortSignal):Promise<Json> {
   const installation=await loadInstallation(filename);
   const {prior,permitId,port,protocol}=installation;
   const findingRun=phaseResultRunId(prior.parentRunId,prior.permitId,prior.reviewProfile);
@@ -128,13 +130,25 @@ export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"st
     const registry=new RegisteredRepairRecheckEvidence(binding,port,fence);
     const task=await assembleRepairRecheckReview(parent,brief,binding,registry);
     const registeredTask=project.freezeTask(task,originalTask.source);
-    if(mode==="audit") {
+    if(mode==="audit"||mode==="draft-follow-up") {
       const snapshot=await lease.auditSnapshot(findingRun),state=snapshot.row.state as unknown as RunState;
       requireThat(state.run_id===runId&&digest(snapshot.row.bundle)===snapshot.row.bundle_digest&&
         snapshot.row.bundle_digest===digest(task)&&digest(state.review_task??null)===digest(registeredTask),
         "REPAIR_RECHECK_WORKER_AUDIT_SCOPE_CHANGED");
       // 重验实际来源的当前授权，再输出同一截面的只读事实。无需为历史结果创建新的 Runtime 或模型调用。
       await registry.snapshot(runId);
+      if(mode==="draft-follow-up") {
+        const proof=await port.loadFollowUpSource(permitId);
+        await fence();
+        const draft=buildRepairFollowUpDraft(task,brief,state,snapshot,proof);
+        const output=path.join("artifacts/repair-followups",String(draft.brief_digest),"brief.private.json");
+        const filename=path.join(PHASE_WORKER_ROOT,output),bytes=Buffer.from(JSON.stringify(draft,null,2)+"\n");
+        await publishPrivateOnce(filename,bytes);
+        requireThat((await readPhasePrivateFile(filename,512_000)).equals(bytes),"REPAIR_RECHECK_FOLLOWUP_ARTIFACT_CONFLICT");
+        return {status:"REPAIR_FOLLOWUP_DRAFT_AWAITING_REVIEW",brief_ref:draft.brief_ref,review_run_id:runId,
+          candidate_sha:task.candidate_sha,output,model_reconciliation_required:draft.model_reconciliation_required,
+          repair_authorized:false,final_eligible:false,release_authorized:false};
+      }
       await fence();
       const unsettled=[...snapshot.calls,...snapshot.operations].some(row=>["DISPATCHED","QUEUED","RESERVED","UNKNOWN"].includes(row.status));
       return {status:"HISTORICAL_REPAIR_RECHECK_AUDITED",run_status:state.status,
@@ -196,13 +210,13 @@ export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"st
 }
 
 export async function repairRecheckMain(argv=process.argv.slice(2)):Promise<void> {
-  if(argv.length!==3||!["run","status","audit"].includes(argv[0]!)||argv[1]!=="--config")
-    throw new Error("REPAIR_RECHECK_WORKER_USAGE_RUN_STATUS_OR_AUDIT_CONFIG");
+  if(argv.length!==3||!["run","status","audit","draft-follow-up"].includes(argv[0]!)||argv[1]!=="--config")
+    throw new Error("REPAIR_RECHECK_WORKER_USAGE_RUN_STATUS_AUDIT_OR_FOLLOWUP_CONFIG");
   process.chdir(PHASE_WORKER_ROOT);
   const stop=new AbortController(),onStop=()=>stop.abort();
   process.once("SIGINT",onStop);process.once("SIGTERM",onStop);
   try {
-    const result=await runLocalRepairRecheckReview(argv[2]!,argv[0] as "run"|"status"|"audit",stop.signal);
+    const result=await runLocalRepairRecheckReview(argv[2]!,argv[0] as ReviewMode,stop.signal);
     process.stdout.write(JSON.stringify(result)+"\n");
   } finally {process.off("SIGINT",onStop);process.off("SIGTERM",onStop);}
 }
