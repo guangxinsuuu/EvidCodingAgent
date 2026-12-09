@@ -6,6 +6,7 @@ import pg from "pg";
 import {evaluateProtectedFinal,type FinalAssertionReceipt,type FinalCandidateScope,type FinalEvidenceKey,
   type FinalEvidenceReader,type FinalReadSnapshot,type ProtectedAcceptanceProfile} from "./protected-final.js";
 import {ProtectedFinalAuthorityWriter,ProtectedFinalStore} from "./protected-final-store.js";
+import {finalReleaseSigningBytes,ProtectedFinalReleaseApprovals,type FinalReleaseAuthorization} from "./protected-final-release.js";
 import {canonical,digest,sha} from "./types.js";
 
 const now=new Date("2026-12-09T01:02:00.000Z");
@@ -239,6 +240,87 @@ test("实际 PostgreSQL 权限允许独立写入与裁决，拒绝跨角色篡�
 });
 
 const database=process.env.EGAP_VERIFY_TEST_DATABASE_URL;
+test("签名 Final 授权锁定候选和原裁决，预约后撤回立即阻断，等锁期间到期时拒绝",
+  {skip:!database,timeout:18_000},async t=>{
+    const sql=new pg.Pool({connectionString:database,max:5,connectionTimeoutMillis:3000});
+    const final=new ProtectedFinalStore(database!);
+    const f=fixture(new Date(),"release-"+randomUUID());
+    f.scope.github_target={kind:"GITHUB_MERGE_GROUP",app_id:"21",final_check_app_id:"31",installation_id:"11",repository_id:"22",
+      delivery_id:randomUUID(),target_ref:"refs/heads/main",head_ref:"refs/heads/gh-readonly-queue/main/pr-1-fixture"};
+    const scope=f.scope,scopeSha=digest(scope),subject=[scope.tenant_id,scope.project_id,scope.run_id];
+    const {public_key,...issuer}=f.signer;
+    const key=generateKeyPairSync("ed25519");
+    const review={...f.snapshot,receipts:[f.receipt(1),f.receipt(2)]};
+    const snapshot={review,issuer_keys:[{...issuer,public_key_pem:public_key.export({type:"spki",format:"pem"})}]};
+    let active=true;
+    const release=new ProtectedFinalReleaseApprovals(database!,final,()=>active?[
+      {key_id:"release-owner",reviewer_ref:"owner:release",tenant_id:scope.tenant_id,project_id:scope.project_id,public_key:key.publicKey}]:[]);
+    const ids=[randomUUID(),randomUUID(),randomUUID()];
+    t.after(async()=>{
+      await release.close();await final.close();
+      try {
+        await sql.query("DELETE FROM protected_final_release.approvals WHERE approval_id=ANY($1::uuid[])",[ids]);
+        await sql.query("DELETE FROM protected_final.decisions WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",subject);
+        await sql.query("DELETE FROM protected_final.registry WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",subject);
+        await sql.query("DELETE FROM protected_final.originals WHERE scope_sha256=$1",[scopeSha]);
+      } finally {await sql.end();}
+    });
+    await final.migrate();await release.migrate();
+    await sql.query("INSERT INTO protected_final.registry(tenant_id,project_id,run_id,revision,snapshot) VALUES($1,$2,$3,1,$4)",
+      [...subject,snapshot]);
+    for(const {receipt} of review.receipts)
+      await sql.query("INSERT INTO protected_final.originals VALUES($1,$2,$3,$4)",
+        [scopeSha,receipt.evidence_ref,receipt.evidence_sha256,raw(receipt.evidence_ref)]);
+    const decision=await final.evaluate(scope);
+    assert.equal(decision.status,"ELIGIBLE");
+    const signed=(authorization:FinalReleaseAuthorization)=>({authorization,key_id:"release-owner",
+      signature:sign(null,finalReleaseSigningBytes(authorization),key.privateKey).toString("base64url")});
+    const identity={schema_version:1,purpose:"PUBLISH_PROTECTED_FINAL_CHECK",scope_sha256:scopeSha,reviewer_ref:"owner:release",
+      decision_ref:decision.decision_ref} as const;
+    const current=(await sql.query<{now:Date}>("SELECT clock_timestamp() AS now")).rows[0]!.now.getTime();
+    const authorization=signed({...identity,approval_id:ids[0]!,action:"APPROVE",issued_at:new Date(current-1000).toISOString(),
+      expires_at:new Date(current+30_000).toISOString()});
+    const conflicting={...authorization,authorization:{...authorization.authorization,decision_ref:"final:"+"3".repeat(64)}};
+    await assert.rejects(release.register(scope,conflicting),/FINAL_RELEASE_APPROVAL_SIGNATURE_INVALID/);
+    await assert.rejects(release.register({...scope,candidate_epoch:2},authorization),/FINAL_RELEASE_APPROVAL_SCOPE_INVALID/);
+    const registered=await release.register(scope,authorization);
+    assert.deepEqual(await release.register(scope,authorization),registered);
+    const [left,right]=await Promise.all(ids.slice(0,2).map(()=>release.reserve(scope,ids[0]!,decision.decision_ref)));
+    assert.deepEqual(left,right);
+    assert.equal(left!.status,"FINAL_CHECK_RESERVED_FOR_REVALIDATION");
+    assert.equal(left!.release_authorized,false);
+
+    const revocation=signed({...identity,approval_id:ids[0]!,action:"REVOKE",issued_at:new Date(current-500).toISOString()});
+    const revoked=await release.revoke(scope,revocation);
+    assert.equal(revoked.previously_reserved,true);
+    assert.deepEqual(revoked,await release.revoke(scope,revocation));
+    await assert.rejects(release.reserve(scope,ids[0]!,decision.decision_ref),/FINAL_RELEASE_APPROVAL_INACTIVE/);
+    assert.equal((await sql.query("SELECT reserved_at, revoked_at FROM protected_final_release.approvals WHERE approval_id=$1",[ids[0]])).rowCount,1);
+
+    const later=(await sql.query<{now:Date}>("SELECT clock_timestamp() AS now")).rows[0]!.now.getTime();
+    const expires=new Date(later+1_500);
+    const short=signed({...identity,approval_id:ids[1]!,action:"APPROVE",issued_at:new Date(later-500).toISOString(),expires_at:expires.toISOString()});
+    await release.register(scope,short);
+    const blocker=await sql.connect();
+    let pending:Promise<unknown>|undefined;
+    try{
+      await blocker.query("BEGIN");
+      await blocker.query("SELECT 1 FROM protected_final_release.approvals WHERE approval_id=$1 FOR UPDATE",[ids[1]]);
+      pending=assert.rejects(release.reserve(scope,ids[1]!,decision.decision_ref),/FINAL_RELEASE_APPROVAL_INACTIVE/);
+      await setTimeout(1_550);
+      await blocker.query("COMMIT");
+      await pending;
+    } finally {await blocker.query("ROLLBACK");blocker.release();await pending;}
+
+    const extra=signed({...identity,approval_id:ids[2]!,action:"APPROVE",issued_at:new Date(current-1000).toISOString(),
+      expires_at:new Date(current+30_000).toISOString()});
+    await release.register(scope,extra);
+    active=false;
+    await assert.rejects(release.reserve(scope,ids[2]!,decision.decision_ref),/FINAL_RELEASE_APPROVAL_SIGNATURE_INVALID/);
+    active=true;
+    await sql.query("UPDATE protected_final.originals SET bytes=$2 WHERE scope_sha256=$1",[scopeSha,Buffer.from("wrong original")]);
+    await assert.rejects(release.reserve(scope,ids[2]!,decision.decision_ref),/FINAL_RELEASE_CURRENT_ORIGINALS_REQUIRED/);
+  });
 test("受保护决定原子追加，登记期间撤销会丢弃旧结果",{skip:!database,timeout:15000},async()=>{
   const sql=new pg.Pool({connectionString:database,max:3,connectionTimeoutMillis:3000});
   const service=new ProtectedFinalStore(database!);

@@ -2,7 +2,8 @@
   "name": "@egap/verify-runtime", "version": "0.1.0", "private": true, "type": "module",
   "exports": { ".": { "types": "./dist/runtime.d.ts", "import": "./dist/runtime.js" }, "./server": { "types": "./dist/server.d.ts", "import": "./dist/server.js" },
     "./review-inputs": {"types":"./dist/review-inputs.d.ts","import":"./dist/review-inputs.js"},
-    "./protected-final": {"types":"./dist/protected-final-store.d.ts","import":"./dist/protected-final-store.js"} },
+    "./protected-final": {"types":"./dist/protected-final-store.d.ts","import":"./dist/protected-final-store.js"},
+    "./protected-final-release": {"types":"./dist/protected-final-release.d.ts","import":"./dist/protected-final-release.js"} },
   "dependencies": { "@egap/contracts": "workspace:*", "fastify": "5.12.7", "pg": "8.16.3" },
   "devDependencies": { "@types/pg": "8.15.6", "ajv": "8.20.0" }
 }

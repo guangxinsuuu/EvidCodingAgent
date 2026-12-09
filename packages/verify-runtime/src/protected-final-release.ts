@@ -1,0 +1,196 @@
+import {verify,type KeyObject} from "node:crypto";
+import type {PoolClient} from "pg";
+import {validateFinalCandidateScope,type FinalCandidateScope,type ProtectedFinalStore} from "./protected-final-store.js";
+import {Store} from "./store.js";
+import {canonical,digest,requireThat} from "./types.js";
+
+interface ReleaseAuthorizationIdentity {
+  schema_version:1;purpose:"PUBLISH_PROTECTED_FINAL_CHECK";approval_id:string;decision_ref:string;scope_sha256:string;
+  reviewer_ref:string;issued_at:string;
+}
+export type FinalReleaseAuthorization=ReleaseAuthorizationIdentity & (
+  {action:"APPROVE";expires_at:string}|{action:"REVOKE"});
+export interface SignedFinalReleaseAuthorization {
+  key_id:string;signature:string;authorization:FinalReleaseAuthorization;
+}
+export interface ProtectedReleaseKey {
+  key_id:string;reviewer_ref:string;tenant_id:string;project_id:string;public_key:KeyObject;
+}
+interface LedgerRow {
+  approval:SignedFinalReleaseAuthorization;approval_sha256:string;scope:FinalCandidateScope;
+  reserved_at:Date|null;revocation:SignedFinalReleaseAuthorization|null;revoked_at:Date|null;
+}
+const identifier=/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$/;
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const ref=/^final:[0-9a-f]{64}$/;
+const roleName=/^[a-z_][a-z0-9_]{0,62}$/;
+
+export function finalReleaseSigningBytes(authorization:FinalReleaseAuthorization){
+  return Buffer.from(canonical(authorization),"utf8");
+}
+function instant(value:unknown){
+  const parsed=typeof value==="string"?Date.parse(value):NaN;
+  return Number.isFinite(parsed)&&new Date(parsed).toISOString()===value?parsed:NaN;
+}
+function exact(value:unknown,fields:string[]){
+  return !!value&&typeof value==="object"&&!Array.isArray(value)&&
+    Object.keys(value).length===fields.length&&fields.every(field=>Object.hasOwn(value,field));
+}
+function checkedScope(scope:FinalCandidateScope){
+  validateFinalCandidateScope(scope);
+  requireThat(scope.github_target?.final_check_app_id,"FINAL_RELEASE_INDEPENDENT_PUBLISHER_REQUIRED",400);
+  return structuredClone(scope);
+}
+
+/**
+ * Final 资格确认与人员发布授权分别留证。发布岗位加载独立签名公钥，用本库事务
+ * 保存原授权、预约和撤回。预约只固定待复核动作，未取得 GitHub 发布资格。
+ */
+export class ProtectedFinalReleaseApprovals {
+  private readonly db:Store;
+  constructor(url:string,private readonly final?:Pick<ProtectedFinalStore,"verifyPublicationOriginals">,
+    private readonly readActiveReleaseKeys:()=>readonly ProtectedReleaseKey[]=()=>[]){
+    this.db=new Store(url);
+  }
+  async close(){await this.db.close();}
+
+  /** 由独立部署身份初始化。这里的表与 QA 原件、Final 决定使用不同的写入职责。 */
+  async migrate(writerRole?:string){
+    await this.db.transaction(async client=>{
+      await client.query("SELECT pg_advisory_xact_lock(671894234)");
+      await client.query(`CREATE SCHEMA IF NOT EXISTS protected_final_release;
+        CREATE TABLE IF NOT EXISTS protected_final_release.approvals(
+          approval_id uuid PRIMARY KEY,
+          approval jsonb NOT NULL,approval_sha256 text NOT NULL,scope jsonb NOT NULL,
+          reserved_at timestamptz,revocation jsonb,revoked_at timestamptz,
+          CHECK((revocation IS NULL)=(revoked_at IS NULL))
+        );
+        CREATE OR REPLACE FUNCTION protected_final_release.keep_approval_history()
+          RETURNS trigger LANGUAGE plpgsql AS $history$
+        BEGIN
+          IF (NEW.approval_id, NEW.approval, NEW.approval_sha256, NEW.scope)
+              IS DISTINCT FROM (OLD.approval_id, OLD.approval, OLD.approval_sha256, OLD.scope)
+            OR (OLD.reserved_at IS NOT NULL OR OLD.revoked_at IS NOT NULL)
+              AND NEW.reserved_at IS DISTINCT FROM OLD.reserved_at
+            OR OLD.revoked_at IS NOT NULL AND (NEW.revocation,NEW.revoked_at)
+              IS DISTINCT FROM (OLD.revocation,OLD.revoked_at) THEN
+            RAISE EXCEPTION 'FINAL_RELEASE_HISTORY_IMMUTABLE' USING ERRCODE = '23514';
+          END IF;
+          RETURN NEW;
+        END;
+        $history$;
+        DO $install$
+        BEGIN
+          IF NOT EXISTS(SELECT 1 FROM pg_trigger WHERE tgrelid='protected_final_release.approvals'::regclass
+            AND tgname='keep_approval_history') THEN
+            CREATE TRIGGER keep_approval_history BEFORE UPDATE ON protected_final_release.approvals
+              FOR EACH ROW EXECUTE FUNCTION protected_final_release.keep_approval_history();
+          END IF;
+        END;
+        $install$;`);
+      if(writerRole!==undefined){
+        requireThat(typeof writerRole==="string"&&roleName.test(writerRole),"FINAL_RELEASE_WRITER_ROLE_INVALID",400);
+        const {rows}=await client.query<{usable:boolean}>(`SELECT rolcanlogin AND NOT rolsuper AND NOT rolcreaterole
+          AND NOT rolreplication AND NOT rolbypassrls AS usable FROM pg_roles WHERE rolname=$1`,[writerRole]);
+        requireThat(rows[0]?.usable,"FINAL_RELEASE_WRITER_ROLE_INVALID",400);
+        // 发布账本账户只创建新批准、追加预约/撤回，不得到 QA、Registry 或 Final 写权限。
+        const role='"'+writerRole+'"';
+        await client.query(`GRANT USAGE ON SCHEMA protected_final_release TO ${role};
+          GRANT SELECT, INSERT (approval_id,approval,approval_sha256,scope), UPDATE (reserved_at,revocation,revoked_at)
+          ON protected_final_release.approvals TO ${role};`);
+      }
+    });
+  }
+
+  private verifyOwner(scope:FinalCandidateScope,envelope:SignedFinalReleaseAuthorization,action:"APPROVE"|"REVOKE"){
+    const auth=envelope?.authorization,fields=["schema_version","purpose","approval_id","decision_ref","scope_sha256",
+      "reviewer_ref","issued_at","action",...(action==="APPROVE"?["expires_at"]:[])];
+    requireThat(exact(envelope,["authorization","key_id","signature"])&&exact(auth,fields)&&auth.schema_version===1&&
+      auth.purpose==="PUBLISH_PROTECTED_FINAL_CHECK"&&auth.action===action&&typeof auth.approval_id==="string"&&uuid.test(auth.approval_id)&&
+      typeof auth.decision_ref==="string"&&ref.test(auth.decision_ref)&&auth.scope_sha256===digest(scope)&&
+      typeof auth.reviewer_ref==="string"&&identifier.test(auth.reviewer_ref)&&Number.isFinite(instant(auth.issued_at))&&
+      (auth.action!=="APPROVE"||instant(auth.issued_at)<instant(auth.expires_at))&&
+      typeof envelope.key_id==="string"&&identifier.test(envelope.key_id)&&
+      typeof envelope.signature==="string"&&/^[A-Za-z0-9_-]{86}$/.test(envelope.signature),"FINAL_RELEASE_APPROVAL_SCOPE_INVALID",400);
+    const keys=this.readActiveReleaseKeys().filter(key=>key.key_id===envelope.key_id&&key.reviewer_ref===auth.reviewer_ref&&
+      key.tenant_id===scope.tenant_id&&key.project_id===scope.project_id);
+    requireThat(keys.length===1&&keys[0]!.public_key.type==="public"&&keys[0]!.public_key.asymmetricKeyType==="ed25519"&&
+      verify(null,finalReleaseSigningBytes(auth),keys[0]!.public_key,Buffer.from(envelope.signature,"base64url")),
+      "FINAL_RELEASE_APPROVAL_SIGNATURE_INVALID",403);
+    return auth;
+  }
+
+  private async lock(client:PoolClient,id:string,scope:FinalCandidateScope){
+    await client.query("SET LOCAL statement_timeout = '5s'");
+    const row=(await client.query<LedgerRow>(`SELECT approval,approval_sha256,scope,reserved_at,revocation,revoked_at
+      FROM protected_final_release.approvals WHERE approval_id=$1 FOR UPDATE`,[id])).rows[0];
+    requireThat(row&&digest(row.scope)===digest(scope)&&row.approval_sha256===digest(row.approval)&&
+      row.approval.authorization.approval_id===id,"FINAL_RELEASE_APPROVAL_MISMATCH",404);
+    // 在取得行锁之后读数据库时间，阻止排队等待期间到期的签名进入新预约。
+    const currentAt=(await client.query<{now:Date}>("SELECT clock_timestamp() AS now")).rows[0]!.now;
+    return {row,currentAt};
+  }
+
+  /** 签名明确覆盖候选、发布者和原决定。重复提交只能恢复同一份签名。 */
+  async register(scope:FinalCandidateScope,input:SignedFinalReleaseAuthorization){
+    const subject=checkedScope(scope),envelope=structuredClone(input),auth=this.verifyOwner(subject,envelope,"APPROVE");
+    requireThat(auth.action==="APPROVE","FINAL_RELEASE_APPROVAL_ACTION_INVALID",400);
+    const fingerprint=digest(envelope);
+    return this.db.transaction(async client=>{
+      // 授权时间使用数据库时钟，避免由调用方指定。冲突后只返回原有身份。
+      const inserted=await client.query(`
+        INSERT INTO protected_final_release.approvals(approval_id,approval,approval_sha256,scope)
+        SELECT $1,$2,$3,$4 WHERE $5::timestamptz<=statement_timestamp() AND statement_timestamp()<$6::timestamptz
+        ON CONFLICT DO NOTHING`,[auth.approval_id,envelope,fingerprint,subject,auth.issued_at,auth.expires_at]);
+      if(!inserted.rowCount){
+        const old=await client.query<{approval_sha256:string}>(
+          "SELECT approval_sha256 FROM protected_final_release.approvals WHERE approval_id=$1",[auth.approval_id]);
+        requireThat(old.rows[0],"FINAL_RELEASE_APPROVAL_OUTSIDE_TIME_WINDOW",409);
+        requireThat(old.rows[0].approval_sha256===fingerprint,"FINAL_RELEASE_APPROVAL_CONFLICT",409);
+      }
+      return {status:"FINAL_RELEASE_APPROVAL_RECORDED",approval_id:auth.approval_id,scope_sha256:auth.scope_sha256,
+        decision_ref:auth.decision_ref,release_authorized:false};
+    });
+  }
+
+  /** 预约引用已通过的原裁决。事务重查时间、签名当前权限和撤回，避免慢原件读取跨越授权时限。 */
+  async reserve(scope:FinalCandidateScope,approvalId:string,decisionRef:string){
+    const subject=checkedScope(scope);
+    requireThat(typeof approvalId==="string"&&uuid.test(approvalId)&&typeof decisionRef==="string"&&ref.test(decisionRef),
+      "FINAL_RELEASE_RESERVATION_INPUT_INVALID",400);
+    requireThat(this.final,"FINAL_RELEASE_FINAL_READER_REQUIRED");
+    const proof=await this.final.verifyPublicationOriginals(subject,decisionRef);
+    requireThat(proof.status==="FINAL_ORIGINALS_VERIFIED"&&proof.decision_ref===decisionRef,"FINAL_RELEASE_CURRENT_ORIGINALS_REQUIRED",409);
+    return this.db.transaction(async client=>{
+      const {row,currentAt}=await this.lock(client,approvalId,subject);
+      const auth=this.verifyOwner(subject,row.approval,"APPROVE");
+      requireThat(auth.action==="APPROVE"&&auth.decision_ref===decisionRef&&row.revoked_at===null&&
+        instant(auth.issued_at)<=currentAt.getTime()&&currentAt.getTime()<instant(auth.expires_at),
+        "FINAL_RELEASE_APPROVAL_INACTIVE",409);
+      // 同一已批准身份只预约一次。原件核对的时间保留给未来派发前的资格重验。
+      const reservedAt=row.reserved_at??currentAt;
+      if(!row.reserved_at)await client.query("UPDATE protected_final_release.approvals SET reserved_at=$2 WHERE approval_id=$1",
+        [approvalId,reservedAt]);
+      return {status:"FINAL_CHECK_RESERVED_FOR_REVALIDATION",approval_id:approvalId,scope_sha256:auth.scope_sha256,
+        decision_ref:decisionRef,reserved_at:reservedAt.toISOString(),release_authorized:false};
+    });
+  }
+
+  /** 即使已经预约仍可撤回。撤回留下同一授权和原预约的持久记录。 */
+  async revoke(scope:FinalCandidateScope,input:SignedFinalReleaseAuthorization){
+    const subject=checkedScope(scope),envelope=structuredClone(input),auth=this.verifyOwner(subject,envelope,"REVOKE");
+    return this.db.transaction(async client=>{
+      const {row,currentAt}=await this.lock(client,auth.approval_id,subject);
+      const original=row.approval.authorization;
+      requireThat(original.decision_ref===auth.decision_ref&&original.reviewer_ref===auth.reviewer_ref&&
+        instant(original.issued_at)<=instant(auth.issued_at)&&instant(auth.issued_at)<=currentAt.getTime(),
+        "FINAL_RELEASE_REVOCATION_MISMATCH",409);
+      requireThat(!row.revocation||digest(row.revocation)===digest(envelope),"FINAL_RELEASE_REVOCATION_CONFLICT",409);
+      const at=row.revoked_at??currentAt;
+      if(!row.revocation)await client.query("UPDATE protected_final_release.approvals SET revocation=$2,revoked_at=$3 WHERE approval_id=$1",
+        [auth.approval_id,envelope,at]);
+      return {status:"FINAL_RELEASE_APPROVAL_REVOKED",approval_id:auth.approval_id,scope_sha256:auth.scope_sha256,
+        revoked_at:at.toISOString(),previously_reserved:row.reserved_at!==null,release_authorized:false};
+    });
+  }
+}
