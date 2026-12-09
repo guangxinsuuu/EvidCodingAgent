@@ -15,4 +15,6 @@
 
 后续创建的独立平台同样在就绪预检附近记录了 Keycloak 内存不足退出。分别采用 768 MiB 和 1,536 MiB 容器限制仍出现该结果。专属容器清理后数量为 0，原部署登记与历史证据保持原身份。业务继续执行需要一个资源稳定且端点准确登记的平台。
 
-[修复交接](../../../apps/review-workbench/src/repair-brief.ts) · [编辑引用](../../../apps/review-workbench/src/repair-edit-context.ts) · [一次续单](../../../apps/review-workbench/src/repair-approvals.ts) · [SaaS 候选身份核验](../../../apps/review-workbench/src/repair-saas-custody.ts) · [独立复验入口](../../../tools/platform-boundary/saas_r6_repair_recheck.py)
+执行前预检现在回读原容器身份、退出信息和登记端口。2026-12-09 08:25 UTC 对原平台的只读检查返回 `PLATFORM_REQUALIFICATION_REQUIRED`，原因是 Keycloak 再次因内存不足退出，退出码 137。提前阻断仅作用于新准入和派发。两项回归验证了正常完成的迁移、端口更换、容器身份不符和内存不足状态。历史回读与撤回继续使用原入口。
+
+[修复交接](../../../apps/review-workbench/src/repair-brief.ts) · [SaaS 候选身份核验](../../../apps/review-workbench/src/repair-saas-custody.ts) · [独立复验入口](../../../tools/platform-boundary/saas_r6_repair_recheck.py) · [平台预检](../../../tools/platform-boundary/native_platform_diagnosis.py)

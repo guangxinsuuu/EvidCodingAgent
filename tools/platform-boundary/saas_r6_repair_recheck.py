@@ -11,6 +11,7 @@ import subprocess
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from execution_permits import ExecutionPermits, require
+import native_platform_diagnosis
 from phase_evidence import digest, read_private
 from phase_result_handoff import completed_side
 from phase_review import SIDES, attempt_directory, experiment_locks, load_config, qa_identity
@@ -84,6 +85,7 @@ class SaasAdmissionRepairRecheck(ApprovedPhaseInstallation):
         self.origin_plan_digest = evidence["plan_binding_digest"]
         self.config_digest = digest({"settings": settings, "phase": self.phase, "subject": self.subject_digest,
                                      "runner": sha256(Path(__file__).read_bytes()).hexdigest(),
+                                     "platform_diagnosis": sha256(Path(native_platform_diagnosis.__file__).read_bytes()).hexdigest(),
                                      "custody": sha256(CUSTODY.read_bytes()).hexdigest()})
         self.store = ExecutionPermits(read_private(Path(self.phase["experiment_dsn_file"]), limit=16384).decode().strip())
 
@@ -151,6 +153,16 @@ def main():
     require(bool(args.permit_id) == (args.action != "admit") and bool(args.side) == (args.action in ("run", "check")),
             "SAAS_R6_RECHECK_ACTION_ARGUMENTS_INVALID")
     recheck = SaasAdmissionRepairRecheck(args.config, check_resources=args.action not in ("results", "revoke"))
+    if args.action in ("admit", "run"):
+        # 仅对将要使用的实时平台做身份读回。历史证据与撤回仍走原只读或账本入口。
+        sides = SIDES if args.action == "admit" else (args.side,)
+        targets = {(recheck.phase[side]["platform_repo"], recheck.phase[side]["platform_project"]) for side in sides}
+        observed = [native_platform_diagnosis.diagnose_native_platform(Path(repo), project) for repo, project in sorted(targets)]
+        gaps = [row for row in observed if row["status"] != "PLATFORM_BINDING_OBSERVED"]
+        if gaps:
+            print(json.dumps({"status": "SAAS_R6_RECHECK_ENVIRONMENT_BLOCKED", "platforms": gaps,
+                              "execution_authorized": False, "final_eligible": False, "release_authorized": False}))
+            raise SystemExit(2)
     if args.action == "admit":
         result = recheck.admit()
     elif args.action == "revoke":
