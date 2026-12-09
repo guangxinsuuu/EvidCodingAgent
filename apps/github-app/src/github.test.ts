@@ -1,8 +1,12 @@
 import assert from "node:assert/strict";
 import { generateKeyPairSync, verify } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
 import { GitHubClient, advisoryCheckName, protectedFinalCheckName, type AdvisoryCheck } from "./github.js";
 import {deliverySignatureDigest} from "./webhook.js";
+import {main} from "./main.js";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const pem = privateKey.export({ type: "pkcs8", format: "pem" }).toString();
@@ -197,4 +201,50 @@ test("Final inventory 使用只读权限，识别 GitHub 接受的 conclusion �
     ({id:String(id),could_satisfy_required_check:index<3})));
   appId=100;
   await assert.rejects(client.readProtectedFinalChecks(candidate,"200"),/GITHUB_FINAL_CHECK_INVENTORY_MISMATCH/);
+});
+
+test("独立 Final 发布者预检使用自己的 App 私钥，核对精确仓库与最小权限",async t=>{
+  const dir=await mkdtemp(join(tmpdir(),"egap-final-publisher-"));
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const advisory=join(dir,"advisory.private.json"),publisher=join(dir,"publisher.private.json");
+  const put=(file:string,value:unknown)=>writeFile(file,JSON.stringify(value),{mode:0o600});
+  await put(advisory,{app_id:"100",app_private_key_file:"advisory-key-intentionally-absent.pem",projects:[{repository:registration}]});
+  await writeFile(join(dir,"fixture-publisher.pem"),pem,{mode:0o600});
+  const privateConfig={schema_version:1,app_id:"200",installation_id:"321",repository_id:"456",app_private_key_file:"fixture-publisher.pem"};
+  const calls:string[]=[];
+  let effective:Record<string,string>={checks:"write",metadata:"read"},actualRepository=456;
+  t.mock.method(globalThis,"fetch",async(url:URL,init:RequestInit)=>{
+    const path=new URL(String(url)).pathname,header=new Headers(init.headers).get("authorization")!;
+    calls.push(String(init.method)+" "+path);
+    if(path==="/repos/example/support/installation"||path==="/app/installations/321/access_tokens"){
+      assert.equal(JSON.parse(Buffer.from(header.split(".")[1]!,"base64url").toString()).iss,"200");
+      if(path.endsWith("/installation"))return Response.json({id:321,app_id:200,suspended_at:null,repository_selection:"selected",permissions:effective});
+      const body=JSON.parse(String(init.body));
+      assert.deepEqual(body.repository_ids,[456]);
+      assert.ok(JSON.stringify(body.permissions)==='{"metadata":"read"}'||JSON.stringify(body.permissions)==='{"checks":"write"}');
+      return Response.json({token:"exact_publisher_check_token",expires_at:new Date(Date.now()+300_000).toISOString(),
+        permissions:body.permissions,repositories:[{id:456}]});
+    }
+    assert.equal(path,"/repos/example/support");
+    assert.equal(init.method,"GET");
+    assert.equal(header,"Bearer exact_publisher_check_token");
+    return Response.json({id:actualRepository,full_name:"example/support"});
+  });
+  const run=()=>main(["final-publisher-preflight","--config",advisory,"--publisher",publisher]);
+  await put(publisher,{...privateConfig,app_id:"100"});
+  await assert.rejects(run(),/GITHUB_FINAL_PUBLISHER_NOT_INDEPENDENT/);
+  assert.deepEqual(calls,[]);
+  await put(publisher,privateConfig);
+  await run();
+  assert.deepEqual(calls.splice(0),["GET /repos/example/support/installation","POST /app/installations/321/access_tokens",
+    "GET /repos/example/support","POST /app/installations/321/access_tokens"]);
+  effective={checks:"write",contents:"write"};
+  await assert.rejects(run(),/GITHUB_FINAL_PUBLISHER_PERMISSION_TOO_BROAD/);
+  assert.deepEqual(calls.splice(0),["GET /repos/example/support/installation"]);
+  effective={checks:"read"};
+  await assert.rejects(run(),/GITHUB_FINAL_PUBLISHER_CHECKS_WRITE_REQUIRED/);
+  assert.deepEqual(calls.splice(0),["GET /repos/example/support/installation"]);
+  effective={checks:"write"};actualRepository=777;
+  await assert.rejects(run(),/GITHUB_PREFLIGHT_REPOSITORY_MISMATCH/);
+  assert.deepEqual(calls,["GET /repos/example/support/installation","POST /app/installations/321/access_tokens","GET /repos/example/support"]);
 });

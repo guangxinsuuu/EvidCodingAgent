@@ -254,16 +254,19 @@ export class GitHubClient implements ProductGitSource {
     throw new GitHubAppError("GITHUB_BRANCH_RULES_PAGINATION_INCOMPLETE",502);
   }
 
-  /**
-   * 运维预检 → App JWT 核对真实安装和事件 → 窄令牌核对当前仓库。
-   * 启用检查写入资格由 GitHub 返回的令牌权限验证；这里没有创建 Check Run 或读取源码的副作用。
-   */
-  async verifyInstallation() {
+  /** 咨询与独立 Final 各用当前 App JWT，按登记仓库检查未暂停的安装。 */
+  private async currentRepositoryInstallation() {
     const value=await this.requestJson(this.#repositoryPath+"/installation",this.jwt(),"GET");
     if(!object(value)||githubNumericId(value.id)!==this.#registration.installation_id||
       githubNumericId(value.app_id)!==this.#appId||value.suspended_at!==null||
       !["all","selected"].includes(String(value.repository_selection)))
       throw new GitHubAppError("GITHUB_PREFLIGHT_INSTALLATION_MISMATCH",502);
+    return value;
+  }
+
+  /** 咨询 App 核对真实安装和事件，再用窄令牌验证当前仓库的来源读取与检查权限。 */
+  async verifyInstallation() {
+    const value=await this.currentRepositoryInstallation();
     if(!Array.isArray(value.events)||!value.events.includes("pull_request")||!object(value.permissions))
       throw new GitHubAppError("GITHUB_PREFLIGHT_APP_CAPABILITY_MISSING",502);
     const effective=value.permissions;
@@ -280,6 +283,27 @@ export class GitHubClient implements ProductGitSource {
       !Object.hasOwn(advisoryAppPermissions,name)||effective[name]!==advisoryAppPermissions[name as keyof typeof advisoryAppPermissions]).sort();
     return {installation_id:this.#registration.installation_id,repository_id:this.#registration.repository_id,
       repository_selection:value.repository_selection,permissions:"SCOPED_SOURCE_AND_CHECKS_ISSUED",additional_app_permissions:excess} as const;
+  }
+
+  /** 独立发布者只需对登记库读取元数据和写 Checks。预检核验实际授权，短期令牌留在适配器。 */
+  async verifyFinalPublisherInstallation(advisoryAppId:string) {
+    if(githubNumericId(advisoryAppId)===this.#appId)throw new GitHubAppError("GITHUB_FINAL_PUBLISHER_NOT_INDEPENDENT",400);
+    const installation=await this.currentRepositoryInstallation();
+    if(!object(installation.permissions)||installation.permissions.checks!=="write")
+      throw new GitHubAppError("GITHUB_FINAL_PUBLISHER_CHECKS_WRITE_REQUIRED",403);
+    // 应限制 App 本身。私钥若配置过宽，缩小单个 token 仍无法证明这个发布身份的最小权限。
+    if(Object.entries(installation.permissions).some(([name,grant])=>
+      name!=="checks"&&(name!=="metadata"||grant!=="read")))
+      throw new GitHubAppError("GITHUB_FINAL_PUBLISHER_PERMISSION_TOO_BROAD",403);
+    const repository=await this.requestJson(this.#repositoryPath,await this.token("policy"),"GET");
+    if(!object(repository)||githubNumericId(repository.id)!==this.#registration.repository_id||
+      typeof repository.full_name!=="string"||repository.full_name.toLowerCase()!==
+        `${this.#registration.owner}/${this.#registration.name}`.toLowerCase())
+      throw new GitHubAppError("GITHUB_PREFLIGHT_REPOSITORY_MISMATCH",502);
+    await this.token("checks");
+    return {status:"GITHUB_FINAL_PUBLISHER_INSTALLATION_VERIFIED",app_id:this.#appId,
+      installation_id:this.#registration.installation_id,repository_id:this.#registration.repository_id,
+      repository_selection:installation.repository_selection,check_published:false,release_authorized:false} as const;
   }
 
   /** 一次只读请求报告全部配置缺项。URL 和密钥掩码留在适配器，配置结果不代表实际投递。 */

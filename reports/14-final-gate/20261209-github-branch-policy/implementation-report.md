@@ -16,4 +16,6 @@ GitHub App 回归共 23 项通过。GitHub 响应使用替身，Git、PostgreSQL
 
 GitHub 的 Checks 写权限按仓库授予。必需检查可同时按 `context` 和 `integration_id` 限定来源。Final 范围现分别绑定投递 App 与独立的 `final_check_app_id`，避免咨询 Check 的 App 凭据成为受保护检查的发证身份。 [Check Runs API](https://docs.github.com/en/rest/checks/runs#create-a-check-run) [Rulesets API](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)
 
-`final-qualify` 要求分支规则中的发布者命中已在签名范围登记的独立 App。历史未绑定范围可以继续核对 Git 树和收据。`final-branch-policy` 接受 `--publisher-app-id`，可在安装阶段查询目标发布者。`final-check-audit` 使用原安装的只读令牌核对独立 App 的同一提交和检查名。隔离数据库和 GitHub 响应夹具验证了同 App、错 App、旧范围和替换发布者的阻断。真实 GitHub 分支规则、私钥和 Check 均未变更。
+`final-qualification` 要求分支规则中的发布者命中已在签名范围登记的独立 App。历史未绑定范围可以继续核对 Git 树和收据。`final-branch-policy` 接受 `--publisher-app-id`，可在安装阶段查询目标发布者。`final-check-audit` 使用原安装的只读令牌核对独立 App 的同一提交和检查名。隔离数据库和 GitHub 响应夹具验证了同 App、错 App、旧范围和替换发布者的阻断。真实 GitHub 分支规则、私钥和 Check 均未变更。
+
+`pnpm github:final-publisher-preflight --config <咨询安装配置> --publisher <私有发布者配置>` 使用发布者私钥核对相同登记仓库的安装、完整 App 权限与两枚窄用途短期令牌。发布者配置包含 App ID、安装 ID、仓库 ID 与私钥文件路径。测试夹具验证了独立成功、同 App、写权限缺失、权限过宽和仓库 ID 不符；咨询私钥无需载入。该入口只报告安装资格，实际独立 App 和目标仓库授权仍待验收。

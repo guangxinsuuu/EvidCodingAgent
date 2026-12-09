@@ -246,6 +246,27 @@ async function finalBranchPolicy(args:string[]) {
   if(result.issues.length)process.exitCode=2;
 }
 
+/** 读取独立部署的发布者私钥来验证安装。咨询 Worker 的启动路径和配置不加载这把私钥。 */
+async function finalPublisherPreflight(args:string[]) {
+  if(args.length!==4||args[0]!=="--config"||args[2]!=="--publisher")
+    throw new GitHubAppError("GITHUB_FINAL_PUBLISHER_PREFLIGHT_USAGE",400);
+  const filename=resolve(args[3]!);
+  const [installed,raw]=await Promise.all([loadAppConfig(resolve(args[1]!)),privateText(filename)]);
+  const value=JSON.parse(raw) as {schema_version:1;app_id:string;installation_id:string;repository_id:string;app_private_key_file:string};
+  const fields=["schema_version","app_id","installation_id","repository_id","app_private_key_file"];
+  if(!value||typeof value!=="object"||Object.keys(value).length!==fields.length||!fields.every(field=>Object.hasOwn(value,field))||
+    value.schema_version!==1||![value.app_id,value.installation_id,value.repository_id,installed.app_id]
+      .every(id=>typeof id==="string"&&/^[1-9][0-9]{0,19}$/.test(id))||
+    typeof value.app_private_key_file!=="string"||!value.app_private_key_file.trim())
+    throw new GitHubAppError("GITHUB_FINAL_PUBLISHER_CONFIG_INVALID",400);
+  if(value.app_id===installed.app_id)throw new GitHubAppError("GITHUB_FINAL_PUBLISHER_NOT_INDEPENDENT",400);
+  const scoped=installed.projects.filter(entry=>entry.repository.repository_id===value.repository_id);
+  if(scoped.length!==1)throw new GitHubAppError("GITHUB_FINAL_PUBLISHER_PROJECT_MISMATCH",403);
+  const pem=await privateText(resolve(dirname(filename),value.app_private_key_file));
+  const publisher=new GitHubClient(value.app_id,pem,{...scoped[0]!.repository,installation_id:value.installation_id});
+  process.stdout.write(JSON.stringify(await publisher.verifyFinalPublisherInstallation(installed.app_id))+"\n");
+}
+
 /**
  * 操作员私有配置 → 项目注册 → PostgreSQL/Runtime → 对外验签入口与四条后台队列。
  * 外层 TLS 入口仅转发 Webhook；每个 Runtime 使用独立回环端口，Python 只拿单 Run token。
@@ -262,6 +283,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if(argv[0]==="final-qualification")return finalPreview(argv.slice(1),"qualify");
   if(argv[0]==="final-check-audit")return finalPreview(argv.slice(1),"audit-checks");
   if(argv[0]==="final-branch-policy")return finalBranchPolicy(argv.slice(1));
+  if(argv[0]==="final-publisher-preflight")return finalPublisherPreflight(argv.slice(1));
   if (argv.length !== 2 || argv[0] !== "--config") throw new GitHubAppError("GITHUB_CONFIG_FILE_REQUIRED");
   const path = resolve(argv[1]!);
   const config=await loadAppConfig(path);
