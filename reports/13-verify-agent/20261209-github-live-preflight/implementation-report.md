@@ -18,3 +18,9 @@
 - `pnpm github:discover-installation` 用 App 身份查指定仓库的安装，并验收按仓库缩小的短期权限。
 - `pnpm github:preview-pr --config <private-file> --pull-request <repository-id>/<pr-number>` 通过同一个装配器预览准确 Git 树、业务包和变更意图。装配后重新读取 PR，移动的版本返回冲突。此入口只申请读取用途令牌，不启动模型或 PostgreSQL。
 - 23 项 GitHub App 回归在本地 PostgreSQL 完成，零失败和跳过。预览路径使用真实 Git 和 Python 装配，远端 PR 快照由测试替身提供。
+
+## 联合配置预检
+
+普通 `preflight` 会检查 Webhook 和每个登记仓库，返回全部已观测缺项。带 `--delivery` 的审计仍须通过原有配置门禁。
+
+用实际 ProofGateAgent 和登记的客服目标重跑，退出码为 `2`。GitHub 返回 Webhook URL 未匹配、签名密钥未登记，客服仓库安装查询返回 `404`。同一响应保留三个阻塞，未写入 Check。最新原生投递返回 `502`，本机合成签名透传结论仍有独立记录。 [GitHub App Webhook 配置与投递 API](https://docs.github.com/en/rest/apps/webhooks)
