@@ -34,7 +34,7 @@ function fixture() {
   const requestGitHub:typeof fetch=async(url,init)=>{
     const path=new URL(String(url));
     assert.equal(path.origin,"https://api.github.com");
-    if(path.pathname==="/app/hook/config")return Response.json({url:request.webhook_url,content_type:"json",insecure_ssl:"0"});
+    if(path.pathname==="/app/hook/config")return Response.json({url:request.webhook_url,content_type:"json",insecure_ssl:"0",secret:"********"});
     if(path.pathname==="/app/hook/deliveries/1234")return Response.json({id:1234,guid:target.delivery_id,url:request.webhook_url,
       event:"merge_group",action:"checks_requested",status_code:202,installation_id:11,repository_id:33,
       request:{headers:{"X-GitHub-Delivery":target.delivery_id,"X-GitHub-Event":"merge_group","X-Hub-Signature-256":"sha256="+"a".repeat(64)},
@@ -146,7 +146,7 @@ test("普通受保护 PR 核对 GitHub 测试合并提交和两个父版本，�
         expires_at:new Date(Date.now()+300_000).toISOString()});
     }
     assert.equal(init?.method,"GET");
-    if(path==="/app/hook/config")return Response.json({url:request.webhook_url,content_type:"json",insecure_ssl:0});
+    if(path==="/app/hook/config")return Response.json({url:request.webhook_url,content_type:"json",insecure_ssl:0,secret:"********"});
     if(path==="/app/hook/deliveries/1234")return Response.json({id:1234,guid:target.delivery_id,url:request.webhook_url,
       event:"pull_request",action:"synchronize",status_code:202,installation_id:11,repository_id:33,
       request:{headers:{"X-GitHub-Delivery":target.delivery_id,"X-GitHub-Event":"pull_request","X-Hub-Signature-256":"sha256="+"9".repeat(64)},

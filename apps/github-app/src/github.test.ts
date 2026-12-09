@@ -14,7 +14,7 @@ const tokenSource = "test_source_installation_token";
 const tokenChecks = "test_checks_installation_token";
 
 test("安装预检核对 App、仓库、权限和 webhook；真实投递证明只保留原签名指纹",async()=>{
-  let allowed=true,minted=0;
+  let allowed=true,webhookConfigured=true,minted=0;
   const webhook="https://egap.example.invalid/webhooks/github",guid="bb07a6f0-54a2-4c97-a083-dadbdaa892ae";
   const signature="sha256="+"9".repeat(64);
   const stub:typeof fetch=async(url,init)=>{
@@ -26,7 +26,7 @@ test("安装预检核对 App、仓库、权限和 webhook；真实投递证明�
     }
     if(path==="/app/hook/config"){
       assert.equal(init?.method,"GET");
-      return Response.json({url:webhook,content_type:"json",insecure_ssl:"0",secret:"masked-config-secret"});
+      return Response.json({url:webhook,content_type:"json",insecure_ssl:"0",...(webhookConfigured?{secret:"********"}:{})});
     }
     if(path==="/app/hook/deliveries/900"){
       assert.equal(init?.method,"GET");
@@ -46,9 +46,16 @@ test("安装预检核对 App、仓库、权限和 webhook；真实投递证明�
     assert.equal(new Headers(init?.headers).get("authorization"),"Bearer "+tokenSource);
     return Response.json({id:456,full_name:"Example/Support"});
   };
-  const client=new GitHubClient("100",pem,registration,stub);
-  assert.equal((await client.verifyInstallation()).permissions,"SCOPED_SOURCE_AND_CHECKS_ISSUED");
+  const {installation_id:_installation,...repository}=registration;
+  const discovery=await GitHubClient.discoverInstallation("100",pem,repository,stub);
+  assert.deepEqual(discovery.repository,registration);
+  assert.equal(discovery.permissions,"SCOPED_SOURCE_AND_CHECKS_ISSUED");
+  assert.equal(discovery.webhook_delivery_verified,false);
+  assert.doesNotMatch(JSON.stringify(discovery),/test_source_installation_token|test_checks_installation_token/);
   assert.equal(minted,2);
+  await assert.rejects(GitHubClient.discoverInstallation("999",pem,repository,stub),/GITHUB_PREFLIGHT_INSTALLATION_MISMATCH/);
+  assert.equal(minted,2,"错误 App 身份不能签发令牌");
+  const client=new GitHubClient("100",pem,registration,stub);
   assert.deepEqual(await client.verifyWebhookConfiguration(webhook),{configuration:"EXPECTED_HTTPS_JSON",delivery_verified:false});
   const proof=await client.readDeliveryProof("900",webhook);
   assert.deepEqual(proof,{remote_id:"900",delivery_id:guid,signature_sha256:deliverySignatureDigest(signature),
@@ -57,6 +64,8 @@ test("安装预检核对 App、仓库、权限和 webhook；真实投递证明�
   await assert.rejects(client.readDeliveryProof("900",webhook+"/wrong"),/GITHUB_DELIVERY_PROOF_MISMATCH/);
   await assert.rejects(client.verifyWebhookConfiguration(webhook+"/wrong"),/GITHUB_PREFLIGHT_WEBHOOK_CONFIG_MISMATCH/);
   await assert.rejects(client.verifyWebhookConfiguration("http://example.invalid/hooks"),/GITHUB_WEBHOOK_URL_INVALID/);
+  webhookConfigured=false;
+  await assert.rejects(client.verifyWebhookConfiguration(webhook),/GITHUB_PREFLIGHT_WEBHOOK_SECRET_REQUIRED/);
   allowed=false;
   await assert.rejects(client.verifyInstallation(),/GITHUB_PREFLIGHT_INSTALLATION_MISMATCH/);
   assert.equal(minted,2);

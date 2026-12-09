@@ -86,6 +86,62 @@ type TokenPurpose=keyof typeof permissions;
 /** 安装清单和真实性预检共用权限需求，短期令牌仍按每种用途缩小。 */
 export const advisoryAppPermissions=Object.freeze({...permissions.source,...permissions.checks});
 
+function repositoryPath(owner:string,name:string):string {
+  if(!/^[A-Za-z0-9-]{1,39}$/.test(owner)||!/^[A-Za-z0-9_.-]{1,100}$/.test(name)||[".",".."].includes(name))
+    throw new GitHubAppError("GITHUB_REPOSITORY_REGISTRATION_INVALID",400);
+  return "/repos/"+owner+"/"+name;
+}
+
+function appSigner(pem:string):KeyObject {
+  let key:KeyObject;
+  try {key=createPrivateKey(pem);}
+  catch {throw new GitHubAppError("GITHUB_APP_PRIVATE_KEY_INVALID");}
+  if(key.asymmetricKeyType!=="rsa"||(key.asymmetricKeyDetails?.modulusLength??0)<2048)
+    throw new GitHubAppError("GITHUB_APP_PRIVATE_KEY_INVALID");
+  return key;
+}
+
+function signAppJwt(appId:string,signer:KeyObject):string {
+  const now=Math.floor(Date.now()/1000);
+  const encode=(value:object)=>Buffer.from(JSON.stringify(value)).toString("base64url");
+  const content=encode({alg:"RS256",typ:"JWT"})+"."+encode({iat:now-30,exp:now+300,iss:appId});
+  return content+"."+sign("RSA-SHA256",Buffer.from(content),signer).toString("base64url");
+}
+
+/** 固定 API，禁止隐式重试/重定向；返回结果受字节上限约束。 */
+async function githubRequestJson(request:typeof fetch,path:string,token:string,method:"GET"|"POST",body?:object):Promise<unknown> {
+  let response:Response;
+  try {
+    response=await request(api+path,{
+      method,redirect:"error",signal:AbortSignal.timeout(12_000),
+      headers:{authorization:"Bearer "+token,accept:"application/vnd.github+json",
+        "x-github-api-version":apiVersion,"content-type":"application/json"},
+      ...(body?{body:JSON.stringify(body)}:{}),
+    });
+  } catch {throw new GitHubAppError("GITHUB_REQUEST_UNCONFIRMED",502);}
+  if(!response.ok) {
+    await response.body?.cancel().catch(()=>{});
+    throw new GitHubAppError([401,403,404].includes(response.status)?"GITHUB_SOURCE_UNAVAILABLE":"GITHUB_API_REJECTED",502);
+  }
+  const reader=response.body?.getReader();
+  if(!reader)throw new GitHubAppError("GITHUB_RESPONSE_MISSING",502);
+  const slices:Buffer[]=[];
+  let size=0;
+  try {
+    for(;;) {
+      const {done,value}=await reader.read();
+      if(done)break;
+      size+=value.byteLength;
+      if(size>maxResponse)throw new GitHubAppError("GITHUB_RESPONSE_TOO_LARGE",502);
+      slices.push(Buffer.from(value));
+    }
+    return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(Buffer.concat(slices,size)));
+  } catch(error) {
+    if(error instanceof GitHubAppError)throw error;
+    throw new GitHubAppError("GITHUB_RESPONSE_UNCONFIRMED",502);
+  } finally {await reader.cancel().catch(()=>{});}
+}
+
 export function publicWebhookUrl(value:string):URL {
   let url:URL;
   try {url=new URL(value);}
@@ -112,61 +168,38 @@ export class GitHubClient implements ProductGitSource {
     private readonly request: typeof fetch = fetch) {
     this.#appId = githubNumericId(appId);
     const ids = [registration.installation_id, registration.repository_id];
-    if (ids.some(value => githubNumericId(value) !== value || !Number.isSafeInteger(Number(value))) ||
-        !/^[A-Za-z0-9-]{1,39}$/.test(registration.owner) ||
-        !/^[A-Za-z0-9_.-]{1,100}$/.test(registration.name) || [".", ".."].includes(registration.name))
+    if (ids.some(value => githubNumericId(value) !== value || !Number.isSafeInteger(Number(value))))
       throw new GitHubAppError("GITHUB_REPOSITORY_REGISTRATION_INVALID");
-    try { this.#signer = createPrivateKey(pem); }
-    catch { throw new GitHubAppError("GITHUB_APP_PRIVATE_KEY_INVALID"); }
-    if (this.#signer.asymmetricKeyType !== "rsa" || (this.#signer.asymmetricKeyDetails?.modulusLength ?? 0) < 2048)
-      throw new GitHubAppError("GITHUB_APP_PRIVATE_KEY_INVALID");
+    this.#repositoryPath = repositoryPath(registration.owner,registration.name);
+    this.#signer = appSigner(pem);
     this.#registration = Object.freeze({ ...registration });
-    this.#repositoryPath = `/repos/${registration.owner}/${registration.name}`;
     this.repositoryUrl = `https://github.com/${registration.owner}/${registration.name}.git`;
   }
 
-  private jwt(): string {
-    const now = Math.floor(Date.now() / 1000);
-    const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString("base64url");
-    const content = encode({ alg: "RS256", typ: "JWT" }) + "." + encode({ iat: now - 30, exp: now + 300, iss: this.#appId });
-    return content + "." + sign("RSA-SHA256", Buffer.from(content), this.#signer).toString("base64url");
+  /**
+   * 运维首次接入时用 App 身份查指定仓库的安装 ID，随后走现有权限预检。
+   * 仓库数字 ID 来自操作员，必须与 GitHub 响应相同。过程中只有短期令牌签发，
+   * 返回用于本地配置的仓库身份与权限摘要，无令牌、事件正文或 GitHub 写入。
+   */
+  static async discoverInstallation(appId:string,pem:string,repository:Omit<GitHubRepositoryRegistration,"installation_id">,
+    request:typeof fetch=fetch) {
+    const id=githubNumericId(appId),path=repositoryPath(repository.owner,repository.name);
+    if(githubNumericId(repository.repository_id)!==repository.repository_id||!Number.isSafeInteger(Number(repository.repository_id)))
+      throw new GitHubAppError("GITHUB_REPOSITORY_REGISTRATION_INVALID",400);
+    const value=await githubRequestJson(request,path+"/installation",signAppJwt(id,appSigner(pem)),"GET");
+    if(!object(value)||githubNumericId(value.app_id)!==id||value.suspended_at!==null)
+      throw new GitHubAppError("GITHUB_PREFLIGHT_INSTALLATION_MISMATCH",502);
+    const registration:GitHubRepositoryRegistration={...repository,installation_id:githubNumericId(value.id)};
+    const proof=await new GitHubClient(id,pem,registration,request).verifyInstallation();
+    return {status:"GITHUB_INSTALLATION_DISCOVERED",app_id:id,repository:registration,
+      repository_selection:proof.repository_selection,permissions:proof.permissions,
+      additional_app_permissions:proof.additional_app_permissions,webhook_delivery_verified:false} as const;
   }
 
-  /** 无隐式重试和重定向。调用方用持久化的操作身份处理写入结果未知。 */
-  private async requestJson(path: string, token: string, method: "GET" | "POST", body?: object): Promise<unknown> {
-    let response: Response;
-    try {
-      response = await this.request(api + path, {
-        method, redirect: "error", signal: AbortSignal.timeout(12_000),
-        headers: { authorization: "Bearer " + token, accept: "application/vnd.github+json",
-          "x-github-api-version": apiVersion, "content-type": "application/json" },
-        ...(body ? { body: JSON.stringify(body) } : {}),
-      });
-    } catch { throw new GitHubAppError("GITHUB_REQUEST_UNCONFIRMED", 502); }
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {});
-      throw new GitHubAppError(response.status === 401 || response.status === 403 || response.status === 404
-        ? "GITHUB_SOURCE_UNAVAILABLE" : "GITHUB_API_REJECTED", 502);
-    }
-    const reader = response.body?.getReader();
-    if (!reader) throw new GitHubAppError("GITHUB_RESPONSE_MISSING", 502);
-    const slices: Buffer[] = [];
-    let size = 0;
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        size += value.byteLength;
-        if (size > maxResponse) throw new GitHubAppError("GITHUB_RESPONSE_TOO_LARGE", 502);
-        slices.push(Buffer.from(value));
-      }
-      return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(slices, size)));
-    } catch (error) {
-      if (error instanceof GitHubAppError) throw error;
-      throw new GitHubAppError("GITHUB_RESPONSE_UNCONFIRMED", 502);
-    } finally {
-      await reader.cancel().catch(() => {});
-    }
+  private jwt():string {return signAppJwt(this.#appId,this.#signer);}
+
+  private requestJson(path:string,token:string,method:"GET"|"POST",body?:object):Promise<unknown> {
+    return githubRequestJson(this.request,path,token,method,body);
   }
 
   private async token(purpose: TokenPurpose): Promise<string> {
@@ -256,6 +289,9 @@ export class GitHubClient implements ProductGitSource {
     if(!object(current)||current.url!==expected||current.content_type!=="json"||
       (current.insecure_ssl!=="0"&&current.insecure_ssl!==0))
       throw new GitHubAppError("GITHUB_PREFLIGHT_WEBHOOK_CONFIG_MISMATCH",502);
+    // GitHub 返回掩码。它只能确认登记过密钥；真实 HMAC 要由收件端用原始投递字节核对。
+    if(typeof current.secret!=="string"||!current.secret.trim())
+      throw new GitHubAppError("GITHUB_PREFLIGHT_WEBHOOK_SECRET_REQUIRED",502);
     return {configuration:"EXPECTED_HTTPS_JSON",delivery_verified:false} as const;
   }
 

@@ -3,6 +3,7 @@ import { mkdir, open, readFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { parseArgs } from "node:util";
 import { installedBusinessPack, ProjectReviewAdmission, Runtime, type Limits, type RegisteredReviewProject,
   type RuntimeConfig } from "@egap/verify-runtime";
 import { createVerifyServer } from "@egap/verify-runtime/server";
@@ -101,6 +102,23 @@ function projectAdmission(project:ProjectConfig,repositoryUrl:string) {
       repository_id:project.repository.repository_id,allowed_target_refs:project.target_refs,repository_url:repositoryUrl}});
 }
 
+/** 配置前先核对精确的安装范围。只读 PEM 文件，输出可填入 projects[].repository 的公开身份。 */
+async function discoverInstallation(args:string[]) {
+  let values;
+  try {
+    values=parseArgs({args,strict:true,allowPositionals:false,options:{
+      "app-id":{type:"string"},"private-key-file":{type:"string"},repository:{type:"string"},"repository-id":{type:"string"},
+    }}).values;
+  } catch {throw new GitHubAppError("GITHUB_DISCOVER_INSTALLATION_USAGE",400);}
+  const {"app-id":appId,"private-key-file":keyFile,repository,"repository-id":repositoryId}=values;
+  const [owner,name,...extra]=repository?.split("/")??[];
+  if(!appId||!keyFile||!repositoryId||!owner||!name||extra.length)
+    throw new GitHubAppError("GITHUB_DISCOVER_INSTALLATION_USAGE",400);
+  const result=await GitHubClient.discoverInstallation(appId,await privateText(resolve(keyFile)),
+    {owner,name,repository_id:repositoryId});
+  process.stdout.write(JSON.stringify(result)+"\n");
+}
+
 /** 只用于实际部署前的安装核对，既不启动 Worker，也不写 GitHub Check 或 PostgreSQL。 */
 async function preflight(args:string[]) {
   const delivery=args.length===6&&args[4]==="--delivery"?/^([1-9][0-9]{0,19})\/([1-9][0-9]{0,19})$/.exec(args[5]!):null;
@@ -194,6 +212,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     return;
   }
   if(argv[0]==="preflight")return preflight(argv.slice(1));
+  if(argv[0]==="discover-installation")return discoverInstallation(argv.slice(1));
   if(argv[0]==="final-preview")return finalPreview(argv.slice(1));
   if(argv[0]==="final-qualification")return finalPreview(argv.slice(1),"qualify");
   if(argv[0]==="final-check-audit")return finalPreview(argv.slice(1),"audit-checks");
