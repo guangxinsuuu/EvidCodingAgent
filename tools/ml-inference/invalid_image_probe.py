@@ -11,6 +11,7 @@ from urllib.error import HTTPError
 
 from PIL import Image
 from redis import Redis
+from redis.exceptions import ResponseError
 
 from lease_lab_probe import BOOT_ID, QUEUE, entry, job_id, main as prepare, request
 
@@ -53,7 +54,15 @@ def poll(redis, identity, entry_id, accepted_ns, boot_id, deadline_ms):
         raise ValueError("ML_INVALID_IMAGE_CLOCK_MISMATCH")
     for _ in range(340):
         code, state = request("/predictions/" + job_id(identity))
-        pending = entry(redis, entry_id)
+        try:
+            pending = entry(redis, entry_id)
+        except ResponseError as error:
+            # Worker 会在加载模型后才建立消费组。只等待已受理的原 Job，期间
+            # 无消费组不表示条目已结清。超出窗口交回控制器保留缺少观察。
+            if not str(error).startswith("NOGROUP") or (time.monotonic_ns() - accepted_ns) // 1_000_000 >= deadline_ms:
+                raise
+            time.sleep(0.1)
+            continue
         if code != 200 or state.get("id") != identity or pending["present"] and pending["job_id"] != identity:
             raise ValueError("ML_INVALID_IMAGE_OBSERVATION_SCOPE_MISMATCH")
         predictions = state.get("predictions")
