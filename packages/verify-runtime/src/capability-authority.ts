@@ -1,5 +1,5 @@
 import { saasSupportPlanning } from "./business-packs/saas-support-planning.js";
-import { mlLeaseRecoveryPlanning } from "./business-packs/ml-lease-recovery-planning.js";
+import { mlInferencePlanning } from "./business-packs/ml-inference-planning.js";
 import type { ProfileAssertionBinding } from "./profiled-phase-planning.js";
 import { requireThat, type Json, type ReleaseBundle } from "./types.js";
 
@@ -7,7 +7,7 @@ import { requireThat, type Json, type ReleaseBundle } from "./types.js";
 export const installedPlanning = saasSupportPlanning;
 const registeredPlanning = new Map([
   ["evid-support", saasSupportPlanning],
-  ["ml-inference", mlLeaseRecoveryPlanning],
+  ["ml-inference", mlInferencePlanning],
 ]);
 
 // 保持现有本地工具和历史验收脚本的身份查询接口。
@@ -25,8 +25,8 @@ export function planningForBundle(bundle: ReleaseBundle) {
   return planningForProduct(bundle.product_binding?.product_id);
 }
 
-export function validatePlanningAuthority(contracts: Json[] | undefined, productId?: string): void {
-  planningForProduct(productId).validateTaskContracts(contracts);
+export function validatePlanningAuthority(contracts:Json[]|undefined,productId?:string,catalogRevision?:string):void {
+  planningForProduct(productId).validateTaskContracts(contracts,catalogRevision);
 }
 
 export function verifyCapabilitySource(productId?: string): void {
@@ -35,7 +35,7 @@ export function verifyCapabilitySource(productId?: string): void {
 
 /** 只发布已安装合同自己的安全导航。任务正文不能通过伪造合同进入模型可用工具列表。 */
 export function planningContractView(contract: Json, bundle?: ReleaseBundle): Json {
-  const entry = (bundle ? planningForBundle(bundle) : installedPlanning).match(contract);
+  const entry = (bundle ? planningForBundle(bundle) : installedPlanning).match(contract,bundle?.catalog_commit);
   requireThat(entry, "PLANNING_CONTRACT_AUTHORITY_MISMATCH", 400);
   return entry.planningView();
 }

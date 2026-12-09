@@ -1,0 +1,50 @@
+"""坏图片和健康对照必须各自绑定原 Job 与独立观察窗口。"""
+from copy import deepcopy
+import unittest
+
+from invalid_image_oracle import assess, observe
+
+
+FIXTURE = {"observation_seconds": 15, "valid_control_prediction_count": 5}
+
+
+def side(job_prefix):
+    invalid, valid = {"job_id": job_prefix * 31 + "1", "entry_id": "1000-0"}, {
+        "job_id": job_prefix * 31 + "2", "entry_id": "1000-1"}
+    return {profile: {"accepted": {**identity, "http_status": 202},
+                      "observed": {**identity, "http_status": 200, "status": status,
+                                   "entry_present": False, "entry_pending": False, "elapsed_ms": 1000,
+                                   "error_present": error, "prediction_count": predictions}}
+            for profile, identity, status, error, predictions in [
+                ("invalid", invalid, "failed", True, None), ("valid", valid, "done", False, 5)]}
+
+
+class InvalidImageOracleTest(unittest.TestCase):
+    def test_wrong_terminal_on_original_invalid_job_is_a_scoped_regression(self):
+        baseline, candidate = side("a"), side("b")
+        self.assertEqual(assess(baseline, candidate, FIXTURE)["independent_verdict"],
+                         "SCOPED_INVALID_IMAGE_BEHAVIOR_PRESERVED")
+        candidate["invalid"]["observed"].update(status="done", error_present=False)
+        outcome = assess(baseline, candidate, FIXTURE)
+        self.assertEqual(outcome["independent_verdict"], "SCOPED_INVALID_IMAGE_BEHAVIOR_REGRESSION")
+        self.assertEqual(outcome["actual"]["candidate"], {"main": False, "control": True})
+
+    def test_missing_control_or_wrong_original_keeps_inconclusive(self):
+        baseline, candidate = side("a"), side("b")
+        bad = candidate["invalid"]["observed"]
+        bad["entry_id"] = candidate["valid"]["accepted"]["entry_id"]
+        self.assertIsNone(observe(candidate["invalid"], invalid=True, fixture=FIXTURE))
+        candidate = deepcopy(baseline)
+        candidate["invalid"]["observed"].update(status="done", error_present=False)
+        candidate["valid"]["observed"].update(status="failed", error_present=True, prediction_count=None)
+        self.assertEqual(assess(baseline, candidate, FIXTURE)["independent_verdict"], "INCONCLUSIVE")
+
+    def test_in_flight_and_ambiguous_late_positive_do_not_fill_the_window(self):
+        original = side("a")["invalid"]
+        record = original["observed"]
+        record.update(entry_pending=True, entry_present=False)
+        self.assertIsNone(observe(original, invalid=True, fixture=FIXTURE))
+        record["elapsed_ms"] = 15000
+        self.assertIs(observe(original, invalid=True, fixture=FIXTURE), False)
+        record.update(entry_pending=False, elapsed_ms=15200)
+        self.assertIsNone(observe(original, invalid=True, fixture=FIXTURE))

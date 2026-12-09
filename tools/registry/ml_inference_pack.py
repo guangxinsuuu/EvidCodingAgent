@@ -5,14 +5,20 @@ import hashlib
 import json
 from pathlib import Path
 
-from .installed_knowledge import BlobReader
+from .installed_knowledge import BlobReader, _read, registered_installation
 from .reference_resolver import LocalGitReader, MaterialError
 
 ROOT = Path(__file__).resolve().parents[2]
-INSTALLATION = "config/ml-inference-business-pack.v1.json"
 RULE = "registry/packs/ml-inference/lease-recovery.txt"
 CONTRACT = "protocols/verify-agent/capabilities/ml-lease-recovery-plan.v1.json"
 REQUIREMENT = "ML.JOB_RECOVERY"
+INVALID_IMAGE_RULE = "registry/packs/ml-inference/invalid-image-settlement.txt"
+INVALID_IMAGE_CONTRACT = "protocols/verify-agent/capabilities/ml-invalid-image-plan.v1.json"
+INVALID_IMAGE_REQUIREMENT = "ML.INVALID_IMAGE"
+RECOVERY = (REQUIREMENT, "已受理推理任务的 Worker 恢复", RULE, CONTRACT, "ml-lease-recovery-plan.v1")
+INVALID_IMAGE = (INVALID_IMAGE_REQUIREMENT, "不可解码图片的失败隔离", INVALID_IMAGE_RULE, INVALID_IMAGE_CONTRACT,
+                 "ml-invalid-image-plan.v1")
+PROFILES = {"local-advisory.v1": (RECOVERY,), "local-advisory.v2": (RECOVERY, INVALID_IMAGE)}
 
 
 def installed_catalog(root, catalog_commit, requirement_refs, *, source: BlobReader | None = None):
@@ -22,44 +28,46 @@ def installed_catalog(root, catalog_commit, requirement_refs, *, source: BlobRea
     以请求里的文件路径决定规则。目录缺项保留给公共 ReviewRequest 检查。
     """
     try:
-        installation = _installed_bytes(INSTALLATION)
-        record = json.loads(installation)
+        record = registered_installation(ROOT, "ml-inference", catalog_commit)
         binding = record["binding"]
         if (record["schema_version"] != 1 or record["authority_scope"] != "LOCAL_CALIBRATION"
                 or binding["pack_id"] != "ml-inference"):
             raise MaterialError("ML_PACK_INSTALLATION_INVALID")
-        if catalog_commit != binding["knowledge"]["revision"]:
-            raise MaterialError("ML_PACK_CATALOG_REVISION_MISMATCH")
-        contract_bytes = _installed_bytes(CONTRACT)
-        rules = (LocalGitReader(root) if source is None else source).read(catalog_commit, RULE)
-        for role, path, raw in (("knowledge", RULE, rules), ("execution", CONTRACT, contract_bytes)):
+        profiles = PROFILES[binding["revision"]]
+        for role in ("knowledge", "execution"):
             manifest = record["files"][role]
             manifest_sha = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-            if hashlib.sha256(raw).hexdigest() != manifest.get(path) or manifest_sha != binding[role]["sha256"]:
+            if manifest_sha != binding[role]["sha256"]:
                 raise MaterialError("ML_PACK_ASSET_MISMATCH")
-        contract = json.loads(contract_bytes)
-        if (contract["id"] != "ml-lease-recovery-plan.v1" or contract["dispatch_enabled"] is not False
-                or contract["supported_requirements"] != [REQUIREMENT]):
-            raise MaterialError("ML_PACK_CONTRACT_INVALID")
+        reader = LocalGitReader(root) if source is None else source
+        requirements, contracts, originals = [], [], []
+        for requirement, title, rule_path, contract_path, contract_id in profiles:
+            rule = reader.read(catalog_commit, rule_path)
+            contract_bytes = _read(ROOT, contract_path)
+            if (hashlib.sha256(rule).hexdigest() != record["files"]["knowledge"][rule_path]
+                    or hashlib.sha256(contract_bytes).hexdigest() != record["files"]["execution"][contract_path]):
+                raise MaterialError("ML_PACK_ASSET_MISMATCH")
+            contract = json.loads(contract_bytes)
+            if (contract["id"] != contract_id or contract["dispatch_enabled"] is not False
+                    or contract["supported_requirements"] != [requirement]):
+                raise MaterialError("ML_PACK_CONTRACT_INVALID")
+            contracts.append(contract)
+            if requirement in requirement_refs:
+                reference = {"id": requirement, "title": title, "material_ref": "rule:" + requirement,
+                             "review_status": "LOCAL_CALIBRATION"}
+                requirements.append(reference)
+                originals.append((reference, rule_path, rule))
     except MaterialError:
         raise
     except (KeyError, TypeError, ValueError, OSError, AttributeError):
         raise MaterialError("ML_PACK_INSTALLATION_INVALID") from None
-    requirement = {"id": REQUIREMENT, "title": "已受理推理任务的 Worker 恢复",
-                   "material_ref": "rule:" + REQUIREMENT, "review_status": "LOCAL_CALIBRATION"}
     catalog = {
         "status": "DRAFT", "scope": "LOCAL_SYNTHETIC", "dispatch_authorized": False,
-        "requirements": [requirement] if REQUIREMENT in requirement_refs else [],
+        "requirements": requirements,
         "capabilities": [{"id": contract["capability_ref"], "planning_contract_ref": contract["id"],
-                          "requirement_refs": [REQUIREMENT], "kind": "PHASE_PLAN", "dispatch_enabled": False}],
+                          "requirement_refs": contract["supported_requirements"], "kind": "PHASE_PLAN", "dispatch_enabled": False}
+                         for contract in contracts],
         "sources": [],
         "projection": "ALLOWLIST_NO_HISTORICAL_ANSWERS",
     }
-    return catalog, contract, rules
-
-
-def _installed_bytes(name):
-    path = ROOT / name
-    if path != path.resolve():
-        raise MaterialError("ML_PACK_INSTALLATION_INVALID")
-    return path.read_bytes()
+    return catalog, contracts, originals

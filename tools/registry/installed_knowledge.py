@@ -16,6 +16,7 @@ INSTALLATIONS = {
     "saas-support": "config/saas-support-business-pack.v1.json",
     "ml-inference": "config/ml-inference-business-pack.v1.json",
 }
+ML_REVISED_INSTALLATION = "config/ml-inference-business-pack.v2.json"
 MAX_BYTES = 1024 * 1024
 SHA = re.compile(r"[a-f0-9]{64}")
 REVISION = re.compile(r"[a-f0-9]{40}")
@@ -48,6 +49,21 @@ def _read(root: Path, name: str) -> bytes:
         raise MaterialError("INSTALLED_KNOWLEDGE_UNAVAILABLE") from None
 
 
+def registered_installation(root: Path, pack_id: str, catalog_commit: str) -> dict:
+    """按安装登记的完整来源版本选择清单；请求不能提供任意清单路径。"""
+    primary = INSTALLATIONS[pack_id]
+    paths = (primary, ML_REVISED_INSTALLATION) if pack_id == "ml-inference" else (primary,)
+    found = False
+    for path in paths:
+        if not (root / path).exists():
+            continue
+        found = True
+        installation = json.loads(_read(root, path))
+        if installation["binding"]["knowledge"]["revision"] == catalog_commit:
+            return installation
+    raise MaterialError("INSTALLED_KNOWLEDGE_REVISION_MISMATCH" if found else "INSTALLED_KNOWLEDGE_UNAVAILABLE")
+
+
 class InstalledKnowledgeReader:
     """App 装配 → 固定安装清单 → 目录校验器和已有正文 ACL。
 
@@ -58,7 +74,7 @@ class InstalledKnowledgeReader:
     def __init__(self, root: Path, pack_id: str, catalog_commit: str, approved_digest: str):
         self._root = root.resolve()
         try:
-            installation = json.loads(_read(self._root, INSTALLATIONS[pack_id]))
+            installation = registered_installation(self._root, pack_id, catalog_commit)
             binding = installation["binding"]
             knowledge = binding["knowledge"]
             self._files = installation["files"]["knowledge"]

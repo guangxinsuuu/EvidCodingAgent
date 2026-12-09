@@ -73,7 +73,7 @@ jobs:
           pnpm test:verify:python
           pnpm test:registry
           PYTHONPATH=tools/ml-inference:tools/platform-boundary services/verify-agent/.venv/bin/python \
-            -m unittest -q test_lease_oracle test_lease_settlement_witness
+            -m unittest -q test_lease_oracle test_lease_settlement_witness test_invalid_image_oracle
           PYTHONPATH=tools/platform-boundary services/verify-agent/.venv/bin/python \
             -m unittest -q test_saas_transition_witness test_saas_reevaluation_admission test_saas_wording_originals
       - name: Test persisted Runtime and GitHub protocol

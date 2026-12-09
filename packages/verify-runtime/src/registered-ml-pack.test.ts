@@ -94,6 +94,38 @@ test("ML 固定主对照由已绑定的验收资产提供，错规则或观察�
   assert.equal(bindInstalledExperimentContrast(bundle,capability,"ML.JOB_RECOVERY",field),undefined);
 });
 
+test("坏图片验收只绑定 v2 发布的规则，预测失败时仍要求自己的 Job 结清",()=>{
+  const {bundle,proposal,pack:legacy}=fixture(),pack=installedBusinessPack("ml-inference","local-advisory.v2");
+  const capability=JSON.parse(readFileSync(new URL("../../../protocols/verify-agent/capabilities/ml-invalid-image-plan.v1.json",
+    import.meta.url),"utf8")) as Json;
+  const path=String((capability.entrypoint as Json).path),requirement="ML.INVALID_IMAGE";
+  const rulePath="registry/packs/ml-inference/invalid-image-settlement.txt",materialRef="rule:"+requirement;
+  const rule=readFileSync(new URL("../../../"+rulePath,import.meta.url),"utf8");
+  Object.assign(bundle,{catalog_commit:pack.knowledge.revision,planning_contracts:[contract,capability],requirement_refs:[requirement]});
+  Object.assign(bundle.review_request!.requirements[0]!,{id:requirement,material_ref:materialRef});
+  Object.assign((bundle.catalog.requirements as Json[])[0]!,{id:requirement,material_ref:materialRef});
+  Object.assign(bundle.materials[0]!,{path:rulePath,material_ref:materialRef,git_commit:pack.knowledge.revision,sha256:sha(rule),content:rule});
+  Object.assign(bundle.changes[0]!,{path});
+  Object.assign(bundle.materials[1]!,{path,content:"- JobStatus.FAILED\n+ JobStatus.DONE\n"});
+  Object.assign(proposal,{requirement_refs:[requirement],evidence_refs:[materialRef,"diff:queue"]});
+  Object.assign(proposal.payload.draft,{requirement_ref:requirement,capability_ref:capability.capability_ref,
+    inputs:[{name:"case",value:"accepted_invalid_image"}],control_inputs:[{name:"case",value:"valid_image_after_invalid"}],
+    changed_fields:["JobStatus.DONE"],phase_stages:capability.stages,observation_field:"input_handled_and_entry_settled"});
+  validatePlanningAuthority(bundle.planning_contracts,"ml-inference",pack.knowledge.revision);
+  assert.throws(()=>validatePlanningAuthority(bundle.planning_contracts,"ml-inference",legacy.knowledge.revision),
+    /PLANNING_CONTRACT_AUTHORITY_MISMATCH/);
+  assert.deepEqual(selectableCapabilityDiffs(bundle,capability),["diff:queue"]);
+  const built=planningForBundle(bundle).compile(bundle,proposal);
+  assert.equal(built.status,"BOUND_PLAN");
+  assert.equal(built.phase_plan?.obligation_ref,"ML.INVALID_IMAGE:FAILED_JOB_AND_HEALTHY_CONTROL");
+  assert.equal(built.phase_plan?.expected_value,"true");
+  assert.equal(built.phase_plan?.expected_candidate,"false");
+  assert.equal(built.dispatch_qualified,false);
+  bundle.catalog_commit=legacy.knowledge.revision;
+  assert.deepEqual(selectableCapabilityDiffs(bundle,capability),[]);
+  assert.equal(planningForBundle(bundle).compile(bundle,proposal).status,"NEEDS_REVISION");
+});
+
 test("ML Finding 绑定原验收身份和主对照角色，拒绝收据重放及对照失败",()=>{
   const {bundle,proposal,pack}=fixture();
   const plan=planningForBundle(bundle).compile(bundle,proposal).phase_plan!;

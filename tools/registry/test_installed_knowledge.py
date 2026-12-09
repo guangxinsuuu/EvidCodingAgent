@@ -7,8 +7,8 @@ import tempfile
 import unittest
 
 from tools.registry.catalog_reader import load_catalog
-from tools.registry.installed_knowledge import INSTALLATIONS, InstalledKnowledgeReader
-from tools.registry.ml_inference_pack import REQUIREMENT, RULE, installed_catalog
+from tools.registry.installed_knowledge import INSTALLATIONS, ML_REVISED_INSTALLATION, InstalledKnowledgeReader
+from tools.registry.ml_inference_pack import INVALID_IMAGE_REQUIREMENT, INVALID_IMAGE_RULE, REQUIREMENT, RULE, installed_catalog
 from tools.registry.reference_resolver import MaterialError, ReadScope
 from tools.registry.release_assembler import RULES_PATH
 from tools.registry.validate_catalog import ROOT
@@ -20,8 +20,8 @@ class InstalledKnowledgeTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.installation = Path(directory.name).resolve()
 
-    def install(self, pack_id):
-        manifest = INSTALLATIONS[pack_id]
+    def install(self, pack_id, *, manifest=None):
+        manifest = manifest or INSTALLATIONS[pack_id]
         row = json.loads((ROOT / manifest).read_bytes())
         for name in (manifest, *row["files"]["knowledge"]):
             target = self.installation / name
@@ -52,6 +52,23 @@ class InstalledKnowledgeTests(unittest.TestCase):
                          installed_catalog(ROOT, revision, [REQUIREMENT]))
         with self.assertRaisesRegex(MaterialError, "^INSTALLED_KNOWLEDGE_REVISION_MISMATCH$"):
             InstalledKnowledgeReader(self.installation, "ml-inference", "0" * 40, digest)
+
+    def test_ml_v2_reads_both_contracts_without_git_and_keeps_v1_grants_separate(self):
+        revision, digest = self.install("ml-inference", manifest=ML_REVISED_INSTALLATION)
+        source = InstalledKnowledgeReader(self.installation, "ml-inference", revision, digest)
+        refs = [REQUIREMENT, INVALID_IMAGE_REQUIREMENT]
+        catalog, contracts, originals = installed_catalog(self.installation, revision, refs, source=source)
+        self.assertEqual([item["id"] for item in catalog["requirements"]], refs)
+        self.assertEqual([item["id"] for item in contracts], ["ml-lease-recovery-plan.v1", "ml-invalid-image-plan.v1"])
+        self.assertEqual([(item["id"], name) for item, name, _ in originals],
+                         [(REQUIREMENT, RULE), (INVALID_IMAGE_REQUIREMENT, INVALID_IMAGE_RULE)])
+        legacy_revision, legacy_digest = self.install("ml-inference")
+        legacy_source = InstalledKnowledgeReader(self.installation, "ml-inference", legacy_revision, legacy_digest)
+        legacy_catalog, legacy_contracts, _ = installed_catalog(self.installation, legacy_revision, refs, source=legacy_source)
+        self.assertEqual([item["id"] for item in legacy_catalog["requirements"]], [REQUIREMENT])
+        self.assertEqual([item["id"] for item in legacy_contracts], ["ml-lease-recovery-plan.v1"])
+        with self.assertRaisesRegex(MaterialError, "^INSTALLED_KNOWLEDGE_BINDING_INVALID$"):
+            InstalledKnowledgeReader(self.installation, "ml-inference", revision, legacy_digest)
 
     def test_republished_files_require_new_authority(self):
         revision, digest = self.install("ml-inference")

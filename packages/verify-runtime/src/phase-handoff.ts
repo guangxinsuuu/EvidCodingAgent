@@ -77,7 +77,7 @@ function revalidatePhaseHandoff(snapshot: PhaseReviewSnapshot, expected: Expecte
     calls.every(call => ["COMPLETED", "INVALID", "FAILED", "CANCELLED"].includes(call.status)),
     "PHASE_HANDOFF_UNRESOLVED_OPERATION");
   const product = bundle.product_binding?.product_id;
-  validatePlanningAuthority(bundle.planning_contracts ?? [], product); verifyCapabilitySource(product);
+  validatePlanningAuthority(bundle.planning_contracts??[],product,bundle.catalog_commit);verifyCapabilitySource(product);
   if (state.planning_confirmation) validateConfirmation(bundle, state.planning_confirmation);
   requireThat(currentPlanReady(bundle, state), "PHASE_HANDOFF_STALE_PLAN");
   const cycle = state.review_cycle!, draft = cycle.draft!, selected = currentSelection(bundle, state);

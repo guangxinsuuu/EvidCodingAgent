@@ -37,7 +37,7 @@ export function registeredContracts(bundle: ReleaseBundle): Json[] {
  */
 export function selectableCapabilityDiffs(bundle: ReleaseBundle, contract: Json): string[] {
   const registry = planningForBundle(bundle);
-  const entry = registry.match(contract);
+  const entry = registry.match(contract,bundle.catalog_commit);
   if (!entry || !registry.forTask(bundle).includes(entry)) return [];
   const entrypoint = contract.entrypoint as { path: string };
   const paths = strings(entry.contract.change_paths);

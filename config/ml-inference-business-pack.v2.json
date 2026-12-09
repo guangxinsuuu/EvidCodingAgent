@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "authority_scope": "LOCAL_CALIBRATION",
+  "binding": {
+    "pack_id": "ml-inference",
+    "revision": "local-advisory.v2",
+    "knowledge": {
+      "asset_id": "ml-inference.knowledge",
+      "revision": "ee1dca770a0520ce74436089997c3088ebebe88c",
+      "publisher_ref": "lab:ml-service-owner",
+      "sha256": "f22650ebcf36d07bdd0a672ac1ae8449e991509dedaa9c5493094931ccc0426d"
+    },
+    "execution": {
+      "asset_id": "ml-inference.execution",
+      "revision": "local-phase-plan.v2",
+      "publisher_ref": "lab:ml-environment-publisher",
+      "sha256": "595d21b21d218192d10857ac75b9609f38b156bffb2c171ab3a340c7bfde952c"
+    },
+    "acceptance": {
+      "asset_id": "ml-inference.acceptance",
+      "revision": "local-ml-obligations.v2",
+      "publisher_ref": "lab:ml-independent-qa",
+      "sha256": "bb65f1c6a06590559fbdb5e28cb143c31415a33b0981d93a8a9a9a09ae1fd96f"
+    }
+  },
+  "files": {
+    "knowledge": {
+      "registry/packs/ml-inference/lease-recovery.txt": "f76b431b46943e26a3cc6ab0ce167e15e3c97b793129ec8ffae15295a2b1462a",
+      "sut/ml-inference/upstream.lock.json": "8ac054f6a0ed27d842c04a5f55a551dc65d99f8a5cc8ccd7a457ed15b388c91f",
+      "registry/packs/ml-inference/invalid-image-settlement.txt": "10b7530332e7d936146a0ff087fe9f0c5280e1ff1bfffd6ee6ec3b0f5e01f213"
+    },
+    "execution": {
+      "protocols/verify-agent/capabilities/ml-lease-recovery-plan.v1.json": "7ee7422dd1bba222fc69ec89e2d7ce7395528a56d5956287be97533b5f368004",
+      "packages/ml-inference-adapter/src/api.ts": "f0f32d728f1c8e9a2b9218fcda27b72ddd928a3ae0406b8887ff04f9e84f94e3",
+      "tools/environment-host/src/ml-source-core.ts": "260439b08d1303504b94160551448fe78a99ea9f101ae612abd9fe77a8b6da63",
+      "protocols/verify-agent/capabilities/ml-invalid-image-plan.v1.json": "61339009ff0a23ae445949197ac1c35f27bbd94962a9f2056d9ac2f9af81a248"
+    },
+    "acceptance": {
+      "protocols/verify-agent/assertions/ml-lease-recovery.v1.json": "e068f5aaf44c97c51327a5f641d1609e273e69dd9211708497921c2f32ae6cbd",
+      "tools/ml-inference/lease_oracle.py": "e76ca9d7fe8c14be744999e99ca24cf46bb96e789e0cd3ff1238e02802ea206d",
+      "protocols/verify-agent/assertions/ml-invalid-image.v1.json": "55cf147a6e96b26cf60fb6364a8d652216ee5ff573314705d67aa30383921bff",
+      "tools/ml-inference/invalid_image_oracle.py": "b614fce18b2e5908d4a8e6caaa2d8fa92a6887e0b984ab6683f2913c096bed16"
+    }
+  }
+}

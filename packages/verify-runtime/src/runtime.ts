@@ -99,7 +99,7 @@ export class Runtime {
     for (const path of ["planning-capability-registry.js", "profiled-phase-planning.js",
       "business-packs/saas-support-contracts.js", "business-packs/saas-support-planning.js",
       "business-packs/saas-support-phase-fixtures.js", "business-packs/saas-reevaluation-admission-evidence.js",
-      "business-packs/saas-support-admission-effect.js", "business-packs/ml-lease-recovery-planning.js",
+      "business-packs/saas-support-admission-effect.js", "business-packs/ml-inference-planning.js",
       "business-packs/ml-lease-recovery-finding.js", "business-packs/ml-lease-settlement-evidence.js",
       "registered-review.js", "business-pack-installation.js", "../../contracts/dist/review-task.js"]) {
       modules[path] = sha(readFileSync(new URL(path, import.meta.url), "utf8"));
@@ -173,7 +173,7 @@ export class Runtime {
       // 旧客服实验维护自己明确的本地校准入口。新增业务包统一绑定登记项目。
       requireThat(this.project || planningForProduct(declaredProduct) === planningForProduct(),
         "PRODUCT_REQUIRES_REGISTERED_PROJECT", 403);
-      validatePlanningAuthority(bundle.planning_contracts, declaredProduct);
+      validatePlanningAuthority(bundle.planning_contracts,declaredProduct,bundle.catalog_commit);
     }
     await this.authorizeSources(bundle);
     requireThat(/^[0-9a-f-]{36}$/.test(id) && token.length >= 32, "INVALID_RUN_IDENTITY", 400);

@@ -34,7 +34,8 @@ function readInstalledFile(path: string | URL) {
  * 此入口只供受信安装器调用。任务、模型和候选仓库不提供 root、文件表或发布者。
  * 登记联调资产只具本地校准范围。公司级签名与独立发布流程需要自己的授权适配器。
  */
-export function readBusinessPackInstallation(source: URL, installationRoot: URL): BusinessPackBinding {
+export function readBusinessPackInstallation(source:URL,installationRoot:URL,
+  requiredFiles?:Partial<Record<(typeof roles)[number],readonly string[]>>):BusinessPackBinding {
   const record: unknown = JSON.parse(readInstalledFile(source).data.toString("utf8"));
   requireThat(isObject(record) && Object.keys(record).length === 4 &&
     record.schema_version === 1 && record.authority_scope === "LOCAL_CALIBRATION" &&
@@ -46,6 +47,7 @@ export function readBusinessPackInstallation(source: URL, installationRoot: URL)
     const manifest = record.files[role];
     requireThat(isObject(manifest) && Object.keys(manifest).length >= 1 && Object.keys(manifest).length <= 64 &&
       digest(manifest) === binding[role].sha256, "BUSINESS_ASSET_MANIFEST_MISMATCH");
+    requireThat((requiredFiles?.[role]??[]).every(file=>Object.hasOwn(manifest,file)),"BUSINESS_ASSET_NOT_INSTALLED_FOR_ROLE");
     for (const [path, expected] of Object.entries(manifest)) {
       requireThat(relativeFile.test(path) && !path.split("/").some(part => part === "." || part === "..") &&
         typeof expected === "string" && hash.test(expected), "BUSINESS_ASSET_PATH_INVALID");

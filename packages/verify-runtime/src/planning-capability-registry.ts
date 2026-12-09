@@ -15,6 +15,8 @@ export interface InstalledPlanningCapability {
   readonly contract: Json;
   readonly sourceScope: CapabilitySourceScope;
   readonly legacyDefault?: true;
+  /** 新能力只能用于实际装配它的知识版本，旧候选或旧项目不能靠替换合同启用。 */
+  readonly catalogRevision?:string;
   verifyInstalledSource(): void;
   describeObservation(): Json;
   planningView(): Json;
@@ -55,6 +57,7 @@ export class PlanningCapabilityRegistry {
     // 模块字节由 Runtime 单独固定。这里记录会改变能力选择与旧协议兼容分支的登记项。
     this.identity = digest(this.#entries.map(entry => ({
       contract_digest: digest(entry.contract), source_scope: entry.sourceScope, legacy_default: entry.legacyDefault === true,
+      ...(entry.catalogRevision?{catalog_revision:entry.catalogRevision}:{}),
     })));
   }
 
@@ -62,15 +65,16 @@ export class PlanningCapabilityRegistry {
     for (const entry of this.#entries) entry.verifyInstalledSource();
   }
 
-  match(contract: Json): InstalledPlanningCapability | undefined {
+  match(contract:Json,catalogRevision?:string):InstalledPlanningCapability|undefined {
     return this.#entries.find(entry => entry.contract.capability_ref === contract?.capability_ref &&
+      (entry.catalogRevision===undefined||entry.catalogRevision===catalogRevision)&&
       digest(entry.contract) === digest(contract));
   }
 
-  validateTaskContracts(contracts: Json[] | undefined): void {
+  validateTaskContracts(contracts:Json[]|undefined,catalogRevision?:string):void {
     if (contracts === undefined) return;
     requireThat(Array.isArray(contracts) && contracts.length >= 1 && contracts.length <= this.#entries.length &&
-      contracts.every(contract => this.match(contract)) &&
+      contracts.every(contract => this.match(contract,catalogRevision)) &&
       new Set(contracts.map(contract => contract.id)).size === contracts.length,
     "PLANNING_CONTRACT_AUTHORITY_MISMATCH", 400);
   }
@@ -78,7 +82,7 @@ export class PlanningCapabilityRegistry {
   forTask(bundle: ReleaseBundle): InstalledPlanningCapability[] {
     return this.#entries.filter(entry => {
       const declared = bundle.planning_contracts?.filter(contract => contract.capability_ref === entry.contract.capability_ref);
-      return declared?.length === 1 && this.match(declared[0]!) === entry;
+      return declared?.length === 1 && this.match(declared[0]!,bundle.catalog_commit) === entry;
     });
   }
 

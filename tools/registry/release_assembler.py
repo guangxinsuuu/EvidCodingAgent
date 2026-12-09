@@ -251,13 +251,12 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
         source = InstalledKnowledgeReader(root, pack_id, catalog_commit, installed_knowledge_digest)
     materials: list[dict] = []
     if product_id == "ml-inference":
-        from .ml_inference_pack import RULE, REQUIREMENT, installed_catalog
+        from .ml_inference_pack import installed_catalog
         _require(published_rules is None, "ML_PACK_EXTERNAL_RULES_NOT_INSTALLED")
-        catalog, contract, rule = installed_catalog(root, catalog_commit, refs, source=source)
-        if REQUIREMENT in refs:
-            materials.append(_material("rule:" + REQUIREMENT, "REGISTERED_RULE_EXCERPT",
-                                       "已受理推理任务的 Worker 恢复", catalog_commit, RULE, rule))
-        planning_contracts, resolved_catalog_commit, catalog_basis = [contract], catalog_commit, catalog_commit
+        catalog, planning_contracts, originals = installed_catalog(root, catalog_commit, refs, source=source)
+        for rule, path, raw in originals:
+            materials.append(_material(rule["material_ref"], "REGISTERED_RULE_EXCERPT", rule["title"], catalog_commit, path, raw))
+        resolved_catalog_commit = catalog_basis = catalog_commit
         related_paths = ()
     else:
         scope = ReadScope(principal_id="local-release-assembler", purpose="LOCAL_PLAN",
