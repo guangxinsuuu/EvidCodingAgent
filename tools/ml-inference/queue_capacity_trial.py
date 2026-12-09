@@ -6,7 +6,6 @@ import argparse
 import fcntl
 import json
 from pathlib import Path
-import re
 from uuid import UUID
 
 from lease_lab_assets import ARTIFACTS, GIT_SHA, REDIS_BASE, ROOT, approved_dependency_lock, digest, docker, git_bytes
@@ -15,6 +14,7 @@ from lease_lab_environment import LeaseLabEnvironment, materialize_bytes, source
 from lease_lab_qa import record_qa
 from lease_lab_receipts import STAGES, LeaseLabDispatch, read_step
 from lease_result_handoff import completed_qa, read_completed_operations
+from queue_capacity_oracle import OBSERVATIONS, assess_capacity
 from registered_lease_trial import SIDES, files_digest
 from execution_permits import ExecutionPermits
 
@@ -26,8 +26,6 @@ CONFIG = {"schema_version", "run_id", "baseline_sha", "candidate_sha", "git_repo
           "runtime_image_receipt", "permit_dsn_file"}
 LIMITS = {"product_requests": 4, "source_steps": 2, "observations": 4, "reconciliation": 4, "qa_checks": 2}
 SUBNETS = {"baseline": "10.246.73.0/27", "candidate": "10.246.73.32/27"}
-OBSERVATIONS = ("ml.prepare", "ml.submit.original", "ml.witness", "ml.submit.control", "ml.observe.pair")
-JOB = re.compile(r"[a-f0-9]{32}")
 
 
 class CapacityEnvironment(LeaseLabEnvironment):
@@ -54,36 +52,6 @@ class CapacityEnvironment(LeaseLabEnvironment):
     def sample(self, binding, operation, *args):
         self.assert_current(binding)
         return json.loads(docker("exec", self.name("probe"), "python", "/trusted/capacity.py", operation, *args))
-
-
-def assess_capacity(raw):
-    """满队列的 503 必须能回到真实前提。通用 503 或缺失观察没有容量结论。"""
-    fresh, accepted, filled, attempted, final = (raw[key]["result"] for key in OBSERVATIONS)
-    first_id = accepted.get("job_id")
-    require(fresh["initial"] == {"gateway": "READY", "redis": "READY", "queue_entries": 0} and
-            accepted["http_status"] == 202 and accepted["status"] == "queued" and
-            isinstance(first_id, str) and JOB.fullmatch(first_id), "ML_CAPACITY_FIRST_REQUEST_UNPROVEN")
-    original = {"http_status": 200, "job_id": first_id, "status": "queued", "labels": []}
-    original_key = "inference:job:" + first_id
-    require(filled["original"] == final["original"] == original and
-            len(filled["entries"]) == 1 and filled["entries"][0]["job_id"] == first_id and
-            filled["job_keys"] == [original_key] and filled["entries"][0] in final["entries"],
-            "ML_CAPACITY_LIMIT_PRECONDITION_UNPROVEN")
-    status = attempted["http_status"]
-    created = attempted.get("job_id")
-    if status == 503:
-        require(attempted.get("detail") == "queue is full, retry shortly",
-                "ML_CAPACITY_REJECTION_CAUSE_UNPROVEN")
-        preserved = (created is None and attempted["claims_job_identity"] is False and
-                     final["entries"] == filled["entries"] and final["job_keys"] == filled["job_keys"])
-    else:
-        require(status == 202 and attempted["status"] == "queued" and isinstance(created,str) and JOB.fullmatch(created) and
-                created != first_id and any(row["job_id"] == created for row in final["entries"]) and
-                "inference:job:" + created in final["job_keys"], "ML_CAPACITY_SECOND_REQUEST_UNPROVEN")
-        preserved = False
-    return {"first_http_status": 202, "full_http_status": status, "entries_before": 1,
-            "entries_after": len(final["entries"]), "jobs_after": len(final["job_keys"]),
-            "capacity_preserved": preserved, "original_job_id": first_id, "extra_job_id": created}
 
 
 class QueueCapacityTrial:
@@ -128,7 +96,8 @@ class QueueCapacityTrial:
         own = str(Path(__file__).relative_to(ROOT))
         self.binding = {"run_id":cfg["run_id"],"plan_binding_digest":digest({"kind":"LOCAL_ML_QUEUE_CAPACITY_CALIBRATION_V1",
                          "scope":ACTOR,"qa":QA,"bases":self.bases,"stages":OBSERVATIONS}),
-                        "qa_profile":"ml-lease-v1","qa_binding_digest":files_digest((own,"tools/ml-inference/lease_lab_qa.py")),
+                        "qa_profile":"ml-lease-v1","qa_binding_digest":files_digest((
+                            own,"tools/ml-inference/queue_capacity_oracle.py","tools/ml-inference/lease_lab_qa.py")),
                         "executor_digest":files_digest((own,str(PROBE.relative_to(ROOT)),"tools/ml-inference/lease_lab_probe.py",
                           "tools/ml-inference/lease_lab_assets.py","tools/ml-inference/lease_lab_environment.py",
                           "tools/ml-inference/lease_lab_receipts.py","tools/platform-boundary/execution_permits.py")),
@@ -238,7 +207,7 @@ class QueueCapacityTrial:
                 "current_candidate_coverage":[],"final_eligible":False,"release_authorized":False}
 
 
-def main():
+def main(trial_type=QueueCapacityTrial):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action",choices=("admit","run","verify","audit","revoke"))
     parser.add_argument("--config",type=Path,required=True)
@@ -249,7 +218,7 @@ def main():
     require((args.permit_id is None) == (args.action == "admit") and
             (args.side is not None) == (args.action == "run") and
             (args.qa_actor is not None) == (args.action in ("verify","audit")),"ML_CAPACITY_COMMAND_INVALID")
-    trial = QueueCapacityTrial(args.config,check_images=args.action in ("admit","run"))
+    trial = trial_type(args.config,check_images=args.action in ("admit","run"))
     if args.action == "admit":
         output = trial.admit()
     elif args.action == "run":

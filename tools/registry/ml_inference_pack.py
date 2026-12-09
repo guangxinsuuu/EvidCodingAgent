@@ -18,7 +18,11 @@ INVALID_IMAGE_REQUIREMENT = "ML.INVALID_IMAGE"
 RECOVERY = (REQUIREMENT, "已受理推理任务的 Worker 恢复", RULE, CONTRACT, "ml-lease-recovery-plan.v1")
 INVALID_IMAGE = (INVALID_IMAGE_REQUIREMENT, "不可解码图片的失败隔离", INVALID_IMAGE_RULE, INVALID_IMAGE_CONTRACT,
                  "ml-invalid-image-plan.v1")
-PROFILES = {"local-advisory.v1": (RECOVERY,), "local-advisory.v2": (RECOVERY, INVALID_IMAGE)}
+CAPACITY = ("ML.QUEUE_CAPACITY", "推理网关满队列背压", "registry/packs/ml-inference/queue-capacity.txt",
+            "protocols/verify-agent/capabilities/ml-queue-capacity-plan.v1.json", "ml-queue-capacity-plan.v1")
+# 容量实验单独启用。已登记的恢复、坏图流程继续使用原安装版本。
+PROFILES = {"local-advisory.v1": (RECOVERY,), "local-advisory.v2": (RECOVERY, INVALID_IMAGE),
+            "local-queue-capacity.v1": (CAPACITY,)}
 
 
 def installed_catalog(root, catalog_commit, requirement_refs, *, source: BlobReader | None = None):

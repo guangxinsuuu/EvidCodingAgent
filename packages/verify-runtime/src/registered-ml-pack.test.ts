@@ -47,6 +47,39 @@ function fixture() {
   return { bundle, proposal, pack, baseline };
 }
 
+test("容量包按准确版本安装。满队列、空队列对照与独立断言都绑定到同一计划",()=>{
+  const {bundle,proposal,pack:oldPack}=fixture(),pack=installedBusinessPack("ml-inference","local-queue-capacity.v1");
+  const capability=JSON.parse(readFileSync(new URL(
+    "../../../protocols/verify-agent/capabilities/ml-queue-capacity-plan.v1.json",import.meta.url),"utf8")) as Json;
+  const requirement="ML.QUEUE_CAPACITY",materialRef="rule:"+requirement;
+  const path=String((capability.entrypoint as Json).path),rulePath="registry/packs/ml-inference/queue-capacity.txt";
+  const content=readFileSync(new URL("../../../"+rulePath,import.meta.url),"utf8");
+  const diff="diff:queue";
+  Object.assign(bundle,{catalog_commit:pack.knowledge.revision,requirement_refs:[requirement],planning_contracts:[capability],
+    changes:[{path,diff_material_ref:diff}],catalog:{requirements:[{id:requirement,material_ref:materialRef}]}});
+  Object.assign(bundle.review_request!.requirements[0]!,{id:requirement,material_ref:materialRef});
+  Object.assign(bundle.materials[0]!,{material_ref:materialRef,path:rulePath,git_commit:pack.knowledge.revision,content,sha256:sha(content)});
+  Object.assign(bundle.materials[1]!,{path,content:"- if depth >= maximum:\n+ if depth > maximum:\n"});
+  Object.assign(proposal,{requirement_refs:[requirement],evidence_refs:[diff,materialRef]});
+  const draft=proposal.payload.draft;
+  Object.assign(draft,{capability_ref:capability.capability_ref,requirement_ref:requirement,changed_fields:["maximum"],
+    inputs:[{name:"case",value:"at_configured_capacity"}],control_inputs:[{name:"case",value:"below_configured_capacity"}],
+    phase_stages:capability.stages,observation_field:"admission_respects_capacity",
+    control_reason:"先提交正常图片并独立读回一个 Job 与流条目",change_reason:"容量等于上限时新的条件有可能继续受理请求"});
+  const registry=planningForBundle(bundle);
+  validatePlanningAuthority([capability],"ml-inference",pack.knowledge.revision);
+  assert.throws(()=>validatePlanningAuthority([capability],"ml-inference",oldPack.knowledge.revision),
+    /PLANNING_CONTRACT_AUTHORITY_MISMATCH/);
+  const actual=registry.compile(bundle,proposal);
+  assert.equal(actual.status,"BOUND_PLAN");
+  assert.equal(actual.dispatch_qualified,false);
+  assert.equal(actual.phase_plan?.fixture_digest,digest(capability.fixture));
+  assert.equal((actual.phase_plan?.normative_assertion as Json).policy_ref,"ml-queue-capacity-assertions.v1");
+  Object.assign(draft,{inputs:[{name:"case",value:"below_configured_capacity"}],
+    control_inputs:[{name:"case",value:"at_configured_capacity"}]});
+  assert.ok(registry.compile(bundle,proposal).issues.some(issue=>issue.code==="ML_CAPACITY_REQUIRES_FULL_QUEUE_AND_BELOW_LIMIT_CONTROL"));
+});
+
 test("同项目版本的三组资产独立，异域能力不能由任务安装", () => {
   const { bundle, pack, baseline } = fixture();
   verifyCapabilitySource("ml-inference");

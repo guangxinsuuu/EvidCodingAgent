@@ -1,0 +1,13 @@
+{
+  "id": "ml-queue-capacity-assertions.v1",
+  "authority_scope": "LOCAL_CALIBRATION",
+  "contract_ref": "ml-queue-capacity-plan.v1",
+  "requirement_ref": "ML.QUEUE_CAPACITY",
+  "material_ref": "rule:ML.QUEUE_CAPACITY",
+  "observation_field": "admission_respects_capacity",
+  "obligation_ref": "ML.QUEUE_CAPACITY:BOUNDED_ADMISSION",
+  "operator": "EQUALS",
+  "expected_value": "true",
+  "main_case": "at_configured_capacity",
+  "control_case": "below_configured_capacity"
+}

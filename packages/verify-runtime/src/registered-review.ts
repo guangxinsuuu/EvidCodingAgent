@@ -31,6 +31,7 @@ const installations = new Map([
   ["ml-inference", { product: "ml-inference", manifests: new Map([
     ["local-advisory.v1", "config/ml-inference-business-pack.v1.json"],
     ["local-advisory.v2", "config/ml-inference-business-pack.v2.json"],
+    ["local-queue-capacity.v1", "config/ml-inference-capacity-business-pack.v1.json"],
   ]), defaultRevision: "local-advisory.v1" }],
 ]);
 const ref = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;

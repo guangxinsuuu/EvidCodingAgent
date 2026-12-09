@@ -142,6 +142,8 @@ function mlPhase(options:{
 
 const revisedInstallation="config/ml-inference-business-pack.v2.json";
 const revisedCatalog=readBusinessPackInstallation(new URL(revisedInstallation,root),root).knowledge.revision;
+const capacityInstallation="config/ml-inference-capacity-business-pack.v1.json";
+const capacityCatalog=readBusinessPackInstallation(new URL(capacityInstallation,root),root).knowledge.revision;
 export const mlInferencePlanning=new PlanningCapabilityRegistry([
   mlPhase({
     installation:"config/ml-inference-business-pack.v1.json",rule:"registry/packs/ml-inference/lease-recovery.txt",
@@ -160,5 +162,13 @@ export const mlInferencePlanning=new PlanningCapabilityRegistry([
     scope:"The accepted malformed image must fail on its own Job and settle its original stream entry. A subsequent valid image on that same worker tests continued processing and result isolation.",
     invalidCaseCode:"ML_INVALID_IMAGE_REQUIRES_HEALTHY_CONTROL",
     invalidCaseMessage:"将已受理的坏图片作为主实验，以相同 Worker 随后的正常图片作为对照。",
+  }),
+  mlPhase({
+    installation:capacityInstallation,catalogRevision:capacityCatalog,rule:"registry/packs/ml-inference/queue-capacity.txt",
+    contract:"protocols/verify-agent/capabilities/ml-queue-capacity-plan.v1.json",
+    assertion:"protocols/verify-agent/assertions/ml-queue-capacity.v1.json",
+    scope:"Two requests to the same Gateway with no Worker. Observe one accepted request below capacity, then both the HTTP response and Redis Job and stream entries at capacity.",
+    invalidCaseCode:"ML_CAPACITY_REQUIRES_FULL_QUEUE_AND_BELOW_LIMIT_CONTROL",
+    invalidCaseMessage:"以已被独立观察到满队列的请求为主实验，以空队列时受理第一条请求作为对照。",
   }),
 ]);

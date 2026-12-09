@@ -17,6 +17,8 @@ INSTALLATIONS = {
     "ml-inference": "config/ml-inference-business-pack.v1.json",
 }
 ML_REVISED_INSTALLATION = "config/ml-inference-business-pack.v2.json"
+ML_CAPACITY_INSTALLATION = "config/ml-inference-capacity-business-pack.v1.json"
+ML_ADDITIONAL_INSTALLATIONS = (ML_REVISED_INSTALLATION, ML_CAPACITY_INSTALLATION)
 MAX_BYTES = 1024 * 1024
 SHA = re.compile(r"[a-f0-9]{64}")
 REVISION = re.compile(r"[a-f0-9]{40}")
@@ -52,7 +54,7 @@ def _read(root: Path, name: str) -> bytes:
 def registered_installation(root: Path, pack_id: str, catalog_commit: str) -> dict:
     """按安装登记的完整来源版本选择清单；请求不能提供任意清单路径。"""
     primary = INSTALLATIONS[pack_id]
-    paths = (primary, ML_REVISED_INSTALLATION) if pack_id == "ml-inference" else (primary,)
+    paths = (primary, *ML_ADDITIONAL_INSTALLATIONS) if pack_id == "ml-inference" else (primary,)
     found = False
     for path in paths:
         if not (root / path).exists():

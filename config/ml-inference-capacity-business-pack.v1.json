@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "authority_scope": "LOCAL_CALIBRATION",
+  "binding": {
+    "pack_id": "ml-inference",
+    "revision": "local-queue-capacity.v1",
+    "knowledge": {
+      "asset_id": "ml-inference.knowledge",
+      "revision": "b702e4b24a23a09d3cd1a2e95df7348bdde4b95e",
+      "publisher_ref": "lab:ml-service-owner",
+      "sha256": "4ab5dae388006a5728d6f0dab4f1aba3878a8d371965bf9c0199f25b49f875ec"
+    },
+    "execution": {
+      "asset_id": "ml-inference.execution",
+      "revision": "local-queue-capacity-execution.v1",
+      "publisher_ref": "lab:ml-capacity-operator",
+      "sha256": "675b35138d0ceb7e675f8386172f0b0b764f4df1e23b85d0c11e60a59d531cf6"
+    },
+    "acceptance": {
+      "asset_id": "ml-inference.acceptance",
+      "revision": "local-queue-capacity-obligation.v1",
+      "publisher_ref": "lab:ml-capacity-qa",
+      "sha256": "0179fc61045d9f954b4f5ec5f55cbda412dc4d85c63c4166facecb03294cb2e2"
+    }
+  },
+  "files": {
+    "knowledge": {
+      "registry/packs/ml-inference/queue-capacity.txt": "fb9597815a9ef12fbe831db3767c1b85e7e7ac813075ea9b537163f0fb4d7b4d",
+      "sut/ml-inference/upstream.lock.json": "8ac054f6a0ed27d842c04a5f55a551dc65d99f8a5cc8ccd7a457ed15b388c91f"
+    },
+    "execution": {
+      "protocols/verify-agent/capabilities/ml-queue-capacity-plan.v1.json": "8791c798985bbdf6a4be47cd8504c2e4eef7420766338b827d7e013db38ca952",
+      "tools/ml-inference/queue_capacity_probe.py": "c647511834d28d5ca883f9462730dfc43f795b2be5bab287c7b5c0872deb1b53",
+      "tools/ml-inference/queue_capacity_trial.py": "a359fa56e01581c5c594294afb1a5c1162da2936afe6caef783a7ca0c37025bf",
+      "tools/ml-inference/registered_queue_capacity_trial.py": "c36fdef31dee0fb9cf19c85e7c1bd68764d55583c784de2386397f2c55039f56",
+      "tools/ml-inference/lease_lab_environment.py": "e736faefa4e16a17687675abc4bee3843afa47ab216ffd10866c74df34a801fb",
+      "tools/ml-inference/lease_lab_receipts.py": "4cbf0105847c46982c42b2d73af703da749b1072e4a28d417e72b75da9318613",
+      "tools/ml-inference/lease_lab_probe.py": "5f0263a333694d6ac483dc49055422b20c7cfaf417616cefa5d86f8c20fcee43"
+    },
+    "acceptance": {
+      "protocols/verify-agent/assertions/ml-queue-capacity.v1.json": "a8a6b21fb1b758135dfbe711633a7fecd29ed8d1f8584c5b70c45273bd385692",
+      "tools/ml-inference/queue_capacity_oracle.py": "a0903b02a60b71212cabd3f0bfd2a008fb1fa4ab720a8f8fd0862dbfb245ea95",
+      "tools/ml-inference/lease_lab_qa.py": "c628d13ad0e6d891a53f7a0670374bcbea9be1c5b66ec2da61bc41e48fc19b33"
+    }
+  }
+}

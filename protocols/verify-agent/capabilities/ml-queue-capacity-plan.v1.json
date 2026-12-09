@@ -1,0 +1,38 @@
+{
+  "id": "ml-queue-capacity-plan.v1",
+  "capability_ref": "experiment.ml_queue_capacity",
+  "execution_mode": "DECLARED_PHASE_SEQUENCE",
+  "dispatch_enabled": false,
+  "supported_requirements": ["ML.QUEUE_CAPACITY"],
+  "entrypoint": {
+    "path": "sut/ml-inference/src/inference_service/gateway/app.py",
+    "symbol": "enqueue"
+  },
+  "change_paths": ["sut/ml-inference/src/inference_service/gateway/app.py"],
+  "stages": [
+    "prepare_empty_scope",
+    "submit_below_capacity",
+    "observe_exact_full_queue",
+    "submit_at_capacity",
+    "observe_job_and_stream_boundaries"
+  ],
+  "preconditions": [
+    "fresh Redis on each version and an exact Gateway container with MAX_QUEUE_DEPTH=1",
+    "a legal synthetic image is accepted on an empty queue",
+    "the original Job and its single stream entry are independently observed at capacity",
+    "no Worker runs and no other request producer is attached to either queue",
+    "a separate execution permit and verified HTTP and Redis originals"
+  ],
+  "inputs": [{"name": "case", "enum": ["at_configured_capacity", "below_configured_capacity"]}],
+  "outputs": [{
+    "field": "admission_respects_capacity",
+    "type": "boolean",
+    "requirement_refs": ["ML.QUEUE_CAPACITY"],
+    "obligation_ref": "ML.QUEUE_CAPACITY:BOUNDED_ADMISSION",
+    "observation_meaning": "The empty-queue control accepts one Job and its stream entry. At the configured limit the request is rejected as full without creating another Job or stream entry. A generic 503 or an unknown state cannot establish the limit.",
+    "operators": ["EQUALS"]
+  }],
+  "fixture": {"queue_capacity": 1, "valid_image": "synthetic_png.v1", "worker_enabled": false},
+  "cost": {"queue_submissions_per_side": 2, "worker_starts_per_side": 0},
+  "limitations": ["Sequential requests with no Worker. Concurrency, deployment capacity, and inference outcomes require their own experiment."]
+}

@@ -7,8 +7,8 @@ import tempfile
 import unittest
 
 from tools.registry.catalog_reader import load_catalog
-from tools.registry.installed_knowledge import INSTALLATIONS, ML_REVISED_INSTALLATION, InstalledKnowledgeReader
-from tools.registry.ml_inference_pack import INVALID_IMAGE_REQUIREMENT, INVALID_IMAGE_RULE, REQUIREMENT, RULE, installed_catalog
+from tools.registry.installed_knowledge import INSTALLATIONS, ML_CAPACITY_INSTALLATION, ML_REVISED_INSTALLATION, InstalledKnowledgeReader
+from tools.registry.ml_inference_pack import CAPACITY, INVALID_IMAGE_REQUIREMENT, INVALID_IMAGE_RULE, REQUIREMENT, RULE, installed_catalog
 from tools.registry.reference_resolver import MaterialError, ReadScope
 from tools.registry.release_assembler import RULES_PATH
 from tools.registry.validate_catalog import ROOT
@@ -52,6 +52,19 @@ class InstalledKnowledgeTests(unittest.TestCase):
                          installed_catalog(ROOT, revision, [REQUIREMENT]))
         with self.assertRaisesRegex(MaterialError, "^INSTALLED_KNOWLEDGE_REVISION_MISMATCH$"):
             InstalledKnowledgeReader(self.installation, "ml-inference", "0" * 40, digest)
+
+    def test_capacity_installation_reads_only_its_registered_rule_and_keeps_dispatch_disabled(self):
+        revision, digest = self.install("ml-inference", manifest=ML_CAPACITY_INSTALLATION)
+        source = InstalledKnowledgeReader(self.installation, "ml-inference", revision, digest)
+        requirement, _, rule, execution, contract_id = CAPACITY
+        catalog, contracts, originals = installed_catalog(self.installation, revision, [REQUIREMENT, requirement], source=source)
+        self.assertEqual([row["id"] for row in catalog["requirements"]], [requirement])
+        self.assertEqual(contracts, [json.loads((ROOT / execution).read_bytes())])
+        self.assertEqual((contracts[0]["id"], contracts[0]["dispatch_enabled"]), (contract_id, False))
+        self.assertEqual([(item["id"], path) for item, path, _ in originals], [(requirement, rule)])
+        self.assertEqual(source.read(revision, rule), (ROOT / rule).read_bytes())
+        with self.assertRaisesRegex(MaterialError, "^INSTALLED_KNOWLEDGE_MATERIAL_NOT_BOUND$"):
+            source.read(revision, RULE)
 
     def test_ml_v2_reads_both_contracts_without_git_and_keeps_v1_grants_separate(self):
         revision, digest = self.install("ml-inference", manifest=ML_REVISED_INSTALLATION)
