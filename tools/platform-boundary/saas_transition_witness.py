@@ -14,20 +14,23 @@ from phase_evidence import EvidenceError, ROOT, digest, load_live, read_private,
 
 
 SIDES = ("baseline", "candidate")
-# 4a25385 → 6d51778 在许可绑定的组件中只改了 product_repository.py 的 GitHub 来源绑定。
-# 仅识别这一对完整执行器摘要。实际重验仍经过原计划、许可、源 ACL 与独立 QA 回执。
+# 许可绑定的组件先增加 GitHub 来源，再增加 Gitless 装配的安装版本。
+# 以下完整摘要只适用已结算原件重验。原计划、许可、源 ACL 与独立 QA 仍逐项校验。
 _READ_COMPATIBILITY = {
-    "d57b84e6fe7d2af57f937fd41a2f2f751b2fe22596e12eb60a38d772ade3f23e":
+    "d57b84e6fe7d2af57f937fd41a2f2f751b2fe22596e12eb60a38d772ade3f23e": (
+        "2175f3071f7a252329e8e3ec5e09d41461b2f80c7af466ef10ce89a2b5420508",),
+    "440c6dd1cf2ddea2ec27c03bef353b6b6f98772f9db3dc10d4cbea1f4f8e2800": (
         "2175f3071f7a252329e8e3ec5e09d41461b2f80c7af466ef10ce89a2b5420508",
+        "d57b84e6fe7d2af57f937fd41a2f2f751b2fe22596e12eb60a38d772ade3f23e"),
 }
 
 
 def _verify_recorded_plan(binding, handoff, current):
     """匹配当前或准确已登记的历史组合。其他执行器变更须单独审核。"""
-    previous = _READ_COMPATIBILITY.get(current)
+    previous = _READ_COMPATIBILITY.get(current, ())
     expected = binding["executor_digest"]
     require(handoff["binding_digest"] == binding["plan_binding_digest"] and
-            (expected == current or previous is not None and expected == previous),
+            (expected == current or expected in previous),
             "QA_PHASE_EXECUTION_BASIS_CHANGED")
     return handoff
 

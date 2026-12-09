@@ -218,7 +218,8 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
                       input_provenance: str = "LOCAL_COMMITTED_RELEASE",
                       retain_missing_requirements: bool = False, product_id: str | None = None,
                       published_rules: dict | None = None, related_pair_paths: tuple[str, ...] = (),
-                      github_repository: dict | None = None, installed_knowledge_digest: str | None = None) -> dict:
+                      github_repository: dict | None = None, installed_knowledge_digest: str | None = None,
+                      installed_platform_commit: str | None = None) -> dict:
     """冻结 B/C、真实差异及可读材料，返回尚未运行或获准派发的发布任务。
 
     root 是可信目录所在仓库。旧 candidate_root 入口仍只接受隔离合成版本对；
@@ -233,6 +234,8 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
     _require(github_repository is None or external, "PRODUCT_GITHUB_SOURCE_REQUIRES_REGISTRATION")
     _require(installed_knowledge_digest is None or external and published_rules is None,
              "INSTALLED_KNOWLEDGE_REQUIRES_REGISTRATION")
+    _require(installed_platform_commit is None or external and github_repository is not None and
+             installed_knowledge_digest is not None, "INSTALLED_PLATFORM_REQUIRES_GITHUB_REGISTRATION")
     _require(input_provenance in ({"REGISTERED_EXTERNAL_PRODUCT"} if external else
              {"LOCAL_COMMITTED_RELEASE", "CALIBRATION_SYNTHETIC"}), "RELEASE_PROVENANCE_INVALID")
     _require(external or candidate_root == root or input_provenance == "CALIBRATION_SYNTHETIC", "RELEASE_SYNTHETIC_LABEL_REQUIRED")
@@ -361,7 +364,7 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
         "current_candidate_coverage": [], "evaluation_status": "NOT_RUN",
     }
     if external:
-        bundle["product_binding"] = git.binding(baseline_sha, candidate_sha, root)
+        bundle["product_binding"] = git.binding(baseline_sha, candidate_sha, root, installed_platform_commit=installed_platform_commit)
         for material in materials:
             if material["kind"] in {"BASELINE_SOURCE", "CANDIDATE_SOURCE", "UNTRUSTED_DIFF"}:
                 material.update(repository_id=product_id, source_path=git.physical_path(material["path"]))
@@ -387,7 +390,8 @@ def assemble_review_request(root: Path, request: object, *, candidate_root: Path
                             catalog_commit: str = CATALOG_COMMIT,
                             input_provenance: str = "LOCAL_COMMITTED_RELEASE", product_id: str | None = None,
                             published_rules: dict | None = None, phase_planning: bool = False,
-                            github_repository: dict | None = None, installed_knowledge_digest: str | None = None) -> dict:
+                            github_repository: dict | None = None, installed_knowledge_digest: str | None = None,
+                            installed_platform_commit: str | None = None) -> dict:
     """ReviewRequest v1 → ReleaseBundle v2，保留准确任务及所有材料缺项。
 
     格式、Git 对象、固定目录及材料字节分别校验。请求只能引用现有规则，不能
@@ -422,7 +426,8 @@ def assemble_review_request(root: Path, request: object, *, candidate_root: Path
                                catalog_commit=catalog_commit, input_provenance=input_provenance,
                                retain_missing_requirements=True, product_id=product_id, published_rules=published_rules,
                                related_pair_paths=tuple(policy["caller_source_sha256"]) if policy else (),
-                               github_repository=github_repository, installed_knowledge_digest=installed_knowledge_digest)
+                               github_repository=github_repository, installed_knowledge_digest=installed_knowledge_digest,
+                               installed_platform_commit=installed_platform_commit)
     if product_id is not None:
         _require(all(value[side]["source_ref"] == bundle["product_binding"]["repository_url"]
                      for side in ("baseline", "candidate")), "REVIEW_PRODUCT_SOURCE_MISMATCH")
@@ -484,6 +489,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--product-id", help="安装侧登记的独立产品；必须同时提供正式请求与候选仓库")
     parser.add_argument("--github-repository", help="App 安装侧的仓库绑定 JSON，保留实际 URL 和数字身份")
     parser.add_argument("--installed-knowledge-digest", help="已登记项目的安装知识清单 SHA-256")
+    parser.add_argument("--installed-platform-commit", help="App 安装资产的定版源码提交")
     parser.add_argument("--phase-planning", action="store_true", help="显式登记固定阶段实验的规划接口；不授予派发权限")
     parser.add_argument("--catalog-commit", default=CATALOG_COMMIT,
                         help="受信安装侧登记的规则目录提交；默认保留本地校准目录版本")
@@ -497,6 +503,8 @@ def main(argv: list[str] | None = None) -> int:
         _require(args.installed_knowledge_digest is None or args.product_id is not None
                  and re.fullmatch(r"[a-f0-9]{64}", args.installed_knowledge_digest),
                  "INSTALLED_KNOWLEDGE_REQUIRES_REGISTRATION")
+        _require(args.installed_platform_commit is None or args.review_request is not None and
+                 re.fullmatch(r"[a-f0-9]{40}", args.installed_platform_commit), "PRODUCT_INSTALLED_PLATFORM_COMMIT_INVALID")
         github_repository = None
         if args.github_repository is not None:
             _require(args.product_id is not None and len(args.github_repository) <= 1024,
@@ -514,7 +522,8 @@ def main(argv: list[str] | None = None) -> int:
                                              candidate_root=args.candidate_root, input_provenance=args.input_provenance, product_id=args.product_id,
                                              catalog_commit=args.catalog_commit, phase_planning=args.phase_planning,
                                              github_repository=github_repository,
-                                             installed_knowledge_digest=args.installed_knowledge_digest)
+                                             installed_knowledge_digest=args.installed_knowledge_digest,
+                                             installed_platform_commit=args.installed_platform_commit)
         else:
             _require(all(value is not None for value in (args.baseline, args.candidate, args.goal)),
                      "RELEASE_ARGUMENTS_REQUIRED")

@@ -49,6 +49,7 @@ interface AppConfig {
   readonly model: RuntimeConfig["model"];
   readonly registry_python?: string;
   readonly graph_python?: string;
+  readonly installed_platform_commit?: string;
   readonly port?: number;
   readonly projects: readonly ProjectConfig[];
 }
@@ -86,6 +87,8 @@ async function loadAppConfig(filename:string):Promise<AppConfig> {
   if(!config||!Array.isArray(config.projects)||config.projects.length<1||
     config.projects.some(project=>!project||project.change_intents_file!==undefined&&
       (typeof project.change_intents_file!=="string"||!project.change_intents_file.trim()))||
+    (config.installed_platform_commit!==undefined&&(typeof config.installed_platform_commit!=="string"||
+      !/^[a-f0-9]{40}$/.test(config.installed_platform_commit)||config.installed_platform_commit==="0".repeat(40)))||
     (config.port!==undefined&&(!Number.isInteger(config.port)||config.port<0||config.port>65_535)))
     throw new GitHubAppError("GITHUB_APP_CONFIG_INVALID");
   return config;
@@ -241,7 +244,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       const changeIntents = project.change_intents_file === undefined ? undefined :
         JSON.parse(await privateText(configFile(project.change_intents_file)));
       const assembler = new GitHubReleaseAssembler({ admission, source: github, request: project.request,
-        phasePlanning: project.phase_planning, python: registryPython, scratchDirectory, changeIntents });
+        phasePlanning: project.phase_planning, python: registryPython, scratchDirectory, changeIntents,
+        ...(config.installed_platform_commit ? {installedPlatformCommit:config.installed_platform_commit} : {}) });
       const runtime = new Runtime({ databaseUrl, model: config.model, plannerPrompt, registeredProject: admission.profile,
         registeredRunFence: { admit: reviews.admitRuntime.bind(reviews), mayDispatch: reviews.runtimeMayDispatch.bind(reviews),
           leaseCurrent:reviews.runtimeLeaseCurrent.bind(reviews) } });

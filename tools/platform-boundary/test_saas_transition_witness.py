@@ -50,11 +50,12 @@ class TransitionWitnessTest(unittest.TestCase):
             transition_witness(self.case, self.ops, self.qa, self.version)
 
     def test_change_requires_exact_acknowledged_executor_pair(self):
-        current, prior = next(iter(_READ_COMPATIBILITY.items()))
         handoff = {"binding_digest": "plan"}
-        binding = {"executor_digest": prior, "plan_binding_digest": "plan"}
-        self.assertEqual(_verify_recorded_plan(binding, handoff, current), handoff)
-        with self.assertRaisesRegex(EvidenceError, "QA_PHASE_EXECUTION_BASIS_CHANGED"):
-            _verify_recorded_plan(binding, handoff, "0" * 64)
-        with self.assertRaisesRegex(EvidenceError, "QA_PHASE_EXECUTION_BASIS_CHANGED"):
-            _verify_recorded_plan(binding, {"binding_digest": "different-plan"}, current)
+        for current, prior_versions in _READ_COMPATIBILITY.items():
+            for prior in prior_versions:
+                binding = {"executor_digest": prior, "plan_binding_digest": "plan"}
+                self.assertEqual(_verify_recorded_plan(binding, handoff, current), handoff)
+                with self.assertRaisesRegex(EvidenceError, "QA_PHASE_EXECUTION_BASIS_CHANGED"):
+                    _verify_recorded_plan(binding, handoff, "0" * 64)
+                with self.assertRaisesRegex(EvidenceError, "QA_PHASE_EXECUTION_BASIS_CHANGED"):
+                    _verify_recorded_plan(binding, {"binding_digest": "different-plan"}, current)

@@ -65,17 +65,25 @@ class ProductGitReader(LocalGitReader):
     def read(self, commit: str, path: str) -> bytes:
         return super().read(commit, self.physical_path(path))
 
-    def binding(self, baseline: str, candidate: str, egap_root: Path) -> dict:
-        """分别冻结产品 B/C 的树身份和装配器安装版本；不使用 EGAP HEAD 代替 SUT。"""
+    def binding(self, baseline: str, candidate: str, egap_root: Path, *, installed_platform_commit: str | None = None) -> dict:
+        """产品身份来自 Git 对象。Gitless 部署可用 GitHub App 的安装版本记录装配器来源。"""
         def revision(commit: str) -> dict:
             if not re.fullmatch(r"[a-f0-9]{40}", commit):
                 raise MaterialError("PRODUCT_COMMIT_INVALID")
             return {"commit": commit, "tree": self._git("rev-parse", commit + "^{tree}").decode().strip()}
         github = self.github_repository
+        if installed_platform_commit is not None:
+            if not github or not re.fullmatch(r"[a-f0-9]{40}", installed_platform_commit) or installed_platform_commit == "0" * 40:
+                raise MaterialError("PRODUCT_INSTALLED_PLATFORM_COMMIT_INVALID")
+            if (egap_root / ".git").exists() and LocalGitReader(egap_root)._git("rev-parse", "HEAD").decode().strip() != installed_platform_commit:
+                raise MaterialError("PRODUCT_INSTALLED_PLATFORM_COMMIT_MISMATCH")
+            platform_commit = installed_platform_commit
+        else:
+            platform_commit = LocalGitReader(egap_root)._git("rev-parse", "HEAD").decode().strip()
         return {"schema_version": 2 if github else 1, "product_id": self.profile["id"],
             "repository_url": self.repository_url, "logical_prefix": self.prefix,
             "baseline": revision(baseline), "candidate": revision(candidate),
-            "egap_commit": LocalGitReader(egap_root)._git("rev-parse", "HEAD").decode().strip(),
+            "egap_commit": platform_commit,
             "authority": "REGISTERED_GITHUB_ADVISORY_SOURCE" if github else "OPERATOR_REGISTERED_LOCAL_CHECKOUT",
             "remote_attestation": False,
             **({"github_repository": {key: github[key] for key in ("installation_id", "repository_id")}} if github else {})}

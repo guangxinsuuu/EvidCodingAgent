@@ -29,6 +29,7 @@ export interface ReviewAssemblyOptions {
   readonly python: string;
   readonly scratchDirectory: string;
   readonly changeIntents?: unknown;
+  readonly installedPlatformCommit?: string;
 }
 
 type GitHubRepositoryBinding={repository_url:string;installation_id:string;repository_id:string};
@@ -43,10 +44,12 @@ export class GitHubReleaseAssembler {
   readonly #changeIntents?: GitHubChangeIntents;
 
   constructor(private readonly options: ReviewAssemblyOptions) {
-    const { source, admission, request, phasePlanning } = options;
+    const { source, admission, request, phasePlanning, installedPlatformCommit } = options;
     const repository = admission.profile.repository;
     if (repository.kind !== "GITHUB_PULL_REQUEST" || request.goal.trim() !== request.goal ||
-        repository.repository_url !== undefined && repository.repository_url !== source.repositoryUrl)
+        repository.repository_url !== undefined && repository.repository_url !== source.repositoryUrl ||
+        installedPlatformCommit !== undefined && (!repository.repository_url || !/^[a-f0-9]{40}$/.test(installedPlatformCommit) ||
+          installedPlatformCommit === "0".repeat(40)))
       throw new GitHubAppError("GITHUB_ASSEMBLY_PROJECT_INVALID");
     // 借用共享请求协议验证部署模板。实际 PR 的身份和 Git 版本只在 prepare 时放入。
     this.#template = parseReviewRequest({ schema_version: 1, request_id: "template", revision: 1,
@@ -59,11 +62,12 @@ export class GitHubReleaseAssembler {
     // 配置目录本身属于受信安装修订。同 SHA 的意图更新在下一次有效 PR 观察中会登记新 Run。
     this.scope = Object.freeze({ scope_sha256: admission.scopeDigest, target_refs: repository.allowed_target_refs,
       profile_sha256: digest({ profile: admission.profileDigest, request: this.#template, phasePlanning,
+        ...(installedPlatformCommit ? { installed_platform_commit: installedPlatformCommit } : {}),
         ...(this.#changeIntents ? { change_intents: this.#changeIntents.catalogDigest } : {}) }) });
   }
 
   async prepare(review: RegisteredPullRequestReview, predecessorRunId: string | null): Promise<FrozenReviewInputs> {
-    const { source, admission, phasePlanning, python, scratchDirectory } = this.options;
+    const { source, admission, phasePlanning, python, scratchDirectory, installedPlatformCommit } = this.options;
     const registered = admission.profile.repository;
     const { snapshot } = review;
     if (registered.kind !== "GITHUB_PULL_REQUEST" || review.scope_sha256 !== this.scope.scope_sha256 ||
@@ -99,11 +103,13 @@ export class GitHubReleaseAssembler {
       const githubBinding=registered.repository_url ? {repository_url:registered.repository_url,
         installation_id:registered.installation_id,repository_id:registered.repository_id} : undefined;
       await assembleBundle(python, requestFile, bundleFile, gitDirectory, admission.profile.product_id,
-        admission.profile.business_pack.knowledge, phasePlanning, githubBinding);
+        admission.profile.business_pack.knowledge, phasePlanning, githubBinding, installedPlatformCommit);
       if ((await stat(bundleFile)).size > 2 * 1024 * 1024) throw new GitHubAppError("GITHUB_BUNDLE_TOO_LARGE", 409);
       const bundle = validateBundle(JSON.parse(await readFile(bundleFile, "utf8")));
       if (bundle.baseline_sha !== baseline || bundle.candidate_sha !== snapshot.candidate_sha ||
-          digest(bundle.review_request) !== digest(request)) throw new GitHubAppError("GITHUB_ASSEMBLY_IDENTITY_MISMATCH", 409);
+          digest(bundle.review_request) !== digest(request) ||
+          installedPlatformCommit !== undefined && bundle.product_binding?.egap_commit !== installedPlatformCommit)
+        throw new GitHubAppError("GITHUB_ASSEMBLY_IDENTITY_MISMATCH", 409);
       const task = admission.freezeTask(bundle, { kind: "GITHUB_PULL_REQUEST", installation_id: snapshot.installation_id,
         repository_id: snapshot.repository_id, pull_request: snapshot.pull_request,
         target_ref: snapshot.target_ref, target_commit: snapshot.target_sha });
@@ -117,7 +123,7 @@ export class GitHubReleaseAssembler {
 
 async function assembleBundle(python: string, requestFile: string, bundleFile: string, sourceDirectory: string,
   productId: string, knowledge: { revision: string; sha256: string }, phasePlanning: boolean,
-  githubBinding?: GitHubRepositoryBinding): Promise<void> {
+  githubBinding?: GitHubRepositoryBinding, installedPlatformCommit?: string): Promise<void> {
   try {
     // 子进程用已冻结的知识包摘要核对安装文件。旧目录 commit 仍是来源标识，
     // 但 App 部署无需获取它的 Git 对象。候选和基线始终来自独立的临时对象库。
@@ -126,6 +132,7 @@ async function assembleBundle(python: string, requestFile: string, bundleFile: s
       "--catalog-commit", knowledge.revision, "--installed-knowledge-digest", knowledge.sha256,
       "--input-provenance", "REGISTERED_EXTERNAL_PRODUCT",
       ...(githubBinding ? ["--github-repository",JSON.stringify(githubBinding)] : []),
+      ...(installedPlatformCommit ? ["--installed-platform-commit", installedPlatformCommit] : []),
       ...(phasePlanning ? ["--phase-planning"] : [])], { cwd: root, timeout: 65_000, maxBuffer: 32_768,
       env: { PATH: process.env["PATH"], LANG: "C.UTF-8" } });
   } catch (error) {

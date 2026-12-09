@@ -1,9 +1,12 @@
 """独立产品身份与路径映射验证；不运行产品代码，不访问 GitHub。"""
+import json
+import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 import unittest
 
+from tools.registry.installed_knowledge import INSTALLATIONS
 from tools.registry.product_repository import ProductGitReader
 from tools.registry.reference_resolver import MaterialError
 from tools.registry.release_assembler import assemble_review_request
@@ -91,3 +94,32 @@ class ProductRepositoryTests(unittest.TestCase):
         with self.assertRaisesRegex(MaterialError, "SOURCE_SYMLINK_FORBIDDEN"):
             assemble_review_request(ROOT, self.request(), candidate_root=self.repo,
                 input_provenance="REGISTERED_EXTERNAL_PRODUCT", product_id="evid-support")
+
+    def test_github_packages_read_installed_knowledge_and_git_product_without_platform_git(self):
+        with tempfile.TemporaryDirectory() as packaged:
+            installation = Path(packaged).resolve()
+            name = INSTALLATIONS["saas-support"]
+            manifest = json.loads((ROOT / name).read_bytes())
+            knowledge = manifest["binding"]["knowledge"]
+            for asset in (name, *manifest["files"]["knowledge"]):
+                target = installation / asset
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(ROOT / asset, target)
+            registration = {"repository_url": ORIGIN, "installation_id": "12", "repository_id": "73"}
+            platform = "d" * 40
+            common = {"candidate_root": self.repo, "product_id": "evid-support",
+                      "input_provenance": "REGISTERED_EXTERNAL_PRODUCT", "catalog_commit": knowledge["revision"],
+                      "installed_knowledge_digest": knowledge["sha256"], "installed_platform_commit": platform}
+            self.assertFalse((installation / ".git").exists())
+            bundle = assemble_review_request(installation, self.request(), **common, github_repository=registration)
+            source = bundle["product_binding"]
+            self.assertEqual(source["egap_commit"], platform)
+            self.assertEqual(source["github_repository"], {"installation_id": "12", "repository_id": "73"})
+            self.assertEqual(source["candidate"]["tree"], self.git("rev-parse", self.candidate + "^{tree}"))
+            self.assertIn("rule:R3", {material["material_ref"] for material in bundle["materials"]})
+            self.assertFalse(source["remote_attestation"])
+            self.assertEqual(bundle["evaluation_status"], "NOT_RUN")
+            with self.assertRaisesRegex(MaterialError, "INSTALLED_PLATFORM_REQUIRES_GITHUB_REGISTRATION"):
+                assemble_review_request(installation, self.request(), **common)
+            with self.assertRaisesRegex(MaterialError, "PRODUCT_INSTALLED_PLATFORM_COMMIT_MISMATCH"):
+                assemble_review_request(ROOT, self.request(), **common, github_repository=registration)
