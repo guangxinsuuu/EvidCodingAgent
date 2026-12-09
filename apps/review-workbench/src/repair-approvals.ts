@@ -3,7 +3,7 @@ import type {Pool,PoolClient} from "pg";
 import {digest} from "@egap/verify-runtime/review-inputs";
 import {ReviewError,type Actor} from "./types.js";
 import type {LocalRepairBrief} from "./repair-follow-up.js";
-import {usesCheckedScopeAdapter,isRepairScopeRequest,type RepairScopeRequest} from "./repair-scope-request.js";
+import {anchoredScopeRepairAdapter,isRepairScopeRequest,referenceScopeRepairAdapter,usesCheckedScopeAdapter,type RepairScopeRequest} from "./repair-scope-request.js";
 
 export interface LocalRepairPolicy {
   approver_actor_id:string;
@@ -215,7 +215,7 @@ export class RepairApprovalStore {
     });
   }
 
-  /** 受信启动器登记待审对象。续单须绑定原范围请求，只增加一次待审机会，不继承人员决定。 */
+  /** 受信启动器登记待审对象。一次续单绑定已结算的原范围请求或受支持的定位纠正。 */
   async install(readCurrent:()=>Promise<LocalRepairBrief>,policy:LocalRepairPolicy,expectedId?:string,
     continuationOf?:string):Promise<string> {
     const base=makeReviewObject(await readCurrent(),policy);
@@ -227,7 +227,7 @@ export class RepairApprovalStore {
       const current=async()=>(await c.query<{id:string}>("SELECT id FROM egap_repair_reviews.approvals "+
         "WHERE review_run_id=$1 AND continuation_of IS NOT DISTINCT FROM $2",slot)).rows[0];
       const existing=await current();
-      if(continuationOf&&!existing)await this.assertScopeContinuation(c,continuationOf,reviewed);
+      if(continuationOf&&!existing)await this.assertContinuation(c,continuationOf,reviewed);
       const inserted=await c.query(`INSERT INTO egap_repair_reviews.approvals(id,review_run_id,reviewed_object,continuation_of)
         VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,[id,reviewed.brief.review_run_id,reviewed,continuationOf??null]);
       const active=await current();
@@ -242,7 +242,7 @@ export class RepairApprovalStore {
   }
 
   /** 仅一次续单。原尝试已结算且未生成候选，新通道和原代码范围仍交同一负责人确认。 */
-  private async assertScopeContinuation(c:PoolClient,priorId:string,next:RepairReviewObject) {
+  private async assertContinuation(c:PoolClient,priorId:string,next:RepairReviewObject) {
     const before=await this.lock(c,priorId),prior=before.reviewed_object;
     requireThat(!prior.continuation_of&&!prior.brief.follow_up&&!next.brief.follow_up&&before.decision?.decision==="APPROVED"&&
       before.decision.actor_ref===prior.approver_actor_id&&
@@ -253,7 +253,7 @@ export class RepairApprovalStore {
       digest(prior.allowed_paths)===digest(next.allowed_paths)&&next.budget.max_run_seconds<=prior.budget.max_run_seconds&&
       next.approval_ttl_seconds<=prior.approval_ttl_seconds&&usesCheckedScopeAdapter(next.approved_provider?.adapter)&&
       digest(prior.approved_provider??null)!==digest(next.approved_provider),"REPAIR_CONTINUATION_OUTSIDE_SCOPE");
-    const {behavior_context:_old,...oldObligation}=prior.brief.recheck;
+    const {behavior_context:oldContext,...oldObligation}=prior.brief.recheck;
     const {behavior_context:context,...newObligation}=next.brief.recheck;
     requireThat(context&&digest(oldObligation)===digest(newObligation),"REPAIR_CONTINUATION_ORIGINALS_CHANGED");
     const reservation=localRepairReservation(prior);
@@ -267,7 +267,13 @@ export class RepairApprovalStore {
       row.dispatch_at.getTime()<Date.parse(before.decision.expires_at??""),"REPAIR_CONTINUATION_PRIOR_OUTCOME_REQUIRED");
     validateRepairDispatchReceipt(row.receipt);
     assertRepairProvider(prior,row.receipt.provider);
-    requireThat(row.receipt.result.status==="SCOPE_CHANGE_REQUEST","REPAIR_CONTINUATION_SCOPE_REQUEST_REQUIRED");
+    const result=row.receipt.result;
+    // v7 的模型文本位置已确定被拒绝，可以换成 v8 的真实坐标。续单不得新增上下文、
+    // 扩大写入范围、沿用旧批准或动用此出口重试 UNKNOWN。
+    const anchorCorrection=result.status==="PROPOSAL_REJECTED"&&result.code==="REPAIR_CODEX_EDIT_NOT_UNIQUE"&&
+      prior.approved_provider?.adapter===anchoredScopeRepairAdapter&&next.approved_provider?.adapter===referenceScopeRepairAdapter&&
+      digest(oldContext??null)===digest(context);
+    requireThat(result.status==="SCOPE_CHANGE_REQUEST"||anchorCorrection,"REPAIR_CONTINUATION_SCOPE_REQUEST_REQUIRED");
   }
 
   private target(id:string,actor?:Actor):Installation {

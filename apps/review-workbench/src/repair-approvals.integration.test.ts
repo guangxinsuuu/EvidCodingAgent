@@ -42,7 +42,7 @@ function briefFor(tenant:string):PhaseRepairBrief {
   return {...body,brief_ref:"repair-brief:"+fingerprint,brief_digest:fingerprint};
 }
 
-async function setup(t:TestContext,ttl=3600,source?:Pick<PhaseRepairBrief,"source"|"proposed_source_paths">,
+async function setup(t:TestContext,ttl=3600,source?:Pick<PhaseRepairBrief,"source"|"proposed_source_paths">&Partial<Pick<PhaseRepairBrief,"recheck">>,
   maxRunSeconds=90,provider?:LocalRepairPolicy["provider"],followUp?:LocalRepairBrief["follow_up"]) {
   const webStore=new ReviewStore(databaseUrl!),store=new RepairApprovalStore(webStore.pool);
   const owner:Actor={id:"repair-source:"+randomUUID(),display_name:"协议测试负责人",role:"SOURCE",tenant_id:"repair-test:"+randomUUID()};
@@ -109,6 +109,38 @@ pgTest("原范围请求结算后只有一份待审续单。旧授权不能派发
   } finally {
     for(const table of ["events","commands","attempts","approvals"])
       await f.webStore.pool.query("DELETE FROM egap_repair_reviews."+table+" WHERE "+(table==="approvals"?"id":"approval_id")+"=$1",[id]);
+  }
+});
+
+pgTest("已结算的错误定位只换坐标协议并要求同一负责人作出新的决定",async t=>{
+  const original={adapter:"codex-local-stdio.v7",execution_mode:"live",identity_digest:"7".repeat(64)} as const;
+  const provider={adapter:"codex-local-stdio.v8",execution_mode:"live",identity_digest:"8".repeat(64)} as const;
+  const seed=briefFor("fixture"),observation={status:"failed" as const,error_present:true,prediction_count:null,entry_pending:false,entry_present:false};
+  const side={qa_material_ref:"test:qa",qa_sha256:"a".repeat(64),invalid_input:observation,valid_control:observation};
+  const behavior={kind:"READ_ONLY_SCOPED_REPAIR_BEHAVIOR" as const,rule:{material_ref:"rule:ML.INVALID_IMAGE",
+    sha256:"b".repeat(64),excerpt:"定版验收文字"},baseline:side,candidate:side};
+  const f=await setup(t,3600,{source:seed.source,proposed_source_paths:seed.proposed_source_paths,
+    recheck:{...seed.recheck,behavior_context:behavior}},90,original);
+  await f.store.decide(f.id,f.owner,f.approval());
+  const reservation=localRepairReservation(f.store.executionObject(f.id));
+  await f.store.reserve(reservation);
+  const sent=await f.store.beginDispatch(reservation,original);
+  await f.store.settleDispatch(reservation,sent.dispatch_id!,{provider:original,
+    result:{status:"PROPOSAL_REJECTED",code:"REPAIR_CODEX_EDIT_NOT_UNIQUE"},
+    usage:{input_tokens:25,output_tokens:4},business_verified:false,release_authorized:false});
+  const {brief_ref:_ref,brief_digest:_digest,...body}=f.brief;
+  const different={...body,recheck:{...body.recheck,behavior_context:{...behavior,rule:{...behavior.rule,excerpt:"替换的规则"}}}};
+  const key=digest(different);
+  await assert.rejects(f.store.install(async()=>({...different,brief_ref:"repair-brief:"+key,brief_digest:key}),
+    {...f.policy,provider},undefined,f.id),code("REPAIR_CONTINUATION_SCOPE_REQUEST_REQUIRED"));
+  const next=await f.store.install(f.read,{...f.policy,provider},undefined,f.id);
+  try {
+    assert.equal((await f.store.view(next,f.owner)).decision_record,null);
+    await assert.rejects(f.store.reserve(localRepairReservation(f.store.executionObject(next))),code("REPAIR_APPROVAL_INACTIVE"));
+    assert.equal((await f.store.outcome(reservation))?.result.status,"PROPOSAL_REJECTED");
+  } finally {
+    for(const table of ["events","commands","attempts","approvals"])
+      await f.webStore.pool.query("DELETE FROM egap_repair_reviews."+table+" WHERE "+(table==="approvals"?"id":"approval_id")+"=$1",[next]);
   }
 });
 
