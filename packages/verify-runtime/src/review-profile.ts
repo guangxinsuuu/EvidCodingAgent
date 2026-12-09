@@ -5,7 +5,7 @@ import { bindInstalledAssertion,bindInstalledExperimentContrast } from "./capabi
 import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./paired-inputs.js";
 import { sourceInvestigation } from "./source-investigation.js";
 import { admissionControlForecast, admissionForecastFields, primaryAdmissionEffect, uniqueAdmissionContrast } from "./business-packs/saas-support-admission-effect.js";
-import { investigationReadingFocus, investigationReadCatalog } from "./investigation-reading.js";
+import { investigationReadingFocus, investigationReadCatalog, modelReadWindows } from "./investigation-reading.js";
 import {phaseResultReadStatus,saasAdmissionClosureProfile,saasWordingReviewProfile} from "./phase-result-source.js";
 import {repairRecheckReadStatus} from "./repair-recheck-source.js";
 import {assessPhaseFinding} from "./phase-finding.js";
@@ -248,7 +248,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
   // 计划起草/收尾可能已没有 READ 额度。此时窗口只是不可调用的导航，发送几十个
   // 坐标会挤占真实规则与观察的上下文；仅收起窗口菜单，材料身份、缺项及所有
   // 已读正文继续保留。后续进入有 READ 权限的修正状态会重新投影同一准确目录。
-  const readCatalog=capabilityFirst(state) && readAvailable ? investigationReadCatalog(bundle,state,grounded) : [];
+  const readCatalog=capabilityFirst(state) && readAvailable ? modelReadWindows(investigationReadCatalog(bundle,state,grounded)) : [];
   // 修正反馈置于上下文前部；READ/缓存命中会改 latest_feedback，但不会清除拒绝说明。
   // 历史记录没有快照时回退旧反馈/草案，不给历史失败虚构新的纠错证据。
   const rejection=state.review_repair?.latest_rejection;
@@ -679,7 +679,7 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
       const catalog=investigationReadCatalog(bundle,state,grounded);
       branch.then.properties.payload = capabilityFirst(state) ? {
         type:"object",additionalProperties:false,required:["window_ref"],properties:{window_ref:{type:"string",
-          ...(catalog.length ? {enum:catalog.map(window=>window.window_ref)} : {})}},
+          ...(catalog.length ? {enum:modelReadWindows(catalog).map(window=>window.window_ref)} : {})}},
       } : { oneOf: catalog.map(window=>({type:"object",additionalProperties:false,
           required:["material_ref","start_line","end_line"],properties:{material_ref:{const:window.material_ref},
             start_line:{const:window.start_line},end_line:{const:window.end_line}}})) };
@@ -761,7 +761,10 @@ export function expandReviewModelBody(body: Json, bundle?: ReleaseBundle, state?
   if(body.action_kind==="READ" && bundle && state && capabilityFirst(state) && "window_ref" in payload) {
     // 不修正模型拼错的引用，不允许显式坐标与别名争夺身份。无效原文留给共享解析器拒绝。
     if(Object.keys(payload).length!==1 || typeof payload.window_ref!=="string")return body;
-    const matches=investigationReadCatalog(bundle,state,grounded).filter(window=>window.window_ref===payload.window_ref);
+    const catalog=investigationReadCatalog(bundle,state,grounded);
+    // 历史原响应仍携带长 ID。两种形状都必须从当前冻结目录找到唯一窗口，不能从前缀推测坐标。
+    const refs=payload.window_ref.startsWith("w:")?modelReadWindows(catalog):catalog;
+    const matches=refs.filter(window=>window.window_ref===payload.window_ref);
     if(matches.length!==1)return body;
     const {material_ref,start_line,end_line}=matches[0]!;
     return {...body,payload:{material_ref,start_line,end_line}};
@@ -901,7 +904,7 @@ After grounding a rule, SELECT_CAPABILITY: choose an existing OPEN hypothesis, a
 NOVEL_CHECK requires gap_spec version=1 bound to an existing OPEN hypothesis, a read eligible requirement, an observed diff and the installed capability. Name the actual missing input field, unsupported enum value, missing observation or missing stage. INVOCATION_MASKS_CHANGE requires an explicit exclusion in the read invocation analysis; NOT_ESTABLISHED is not an exclusion. NO_REGISTERED_CAPABILITY is only for a scope with no installed applicable contract. A supported tool not yet executed, an unknown business result or absent execution permission is not a capability gap: continue PLAN_DRAFT when a current selection can obtain the evidence. Runtime does not execute during planning. Explain why the missing interface is necessary; the explanation remains unverified. Omit outer requirement_refs/hypothesis_refs and hypothesis_updates on NOVEL_CHECK; Runtime copies exact gap_spec scope and supplies an empty update list. Concrete rejections share the same finite repair pool as selection and planning. A corrected limitation remains a proposal for review, not proof that no alternative tool exists.
 When source_investigation includes invocation_relevance, inspect its exact argument conditions and excluded observations. MASKED means equal contributions of every edited expression under all registered invocation profiles feeding that observation; it is not a passing candidate. NOT_ESTABLISHED means the analyzer cannot prove exclusion, not that your plan has test value. If admission_effect supplies DIFFERENT and SAME forecasts under registered profiles, use the direct Job observation with the DIFFERENT profile as main and the SAME profile as control. NEW_JOB predicts true and REUSE_JOB predicts false. Explain the edited guard and verify the forecast with a real experiment. The forecast never changes the rule's expected value.
 Some read_receipts use content_view with ORDERED_JSONL_TABLES_V1: each table's rows follow its columns in order; literal records and block order preserve the exact original JSONL. No content is summarized. RELATED_DEFINITION read windows identify lexical matches to local helper functions, not proven calls. Read a specific helper to answer an unresolved question instead of loading unrelated module setup.
-For READ, select exactly one window_ref from material_index.read_windows. Its name identifies the material, function or purpose and exact range. Runtime resolves only that selected window; do not supply line coordinates or invent a window. investigation_focus restricts the menu only while a required investigation prerequisite is missing. After it is met, choose further source reads only for an unresolved question. A helper that is available in read_windows is an information gap to investigate, not a missing execution capability.
+For READ, select exactly one window_ref from material_index.read_windows. Use the accompanying material, purpose, source scope and line range to choose it. A window_ref can be opaque. Runtime resolves only that selected window; do not supply line coordinates or invent a window. investigation_focus restricts the menu only while a required investigation prerequisite is missing. After it is met, choose further source reads only for an unresolved question. A helper that is available in read_windows is an information gap to investigate, not a missing execution capability.
 working_evidence separates the full ledger from this turn's receipt bodies. OMITTED_RECALL_AVAILABLE is only a provenance/coordinate record, not a content summary. To inspect omitted detail, READ its exact RECALL_RECEIPT window. It reauthorizes access and returns the original observation, preserving selection/plan basis when hypotheses are unchanged; it consumes a decision and no-progress allowance, not a new READ reservation. New source reads still invalidate selection. Rules and business observations stay pinned; a soft byte limit is not a token-window guarantee. Do not infer absent facts from an omitted body.
 For SELECT_CAPABILITY omit outer requirement_refs/hypothesis_refs: Runtime copies your selected references. Omit hypothesis_updates on SELECT_CAPABILITY, PLAN_DRAFT and ACCEPT_PLAN: Runtime supplies the fixed empty array. Use UPDATE_DIRECTION separately when new evidence warrants a hypothesis change. If no hypotheses exist yet, omit outer hypothesis_refs. Selection errors return concrete issue paths and allowed references.
 For changed_fields copy literal anchors from the selected diff's changed_field_anchors. Do not invent a dotted property path to paraphrase a bracket/get expression. Anchors prove only a text reference; they do not establish business relevance.

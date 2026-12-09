@@ -122,3 +122,16 @@ export function investigationReadCatalog(bundle:ReleaseBundle,state:RunState,gro
     })));
   return [...fresh,...recall];
 }
+
+/**
+ * 大目录中，模型 Schema 和材料索引会各发送一遍窗口 ID。短引用只省去重复的人类标签及部分摘要；
+ * 版本侧、路径、函数、用途和范围仍由材料及窗口字段提供。回看 ID 保留给已读原件的引用。
+ * 有歧义时使用原目录，保证同一响应只有一个可展开的坐标。
+ */
+export function modelReadWindows(catalog:ReturnType<typeof investigationReadCatalog>) {
+  if(catalog.length<20)return catalog;
+  const compact=catalog.map(window=>window.purpose==="RECALL_RECEIPT"?window:{
+    ...window,window_ref:"w:"+window.window_ref.slice(-32,-16),
+  });
+  return new Set(compact.map(window=>window.window_ref)).size===catalog.length?compact:catalog;
+}

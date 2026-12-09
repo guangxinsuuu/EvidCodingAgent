@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import {investigationReadCatalog,investigationReadingFocus} from "./investigation-reading.js";
+import {investigationReadCatalog,investigationReadingFocus,modelReadWindows} from "./investigation-reading.js";
 import { test } from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { parseReviewDecisionProposal, reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
@@ -170,6 +170,31 @@ test("模型窗口引用来自当前上下文并精确展开，原文及共享�
   assert.ok((source.read_windows as Json[]).some(w=>w.window_ref===window.window_ref));
   assert.equal(check(body("READ",expanded.payload)),false,"原生模型接口仅生成一次准确引用");
   assert.doesNotThrow(()=>full(f,body("READ",expanded.payload)),"共享协议和历史原坐标提案仍可被解析");
+});
+
+test("大目录为模型压缩窗口引用，所有可读范围和精确绑定均保留",()=>{
+  const f=fixture();
+  const source=f.bundle.materials.find(m=>m.material_ref==="source:changed")!;
+  for(let n=0;n<32;n++){
+    const content=`def related_${n}():\n    return changed\n`;
+    f.bundle.materials.push({...source,material_ref:`source:related-${n}`,path:`dependencies/related_${n}.py`,content,sha256:sha(content)});
+  }
+  const catalog=investigationReadCatalog(f.bundle,f.state,f.grounded),compact=modelReadWindows(catalog);
+  assert.equal(compact.length,catalog.length);
+  assert.deepEqual(compact.map(({window_ref,...window})=>window),catalog.map(({window_ref,...window})=>window));
+  assert.ok(Buffer.byteLength(JSON.stringify(compact))<Buffer.byteLength(JSON.stringify(catalog)));
+  const target=compact.find(window=>window.material_ref==="source:related-22")!;
+  assert.match(target.window_ref,/^w:[0-9a-f]{16}$/);
+  const bodyWire=body("READ",{window_ref:target.window_ref});
+  const validator=validate(f);
+  assert.equal(validator(bodyWire),true,JSON.stringify(validator.errors));
+  const view=contextView(f.bundle,f.state),found=(view.material_index as Json[]).find(item=>item.material_ref===target.material_ref);
+  assert.ok((found?.read_windows as Json[]).some(window=>window.window_ref===target.window_ref));
+  const coordinates={material_ref:target.material_ref,start_line:target.start_line,end_line:target.end_line};
+  assert.deepEqual(full(f,bodyWire).payload,coordinates);
+  assert.deepEqual(full(f,body("READ",{window_ref:catalog[compact.indexOf(target)]!.window_ref})).payload,coordinates);
+  f.state.run_id="aaaaaaa1-1111-4111-8111-111111111112";
+  assert.throws(()=>full(f,bodyWire));
 });
 
 test("窗口引用不能跨候选、Run、材料变化或已读状态复用，也不能夹带矛盾坐标",()=>{
