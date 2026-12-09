@@ -23,11 +23,21 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
   const boundRule=fault==="bound_rule_intake"||fault==="bound_rule_budget";
   const automaticIntake=boundRule||fault==="automatic_intake"||fault==="intake_unknown"||fault==="report_unknown";
   const contexts:Json[]=[],bodies:Json[]=[];let reportAttempts=0;
+  let sawRecallOnly=false;
   const model=createServer(async(req,res)=>{
     res.setHeader("content-type","application/json");
     if(req.url==="/api/tags"){res.end(JSON.stringify({models:[{name:"finding-protocol-stub",digest:"f".repeat(64)}]}));return;}
     let text="";for await(const chunk of req)text+=String(chunk);
     const request=JSON.parse(text),view=JSON.parse(request.messages[1].content).context_view as Json;contexts.push(view);
+    if(fault==="bound_rule_intake"){
+      const navigation=view.read_navigation as Json;
+      const windows=(view.material_index as Json[]).flatMap(row=>row.read_windows as Json[]);
+      const descriptors=(request.format.oneOf as Json[]).map(branch=>branch.properties as Json);
+      const read=descriptors.find(branch=>(branch.action_kind as Json).const==="READ");
+      const refs=(((read?.payload as Json|undefined)?.properties as Json|undefined)?.window_ref as Json|undefined)?.enum;
+      sawRecallOnly=navigation.mode==="RECALL_ONLY"&&windows.length>0&&windows.every(window=>window.purpose==="RECALL_RECEIPT")&&
+        Array.isArray(refs)&&refs.length===windows.length&&windows.every(window=>refs.includes(window.window_ref));
+    }
     const basis=(view.finding_assessment as Json|undefined)?.basis as Json|undefined;
     const initial=!(view.hypotheses as unknown[]).length;
     const restricted=(view.investigation_focus as Json).restricted_material_refs as string[]|null;
@@ -165,6 +175,7 @@ for(const fault of Object.keys(faults) as (keyof typeof faults)[])test("PG + MCP
   assert.equal(saved.review_close_calls_reserved??0,usedClose?1:0);assert.equal(saved.reads_used,reads);
   if(fault==="bound_rule_intake"){
     assert.equal(contexts.length,1);
+    assert.equal(sawRecallOnly,true,"预算耗尽后原件回看与生成 Schema 保留相同的精确窗口");
     const first=contexts[0]!;
     assert.equal(first.model_context_projection,"BOUND_SCOPED_FINDING_CONTEXT_V1");
     assert.equal(((first.finding_assessment as Json).basis as Json).ref,basis.ref);

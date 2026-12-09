@@ -318,6 +318,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
         requirement_refs: bundle.requirement_refs, evidence_refs: base.allowed_evidence_refs },
       planning_stage: reviewPlanningStage(bundle,state),
       read_navigation:{status:readAvailable ? "AVAILABLE" : "NOT_AVAILABLE_THIS_DECISION",
+        mode:readAvailable ? state.reads_used>=state.limits.reads ? "RECALL_ONLY" : "FRESH_OR_RECALL" : null,
         scope:"Navigation only; original materials, evidence receipts and unresolved gaps are unchanged."},
       clarification_policy:reviewClarificationPolicy(bundle,state,grounded),
       planning_semantics_version:2,
@@ -374,6 +375,8 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
     return ready||state.reads_used>=state.limits.reads ? ["STOP"] : ["READ","STOP"];
   }
   const cycle = state.review_cycle;
+  // 额度耗尽时只允许目录中的精确回看。原 proposal 的重放在 submit 查找原操作时处理。
+  const readActions=state.reads_used<state.limits.reads||investigationReadCatalog(bundle,state,grounded).length ? ["READ"] : [];
   const basis = assessReviewBasis(bundle, state.planning_confirmation);
   const planReady = currentPlanReady(bundle,state);
   const findingReady=assessPhaseFinding(bundle,state).status === "SCOPED_FAILURE_SUPPORTED";
@@ -385,7 +388,7 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
     selectionOptions(bundle,state,grounded).length>0;
   if (state.review_repair?.status === "PENDING") {
     const resumePlanning=capabilityFirst(state)&&gapRepairPlanningAction(bundle,state,grounded);
-    const repairActions = [...(resumePlanning?[]:["READ"]), ...(findingReady ? ["REPORT_FINDING"] : []), ...exits];
+    const repairActions = [...(resumePlanning?[]:readActions), ...(findingReady ? ["REPORT_FINDING"] : []), ...exits];
     if (capabilityFirst(state)) {
       const retainedPlan=canReviewRetainedPlan(bundle,state);
       if (maySelect && !selected) repairActions.push("SELECT_CAPABILITY");
@@ -407,7 +410,7 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
   const remaining = discoveryRemaining(state);
   if (remaining === 0) return terminal;
   // 结果续查可能已在启动阶段拿齐原件与规则。已有独立证伪时，首轮允许登记或另行调查。
-  if (!cycle?.directions.length) return ["UPDATE_DIRECTION",...(findingReady?["REPORT_FINDING","READ"]:[]),...exits];
+  if (!cycle?.directions.length) return ["UPDATE_DIRECTION",...(findingReady?["REPORT_FINDING",...readActions]:[]),...exits];
   if (capabilityFirst(state)) {
     const result = [...exits];
     if (findingReady) result.push("REPORT_FINDING");
@@ -421,7 +424,7 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
     if (selected && planningReopenTargets(bundle,state).length)
       result.push("REOPEN_PLANNING");
     if (remaining > 2 || !maySelect && !selected) {
-      result.push("READ");
+      result.push(...readActions);
       if (cycle.directions.at(-1)?.observation_basis_digest !== reviewObservationBasis(bundle,state)) result.push("UPDATE_DIRECTION");
     }
     return result;
@@ -434,7 +437,7 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
     if (planReady) lastDiscovery.push("ACCEPT_PLAN");
     return lastDiscovery;
   }
-  const result = ["READ", "CLARIFY", "STOP"];
+  const result = [...readActions, "CLARIFY", "STOP"];
   if (cycle.directions.at(-1)?.observation_basis_digest !== reviewObservationBasis(bundle, state)) result.push("UPDATE_DIRECTION");
   if (state.read_receipts.length) result.push("NOVEL_CHECK");
   if (basis.local_planning_ready) result.push("PLAN_DRAFT");
@@ -872,7 +875,7 @@ When normative_assertions is present, its expected_value is the unchanged, versi
 For PURE_FIXTURE, use input_encoding=PAIRED_OVERRIDES_V1. input_contrasts lists 1 to 4 factors: each has one exact input name, main_value and control_value. Choose values that distinguish the changed business relationship, with at least one genuinely different pair. shared_inputs contains only necessary common overrides, usually an empty array; defaults are already retained. Runtime expands these exact values into two independent fixture copies; it does not choose values for you. Do not copy the default input catalog or repeat a name across shared_inputs/input_contrasts. For phase capabilities keep the registered inputs/control_inputs case profiles instead. B versus C predicts the code change; main versus control varies the experimental condition. expected_value is an actual value of the chosen output type, never the output field's name.
 For boolean and enumerated behavior outputs, v2 requires an exact EQUALS assertion. Merely finding a field present cannot distinguish correct and incorrect truth values or business states. If admission_forecast_basis is present, use its axes_ref as source_forecast_axes_ref. Runtime binds separate comparisons for main versus control within a version and control across versions. Omit fields supplied by that binding and retain the separate rule-backed expected_value. Explain the changed guard, main/control contrast and what would falsify the source forecast. Without a source binding give your own uncertain predictions. Real experiments establish behavior.
 Use decision_frame to name the current evidence gap, select its question and give two distinguishable possible observations with their implications/next actions. Explanations are brief auditable work products, not evidence.
-REPORT_FINDING is available only when finding_assessment has a current SCOPED_FAILURE_SUPPORTED basis. Read the original rule and all paired originals first. Refer to that exact basis_ref, require only its requirement_ref, and cite every evidence_material_ref. Omit hypothesis_updates; Runtime supplies the fixed empty array. Summarize the scoped behavior conflict and name unresolved causes; these annotations remain unverified. Model forecast errors are not business failures. Incomplete observations, unrelated QA failures and unknown operations require investigation. A finding does not establish root cause, complete coverage, repair permission or release eligibility.
+REPORT_FINDING is available only when finding_assessment has a current SCOPED_FAILURE_SUPPORTED basis. That status confirms the original rule, paired observations and independent QA needed for this behavior-level finding. Consider another READ only if a specific gap could change the scoped conclusion. An unresolved implementation cause can be named in unresolved_causes without delaying the finding. Refer to the exact basis_ref, require only its requirement_ref, and cite every evidence_material_ref. Omit hypothesis_updates; Runtime supplies the fixed empty array. Summarize the scoped behavior conflict; model annotations remain unverified. Model forecast errors are not business failures. Incomplete observations, unrelated QA failures and unknown operations require investigation. A finding does not establish root cause, complete coverage, repair permission or release eligibility.
 Discovery, shared finite repair and one review-close call are within the same total budget. The last two discovery turns preserve selection then draft. A repair must be a complete replacement, never a field-only patch. Reads, invalid output and unsuccessful retries still cost budget. Re-selecting does not reset repair allowance. Never fabricate results to finish. CLARIFY and STOP retain uncertainty; neither sends a message or passes the candidate.`;
 
 export const reviewPrompt = `You are EGAP's evidence-driven Test Agent for LOCAL_SYNTHETIC_PLANNING.

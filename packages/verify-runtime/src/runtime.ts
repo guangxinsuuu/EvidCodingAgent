@@ -898,6 +898,9 @@ export class Runtime {
           result.allowed_range = { start_line: 1, end_line: lines, max_span: 200 };
           result.correction = "READ counts lines in the selected material itself. Diff @@ hunk numbers are source coordinates, not READ coordinates. Choose a range inside allowed_range or a different material.";
         }
+        if(p.schema_version===3&&p.action_kind==="READ"&&s.reads_used>=s.limits.reads&&
+          ["READ_BUDGET_EXHAUSTED","REVIEW_ACTION_NOT_AVAILABLE"].includes(error))
+          result.correction="The new-read allowance is exhausted. Use a listed exact RECALL_RECEIPT only if its omitted details could change your decision. Otherwise choose another allowed action or stop with the gap recorded.";
         if (error === "APPLICABLE_RULE_READ_REQUIRED" && row.bundle.task_mode === "RELEASE_VERIFICATION" && p.schema_version !== 2) {
           const releaseBundle = row.bundle;
           result.missing_rule_reads = (releaseBundle.catalog.requirements as Json[]).filter(r => p.requirement_refs.includes(String(r.id)) &&

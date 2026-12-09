@@ -2,17 +2,17 @@ import {pathToFileURL} from "node:url";
 import {loadPhaseResultWorker} from "./phase-result-config.js";
 import {PHASE_WORKER_ROOT,runPhaseResultWorker} from "./phase-result-worker.js";
 
-/** run 同时支持首次启动与原 Run 恢复；status 不派发 Graph、模型或新的 READ。 */
+/** run 恢复相同启动身份，status 查询当前工作流，audit 复核历史 Run 账本与原件。 */
 export async function phaseResultMain(argv=process.argv.slice(2)):Promise<void> {
-  if(argv.length!==3||!["run","status"].includes(argv[0]!)||argv[1]!=="--config")
-    throw new Error("PHASE_WORKER_USAGE_RUN_OR_STATUS_CONFIG");
+  if(argv.length!==3||!["run","status","audit"].includes(argv[0]!)||argv[1]!=="--config")
+    throw new Error("PHASE_WORKER_USAGE_RUN_STATUS_OR_AUDIT_CONFIG");
   // 固定 CLI/Graph 依赖的仓库根，启动位置不改变 Python 的相对路径解释。
   process.chdir(PHASE_WORKER_ROOT);
   const stop=new AbortController(),onStop=()=>stop.abort();
   process.once("SIGINT",onStop);process.once("SIGTERM",onStop);
   try {
     const input=await loadPhaseResultWorker(argv[2]!);
-    const result=await runPhaseResultWorker(input,argv[0] as "run"|"status",{signal:stop.signal});
+    const result=await runPhaseResultWorker(input,argv[0] as "run"|"status"|"audit",{signal:stop.signal});
     process.stdout.write(JSON.stringify(result)+"\n");
   } finally {process.off("SIGINT",onStop);process.off("SIGTERM",onStop);}
 }

@@ -4,7 +4,8 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {ProjectReviewAdmission,Runtime,type RegisteredReviewProject,type RuntimeConfig,type Limits} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
-import {digest,validateBundle,type Json,type PlanningConfirmation,type SourceReader,type PhaseResultSourcePort} from "@egap/verify-runtime/review-inputs";
+import {assessPhaseFinding,digest,phaseFindingPolicyDigest,phaseResultReadStatus,validateBundle,type Json,
+  type PlanningConfirmation,type SourceReader,type PhaseResultSourcePort,type PhaseResultReviewBundle,type RunState} from "@egap/verify-runtime/review-inputs";
 import {PhaseResultLease,phaseLaunchCredential,publishPrivateOnce} from "./phase-result-launch-store.js";
 import {assemblePhaseResultTask,continueLocalPlanning,phaseResultRunId} from "./phase-result-task.js";
 import {LocalPhaseResultPort,RegisteredPhaseResults,createPhaseResultMcpServer,McpPhaseResultReader,type PhaseResultBootstrapPort,
@@ -49,12 +50,36 @@ export function phaseWorkerSummary(runId:string,projection:Json,graphStarted:boo
     business_executed:false,current_candidate_coverage_updated:false,final_eligible:false,release_authorized:false};
 }
 
+/** 旧审查可跨 Runner 构建读取。程序重验原件和已消费的回执，当前规则不同时保留历史状态。 */
+async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBundle,registeredTask:unknown) {
+  const {row,calls,operations}=await lease.auditSnapshot(),state=row.state as unknown as RunState;
+  requireThat(state.run_id===lease.runId&&digest(row.bundle)===row.bundle_digest&&row.bundle_digest===digest(task)&&
+    digest(state.review_task??null)===digest(registeredTask??null),"PHASE_WORKER_AUDIT_SUBJECT_CHANGED");
+  const policyMatches=state.identities?.phase_finding_policy_sha256===phaseFindingPolicyDigest;
+  const assessment=policyMatches?assessPhaseFinding(task,state):undefined;
+  const finding=state.review_cycle?.registered_finding_ref;
+  const recorded=operations.find(op=>op.status==="COMPLETED"&&op.action_kind==="REPORT_FINDING"&&op.finding_ref&&op.finding_ref===finding);
+  const counts=(field:string)=>calls.reduce((sum,call)=>sum+(Number.isSafeInteger(call.usage?.[field])&&Number(call.usage![field])>=0?
+    Number(call.usage![field]):0),0);
+  return {status:"HISTORICAL_PHASE_RESULT_AUDITED",run_id:lease.runId,run_status:state.status,stop_reason:state.stop_reason,candidate_sha:task.candidate_sha,
+    baseline_sha:task.baseline_sha,permit_id:task.phase_result_source.permit_id,
+    evidence_digest:task.phase_result_source.evidence_digest,original_read_status:phaseResultReadStatus(task,state).status,
+    independent_evidence_status:assessment?.status??"RECORDED_POLICY_UNAVAILABLE",reason:assessment?.reason??null,
+    basis_ref:assessment?.basis?.ref??null,
+    evidence_material_refs:assessment?.basis?.evidence_material_refs??[],recorded_finding_ref:recorded?.finding_ref??null,
+    finding_basis_revalidated:!!recorded&&recorded.basis_ref===assessment?.basis?.ref,
+    pending_reconciliation:[...calls,...operations].some(record=>["UNKNOWN","DISPATCHED","RESERVED","QUEUED"].includes(record.status)),
+    model_usage:{model_calls:state.model_calls_used,unknown_calls:calls.filter(call=>call.status==="UNKNOWN").length,
+      known_input_tokens:counts("prompt_tokens"),known_output_tokens:counts("output_tokens")},
+    graph_started:false,business_executed:false,final_eligible:false,release_authorized:false};
+}
+
 /**
  * CLI → 原父 Run → 固定 results 端口 → 新任务 → 私有凭据 → 同一 LangGraph。
  * 先拿 PG session 锁，再冻结启动规格；中断后的 run/status 都沿用原 Run/预算。
  * 默认依赖只读真实账本；测试注入端口与 Graph 仅验证协议，不能构成业务通过证据。
  */
-export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"run"|"status",options:{
+export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"run"|"status"|"audit",options:{
   port?:PhaseResultBootstrapPort;graph?:GraphRunner;privateRoot?:string;signal?:AbortSignal;
 }={}):Promise<Json> {
   const runId=phaseResultRunId(input.parentRunId,input.permitId);
@@ -71,7 +96,7 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
   const monitor=setInterval(()=>{void lease.assertHeld().catch(()=>{});},1000);
   try {
     await fence();
-    if(mode==="status")requireThat(await lease.exists(),"PHASE_WORKER_RUN_NOT_STARTED");
+    if(mode!=="run")requireThat(await lease.exists(),"PHASE_WORKER_RUN_NOT_STARTED");
     const saved=await lease.parent(input.parentRunId),parent=validateBundle(saved.bundle);
     requireThat(digest(parent)===saved.bundle_digest&&parent.baseline_sha===input.baselineSha&&
       parent.candidate_sha===input.candidateSha,"PHASE_WORKER_PARENT_CHANGED");
@@ -94,6 +119,19 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     const registry=new RegisteredPhaseResults(port);registry.register(grant);
     const task=await assemblePhaseResultTask(parent,grant,registry);
     const registeredTask=originalTask?project!.freezeTask(task,originalTask.source):undefined;
+    if(mode==="audit") {
+      await fence();
+      if(task.external_sources) {
+        requireThat(input.sourceReader,"PHASE_WORKER_AUDIT_SOURCE_READER_REQUIRED");
+        await input.sourceReader!.authorize(task);
+      }
+      const audit=await auditPhaseResult(lease,task,registeredTask);
+      await fence();
+      // 在提交审计视图前复核当前可读权限。仅使用现有账本和原许可，历史 UNKNOWN 原样保留。
+      if(task.external_sources)await input.sourceReader!.authorize(task);
+      await fence();
+      return audit;
+    }
     const confirmation=saved.state.planning_confirmation ?
       continueLocalPlanning(parent,task,saved.state.planning_confirmation as PlanningConfirmation) : undefined;
     const mcpToken=randomBytes(32).toString("hex");

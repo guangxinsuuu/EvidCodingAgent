@@ -183,7 +183,17 @@ for(const loseLease of [false,true])test(loseLease
   assert.equal(resumed.current_candidate_coverage_updated,false);assert.equal(resumed.final_eligible,false);
   assert.equal(await readFile(path.join(root,id,"launch.private.json"),"utf8"),credential);
   const finished=await runPhaseResultWorker(input,"run",options);assert.equal(finished.graph_started,false);assert.equal(calls,7);
-  f.deny();await assert.rejects(runPhaseResultWorker(input,"run",options),/SOURCE_ACCESS_DENIED/);assert.equal(calls,7);
+  // 历史审核与恢复分开。模型配置已经变更，审计仍能复核原材料与成本，新的恢复入口保留旧身份限制。
+  const drifted={...input,model:{...input.model,seed:37}};
+  const audit=await runPhaseResultWorker(drifted,"audit",options);
+  assert.equal(audit.status,"HISTORICAL_PHASE_RESULT_AUDITED");
+  assert.equal(audit.run_id,id);assert.equal(audit.run_status,"STOPPED");
+  assert.equal(audit.evidence_digest,f.grant.evidence_digest);
+  assert.deepEqual(audit.model_usage,{model_calls:7,unknown_calls:0,known_input_tokens:700,known_output_tokens:560});
+  assert.equal(audit.graph_started,false);assert.equal(audit.final_eligible,false);assert.equal(calls,7);
+  assert.equal(await readFile(path.join(root,id,"launch.private.json"),"utf8"),credential);
+  f.deny();await assert.rejects(runPhaseResultWorker(input,"audit",options),/SOURCE_ACCESS_DENIED/);
+  await assert.rejects(runPhaseResultWorker(input,"run",options),/SOURCE_ACCESS_DENIED/);assert.equal(calls,7);
 });
 
 test("summary reports unknown original calls without evidence bodies or business PASS",()=>{
