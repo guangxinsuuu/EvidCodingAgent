@@ -102,6 +102,10 @@ test("原生动作目录先要求函数结构 READ，完整回执后才出现能
   f.bundle.materials.push(m);f.bundle.changes[0]!.source_structure_material_ref=m.material_ref;
   assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("SELECT_CAPABILITY"));
   assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("READ"));
+  assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("CLARIFY"));
+  const withGap={...f.bundle,review_request:{...f.bundle.review_request!,
+    known_gaps:[{id:"authority:needed",requirement_refs:["R6"],description:"业务负责人需确认工况"}]}};
+  assert.ok(allowedReviewActions(withGap,f.state,f.grounded).includes("CLARIFY"),"明确的来源缺项在源码读取前仍可交给人员");
   const before=JSON.stringify(reviewModelSchema(f.bundle,f.state,f.grounded));
   assert.ok(!before.includes('"const":"SELECT_CAPABILITY"'));
   const window=investigationReadCatalog(f.bundle,f.state,f.grounded).find(w=>w.material_ref===m.material_ref)!;

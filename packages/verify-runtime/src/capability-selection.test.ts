@@ -98,6 +98,7 @@ test("用量窗口的单端点变化需要等点工况，已有 before/after 与
   assert.deepEqual(selectionOptions(bundle,state,grounded),[]);
   assert.ok(allowedReviewActions(bundle,state,grounded).includes("NOVEL_CHECK"));
   assert.ok(!allowedReviewActions(bundle,state,grounded).includes("READ"));
+  assert.ok(!allowedReviewActions(bundle,state,grounded).includes("CLARIFY"));
   assert.equal(completeSourceContrastGaps(bundle,state,grounded)[0]?.registered_interface_limits.length,2);
   assert.equal(investigationReadingFocus(bundle,state,grounded).status,"REGISTERED_CONTRAST_UNAVAILABLE");
   const pureLimits=knownSourceContrastLimits(bundle,state,diffRef,String(capabilityContract.capability_ref));

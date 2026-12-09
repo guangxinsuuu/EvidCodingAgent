@@ -1,6 +1,7 @@
 import { reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
 import { assessReviewBasis } from "./review-planning.js";
-import { capabilitySelectionCatalog, investigatedCapabilityImpacts, selectionOptions, visibleDiffAnchors } from "./capability-selection.js";
+import { capabilitySelectionCatalog, investigatedCapabilityImpacts, registeredContracts, selectableCapabilityDiffs, selectionOptions,
+  visibleDiffAnchors } from "./capability-selection.js";
 import { bindInstalledAssertion,bindInstalledExperimentContrast } from "./capability-authority.js";
 import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./paired-inputs.js";
 import { sourceInvestigation } from "./source-investigation.js";
@@ -77,16 +78,27 @@ export function reviewClarificationPolicy(bundle: ReleaseBundle,state: RunState,
     requirement_ref:selected.requirement_ref,observation_field:selected.observation_field,
     selection_ref:selected.ref,assertion_ref:String(assertion.assertion.id)} : null;
   const globalGap=basis.gaps.some(gap=>!gap.requirement_refs.length);
+  const focus=investigationReadingFocus(bundle,state,grounded);
+  const pendingSource=focus.status==="SOURCE_STRUCTURE_INVESTIGATION_REQUIRED"&&
+    state.reads_used<state.limits.reads&&investigationReadCatalog(bundle,state,grounded).length>0;
+  const pendingDiffs=pendingSource?bundle.changes.filter(row=>(focus.restricted_material_refs as unknown[])
+    .includes(row.source_structure_material_ref)).map(row=>row.diff_material_ref):[];
+  const pendingRules=pendingDiffs.length?registeredContracts(bundle).filter(contract=>
+    selectableCapabilityDiffs(bundle,contract).some(ref=>pendingDiffs.includes(ref)))
+    .flatMap(contract=>contract.supported_requirements as string[]):[];
+  const contrastGaps=focus.status==="REGISTERED_CONTRAST_UNAVAILABLE"?focus.gaps as Json[]:[];
   const targets=bundle.requirement_refs.flatMap<ClarificationPolicy["targets"][number]>(ref=>{
     if(globalGap || basis.gaps.some(gap=>gap.requirement_refs.includes(ref)))
       return [{requirement_ref:ref,reason:"RECORDED_BASIS_GAP" as const}];
-    if(grounded.includes(ref) && basis.eligible_requirement_refs.includes(ref) && empiricalScope?.requirement_ref!==ref)
+    // 已知有可执行的结构读取或登记接口缺口时，继续处理确切证据。真正的人审缺项在前一分支保留。
+    if(grounded.includes(ref) && basis.eligible_requirement_refs.includes(ref) && empiricalScope?.requirement_ref!==ref&&
+      !pendingRules.includes(ref)&&!contrastGaps.some(gap=>gap.requirement_ref===ref))
       return [{requirement_ref:ref,reason:"READ_RULE_AMBIGUITY" as const}];
     return [];
   });
   return {available:globalGap || targets.length>0,global_gap:globalGap,
     requirement_refs:targets.map(target=>target.requirement_ref),targets,empirical_scope:empiricalScope,
-    reason:"CLARIFY must name an available target and a missing human decision. Recorded authority/material gaps remain eligible. For empirical_scope the exact selected observation already has a rule-bound assertion: candidate behavior is an experiment question, not a missing business rule. Other read-rule ambiguity remains eligible. STOP always retains unresolved work; nothing here accepts or executes a plan."};
+    reason:"CLARIFY must name an available target and a missing human decision. Recorded authority/material gaps remain eligible. Use available required source reads for an empirical question, and report an established interface limit with the capability-gap action. Other read-rule ambiguity remains eligible. STOP always retains unresolved work."};
 }
 /** 重新审议只能指出当前产物已有的可编辑字段，不能借理由修改验收规则或身份。 */
 export function planningReopenTargets(bundle: ReleaseBundle, state: RunState): Json[] {

@@ -58,4 +58,6 @@ SaaS 能力注册表在收到当前候选完整语法 READ 后，向主图提供
 
 当同一已读变化的全部相关能力缺少同一必要工况，且当前没有可选的其他已读规则时，读取目录现在只保留尚未读完的其他适用规则。仍可由模型登记具体能力缺口。若探索额度耗尽，Runtime 保存这项输入限制、版本、原结构引用和待审要求。本次回归用隔离数据库复现原收口前提，得到 `REGISTERED_CONTRAST_UNAVAILABLE`，保留 R6 待审，新增模型调用 0 次，原 Run 未改变。另有 67 项相关回归通过。
 
+随后用同一候选做真实回归。Run `a5578d3c-887f-43f2-9abe-d45f94fe164e` 完成四次模型调用，28,578 输入与 1,696 输出 token。读取 R3 后，模型向人询问代码是否正确处理端点，当时尚可读取变化函数的结构。修正后，仅在确有可读结构或已经查实登记接口缺少必要工况时收窄该规则的通用澄清入口，已登记的规则、权威和材料缺项仍能交给人。用只读事务取回原提案复核，原澄清收到 `REVIEW_ACTION_NOT_AVAILABLE`，`READ` 仍可选。原 Run 保持原结论。本次涉及选测与调查，当前候选的客服业务实验仍待执行。
+
 [能力选测](../../../packages/verify-runtime/src/capability-selection.ts) · [客服语法投影](../../../packages/verify-runtime/src/business-packs/saas-usage-source-impact.ts) · [原件回读](../../../tools/platform-boundary/saas_claim_interval.py)
