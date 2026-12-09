@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
-  projectPhaseResultContext,scopedFindingContextVersion} from "./decision-prompt.js";
+  projectPhaseResultContext,saasAdmissionFindingContextVersion,scopedFindingContextVersion} from "./decision-prompt.js";
 import {capabilityFirstPrompt} from "./review-profile.js";
 import {sha,type Json} from "./types.js";
 
@@ -202,9 +202,12 @@ test("客服受理反例给模型直接展示封存、新 Job 和原快照的真
     semantic_review_items:[],original_completion:{content:"原回执正文".repeat(140)}}));
   const input=view(["READ","REPORT_FINDING","STOP"],{phase_result_review:{status:"PAIRED_RESULTS_READ_COMPLETE"},
     current_paired_observations:{status:"CURRENT_PAIRED_OBSERVATIONS"},catalog:{requirements:["R6"]},
+    task:{goal:"核对封存后重新受理",baseline_sha:"a".repeat(40),candidate_sha:"b".repeat(40)},
     finding_assessment:{status:"SCOPED_FAILURE_SUPPORTED",basis:{ref:"finding-basis:r6",original_qa:originalQa,
+      evidence_material_refs:["phase:baseline","phase:candidate","rule:R6"],read_receipt_refs:["read:a","read:b","read:rule"],
       independent_admission_witness:witness}}});
   const result=projectPhaseResultContext(input)!;
+  assert.equal(result.receipt.version,saasAdmissionFindingContextVersion);
   const finding=(result.view.finding_assessment as Json).basis as Json;
   const summary=finding.independent_admission_witness as Json;
   const rows=summary.observations as Json[];

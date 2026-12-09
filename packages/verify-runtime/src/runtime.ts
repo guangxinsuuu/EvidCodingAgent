@@ -21,7 +21,8 @@ import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequir
 import {verifiedReadReceipt} from "./working-evidence.js";
 import {materialReadWindows,readWindowGaps} from "./read-windows.js";
 import { boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
-  projectPhaseResultContext, projectRepairRecheckContext, repairRecheckContextVersion, scopedFindingContextVersion } from "./decision-prompt.js";
+  projectPhaseResultContext, projectRepairRecheckContext, repairRecheckContextVersion, scopedFindingContextVersion,
+  saasAdmissionFindingContextVersion } from "./decision-prompt.js";
 import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
 import {observationDefinitionDigest} from "./observation-definitions.js";
 import { phaseUsageFixtureDigest } from "./business-packs/saas-support-phase-fixtures.js";
@@ -120,7 +121,7 @@ export class Runtime {
       phase_result_source:config.phaseResultSource?.identity ?? null,
       phase_result_read_transport:config.phaseResultSource ? "MCP_PHASE_RESULT" : null,
       ...(config.phaseResultIntake?{phase_result_intake:config.phaseResultIntake,phase_result_context:phaseResultContextVersion,
-        scoped_finding_context:scopedFindingContextVersion}:{}),
+        scoped_finding_context:scopedFindingContextVersion,scoped_saas_admission_context:saasAdmissionFindingContextVersion}:{}),
       ...(config.repairRecheckSource?{repair_recheck_source:config.repairRecheckSource.identity,
         repair_recheck_read_transport:"MCP_REPAIR_RECHECK",repair_recheck_prompt_sha256:sha(repairRecheckPrompt),
         repair_recheck_diagnostic_prompt_sha256:sha(repairRecheckDiagnosticPrompt)}:{}),

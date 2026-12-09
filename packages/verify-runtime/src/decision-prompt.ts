@@ -48,7 +48,8 @@ export interface DecisionPromptProjection {
 
 export const boundPlanCloseContextVersion = "BOUND_PLAN_CLOSE_V2";
 export const phaseResultContextVersion = "BOUND_PHASE_RESULT_CONTEXT_V2";
-export const scopedFindingContextVersion = "BOUND_SCOPED_FINDING_CONTEXT_V2";
+export const scopedFindingContextVersion = "BOUND_SCOPED_FINDING_CONTEXT_V1";
+export const saasAdmissionFindingContextVersion = "BOUND_SAAS_ADMISSION_FINDING_CONTEXT_V1";
 export const repairRecheckContextVersion = "BOUND_REPAIR_RECHECK_CONTEXT_V1";
 export const wordingReviewContextVersion = "BOUND_WORDING_REVIEW_CONTEXT_V1";
 const phaseResultActions=new Set(["UPDATE_DIRECTION","READ","REPORT_FINDING","CLARIFY","STOP"]);
@@ -118,7 +119,7 @@ export function projectPhaseResultContext(view:Json) {
   const modelView=scoped??projected;
   const fullBytes=Buffer.byteLength(JSON.stringify(view)),modelBytes=Buffer.byteLength(JSON.stringify(modelView));
   if(modelBytes>=fullBytes)return null;
-  return {view:modelView,receipt:{version:scoped?scopedFindingContextVersion:phaseResultContextVersion,
+  return {view:modelView,receipt:{version:modelView.model_context_projection,
     full_bytes:fullBytes,projected_bytes:modelBytes,
     paired_originals_retained:true}};
 }
@@ -135,7 +136,10 @@ function projectScopedFindingContext(view:Json):Json|null {
     !task||typeof task!=="object"||Array.isArray(task)||!Array.isArray(reads))return null;
   const {goal,scope,task_mode,baseline_sha,candidate_sha,result_review_goal,product_binding}=task as Json;
   const paired=view.current_paired_observations as Json|undefined;
-  const projected:Json={model_context_projection:scopedFindingContextVersion,
+  const admission=basis.independent_admission_witness as Json|undefined;
+  // 只给含四组经核验受理事实的模型视图使用新版标识，历史观察保持逐字段兼容。
+  const version=Array.isArray(admission?.observations)?saasAdmissionFindingContextVersion:scopedFindingContextVersion;
+  const projected:Json={model_context_projection:version,
     task:{goal,scope,task_mode,baseline_sha,candidate_sha,result_review_goal,product_id:(product_binding as Json|undefined)?.product_id},
     allowed_actions:actions,finding_assessment:finding,phase_result_review:view.phase_result_review,
     ...(paired?.status==="CURRENT_PAIRED_SETTLEMENT_WITNESS"?{current_paired_observations:paired}:{}),
