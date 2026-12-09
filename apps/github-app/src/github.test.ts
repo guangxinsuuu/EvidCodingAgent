@@ -65,6 +65,8 @@ test("安装预检核对 App、仓库、权限和 webhook；真实投递证明�
   await assert.rejects(client.verifyWebhookConfiguration(webhook+"/wrong"),/GITHUB_PREFLIGHT_WEBHOOK_CONFIG_MISMATCH/);
   await assert.rejects(client.verifyWebhookConfiguration("http://example.invalid/hooks"),/GITHUB_WEBHOOK_URL_INVALID/);
   webhookConfigured=false;
+  assert.deepEqual(await client.inspectWebhookConfiguration(webhook+"/wrong"),{
+    configuration:"CONFIGURATION_GAPS",issues:["WEBHOOK_URL_MISMATCH","WEBHOOK_SECRET_NOT_CONFIGURED"],delivery_verified:false});
   await assert.rejects(client.verifyWebhookConfiguration(webhook),/GITHUB_PREFLIGHT_WEBHOOK_SECRET_REQUIRED/);
   allowed=false;
   await assert.rejects(client.verifyInstallation(),/GITHUB_PREFLIGHT_INSTALLATION_MISMATCH/);

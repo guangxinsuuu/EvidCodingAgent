@@ -282,15 +282,25 @@ export class GitHubClient implements ProductGitSource {
       repository_selection:value.repository_selection,permissions:"SCOPED_SOURCE_AND_CHECKS_ISSUED",additional_app_permissions:excess} as const;
   }
 
-  /** 配置正确只证明 GitHub 指向预期入口。真实投递与原件验签在独立的交接审计里确认。 */
-  async verifyWebhookConfiguration(expectedUrl:string) {
+  /** 一次只读请求报告全部配置缺项。URL 和密钥掩码留在适配器，配置结果不代表实际投递。 */
+  async inspectWebhookConfiguration(expectedUrl:string) {
     const expected=publicWebhookUrl(expectedUrl).href;
     const current=await this.requestJson("/app/hook/config",this.jwt(),"GET");
-    if(!object(current)||current.url!==expected||current.content_type!=="json"||
-      (current.insecure_ssl!=="0"&&current.insecure_ssl!==0))
+    if(!object(current))throw new GitHubAppError("GITHUB_PREFLIGHT_WEBHOOK_RESPONSE_INVALID",502);
+    const issues:string[]=[];
+    if(current.url!==expected)issues.push("WEBHOOK_URL_MISMATCH");
+    if(current.content_type!=="json")issues.push("WEBHOOK_CONTENT_TYPE_MISMATCH");
+    if(current.insecure_ssl!=="0"&&current.insecure_ssl!==0)issues.push("WEBHOOK_SSL_VERIFICATION_UNCONFIRMED");
+    if(typeof current.secret!=="string"||!current.secret.trim())issues.push("WEBHOOK_SECRET_NOT_CONFIGURED");
+    return {configuration:issues.length?"CONFIGURATION_GAPS":"EXPECTED_HTTPS_JSON",issues,delivery_verified:false} as const;
+  }
+
+  /** 已要求验收实际投递时沿用严格门禁，只有配置全匹配才继续回查原收件。 */
+  async verifyWebhookConfiguration(expectedUrl:string) {
+    const inspected=await this.inspectWebhookConfiguration(expectedUrl);
+    if(inspected.issues.some(issue=>issue!=="WEBHOOK_SECRET_NOT_CONFIGURED"))
       throw new GitHubAppError("GITHUB_PREFLIGHT_WEBHOOK_CONFIG_MISMATCH",502);
-    // GitHub 返回掩码。它只能确认登记过密钥；真实 HMAC 要由收件端用原始投递字节核对。
-    if(typeof current.secret!=="string"||!current.secret.trim())
+    if(inspected.issues.length)
       throw new GitHubAppError("GITHUB_PREFLIGHT_WEBHOOK_SECRET_REQUIRED",502);
     return {configuration:"EXPECTED_HTTPS_JSON",delivery_verified:false} as const;
   }

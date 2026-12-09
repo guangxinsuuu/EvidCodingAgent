@@ -171,10 +171,9 @@ async function preflight(args:string[]) {
     seen.add(key);
     return {project_id:scoped.profile.project_id,scope:scoped.scopeDigest,repository:project.repository,client};
   });
-  const webhook=await clients[0]!.client.verifyWebhookConfiguration(webhookUrl);
-  const projects=[];
-  for(const entry of clients)projects.push({project_id:entry.project_id,...await entry.client.verifyInstallation()});
   if(delivery) {
+    await clients[0]!.client.verifyWebhookConfiguration(webhookUrl);
+    for(const entry of clients)await entry.client.verifyInstallation();
     const matching=clients.filter(entry=>entry.repository.repository_id===delivery[1]);
     if(matching.length!==1)throw new GitHubAppError("GITHUB_AUDIT_REPOSITORY_NOT_REGISTERED");
     const project=matching[0]!;
@@ -187,8 +186,20 @@ async function preflight(args:string[]) {
     } finally {await inbox.close();}
     return;
   }
-  process.stdout.write(JSON.stringify({status:"GITHUB_INSTALLATION_PREFLIGHT_OK",scope:"ADVISORY_PLANNING",webhook,projects,
-    check_published:false,release_authorized:false})+"\n");
+  // Webhook 和仓库访问是独立条件。诊断全部已配置的项目，避免第一个缺项隐藏其他阻塞。
+  const code=(error:unknown)=>error instanceof GitHubAppError?error.code:"GITHUB_PREFLIGHT_UNAVAILABLE";
+  const webhook=await clients[0]!.client.inspectWebhookConfiguration(webhookUrl).catch(error=>({
+    configuration:"UNVERIFIED",issues:[code(error)],delivery_verified:false}));
+  const projects=[];
+  for(const entry of clients) {
+    try {projects.push({project_id:entry.project_id,...await entry.client.verifyInstallation()});}
+    catch(error) {projects.push({project_id:entry.project_id,installation_id:entry.repository.installation_id,
+      repository_id:entry.repository.repository_id,error_code:code(error)});}
+  }
+  const blocked=webhook.issues.length>0||projects.some(project=>"error_code" in project);
+  process.stdout.write(JSON.stringify({status:blocked?"GITHUB_INSTALLATION_PREFLIGHT_GAPS":"GITHUB_INSTALLATION_PREFLIGHT_OK",
+    scope:"ADVISORY_PLANNING",webhook,projects,check_published:false,release_authorized:false})+"\n");
+  if(blocked)process.exitCode=2;
 }
 
 /** 只读预检使用独立 Final Registry 连接。日常评审 Worker 无需接触这一套配置。 */
