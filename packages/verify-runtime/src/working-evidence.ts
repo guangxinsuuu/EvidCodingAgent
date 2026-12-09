@@ -1,5 +1,6 @@
 import {compactStructureReceipt} from "./structure-context.js";
 import {primaryAdmissionEffect,uniqueAdmissionContrast} from "./business-packs/saas-support-admission-effect.js";
+import {bindMlLeaseSettlementFinding} from "./business-packs/ml-lease-settlement-evidence.js";
 import {sourceInvestigation} from "./source-investigation.js";
 import {digest,sha,type Json,type Material,type ReleaseBundle,type RunState} from "./types.js";
 import type {ReadWindow} from "./read-windows.js";
@@ -99,10 +100,37 @@ function observedPhaseSummary(bundle:ReleaseBundle,state:RunState):Json|undefine
     if(!record(envelope)||!record(plan)||
       !record(envelope.comparison)||!record(envelope.sides))return;
     const comparison=envelope.comparison,sides=envelope.sides;
-    if(comparison.status!=="OBSERVED_PAIR"||!record(comparison.actual)||
-      !boolPair(comparison.actual.baseline)||!boolPair(comparison.actual.candidate)||
-      !stableName(plan.requirement_ref)||!stableName(plan.obligation_ref)||!stableName(plan.observation_field)||
+    if(!stableName(plan.requirement_ref)||!stableName(plan.obligation_ref)||!stableName(plan.observation_field)||
       !stableName(plan.main_case)||!stableName(plan.control_case)||!["true","false"].includes(String(plan.expected_value)))return;
+    const originals=ready.map(row=>({material_ref:row.material.material_ref,receipt_refs:row.receipts}));
+    const scope={expected_in_retained_plan:String(plan.expected_value),requirement_ref:plan.requirement_ref,
+      obligation_ref:plan.obligation_ref,observation_field:plan.observation_field,main_case:plan.main_case,control_case:plan.control_case,
+      baseline_sha:bundle.baseline_sha,candidate_sha:bundle.candidate_sha,originals,
+      full_coverage:false,attribution:"REQUIRES_SEPARATE_DIAGNOSIS"};
+    if(comparison.status==="INCOMPLETE_PAIR"&&bundle.product_binding?.product_id==="ml-inference"&&
+      record(envelope.settlement_review)&&record(baselineQa)&&record(candidateQa)) {
+      const qa=[baselineQa,candidateQa];
+      const contract=bundle.planning_contracts?.find(entry=>entry.id===plan.contract_ref&&digest(entry)===plan.contract_digest);
+      const witness=bindMlLeaseSettlementFinding(source,plan,envelope.settlement_review,comparison,qa,contract?.fixture);
+      if(!witness||!qa.every((row,index)=>{
+        const side=index===0?"baseline":"candidate",original=sides[side];
+        return record(original)&&original.candidate_sha===(index===0?bundle.baseline_sha:bundle.candidate_sha)&&
+          record(original.qa_receipt)&&row.original_ref==="qa:"+String(original.qa_receipt.attempt_id)&&
+          row.output_sha256===original.qa_receipt.output_sha256;
+      }))return;
+      const observed=qa.map((row,index)=>{
+        const facts=(row.observation as Json).facts as Json;
+        return {side:index===0?"baseline":"candidate",original_qa_ref:row.original_ref,scoped_result:"INCOMPLETE",
+          observed_job_status:facts.original_job_status,original_entry_pending:facts.original_entry_pending,
+          observed_seconds_after_loss:facts.observed_seconds_after_loss,healthy_control_completed:facts.fresh_done};
+      });
+      // 只为这条已绑定的见证省略重复正文。原 QA 未定、观察时限和原条目状态一起展示。
+      return {status:"CURRENT_PAIRED_SETTLEMENT_WITNESS",...scope,original_pair_status:comparison.status,
+        original_qa_verdict:comparison.independent_verdict,deadline_seconds:witness.deadline_seconds,
+        witness_digest:witness.witness_digest,observations:observed};
+    }
+    if(comparison.status!=="OBSERVED_PAIR"||!record(comparison.actual)||
+      !boolPair(comparison.actual.baseline)||!boolPair(comparison.actual.candidate))return;
     const originalFailures=[];
     for(const [side,sha,qa] of [["baseline",bundle.baseline_sha,baselineQa],["candidate",bundle.candidate_sha,candidateQa]] as const){
       const result=sides[side];
@@ -117,13 +145,8 @@ function observedPhaseSummary(bundle:ReleaseBundle,state:RunState):Json|undefine
       originalFailures.push({side,checks:(checks as Json[]).map(({label,stage,name})=>({label,stage,name})),
         semantic_review_count:qa.findings.length});
     }
-    return {status:"CURRENT_PAIRED_OBSERVATIONS",expected_in_retained_plan:String(plan.expected_value),
-      requirement_ref:plan.requirement_ref,obligation_ref:plan.obligation_ref,observation_field:plan.observation_field,
-      main_case:plan.main_case,control_case:plan.control_case,
-      actual:{baseline:comparison.actual.baseline,candidate:comparison.actual.candidate},original_qa:originalFailures,
-      baseline_sha:bundle.baseline_sha,candidate_sha:bundle.candidate_sha,
-      originals:ready.map(row=>({material_ref:row.material.material_ref,receipt_refs:row.receipts})),
-      full_coverage:false,attribution:"REQUIRES_SEPARATE_DIAGNOSIS"};
+    return {status:"CURRENT_PAIRED_OBSERVATIONS",...scope,
+      actual:{baseline:comparison.actual.baseline,candidate:comparison.actual.candidate},original_qa:originalFailures};
   } catch {return;}
 }
 

@@ -7,3 +7,9 @@
 - v1 Oracle 的既有超时分支要求原 Job 仍处于 `processing`。它把该组合保留为 `INCONCLUSIVE`。新增 `lease_settlement_witness.py` 从同一批原 QA 与操作回执复核 `done` 和旧条目未结清，并独立核对观察时限、两组健康对照及 B 的结清结果。实际见证摘要为 `ab54e308a64890b30810434a5e301b363963a42c283cfebba1f3de870135e080`。它支持 `ML.JOB_RECOVERY` 的限定反例，保留 v1 原判，待登记 Findings 与修复批准走各自门禁。
 
 `review:phase-results audit` 同时展示 B/C 的规则期望、候选预测、受信观察、规划与结果审查用量。遇到不完整的配对时保留观察缺项与原 QA 结果，预测计分保持未结算。新审计回归覆盖预测方向写反和原配对摘要与双侧 QA 不一致。Python CI 分别运行旧 Oracle 与新结清见证的纯规则测试。
+
+## 同一 Graph 的结果审查
+
+首次启动在旧通道校验处停止，发生在创建结果 Run 和派发之前。补齐通道校验后，Run `a106655a-7811-5244-905a-a0d9a4928c54` 经 MCP 读取四份原件，并取得适用规则。Runtime 实际重验 `SCOPED_FAILURE_SUPPORTED`，反例依据 `9ecce8386d0d8b015515be1406c19fae086f8624a0eaa25d92cdc1d48e941cd8`。首个模型请求在 180 秒超时，保留 `MODEL_EXECUTION_UNCERTAIN`，用量未知，未取得登记的 Finding 或修复授权。
+
+新的工作记忆投影复用原始回执的范围、二者各自的 `done`、原条目状态和独立观察时点。离线重建同一冻结请求由 55,226 字节降至 39,577 字节，保留同一反例依据、原 `INCONCLUSIVE` 裁决及四个准确的回看窗口，共发出 0 次模型请求。实际压缩后模型表现由独立的新样本验收。

@@ -118,9 +118,11 @@ function projectScopedFindingContext(view:Json):Json|null {
     !Array.isArray(basis.read_receipt_refs)||!Array.isArray(actions)||!actions.includes("REPORT_FINDING")||
     !task||typeof task!=="object"||Array.isArray(task)||!Array.isArray(reads))return null;
   const {goal,scope,task_mode,baseline_sha,candidate_sha,result_review_goal,product_binding}=task as Json;
+  const paired=view.current_paired_observations as Json|undefined;
   const projected:Json={model_context_projection:scopedFindingContextVersion,
     task:{goal,scope,task_mode,baseline_sha,candidate_sha,result_review_goal,product_id:(product_binding as Json|undefined)?.product_id},
     allowed_actions:actions,finding_assessment:finding,phase_result_review:view.phase_result_review,
+    ...(paired?.status==="CURRENT_PAIRED_SETTLEMENT_WITNESS"?{current_paired_observations:paired}:{}),
     changes:view.changes,requirement_refs:view.requirement_refs,review_request:view.review_request,known_gaps:view.known_gaps,
     hypotheses:view.hypotheses,review_cycle:view.review_cycle,latest_feedback:view.latest_feedback,epistemic_rules:view.epistemic_rules,
     current_candidate_coverage:view.current_candidate_coverage,final_eligibility:view.final_eligibility,
@@ -169,6 +171,7 @@ function projectFindingEvidence(assessment:Json):Json {
   return {...assessment,basis:{...basis,original_qa:originals.map(row=>({
     side:row.side,qa_binding_digest:row.qa_binding_digest,qa_receipt:row.qa_receipt,scoped_result:row.scoped_result,
     failed_checks:row.failed_checks,semantic_review_count:row.semantic_review_items.length,
+    ...(Array.isArray(row.incomplete_cases)?{incomplete_cases:row.incomplete_cases}:{}),
   })),qa_projection:"Original QA completion and semantic review bodies remain in the exact evidence_material_refs."}};
 }
 

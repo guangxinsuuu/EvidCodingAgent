@@ -1,8 +1,8 @@
 import {readFileSync} from "node:fs";
 import {phaseContract} from "./business-packs/saas-support-contracts.js";
 import {bindPhaseAssertion,phaseAssertionPolicy} from "./phase-assertions.js";
-import {bindMlLeaseFinding,bindMlLeaseSettlementFinding,mlLeaseFindingPolicyDigest,mlLeasePairMatches,mlLeaseQaOriginal,
-  mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-recovery-finding.js";
+import {bindMlLeaseFinding,mlLeaseFindingPolicyDigest,mlLeasePairMatches,mlLeaseQaOriginal} from "./business-packs/ml-lease-recovery-finding.js";
+import {bindMlLeaseSettlementFinding,mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-settlement-evidence.js";
 import {validatePhaseResultBinding} from "./phase-result-source.js";
 import {verifiedReadReceipt} from "./working-evidence.js";
 import {assessReviewBasis} from "./review-planning.js";

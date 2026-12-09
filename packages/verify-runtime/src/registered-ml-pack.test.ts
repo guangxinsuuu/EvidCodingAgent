@@ -5,8 +5,8 @@ import { bindInstalledExperimentContrast,capabilityContract, planningContractVie
 import { selectableCapabilityDiffs } from "./capability-selection.js";
 import type { DraftProposal } from "./planning-capability-registry.js";
 import { installedBusinessPack, ProjectReviewAdmission } from "./registered-review.js";
-import { bindMlLeaseFinding,bindMlLeaseSettlementFinding,mlLeasePairMatches,mlLeaseQaOriginal,
-  mlLeaseSettlementPolicyDigest } from "./business-packs/ml-lease-recovery-finding.js";
+import { bindMlLeaseFinding,mlLeasePairMatches,mlLeaseQaOriginal } from "./business-packs/ml-lease-recovery-finding.js";
+import { bindMlLeaseSettlementFinding,mlLeaseSettlementPolicyDigest } from "./business-packs/ml-lease-settlement-evidence.js";
 import type {PhaseResultTaskBinding} from "./phase-result-source.js";
 import { digest, sha, type Json, type ReleaseBundle } from "./types.js";
 

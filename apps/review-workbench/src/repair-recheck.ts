@@ -20,6 +20,8 @@ export async function prepareLocalRepairRecheck(store:RepairApprovalStore,approv
     retained_obligation:{finding_ref:brief.finding.ref,basis_digest:brief.finding.basis_digest,requirement_ref:brief.finding.requirement_ref,
       obligation_ref:brief.finding.obligation_ref,original_plan_binding_digest:brief.recheck.original_plan_binding_digest,
       original_evidence_digest:brief.recheck.evidence_digest,
+      ...(brief.recheck.source_result_protocol?{source_result_protocol:brief.recheck.source_result_protocol,
+        settlement_witness_digest:brief.recheck.settlement_witness_digest}:{}),
       acceptance_assertion:brief.recheck.acceptance_assertion,observation_field:brief.recheck.observation_field,
       expected_value:brief.recheck.expected_value,main_case:brief.recheck.main_case,control_case:brief.recheck.control_case},
     current_candidate_coverage:[],execution_authorized:false,final_eligible:false,release_authorized:false} as const;

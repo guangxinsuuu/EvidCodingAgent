@@ -4,7 +4,7 @@ import { assessCapabilitySelection } from "./capability-selection.js";
 import {assessCapabilityGap} from "./capability-gap.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
 import {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} from "./phase-finding.js";
-import {mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-recovery-finding.js";
+import {mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-settlement-evidence.js";
 import {validatePhaseResultParent,type PhaseResultReviewBundle} from "./phase-result-source.js";
 import {repairRecheckPrompt,repairRecheckDiagnosticPrompt,repairRecheckReadStatus,repairRecheckDiagnosticRequestId,
   type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
@@ -98,7 +98,7 @@ export class Runtime {
       "business-packs/saas-support-contracts.js", "business-packs/saas-support-planning.js",
       "business-packs/saas-support-phase-fixtures.js",
       "business-packs/saas-support-admission-effect.js", "business-packs/ml-lease-recovery-planning.js",
-      "business-packs/ml-lease-recovery-finding.js",
+      "business-packs/ml-lease-recovery-finding.js", "business-packs/ml-lease-settlement-evidence.js",
       "registered-review.js", "business-pack-installation.js", "../../contracts/dist/review-task.js"]) {
       modules[path] = sha(readFileSync(new URL(path, import.meta.url), "utf8"));
     }

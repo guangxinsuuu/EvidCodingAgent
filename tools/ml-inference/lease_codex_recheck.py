@@ -15,12 +15,15 @@ from lease_lab_assets import (GIT_SHA, digest, docker, git_bytes, private_create
 from lease_lab_environment import LABEL, source_bytes
 from lease_lab_qa import compare, side_evidence
 from lease_result_handoff import completed_qa, read_completed_operations, result_handoff
+from lease_settlement_witness import POLICY_FILE, phase_review_source
 from registered_lease_trial import RegisteredLeaseTrial, SIDES, SUBNETS, load_config
 
 TICKET_CLASSIFICATION = "LOCAL_LIVE_CODEX_CALIBRATION"
 ACTOR = "lab:codex-c1-recheck"
 AUTHORITY = "ORIGINAL_COMPLETIONS_FROM_LOCAL_CODEX_REPAIR_CALIBRATION"
 REPAIR_PATH = "src/inference_service/worker/queue.py"
+# 既有 C1 许可按原执行器文件摘要封存。升级后允许只读核对该版本，绝不让旧许可派发。
+LEGACY_RECHECK_EXECUTOR = "5614403ce878c152277a015103b9fc1f0329fd0fb420babb5ba35631e72e1dbd"
 
 
 class CodexC1Scope:
@@ -50,11 +53,19 @@ class CodexC1Scope:
         self.repo = within_assets(self.ticket["verified_git_repository"])
         self.original_config = load_config(Path(self.ticket["original_phase_file"]))
         self.original_permit = UUID(self.ticket["original_permit_id"])
-        self.origin = result_handoff(self.original_config, self.original_permit)
-        previous = self.origin["evidence"]
+        original = result_handoff(self.original_config, self.original_permit)
         self.retained = self.subject["retained_obligation"]
+        protocol = self.retained.get("source_result_protocol", "ml-lease-v1")
+        self.settlement = protocol == "ml-lease-settlement-v1"
+        require(protocol in {"ml-lease-v1", "ml-lease-settlement-v1"}, "ML_CODEX_RECHECK_ORIGIN_PROTOCOL_INVALID")
+        self.origin = phase_review_source(original) if self.settlement else original
+        previous = self.origin["evidence"]
+        witness = previous.get("settlement_review")
+        qualifies = self.retained.get("settlement_witness_digest") == witness["witness_digest"] if self.settlement else \
+            previous["comparison"]["independent_verdict"] == "SCOPED_RECOVERY_REGRESSION" and \
+            self.retained.get("settlement_witness_digest") is None
         plan = previous["plan"]
-        require(previous["comparison"]["independent_verdict"] == "SCOPED_RECOVERY_REGRESSION" and
+        require(qualifies and
                 self.retained["original_evidence_digest"] == self.origin["evidence_digest"] and
                 self.retained["original_plan_binding_digest"] == previous["plan_binding_digest"] and
                 self.retained["requirement_ref"] == plan["requirement_ref"] == "ML.JOB_RECOVERY" and
@@ -81,13 +92,26 @@ class CodexC1Scope:
                 "redis_image": build["redis"]["image_id"], "model_sha256": self.oracle["model_sha256"],
                 "lease_ms": self.oracle["lease_ms"], "deadline_ms": 1000 * self.oracle["same_job_recovery_deadline_seconds"],
                 "subnet": SUBNETS[side]}
+        executor_parts = [old["executor_digest"], sha256(Path(__file__).read_bytes()).hexdigest()]
+        if self.settlement:
+            executor_parts += [sha256(Path(__file__).with_name("lease_settlement_witness.py").read_bytes()).hexdigest(),
+                               sha256(POLICY_FILE.read_bytes()).hexdigest()]
         self.binding = {"run_id": str(self.run_id), "plan_binding_digest": self.subject_digest,
                         "qa_profile": old["qa_profile"], "qa_binding_digest": old["qa_binding_digest"],
-                        "executor_digest": digest([old["executor_digest"], sha256(Path(__file__).read_bytes()).hexdigest()]),
+                        "executor_digest": digest(executor_parts),
                         "execution_config_digest": digest(self.ticket),
                         **{side: {"experiment_id": basis["experiment_id"], "candidate_sha": basis["commit"],
                                   "deployment_binding_digest": digest(basis), "model_call_cap": 2}
                            for side, basis in self.bases.items()}}
+        self.historical_read_binding = None if self.settlement else {
+            **self.binding, "executor_digest": digest([old["executor_digest"], LEGACY_RECHECK_EXECUTOR])}
+
+    def read_binding_current(self, permit):
+        """只读观察兼容一个已发布执行器。新操作仍由 RegisteredLeaseTrial 校验当前完整绑定。"""
+        binding = permit["binding"]
+        return permit["status"] in {"ACTIVE", "REVOKED"} and permit["actor_ref"] == ACTOR and \
+            isinstance(binding, dict) and binding in (self.binding, self.historical_read_binding) and \
+            permit["binding_digest"] == digest(binding)
 
     def check_current_source(self):
         """同一批准原件、实际父提交和文件范围。任何替换使新许可失效。"""
@@ -105,8 +129,7 @@ class CodexC1Scope:
         self.check_current_source()
         snapshot = read_completed_operations(self.original_config["permit_dsn_file"], permit_id)
         permit = snapshot["permit"]
-        require(permit["status"] in {"ACTIVE", "REVOKED"} and permit["actor_ref"] == ACTOR and
-                permit["binding_digest"] == digest(self.binding) and permit["binding"] == self.binding and
+        require(self.read_binding_current(permit) and
                 all(action["status"] == "COMPLETED" for action in snapshot["actions"]),
                 "ML_CODEX_RECHECK_COMPLETION_INVALID")
         original, attestations = {}, {}

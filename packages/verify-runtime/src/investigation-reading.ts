@@ -25,6 +25,9 @@ export function investigationReadingFocus(bundle:ReleaseBundle,state:RunState,gr
     const result=phaseResultReadStatus(bundle,state);
     if(result.status==="PAIRED_RESULTS_READ_REQUIRED")return {...result,restricted_material_refs:result.unread_material_refs,
       next_question:"Read the paired observations, original plan and both QA follow-up materials before choosing another experiment. Keep assertion failures, forecasts and semantic gaps separate."};
+    // 结果复核已完成必需取证。规划阶段的结构前提仍由能力选择校验，不能遮住此处的原件回看。
+    if(result.status==="PAIRED_RESULTS_READ_COMPLETE")return {status:"PAIRED_RESULTS_REVIEW",restricted_material_refs:null,
+      next_question:"Could a specific unresolved fact change the scope of the observed result? Inspect its exact original or record that gap. An unresolved cause can coexist with a scoped finding."};
     const groundedEligible=basis.eligible_requirement_refs.filter(ref=>grounded.includes(ref));
     const diffs=[...new Set((bundle.planning_contracts ?? []).filter(contract=>
       (contract.supported_requirements as string[]).some(ref=>groundedEligible.includes(ref)))

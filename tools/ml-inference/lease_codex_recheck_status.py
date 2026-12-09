@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 from uuid import UUID
 
-from lease_codex_recheck import ACTOR, REPAIR_PATH, CodexC1Scope
+from lease_codex_recheck import REPAIR_PATH, CodexC1Scope
 from lease_lab_assets import digest, git_bytes, require, within_assets
 from lease_lab_qa import side_evidence
 from lease_lab_receipts import STAGES, read_step
@@ -77,9 +77,7 @@ def recheck_status(scope, permit_id):
     scope.check_current_source()
     snapshot = read_completed_operations(scope.original_config["permit_dsn_file"], permit_id)
     permit = snapshot["permit"]
-    require(permit["id"] == permit_id and permit["actor_ref"] == ACTOR and
-            permit["status"] in {"ACTIVE", "REVOKED"} and permit["binding"] == scope.binding and
-            permit["binding_digest"] == digest(scope.binding), "ML_CODEX_RECHECK_STATUS_SCOPE_MISMATCH")
+    require(permit["id"] == permit_id and scope.read_binding_current(permit), "ML_CODEX_RECHECK_STATUS_SCOPE_MISMATCH")
     by_experiment = {basis["experiment_id"]: {} for basis in scope.bases.values()}
     for row in snapshot["actions"]:
         experiment, key = row["experiment_id"], row["operation_key"]

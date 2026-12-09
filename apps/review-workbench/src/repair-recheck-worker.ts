@@ -33,7 +33,7 @@ async function loadInstallation(filename:string) {
     typeof c.ticket_file==="string"&&c.ticket_file.length>0&&typeof c.permit_id==="string"&&uuid.test(c.permit_id)&&
     (protocol!==1||typeof c.runner_sha256==="string"&&hash.test(c.runner_sha256)),"REPAIR_RECHECK_WORKER_CONFIG_INVALID");
   const prior=await loadPhaseResultWorker(c.phase_result_config_file);
-  requireThat(prior.registeredProject&&prior.nativeResultProtocol==="ml-lease-v1"&&prior.permitId!==c.permit_id,
+  requireThat(prior.registeredProject&&(prior.nativeResultProtocol==="ml-lease-v1"||prior.nativeResultProtocol==="ml-lease-settlement-v1")&&prior.permitId!==c.permit_id,
     "REPAIR_RECHECK_WORKER_PRIOR_PHASE_INVALID");
   const ticketFile=path.resolve(PHASE_WORKER_ROOT,c.ticket_file),ticket=await readPhasePrivateFile(ticketFile,65536);
   const installationDigest=digest({prior:prior.installationDigest,config_sha256:sha(config),ticket_sha256:sha(ticket)});
@@ -52,7 +52,8 @@ function workerBuild(protocol:RepairRecheckProtocol) {
   const names=["repair-recheck-worker.js","repair-recheck-review.js","repair-recheck-mcp.js","repair-brief.js",
     "phase-result-config.js","phase-result-task.js","phase-result-mcp.js","phase-result-launch-store.js",
     "evidence-mcp.js","evidence-worker.js",...(protocol!==1?["../../../tools/ml-inference/lease_codex_recheck_status.py",
-      "../../../tools/ml-inference/lease_codex_recheck.py"]:["../../../tools/ml-inference/lease_recheck_result.py"]),
+      "../../../tools/ml-inference/lease_codex_recheck.py","../../../tools/ml-inference/lease_settlement_witness.py",
+      "../../../protocols/verify-agent/assertions/ml-lease-settlement-review.v1.json"]:["../../../tools/ml-inference/lease_recheck_result.py"]),
     "../../../services/verify-agent/src/verify_agent/__main__.py","../../../services/verify-agent/src/verify_agent/graph.py",
     "../../../services/verify-agent/src/verify_agent/runtime_port.py","../../../services/verify-agent/src/verify_agent/protocol.py"];
   return digest(Object.fromEntries(names.map(name=>[name,sha(readFileSync(new URL(name,import.meta.url)))])));

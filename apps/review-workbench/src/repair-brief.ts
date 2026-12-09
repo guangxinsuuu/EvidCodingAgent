@@ -47,7 +47,8 @@ async function readRepairBasis(input:PhaseResultWorkerInput) {
  * 裁定实际可写路径与预算。此入口只读 PG 和原件，不启动 Codex、创建分支或推进发布。
  */
 export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput) {
-  requireThat(input.nativeResultProtocol==="ml-lease-v1"&&input.registeredProject,
+  const settlement=input.nativeResultProtocol==="ml-lease-settlement-v1";
+  requireThat((input.nativeResultProtocol==="ml-lease-v1"||settlement)&&input.registeredProject,
     "REPAIR_BRIEF_REGISTERED_LOCAL_PROJECT_REQUIRED");
   await input.assertInstallation();
   const project=new ProjectReviewAdmission(input.registeredProject);
@@ -77,6 +78,8 @@ export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput) {
     payload?.basis_ref===assessment.basis.ref&&digest(finding.basis)===digest(assessment.basis),
     "REPAIR_BRIEF_FINDING_BASIS_CHANGED");
   const basis=assessment.basis,product=bundle.product_binding;
+  const witness=basis.independent_settlement_witness as Json|undefined;
+  requireThat(settlement===Boolean(witness)&&(!witness||typeof witness.witness_digest==="string"),"REPAIR_BRIEF_FINDING_PROTOCOL_CHANGED");
   const diff=bundle.materials.filter(item=>item.kind==="UNTRUSTED_DIFF"&&basis.evidence_material_refs.includes(item.material_ref));
   requireThat(product&&diff.length===1,"REPAIR_BRIEF_EXACT_DIFF_REQUIRED");
   const changed=bundle.changes.find(row=>row.diff_material_ref===diff[0]!.material_ref);
@@ -97,6 +100,7 @@ export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput) {
     recheck:{original_plan_binding_digest:grant.plan_binding_digest,observation_field:basis.observation_field,
       expected_value:basis.expected_value,main_case:basis.main_case,control_case:basis.control_case,
       acceptance_assertion:basis.assertion,evidence_digest:grant.evidence_digest,
+      ...(settlement?{source_result_protocol:"ml-lease-settlement-v1" as const,settlement_witness_digest:String(witness!.witness_digest)}:{}),
       materials:bundle.materials.filter(item=>basis.evidence_material_refs.includes(item.material_ref))
         .map(item=>({material_ref:item.material_ref,sha256:item.sha256})),
       requires_new_candidate_and_independent_run:true},
