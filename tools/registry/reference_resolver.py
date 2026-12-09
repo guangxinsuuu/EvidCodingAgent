@@ -1,6 +1,6 @@
-"""登记材料只读入口：ReadScope → provenance → 固定版本来源 → 摘要 → 有界片段。
+"""登记材料只读入口：ReadScope → provenance → 本地 Git 对象 → 摘要 → 有界片段。
 
-这里只接受登记时的字节。正文中的命令只作为文本返回；
+这里读取的是登记时的字节，工作树不参与内容身份判断。正文中的命令只作为文本返回；
 本模块不会导入产品模块、执行清单脚本、访问网络或向模型传输材料。
 """
 from __future__ import annotations
@@ -11,7 +11,6 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
-from typing import Protocol
 
 
 MAX_BYTES = 2 * 1024 * 1024
@@ -44,12 +43,6 @@ def _registered_path(value: str) -> str:
              and not any(part.startswith(".env") or part.endswith(".private.json")
                          or part in {".git", ".aws", ".ssh"} for part in path.parts), "PRIVATE_SOURCE_FORBIDDEN")
     return value
-
-
-class BlobReader(Protocol):
-    """提供固定修订的原始字节；正文访问仍由 ReferenceResolver 控制。"""
-
-    def read(self, commit: str, path: str) -> bytes: ...
 
 
 class LocalGitReader:
@@ -141,9 +134,9 @@ class ReadScope:
 class ReferenceResolver:
     """将登记引用解析成可追溯材料；授权先于取正文，摘要校验先于片段截取。"""
 
-    def __init__(self, source: BlobReader, records: list[dict], scope: ReadScope):
+    def __init__(self, git: LocalGitReader, records: list[dict], scope: ReadScope):
         _require(isinstance(scope, ReadScope), "READ_SCOPE_INVALID")
-        self._source = source
+        self.git = git
         self.scope = scope
         self._records = {}
         _require(isinstance(records, list), "PROVENANCE_FILES_INVALID")
@@ -171,7 +164,7 @@ class ReferenceResolver:
         _require(self.scope.purpose == "LOCAL_PLAN", "MATERIAL_PURPOSE_DENIED")
         _require(ref in self.scope.allowed_materials and self.scope.allow_metadata and self.scope.allow_content,
                  "MATERIAL_ACCESS_DENIED")
-        raw = self._source.read(row["git_commit"], ref)
+        raw = self.git.read(row["git_commit"], ref)
         _require(hashlib.sha256(raw).hexdigest() == row["sha256"], "MATERIAL_DIGEST_MISMATCH")
         # 路径白名单是主要边界；明显的私钥/访问令牌正文另外拒绝，且不回显命中内容。
         _require(not re.search(rb"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\b(?:ghp_[A-Za-z0-9]{30,}|AKIA[A-Z0-9]{16})\b", raw),

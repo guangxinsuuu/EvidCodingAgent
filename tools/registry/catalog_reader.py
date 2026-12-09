@@ -9,8 +9,10 @@ from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
+from typing import cast
 
-from .reference_resolver import BlobReader, LocalGitReader, MaterialError, ReadScope, ReferenceResolver
+from .installed_knowledge import BlobReader
+from .reference_resolver import LocalGitReader, MaterialError, ReadScope, ReferenceResolver
 from .validate_catalog import (
     FILES, PACK, ROOT, CatalogError, parse_yaml, referenced_files,
     validate_documents, verify_history, verify_provenance, walk,
@@ -62,7 +64,8 @@ class CatalogReader:
         manifest = parse_yaml(self._source.read(catalog_commit, str(PACK / "provenance.yaml")))
         self.catalog_basis_commit = docs[FILES[0]]["catalog_basis_commit"]
         _check(manifest.get("catalog_basis_commit") == self.catalog_basis_commit, "PROVENANCE_BASIS_MISMATCH")
-        self.resolver = ReferenceResolver(self._source, manifest.get("files"), scope)
+        # 旧解析器仅调用 read。保留它的原始文件，已签发的客服执行许可仍会核对此文件摘要。
+        self.resolver = ReferenceResolver(cast(LocalGitReader, self._source), manifest.get("files"), scope)
         records = {row["path"]: row for row in manifest["files"]}
         _check(set(records) == referenced_files(docs), "PROVENANCE_CLOSURE_MISMATCH")
         _check(all(row["git_commit"] == self.catalog_basis_commit for row in records.values()),

@@ -5,7 +5,8 @@ import hashlib
 import json
 from pathlib import Path
 
-from .reference_resolver import BlobReader, LocalGitReader, MaterialError
+from .installed_knowledge import BlobReader
+from .reference_resolver import LocalGitReader, MaterialError
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALLATION = "config/ml-inference-business-pack.v1.json"

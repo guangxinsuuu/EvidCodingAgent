@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import stat
+from typing import Protocol
 
 from .reference_resolver import MaterialError, _registered_path
 from .validate_catalog import PACK, parse_yaml
@@ -18,6 +19,12 @@ INSTALLATIONS = {
 MAX_BYTES = 1024 * 1024
 SHA = re.compile(r"[a-f0-9]{64}")
 REVISION = re.compile(r"[a-f0-9]{40}")
+
+
+class BlobReader(Protocol):
+    """目录的固定版本材料读取接口。正文访问仍由 ReferenceResolver 控制。"""
+
+    def read(self, commit: str, path: str) -> bytes: ...
 
 
 def _require(ok, code):
