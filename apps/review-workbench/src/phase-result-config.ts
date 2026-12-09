@@ -1,6 +1,7 @@
 import path from "node:path";
 import {createHash} from "node:crypto";
-import {digest,mlInvalidImageResultProfile,mlSettlementFindingReviewProfile,ProjectReviewAdmission,saasAdmissionReviewProfile,saasWordingReviewProfile,SourceReaderSet,validateModelConfig,
+import {digest,mlInvalidImageResultProfile,mlSettlementFindingReviewProfile,ProjectReviewAdmission,saasAdmissionClosureProfile,
+  saasAdmissionReviewProfile,saasWordingReviewProfile,SourceReaderSet,validateModelConfig,
   type Json,type RegisteredReviewProject} from "@egap/verify-runtime/review-inputs";
 import type {RuntimeConfig,Limits} from "@egap/verify-runtime";
 import {assertLocalDatabase} from "./config.js";
@@ -47,6 +48,8 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
   const scopedSaas=record(config)&&exact(config,[...common,"native_result_protocol","intake_policy"])?
     config.schema_version===7&&config.native_result_protocol===saasAdmissionReviewProfile&&
       config.intake_policy==="BOUND_ORIGINALS_AND_RULE_V1"?saasAdmissionReviewProfile:
+    config.schema_version===12&&config.native_result_protocol===saasAdmissionClosureProfile&&
+      config.intake_policy==="BOUND_ORIGINALS_AND_RULE_V1"?saasAdmissionClosureProfile:
     config.schema_version===9&&config.native_result_protocol===saasWordingReviewProfile&&
       config.intake_policy==="BOUND_ORIGINALS_V1"?saasWordingReviewProfile:undefined:undefined;
   const ml=invalidImage||settlementSource||leaseClosure||
@@ -63,6 +66,8 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     Number.isInteger(limits.reads)&&limits.reads>=1&&limits.reads<=8&&Number.isInteger(limits.no_progress)&&limits.no_progress>=1&&limits.no_progress<=3&&
     Number.isInteger(limits.plan_repairs)&&limits.plan_repairs!>=0&&limits.plan_repairs!<=2&&limits.plan_repairs!<limits.model_calls-1,
     "PHASE_WORKER_BUDGET_INVALID");
+  requireThat(scopedSaas!==saasAdmissionClosureProfile||limits.model_calls===2&&limits.plan_repairs===0,
+    "PHASE_WORKER_ADMISSION_CLOSURE_BUDGET_INVALID");
   const phaseFile=await read(c.phase_config_file,65536);
   let phase:unknown=JSON.parse(phaseFile.bytes.toString("utf8"));
   if(approved) {

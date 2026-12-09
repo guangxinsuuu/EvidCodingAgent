@@ -5,7 +5,7 @@ import {bindMlLeaseFinding} from "./business-packs/ml-lease-recovery-finding.js"
 import {bindMlInvalidImageFinding} from "./business-packs/ml-invalid-image-finding.js";
 import {bindMlLeaseSettlementFinding,mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-settlement-evidence.js";
 import {bindSaasReevaluationAdmission,saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reevaluation-admission-evidence.js";
-import {saasAdmissionReviewProfile,saasWordingReviewProfile,validatePhaseResultBinding} from "./phase-result-source.js";
+import {isSaasAdmissionProfile,saasWordingReviewProfile,validatePhaseResultBinding} from "./phase-result-source.js";
 import {verifiedReadReceipt} from "./working-evidence.js";
 import {assessReviewBasis} from "./review-planning.js";
 import {digest,sha,requireThat,type Json,type ReleaseBundle,type RunState,type Material} from "./types.js";
@@ -122,9 +122,10 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
     bindMlLeaseSettlementFinding(source,plan,comparison.settlement_review,paired,qa,contract.fixture):undefined;
   if(Object.hasOwn(comparison,"settlement_review")&&!settlement)
     return result("CONFLICTING_EVIDENCE","NATIVE_SETTLEMENT_WITNESS_SCOPE_MISMATCH");
-  const admission=source.review_profile===saasAdmissionReviewProfile?
+  const admissionReview=isSaasAdmissionProfile(source.review_profile);
+  const admission=admissionReview?
     bindSaasReevaluationAdmission(source,plan,comparison.transition_review,paired,qa):undefined;
-  if((Object.hasOwn(comparison,"transition_review")||source.review_profile===saasAdmissionReviewProfile)&&!admission)
+  if((Object.hasOwn(comparison,"transition_review")||admissionReview)&&!admission)
     return result("CONFLICTING_EVIDENCE","SAAS_ADMISSION_WITNESS_SCOPE_MISMATCH");
   if(!settlement&&paired.status!=="OBSERVED_PAIR")return result("INCOMPLETE","COMPLETE_PAIRED_OBSERVATIONS_REQUIRED");
   const values:{main:boolean;control:boolean}[]=settlement?[{main:true,control:true},{main:false,control:true}]:[];

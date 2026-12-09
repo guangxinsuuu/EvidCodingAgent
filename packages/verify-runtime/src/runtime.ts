@@ -6,7 +6,8 @@ import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phas
 import {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} from "./phase-finding.js";
 import {mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-settlement-evidence.js";
 import {saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reevaluation-admission-evidence.js";
-import {isSaasPhaseResultReviewProfile,phaseResultRequestId,saasAdmissionReviewProfile,validatePhaseResultParent,
+import {isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,phaseResultRequestId,saasAdmissionClosureProfile,saasAdmissionReviewProfile,
+  validatePhaseResultParent,validateSaasAdmissionClosurePredecessor,
   type PhaseResultReviewBundle} from "./phase-result-source.js";
 import {mlInvalidImageRecheckVerdict,repairRecheckPrompt,repairRecheckDiagnosticPrompt,repairRecheckReadStatus,repairRecheckDiagnosticRequestId,
   type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
@@ -22,7 +23,7 @@ import {verifiedReadReceipt} from "./working-evidence.js";
 import {materialReadWindows,readWindowGaps} from "./read-windows.js";
 import { boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
   projectPhaseResultContext, projectRepairRecheckContext, repairRecheckContextVersion, scopedFindingContextVersion,
-  saasAdmissionFindingContextVersion } from "./decision-prompt.js";
+  saasAdmissionClosureContextVersion,saasAdmissionFindingContextVersion } from "./decision-prompt.js";
 import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
 import {observationDefinitionDigest} from "./observation-definitions.js";
 import { phaseUsageFixtureDigest } from "./business-packs/saas-support-phase-fixtures.js";
@@ -123,7 +124,8 @@ export class Runtime {
       phase_result_source:config.phaseResultSource?.identity ?? null,
       phase_result_read_transport:config.phaseResultSource ? "MCP_PHASE_RESULT" : null,
       ...(config.phaseResultIntake?{phase_result_intake:config.phaseResultIntake,phase_result_context:phaseResultContextVersion,
-        scoped_finding_context:scopedFindingContextVersion,scoped_saas_admission_context:saasAdmissionFindingContextVersion}:{}),
+        scoped_finding_context:scopedFindingContextVersion,scoped_saas_admission_context:saasAdmissionFindingContextVersion,
+        scoped_saas_admission_closure_context:saasAdmissionClosureContextVersion}:{}),
       ...(config.phaseResultClosure?{phase_result_closure:config.phaseResultClosure}:{}),
       ...(config.repairRecheckSource?{repair_recheck_source:config.repairRecheckSource.identity,
         repair_recheck_read_transport:"MCP_REPAIR_RECHECK",repair_recheck_prompt_sha256:sha(repairRecheckPrompt),
@@ -145,7 +147,7 @@ export class Runtime {
       phase_assertion_policy_sha256: phaseAssertionPolicyDigest,
       phase_finding_policy_sha256:phaseFindingPolicyDigest,
       ml_lease_settlement_policy_sha256:mlLeaseSettlementPolicyDigest,
-      ...(config.phaseResultSource?.identity.review_profile===saasAdmissionReviewProfile?
+      ...(isSaasAdmissionProfile(config.phaseResultSource?.identity.review_profile)?
         {saas_reevaluation_admission_policy_sha256:saasReevaluationAdmissionPolicyDigest}:{}),
       product_registry_sha256: sha(readFileSync(new URL("../../../config/external-products.v1.json", import.meta.url), "utf8")),
       source_registry_sha256: sha(readFileSync(new URL("../../../config/source-publications.v1.json", import.meta.url), "utf8")),
@@ -260,6 +262,24 @@ export class Runtime {
               // 补充验收有独立任务键，业务范围、旧规则、父包与原许可仍须逐字相符。
               validatePhaseResultParent(validateBundle(original.bundle),bundle as PhaseResultReviewBundle);
               requireThat(!this.project&&original.status==="STOPPED","PHASE_RESULT_SCOPED_LOCAL_PARENT_REQUIRED",409);
+            }
+            if(phase?.review_profile===saasAdmissionClosureProfile) {
+              requireThat(limits.model_calls===2&&(limits.plan_repairs??0)===0&&
+                this.config.phaseResultIntake==="BOUND_ORIGINALS_AND_RULE_V1","PHASE_WORKER_ADMISSION_CLOSURE_BUDGET_INVALID",400);
+              // 按同一父请求、许可与 v1 目的查原 Run。Runtime 自己复核历史停滞与独立见证，
+              // Worker 或模型不能利用新的 profile 换一套原件，或在已有 Finding 时再开循环。
+              const previous=(await c.query<{bundle:unknown;bundle_digest:string;state:RunState}>(`
+                SELECT bundle,bundle_digest,state FROM verify_runtime.runs
+                WHERE bundle->'review_request'->>'request_id'=$1
+                  AND bundle->'review_request'->>'requester_ref'=$2
+                  AND bundle->'phase_result_source'->>'parent_run_id'=$3
+                  AND state->>'project_scope_sha256' IS NULL LIMIT 2`,
+              [phaseResultRequestId(old.request_id,phase.permit_id,saasAdmissionReviewProfile),old.requester_ref,phase.parent_run_id])).rows;
+              requireThat(previous.length===1,"PHASE_WORKER_ADMISSION_CLOSURE_HISTORY_REQUIRED",409);
+              const history=previous[0]!,prior=validateBundle(history.bundle);
+              requireThat(digest(prior)===history.bundle_digest&&assessPhaseFinding(prior,history.state).basis?.independent_admission_witness,
+                "PHASE_WORKER_ADMISSION_CLOSURE_ORIGINALS_REQUIRED",409);
+              validateSaasAdmissionClosurePredecessor(prior,history.state,bundle);
             }
           }
           if(bundle.repair_recheck_source) {

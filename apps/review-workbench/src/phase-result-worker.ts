@@ -4,9 +4,9 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {ProjectReviewAdmission,Runtime,type RegisteredReviewProject,type RuntimeConfig,type Limits} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
-import {assessPhaseFinding,digest,isSaasPhaseResultReviewProfile,mlInvalidImageResultProfile,mlSettlementFindingReviewProfile,phaseFindingPolicyDigest,
-  phaseResultReadStatus,saasAdmissionReviewProfile,saasWordingReviewProfile,
-  saasReevaluationAdmissionPolicyDigest,validateBundle,verifyLocalModelIdentity,type Json,
+import {assessPhaseFinding,digest,isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,mlInvalidImageResultProfile,mlSettlementFindingReviewProfile,phaseFindingPolicyDigest,
+  phaseResultReadStatus,saasAdmissionClosureProfile,saasAdmissionReviewProfile,saasWordingReviewProfile,
+  saasReevaluationAdmissionPolicyDigest,validateBundle,validateSaasAdmissionClosurePredecessor,verifyLocalModelIdentity,type Json,
   type PhaseResultReviewProfile,type PlanningConfirmation,type SourceReader,type PhaseResultSourcePort,type PhaseResultReviewBundle,type RunState} from "@egap/verify-runtime/review-inputs";
 import {PhaseResultLease,phaseLaunchCredential,publishPrivateOnce} from "./phase-result-launch-store.js";
 import {auditNativePhaseOutcome,auditWordingReview} from "./phase-outcome-audit.js";
@@ -42,7 +42,7 @@ function workerBuild(protocol:NativePhaseResultProtocol):string {
   if(protocol==="saas-qa-approved-v1"||isSaasPhaseResultReviewProfile(protocol))paths.push("../../../tools/platform-boundary/qa_approved_phase.py",
     "../../../tools/platform-boundary/saas_transition_witness.py",
     "phase-plan-admission-cli.js","phase-plan-source.js","phase-plan-reviews.js");
-  if(protocol===saasAdmissionReviewProfile)paths.push("../../../tools/platform-boundary/saas_reevaluation_admission.py",
+  if(isSaasAdmissionProfile(protocol))paths.push("../../../tools/platform-boundary/saas_reevaluation_admission.py",
     "../../../protocols/verify-agent/assertions/saas-reevaluation-admission.v1.json");
   if(protocol===saasWordingReviewProfile)paths.push("../../../tools/platform-boundary/saas_wording_originals.py");
   return digest(Object.fromEntries(paths.map(name=>[name,createHash("sha256").update(readFileSync(new URL(name,import.meta.url))).digest("hex")])));
@@ -71,7 +71,7 @@ async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBun
   requireThat(state.run_id===lease.runId&&digest(row.bundle)===row.bundle_digest&&row.bundle_digest===digest(task)&&
     digest(state.review_task??null)===digest(registeredTask??null),"PHASE_WORKER_AUDIT_SUBJECT_CHANGED");
   const policyMatches=state.identities?.phase_finding_policy_sha256===phaseFindingPolicyDigest&&
-    (task.phase_result_source.review_profile!==saasAdmissionReviewProfile||
+    (!isSaasAdmissionProfile(task.phase_result_source.review_profile)||
       state.identities?.saas_reevaluation_admission_policy_sha256===saasReevaluationAdmissionPolicyDigest);
   const assessment=policyMatches?assessPhaseFinding(task,state):undefined;
   const finding=state.review_cycle?.registered_finding_ref;
@@ -162,6 +162,13 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
       grant.config_file===input.phaseConfigFile&&grant.review_profile===reviewProfile,"PHASE_WORKER_BOOTSTRAP_CHANGED");
     const registry=new RegisteredPhaseResults(port);registry.register(grant);
     const task=await assemblePhaseResultTask(parent,grant,registry);
+    if(reviewProfile===saasAdmissionClosureProfile) {
+      // 初始化凭据前先核验旧任务的停滞和原件。Runtime 注册新 Run 时还会核验完整依据。
+      const previous=await lease.parent(phaseResultRunId(input.parentRunId,input.permitId,saasAdmissionReviewProfile));
+      const original=validateBundle(previous.bundle);
+      requireThat(digest(original)===previous.bundle_digest,"PHASE_WORKER_ADMISSION_CLOSURE_SOURCE_CHANGED");
+      validateSaasAdmissionClosurePredecessor(original,previous.state as unknown as RunState,task);
+    }
     if(reviewProfile===mlSettlementFindingReviewProfile) {
       // 定向补评只针对旧模型已经选定准确依据、却遗漏外层原件引用的已停止任务。
       // 同一许可、四份原件和版本逐字复用。审计仍能检查原拒绝，旧预算没有回填。

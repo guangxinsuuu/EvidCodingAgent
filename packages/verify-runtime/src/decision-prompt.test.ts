@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
-  projectPhaseResultContext,saasAdmissionFindingContextVersion,scopedFindingContextVersion} from "./decision-prompt.js";
+  projectPhaseResultContext,saasAdmissionClosureContextVersion,saasAdmissionFindingContextVersion,scopedFindingContextVersion} from "./decision-prompt.js";
 import {capabilityFirstPrompt} from "./review-profile.js";
 import {sha,type Json} from "./types.js";
 
@@ -217,6 +217,16 @@ test("客服受理反例给模型直接展示封存、新 Job 和原快照的真
   assert.ok(rows.every(row=>row.source_state==="SEALED_BEFORE_REQUEST"&&row.retry_returned_original_job===true));
   assert.ok(rows.every(row=>!Object.hasOwn(row,"sequence_receipts")));
   assert.deepEqual(result.view.allowed_actions,input.allowed_actions);
+
+  const closed=projectPhaseResultContext({...input,allowed_actions:["REPORT_FINDING","STOP"]})!;
+  assert.equal(closed.receipt.version,saasAdmissionClosureContextVersion);
+  assert.deepEqual(closed.view.allowed_actions,["REPORT_FINDING","STOP"]);
+  assert.match(String(closed.view.observed_precondition),/All four cases sealed/);
+  assert.ok((closed.view.unresolved_scope as string[]).includes("Behavior when facts are unsealed"));
+  const retained=(closed.view.finding_assessment as Json).basis as Json;
+  assert.equal(retained.ref,finding.ref);
+  assert.deepEqual(retained.evidence_material_refs,finding.evidence_material_refs);
+  assert.deepEqual(retained.independent_admission_witness,summary);
 });
 
 test("可登记反例的模型上下文保留准入依据、读证窗口和失败反馈",()=>{

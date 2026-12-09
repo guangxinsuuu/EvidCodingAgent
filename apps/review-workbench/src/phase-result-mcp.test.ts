@@ -6,7 +6,8 @@ import {createServer} from "node:http";
 import type {AddressInfo} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {digest,validateBundle,phaseResultReadStatus,phaseResultRequestId,saasAdmissionReviewProfile,saasWordingReviewProfile,type ReleaseBundle,
+import {digest,validateBundle,phaseResultReadStatus,phaseResultRequestId,saasAdmissionClosureProfile,saasAdmissionReviewProfile,
+  saasWordingReviewProfile,validateSaasAdmissionClosurePredecessor,type ReleaseBundle,
   type Json,type RunState} from "@egap/verify-runtime/review-inputs";
 import {Runtime,type RuntimeConfig} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
@@ -202,6 +203,20 @@ test("versioned admission review can share a permit with the original task witho
   await assert.rejects(authorizePhaseResultTask(task,f.registry),/PHASE_RESULT_SCOPE_DENIED/);
   const missing=structuredClone(task);delete missing.phase_result_source.review_profile;
   await assert.rejects(authorizePhaseResultTask(missing,scoped),/PHASE_TASK_MANIFEST_CHANGED/);
+
+  const after={...grant,review_profile:saasAdmissionClosureProfile,
+    review_run_id:phaseResultRunId(grant.parent_run_id,grant.permit_id,saasAdmissionClosureProfile)};
+  scoped.register(after);
+  const resumed=await assemblePhaseResultTask(parent,after,scoped);
+  const stopped:RunState={run_id:grant.review_run_id,status:"STOPPED",stop_reason:"NO_PROGRESS_LIMIT",no_progress:2,
+    candidate_epoch:1,decision_basis_revision:10,event_seq:18,config_digest:"f".repeat(64),model_calls_used:2,reads_used:7,
+    limits:{model_calls:3,reads:7,no_progress:2},latest_feedback:{status:"CACHE_REUSED"},hypotheses:[],read_receipts:[]};
+  validateSaasAdmissionClosurePredecessor(task,stopped,resumed);
+  assert.notEqual(resumed.review_request!.request_id,task.review_request!.request_id);
+  assert.deepEqual(resumed.phase_result_source.materials,task.phase_result_source.materials);
+  assert.throws(()=>validateSaasAdmissionClosurePredecessor(task,{...stopped,status:"BLOCKED"},resumed),/CLOSURE_NOT_APPLICABLE/);
+  assert.throws(()=>validateSaasAdmissionClosurePredecessor(task,stopped,{...resumed,
+    phase_result_source:{...resumed.phase_result_source,evidence_digest:"7".repeat(64)}}),/CLOSURE_SOURCE_CHANGED/);
 });
 
 test("wording review binds both candidate and QA identities without creating a semantic verdict",async()=>{

@@ -50,6 +50,7 @@ export const boundPlanCloseContextVersion = "BOUND_PLAN_CLOSE_V2";
 export const phaseResultContextVersion = "BOUND_PHASE_RESULT_CONTEXT_V2";
 export const scopedFindingContextVersion = "BOUND_SCOPED_FINDING_CONTEXT_V1";
 export const saasAdmissionFindingContextVersion = "BOUND_SAAS_ADMISSION_FINDING_CONTEXT_V1";
+export const saasAdmissionClosureContextVersion = "BOUND_SAAS_ADMISSION_CLOSURE_CONTEXT_V1";
 export const repairRecheckContextVersion = "BOUND_REPAIR_RECHECK_CONTEXT_V1";
 export const wordingReviewContextVersion = "BOUND_WORDING_REVIEW_CONTEXT_V1";
 const phaseResultActions=new Set(["UPDATE_DIRECTION","READ","REPORT_FINDING","CLARIFY","STOP"]);
@@ -137,10 +138,23 @@ function projectScopedFindingContext(view:Json):Json|null {
   const {goal,scope,task_mode,baseline_sha,candidate_sha,result_review_goal,product_binding}=task as Json;
   const paired=view.current_paired_observations as Json|undefined;
   const admission=basis.independent_admission_witness as Json|undefined;
+  const subject={goal,scope,task_mode,baseline_sha,candidate_sha,result_review_goal,product_id:(product_binding as Json|undefined)?.product_id};
+  if(Array.isArray(admission?.observations)&&actions.length===2&&actions.includes("STOP")) {
+    const {original_qa,...proof}=basis;
+    const originals=Array.isArray(original_qa)?original_qa.map(row=>({side:row.side,qa_receipt:row.qa_receipt,scoped_result:row.scoped_result})):original_qa;
+    // 限定补评只需有业务区分力的四组事实。精确原件引用继续绑定裁决，完整正文仍由 Runtime 保管。
+    return {model_context_projection:saasAdmissionClosureContextVersion,task:subject,allowed_actions:actions,
+      review_question:"Should the current candidate's explicit reevaluation after sealed new facts be recorded as a scoped behavior conflict?",
+      observed_precondition:"All four cases sealed their source facts before the reevaluation request.",
+      unresolved_scope:["Implementation cause","Behavior when facts are unsealed","Wording quality and other product obligations"],
+      finding_assessment:{...finding,basis:{...proof,original_qa:originals}},planning_stage:view.planning_stage,
+      latest_feedback:view.latest_feedback,allowed_evidence_refs:basis.evidence_material_refs,model_action_encoding:view.model_action_encoding,
+      current_candidate_coverage:view.current_candidate_coverage,final_eligibility:view.final_eligibility};
+  }
   // 只给含四组经核验受理事实的模型视图使用新版标识，历史观察保持逐字段兼容。
   const version=Array.isArray(admission?.observations)?saasAdmissionFindingContextVersion:scopedFindingContextVersion;
   const projected:Json={model_context_projection:version,
-    task:{goal,scope,task_mode,baseline_sha,candidate_sha,result_review_goal,product_id:(product_binding as Json|undefined)?.product_id},
+    task:subject,
     allowed_actions:actions,finding_assessment:finding,phase_result_review:view.phase_result_review,
     ...(paired?.status==="CURRENT_PAIRED_SETTLEMENT_WITNESS"?{current_paired_observations:paired}:{}),
     changes:view.changes,requirement_refs:view.requirement_refs,review_request:view.review_request,known_gaps:view.known_gaps,

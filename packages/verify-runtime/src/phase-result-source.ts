@@ -1,11 +1,16 @@
 import {digest,requireThat,type Json,type ReleaseBundle,type EvidenceReadPort,type RunState} from "./types.js";
 
 export const saasAdmissionReviewProfile = "saas-reevaluation-admission-v1" as const;
+export const saasAdmissionClosureProfile = "saas-reevaluation-admission-closure-v1" as const;
 export const saasWordingReviewProfile = "saas-wording-review-v1" as const;
 export const mlSettlementFindingReviewProfile = "ml-settlement-finding-v2" as const;
-export type PhaseResultReviewProfile = typeof saasAdmissionReviewProfile | typeof saasWordingReviewProfile | typeof mlSettlementFindingReviewProfile;
-export const isSaasPhaseResultReviewProfile=(profile:unknown):profile is typeof saasAdmissionReviewProfile | typeof saasWordingReviewProfile=>
-  profile===saasAdmissionReviewProfile||profile===saasWordingReviewProfile;
+type SaasAdmissionProfile = typeof saasAdmissionReviewProfile | typeof saasAdmissionClosureProfile;
+type SaasPhaseResultProfile = SaasAdmissionProfile | typeof saasWordingReviewProfile;
+export type PhaseResultReviewProfile = SaasPhaseResultProfile | typeof mlSettlementFindingReviewProfile;
+export const isSaasAdmissionProfile=(profile:unknown):profile is SaasAdmissionProfile=>
+  profile===saasAdmissionReviewProfile||profile===saasAdmissionClosureProfile;
+export const isSaasPhaseResultReviewProfile=(profile:unknown):profile is SaasPhaseResultProfile=>
+  isSaasAdmissionProfile(profile)||profile===saasWordingReviewProfile;
 
 export interface PhaseResultTaskBinding {
   schema_version:1;kind:"PAIRED_PHASE_RESULT_REVIEW";
@@ -63,6 +68,18 @@ export function validatePhaseResultBinding(bundle:ReleaseBundle):void {
 
 export function phaseResultBinding(bundle:ReleaseBundle):PhaseResultTaskBinding|undefined {
   return (bundle as ReleaseBundle & {phase_result_source?:PhaseResultTaskBinding}).phase_result_source;
+}
+
+/** 同一受理见证只补充审查一次。允许改变本轮结果任务身份，旧 QA 材料及可用范围逐字保留。 */
+export function validateSaasAdmissionClosurePredecessor(previous:ReleaseBundle,state:RunState,next:ReleaseBundle):void {
+  const prior=previous.phase_result_source,current=next.phase_result_source;
+  requireThat(prior?.review_profile===saasAdmissionReviewProfile&&current?.review_profile===saasAdmissionClosureProfile&&
+    prior.review_run_id===state.run_id&&prior.review_run_id!==current.review_run_id&&
+    state.status==="STOPPED"&&state.stop_reason==="NO_PROGRESS_LIMIT"&&
+    state.latest_feedback?.status==="CACHE_REUSED"&&state.no_progress>=state.limits.no_progress&&
+    !state.review_cycle?.registered_finding_ref,"PHASE_WORKER_ADMISSION_CLOSURE_NOT_APPLICABLE");
+  const exactOriginals=({review_run_id:_id,review_profile:_profile,...proof}:PhaseResultTaskBinding)=>digest(proof);
+  requireThat(exactOriginals(prior)===exactOriginals(current),"PHASE_WORKER_ADMISSION_CLOSURE_SOURCE_CHANGED");
 }
 
 /**

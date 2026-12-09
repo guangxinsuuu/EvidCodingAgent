@@ -6,8 +6,8 @@ export type {PlanningConfirmation} from "./planning-confirmation.js";
 export {validatePhaseResultBinding,validatePhaseResultParent,phaseResultBinding,phaseResultReadStatus} from "./phase-result-source.js";
 export type {RunState} from "./types.js";
 export type {PhaseResultTaskBinding,PhaseResultReviewBundle,PhaseResultSourcePort,PhaseResultReviewProfile} from "./phase-result-source.js";
-export {isSaasPhaseResultReviewProfile,mlSettlementFindingReviewProfile,phaseResultRequestId,
-  saasAdmissionReviewProfile,saasWordingReviewProfile} from "./phase-result-source.js";
+export {isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,mlSettlementFindingReviewProfile,phaseResultRequestId,
+  saasAdmissionClosureProfile,saasAdmissionReviewProfile,saasWordingReviewProfile,validateSaasAdmissionClosurePredecessor} from "./phase-result-source.js";
 export {saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reevaluation-admission-evidence.js";
 export {mlInvalidImageResultProfile} from "./business-packs/ml-invalid-image-finding.js";
 export {SourceReaderSet} from "./source-authority.js";

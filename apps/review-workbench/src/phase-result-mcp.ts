@@ -4,7 +4,7 @@ import {constants} from "node:fs";
 import {open,realpath} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
 import path from "node:path";
-import {isSaasPhaseResultReviewProfile,mlInvalidImageResultProfile,mlSettlementFindingReviewProfile,saasAdmissionReviewProfile,
+import {isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,mlInvalidImageResultProfile,mlSettlementFindingReviewProfile,
   saasWordingReviewProfile,type PhaseResultReviewProfile} from "@egap/verify-runtime/review-inputs";
 import {createBoundedReadMcpServer,McpArchiveReader,type ArchiveRead,type ArchiveReadResult,type BoundedReadRegistry} from "./evidence-mcp.js";
 
@@ -231,7 +231,7 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
       original.source_access==="REAUTHORIZED_FOR_THIS_READ_ONLY" && original.fresh_business_execution===false &&
       record(original.evidence),"PHASE_RESULT_FRESH_ORIGINAL_REQUIRED");
     const evidence=(original as Json).evidence as Json;
-    requireThat(Object.hasOwn(evidence,"transition_review")===(grant!.review_profile===saasAdmissionReviewProfile),
+    requireThat(Object.hasOwn(evidence,"transition_review")===isSaasAdmissionProfile(grant!.review_profile),
       "PHASE_RESULT_REVIEW_PROFILE_MISMATCH");
     requireThat(Object.hasOwn(evidence,"wording_review")===(grant!.review_profile===saasWordingReviewProfile),
       "PHASE_RESULT_REVIEW_PROFILE_MISMATCH");
