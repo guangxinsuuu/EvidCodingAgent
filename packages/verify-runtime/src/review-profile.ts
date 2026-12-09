@@ -33,6 +33,7 @@ export function reviewPlanningStage(bundle: ReleaseBundle, state: RunState): str
   return state.review_cycle?.directions.length ? "INVESTIGATE_OR_SELECT" : "ANALYZE_CHANGE";
 }
 function discoveryRemaining(state: RunState): number {
+  if(state.no_progress>=state.limits.no_progress)return 0;
   const limit=Math.max(0,state.limits.model_calls-(state.limits.plan_repairs ?? 0)-1);
   // decisions_completed 只在反馈结算递增；各池的扣除项也必须是已结算数。
   // attempts_used 在派发前预留，混用会让同一次调用凭空多出探索轮数、改变
@@ -40,6 +41,14 @@ function discoveryRemaining(state: RunState): number {
   // 按 0 保守计算；运行版本变更仍由 config_digest 拒绝直接续用旧 Run。
   const used=Math.max(0,(state.review_cycle?.decisions_completed ?? 0)-(state.review_cycle?.repair_calls_used ?? 0)-(state.review_cycle?.closure_calls_used ?? 0));
   return Math.max(0,limit-used);
+}
+
+/** 发现额度用尽可审查计划或反例。停滞时只保留独立证据已支持的反例收口。 */
+export function canUseReviewClosure(bundle:ReleaseBundle,state:RunState):boolean {
+  return Boolean(state.review_cycle)&&state.review_repair?.status!=="PENDING"&&
+    (state.review_close_calls_reserved??0)===0&&state.model_calls_used<state.limits.model_calls&&
+    (state.no_progress<state.limits.no_progress&&currentPlanReady(bundle,state)||
+      assessPhaseFinding(bundle,state).status==="SCOPED_FAILURE_SUPPORTED");
 }
 interface ClarificationPolicy {
   available:boolean;

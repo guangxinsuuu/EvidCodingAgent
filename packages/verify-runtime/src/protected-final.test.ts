@@ -9,7 +9,7 @@ import {ProtectedFinalStore} from "./protected-final-store.js";
 import {canonical,digest,sha} from "./types.js";
 
 const now=new Date("2026-12-09T01:02:00.000Z");
-const raw=Buffer.from("independent observer retained fixture");
+const raw=(ref:string)=>Buffer.from("independent observer retained fixture "+ref);
 function fixture(instant=now,runId="run-a") {
   const profile:ProtectedAcceptanceProfile={schema_version:1,profile_ref:"qa:release",publisher_ref:"qa:separate-runner",
     valid_from:new Date(instant.getTime()-120_000).toISOString(),expires_at:new Date(instant.getTime()+3600_000).toISOString(),
@@ -28,7 +28,7 @@ function fixture(instant=now,runId="run-a") {
       issuer_ref:signer.issuer_ref,obligation_ref:requirement.obligation_ref,assertion_ref:requirement.assertion_ref,
       oracle_sha256:requirement.oracle_sha256,runner_sha256:requirement.runner_sha256,slot_ref:"qa:repeat-"+slot,seed_ref:"seed:"+slot,
       observation_at:new Date(instant.getTime()-60_000).toISOString(),operation_ref:"op:"+slot,attempt_ref:"attempt:"+slot,
-      environment_generation_ref:"env:"+slot,evidence_ref:"observation:"+slot,evidence_sha256:sha(raw.toString()),
+      environment_generation_ref:"env:"+slot,evidence_ref:"observation:"+slot,evidence_sha256:sha(raw("observation:"+slot).toString()),
       purpose:"FINAL_MANDATORY",execution_status:"COMPLETED",assertion_status:"PASS",attribution:"NONE",...fields};
     return {receipt:data,key_id:signer.key_id,signature:sign(null,Buffer.from(canonical(data)),key.privateKey).toString("base64url")};
   }
@@ -36,7 +36,7 @@ function fixture(instant=now,runId="run-a") {
   const reads:string[]=[];
   const store:FinalEvidenceReader={async read(subject,ref) {
     assert.deepEqual(subject,scope);reads.push(ref);
-    return raw;
+    return raw(ref);
   }};
   return {snapshot,receipt,profile,scope,signer,store,reads};
 }
@@ -92,7 +92,8 @@ test("当前候选、规则端签名、重复运行身份分别核验",async()=>
   assert.equal(tampered.issues[0]?.code,"FINAL_ASSERTION_SIGNATURE_INVALID");
   const wrongProject=await evaluateProtectedFinal(f.snapshot,[{...f.signer,project_id:"other-project"}],f.store,now);
   assert.ok(wrongProject.issues.every(issue=>issue.code==="FINAL_ASSERTION_SIGNATURE_INVALID"));
-  for(const repeated of [{operation_ref:"op:1"},{attempt_ref:"attempt:1"},{environment_generation_ref:"env:1"}]){
+  for(const repeated of [{operation_ref:"op:1"},{attempt_ref:"attempt:1"},{environment_generation_ref:"env:1"},
+    {evidence_sha256:signed.receipt.evidence_sha256}]){
     const evaluated=await evaluateProtectedFinal({...f.snapshot,receipts:[f.receipt(1),f.receipt(2,repeated)]},[f.signer],f.store,now);
     assert.equal(evaluated.issues[0]?.code,"FINAL_REPETITION_REUSED");
   }
@@ -153,7 +154,7 @@ test("实际 PostgreSQL 权限允许独立写入与裁决，拒绝跨角色篡�
       [...selector,snapshot]);
     for(const {receipt} of f.snapshot.receipts){
       await qa.query("INSERT INTO protected_final.originals VALUES($1,$2,$3,$4)",
-        [scopeHash,receipt.evidence_ref,receipt.evidence_sha256,raw]);
+        [scopeHash,receipt.evidence_ref,receipt.evidence_sha256,raw(receipt.evidence_ref)]);
     }
     await evalStore.assertEvaluatorRole(roles.evaluator);
     await assert.rejects(adminStore.assertEvaluatorRole(roles.evaluator),/FINAL_DATABASE_EVALUATOR_ROLE_UNSAFE/);
@@ -164,6 +165,23 @@ test("实际 PostgreSQL 权限允许独立写入与裁决，拒绝跨角色篡�
     assert.equal(inspected.release_authorized,false);
     assert.equal((await evalStore.receiptFreshness({...f.scope,candidate_epoch:2},eligible.decision_ref)).status,
       "REGISTRY_RECEIPT_SUPERSEDED");
+    const priorVersion="protected-final.v1",snapshotHash=digest(snapshot);
+    const {decision}=(await admin.query<{decision:unknown}>("SELECT decision FROM protected_final.decisions WHERE decision_ref=$1",
+      [eligible.decision_ref])).rows[0]!;
+    const priorRef="final:"+digest({key:selector,revision:"1",snapshotHash,version:priorVersion,decision});
+    await admin.query("INSERT INTO protected_final.decisions(decision_ref,tenant_id,project_id,run_id,registry_revision,snapshot_sha256,gate_version,decision) "+
+      "VALUES($1,$2,$3,$4,1,$5,$6,$7)",[priorRef,...selector,snapshotHash,priorVersion,decision]);
+    const historical=await evalStore.receiptFreshness(f.scope,priorRef);
+    assert.equal(historical.status,"REGISTRY_GATE_SUPERSEDED");
+    assert.equal(historical.recorded_status,"ELIGIBLE");
+    // 原件保留期由独立 QA 管理。已有 ELIGIBLE 仍是历史事实，来源缺失时不可用于当前发布预检。
+    const removed=f.snapshot.receipts[0]!.receipt;
+    await admin.query("DELETE FROM protected_final.originals WHERE scope_sha256=$1 AND evidence_ref=$2 AND evidence_sha256=$3",
+      [scopeHash,removed.evidence_ref,removed.evidence_sha256]);
+    assert.equal((await evalStore.receiptFreshness(f.scope,eligible.decision_ref)).status,"REGISTRY_ORIGINALS_UNAVAILABLE");
+    await qa.query("INSERT INTO protected_final.originals VALUES($1,$2,$3,$4)",
+      [scopeHash,removed.evidence_ref,removed.evidence_sha256,raw(removed.evidence_ref)]);
+    assert.equal((await evalStore.receiptFreshness(f.scope,eligible.decision_ref)).status,"REGISTRY_RECEIPT_CURRENT");
     for(const [client,query] of [
       [qa,"SELECT snapshot FROM protected_final.registry"],
       [registry,"SELECT bytes FROM protected_final.originals"],
@@ -224,7 +242,7 @@ test("受保护决定原子追加，登记期间撤销会丢弃旧结果",{skip:
     for(const signed of f.snapshot.receipts){
       const receipt=signed.receipt;
       await sql.query("INSERT INTO protected_final.originals VALUES($1,$2,$3,$4)",
-        [scopeHash,receipt.evidence_ref,receipt.evidence_sha256,raw]);
+        [scopeHash,receipt.evidence_ref,receipt.evidence_sha256,raw(receipt.evidence_ref)]);
     }
     const [left,right]=await Promise.all([service.evaluate(key),service.evaluate(key)]);
     assert.equal(left.status,"ELIGIBLE");

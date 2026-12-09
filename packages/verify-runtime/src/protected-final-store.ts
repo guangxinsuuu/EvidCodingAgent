@@ -16,7 +16,8 @@ export interface FinalDatabaseRoles {registry_writer:string;qa_original_writer:s
 const ref=/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$/;
 const finalRef=/^final:[a-f0-9]{64}$/;
 const roleName=/^[a-z_][a-z0-9_]{0,62}$/;
-const version="protected-final.v1";
+const version="protected-final.v2";
+const readableVersions=new Set(["protected-final.v1",version]);
 
 function finalSubjectParameters(key:FinalSubjectKey):string[] {
   const params=[key.tenant_id,key.project_id,key.run_id];
@@ -114,26 +115,40 @@ export class ProtectedFinalStore {
       await client.query("SET TRANSACTION READ ONLY");
       await client.query("SET LOCAL statement_timeout = '5s'");
       return client.query<RegistryRow&{
-        snapshot_sha256:string;registry_revision:string;checked_at:Date;recorded_at:Date;gate_version:string;
+        snapshot_sha256:string;registry_revision:string;checked_at:Date;recorded_at:Date;gate_version:string;originals_present:boolean;
         decision:{scope_sha256:string;status:string;final_eligible:boolean;release_authorized:boolean};
       }>(`SELECT r.revision::text,r.snapshot,d.snapshot_sha256,d.registry_revision::text,d.gate_version,d.decision,
-          d.recorded_at,statement_timestamp() AS checked_at
+          d.recorded_at,statement_timestamp() AS checked_at,
+          CASE WHEN d.decision->>'status'='ELIGIBLE' AND d.gate_version=$6 THEN
+            CASE WHEN jsonb_typeof(r.snapshot->'review'->'receipts')='array' THEN
+              jsonb_array_length(r.snapshot->'review'->'receipts')>0 AND NOT EXISTS(
+                SELECT 1 FROM jsonb_array_elements(r.snapshot->'review'->'receipts') AS signed(envelope)
+                WHERE NOT EXISTS(
+                  SELECT 1 FROM protected_final.originals o WHERE o.scope_sha256=$5
+                    AND o.evidence_ref=signed.envelope->'receipt'->>'evidence_ref'
+                    AND o.evidence_sha256=signed.envelope->'receipt'->>'evidence_sha256'))
+              ELSE false END
+            ELSE true END AS originals_present
         FROM protected_final.decisions d JOIN protected_final.registry r USING(tenant_id,project_id,run_id)
-        WHERE d.tenant_id=$1 AND d.project_id=$2 AND d.run_id=$3 AND d.decision_ref=$4`,[...params,decisionRef]);
+        WHERE d.tenant_id=$1 AND d.project_id=$2 AND d.run_id=$3 AND d.decision_ref=$4`,[...params,decisionRef,scopeSha,version]);
     });
     const row=result.rows[0];
     requireThat(row,"FINAL_DECISION_NOT_FOUND",404);
     const {decision}=row;
-    requireThat(row.gate_version===version&&["ELIGIBLE","BLOCKED","INCOMPLETE"].includes(decision?.status)&&
+    requireThat(readableVersions.has(row.gate_version)&&["ELIGIBLE","BLOCKED","INCOMPLETE"].includes(decision?.status)&&
       decision.final_eligible===(decision.status==="ELIGIBLE")&&decision.release_authorized===false&&
-      decisionRef==="final:"+digest({key:params,revision:row.registry_revision,snapshotHash:row.snapshot_sha256,version,decision}),
+      decisionRef==="final:"+digest({key:params,revision:row.registry_revision,snapshotHash:row.snapshot_sha256,version:row.gate_version,decision}),
       "FINAL_DECISION_RECORD_MISMATCH");
     const sameScope=decision.scope_sha256===scopeSha&&digest(row.snapshot.review?.subject??null)===scopeSha;
     const current=sameScope&&row.revision===row.registry_revision&&digest(row.snapshot)===row.snapshot_sha256;
     const profile=row.snapshot.review?.profile,time=row.checked_at.getTime();
     const reviewable=current&&profile?.authority==="INDEPENDENT_PROTECTED_RELEASE"&&row.snapshot.review.profile_status==="CURRENT_APPROVED"&&
       Date.parse(profile.valid_from)<=time&&time<Date.parse(profile.expires_at);
-    return {status:!current?"REGISTRY_RECEIPT_SUPERSEDED":reviewable?"REGISTRY_RECEIPT_CURRENT":"REGISTRY_PROFILE_UNAVAILABLE",
+    // 旧裁决仍可审计。新版预检要求当前裁决规则以及同一快照下仍能定位的原件。
+    const status=!current?"REGISTRY_RECEIPT_SUPERSEDED":
+      !reviewable?"REGISTRY_PROFILE_UNAVAILABLE":row.gate_version!==version?"REGISTRY_GATE_SUPERSEDED":
+      !row.originals_present?"REGISTRY_ORIGINALS_UNAVAILABLE":"REGISTRY_RECEIPT_CURRENT";
+    return {status,
       decision_ref:decisionRef,recorded_status:decision.status,expected_scope_sha256:scopeSha,
       recorded_scope_sha256:decision.scope_sha256,recorded_at:row.recorded_at.toISOString(),
       checked_at:row.checked_at.toISOString(),recorded_revision:row.registry_revision,current_revision:row.revision,

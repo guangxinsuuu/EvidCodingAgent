@@ -165,7 +165,7 @@ export async function evaluateProtectedFinal(input:FinalReadSnapshot,keys:readon
   }
   const signers=keys.filter(key=>key.active===true&&key.issuer_ref===profile.publisher_ref&&key.tenant_id===scope.tenant_id&&
     key.project_id===scope.project_id&&key.profile_sha256===profileSha).map(key=>({...key}));
-  const operations=new Set<string>(),attempts=new Set<string>(),generations=new Set<string>();
+  const operations=new Set<string>(),attempts=new Set<string>(),generations=new Set<string>(),originals=new Set<string>();
   for(const [slot,{check,seed_ref}] of slots) {
     const matches=groups.get(slot)??[];
     if(!matches.length){issue("INCOMPLETE","FINAL_ASSERTION_MISSING",slot);continue;}
@@ -186,10 +186,12 @@ export async function evaluateProtectedFinal(input:FinalReadSnapshot,keys:readon
     // 重复运行可以支持不同断言；同一义务的两个重复要求独立尝试与环境代次。
     const repetition=check.obligation_ref+"\0"+check.assertion_ref+"\0";
     const operation=repetition+r.operation_ref,attempt=repetition+r.attempt_ref,generation=repetition+r.environment_generation_ref;
-    if(operations.has(operation)||attempts.has(attempt)||generations.has(generation)){
+    const originalIdentity=repetition+r.evidence_sha256;
+    // 两份不同名称或签名包不能靠复用同一原生观察来充当两次独立执行。
+    if(operations.has(operation)||attempts.has(attempt)||generations.has(generation)||originals.has(originalIdentity)){
       issue("BLOCKED","FINAL_REPETITION_REUSED",slot);continue;
     }
-    operations.add(operation);attempts.add(attempt);generations.add(generation);
+    operations.add(operation);attempts.add(attempt);generations.add(generation);originals.add(originalIdentity);
     requireThat(["COMPLETED","ERROR","CANCELLED","UNKNOWN"].includes(r.execution_status)&&
       ["PASS","FAIL","INCONCLUSIVE","NOT_EVALUATED"].includes(r.assertion_status)&&
       [null,"NONE","CANDIDATE_DEFECT","ENVIRONMENT","ACCESS","CONTRACT_AMBIGUITY","UNKNOWN"].includes(r.attribution),

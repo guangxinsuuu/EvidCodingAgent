@@ -1,5 +1,5 @@
 import { validateConfirmation } from "./planning-confirmation.js";
-import { allowedReviewActions, capabilityFirst, capabilityFirstPrompt, currentSelection, currentPlanReady, canReviewRetainedPlan, expandReviewModelBody, phasePlanReviewScope, reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
+import { allowedReviewActions, capabilityFirst, capabilityFirstPrompt, canUseReviewClosure, currentSelection, currentPlanReady, canReviewRetainedPlan, expandReviewModelBody, phasePlanReviewScope, reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
 import { assessCapabilitySelection } from "./capability-selection.js";
 import {assessCapabilityGap} from "./capability-gap.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
@@ -537,13 +537,13 @@ export class Runtime {
       const reviewMode = row.bundle.task_mode === "RELEASE_VERIFICATION" && row.bundle.schema_version === 2;
       const discoveryLimit = s.limits.model_calls - (s.limits.plan_repairs ?? 0) - (reviewMode ? 1 : 0);
       const discoveryUsed = s.model_calls_used - (reviewMode ? (s.review_repair?.attempts_used ?? 0) + (s.review_close_calls_reserved ?? 0) : 0);
-      // 结束审查池只在已有当前绑定计划或核验反例时开启；不让探索/修正挪用。
-      const closing = reviewMode && !pendingRepair && discoveryUsed >= discoveryLimit &&
-        (s.review_close_calls_reserved ?? 0) === 0 && (currentPlanReady(row.bundle as ReleaseBundle,s)||
-          assessPhaseFinding(row.bundle as ReleaseBundle,s).status==="SCOPED_FAILURE_SUPPORTED");
-      const exhausted = pendingRepair ? pendingRepair.attempts_used >= pendingRepair.attempts_limit : discoveryUsed >= discoveryLimit && !closing;
+      // 停滞与发现额度耗尽都关闭探索。当前有可收口的工作产物时，仍使用原预留的一次调用。
+      const discoveryStopped=s.no_progress>=s.limits.no_progress||discoveryUsed>=discoveryLimit;
+      const closing=reviewMode&&!pendingRepair&&discoveryStopped&&canUseReviewClosure(row.bundle as ReleaseBundle,s);
+      const exhausted = pendingRepair ? pendingRepair.attempts_used >= pendingRepair.attempts_limit : discoveryStopped&&!closing;
       if (exhausted) {
-        s.status = "STOPPED"; s.stop_reason = pendingRepair ? "CHECK_REPAIR_LIMIT" : "DISCOVERY_BUDGET_EXHAUSTED";
+        s.status = "STOPPED"; s.stop_reason = pendingRepair ? "CHECK_REPAIR_LIMIT" :
+          s.no_progress>=s.limits.no_progress ? "NO_PROGRESS_LIMIT" : "DISCOVERY_BUDGET_EXHAUSTED";
         if (pendingRepair) pendingRepair.status = "EXHAUSTED";
         await this.store.event(c, s, "STOPPED", { reason: s.stop_reason }); await this.store.save(c, s);
         return null;
@@ -707,7 +707,7 @@ export class Runtime {
       } else if (status === "INVALID" && s.status === "ACTIVE") {
         if (repairAction && validationIssues.length && s.review_repair?.status !== "PENDING")
           this.beginReviewRepair(s,"model-call:" + registered.id,repairAction);
-        this.feedback(s, { status: "INVALID", error_code: "MODEL_OUTPUT_INVALID", validation_issues: validationIssues,
+        this.feedback(row.bundle,s, { status: "INVALID", error_code: "MODEL_OUTPUT_INVALID", validation_issues: validationIssues,
           ...(repairAction && validationIssues.length ? { repair_action:repairAction, repair_root_ref:s.review_repair?.root_proposal_id,
             rejected_ref:"model-call:"+registered.id } : {}),
           correction: row.bundle.task_mode === "RELEASE_VERIFICATION" && row.bundle.schema_version === 2 && capabilityFirst(s)
@@ -752,7 +752,7 @@ export class Runtime {
     `, [id])).rows[0]!;
     return this.callProjection(row);
   }
-  private feedback(state: RunState, result: Json, progress: boolean): void {
+  private feedback(bundle:RunRow["bundle"],state: RunState, result: Json, progress: boolean): void {
     const pending=state.review_repair;
     if(pending?.status==="PENDING"&&(result.status==="NEEDS_REVISION"||result.status==="INVALID"&&result.repair_action)) {
       // 只复制 Runtime/解析器的诊断工作产物，不复制模型原文、权限或预测答案。
@@ -786,7 +786,9 @@ export class Runtime {
         repair.status = "EXHAUSTED"; state.status = "STOPPED"; state.stop_reason = "CHECK_REPAIR_LIMIT";
       }
     } else if (state.no_progress >= state.limits.no_progress && state.status === "ACTIVE") {
-      state.status = "STOPPED"; state.stop_reason = "NO_PROGRESS_LIMIT";
+      if(bundle.task_mode!=="RELEASE_VERIFICATION"||!canUseReviewClosure(bundle,state)) {
+        state.status = "STOPPED"; state.stop_reason = "NO_PROGRESS_LIMIT";
+      }
     }
   }
   private async markUnknown(id: string, callId: string, reason: string): Promise<void> {
@@ -918,7 +920,7 @@ export class Runtime {
         // 新提案有自己的回执映射，传输重放可找回它；原材料仍只读取、计费一次。
         await c.query("INSERT INTO verify_runtime.operations(id,run_id,proposal_id,operation_key,proposal,status,result) VALUES($1,$2,$3,$4,$5,'COMPLETED',$6)",
           [opId, id, p.proposal_id, digest({ cached_proposal_id: p.proposal_id }), p, reused]);
-        this.feedback(s, reused, false);
+        this.feedback(row.bundle,s,reused,false);
         await this.store.event(c, s, "READ_CACHE_REUSED", { operation_id: opId, original_operation_id: cached.id, proposal_id: p.proposal_id }); await this.store.save(c, s); return opId;
       }
       if (!error && p.action_kind === "READ" && s.reads_used >= s.limits.reads) error = "READ_BUDGET_EXHAUSTED";
@@ -1146,7 +1148,7 @@ export class Runtime {
         [opId, id, p.proposal_id, error ? digest({ rejected: p.proposal_id }) : key, p, status, result]);
       await c.query("UPDATE verify_runtime.calls SET applied=true WHERE id=$1", [call.id]);
       if (status === "QUEUED") await c.query("INSERT INTO verify_runtime.outbox(id,run_id,kind,status) VALUES($1,$2,'READ','PENDING')", [opId, id]);
-      else this.feedback(s, result!, !error && (reviewProgress || ["CHECK_INTENT", "PROPOSE_EVIDENCE_RESPONSE"].includes(p.action_kind)));
+      else this.feedback(row.bundle,s,result!,!error && (reviewProgress || ["CHECK_INTENT", "PROPOSE_EVIDENCE_RESPONSE"].includes(p.action_kind)));
       await this.store.event(c, s, "PROPOSAL_REGISTERED", { proposal_id: p.proposal_id, operation_id: opId, status });
       await this.store.save(c, s); return opId;
     });
@@ -1243,7 +1245,7 @@ export class Runtime {
           // 收到外部动作的原件会更新判断依据。系统操作不经过模型，因而不消耗
           // 发现/修正/收口轮次，也不参与基于模型选择的停滞计数。
           state.latest_feedback=result;state.decision_basis_revision++;
-        } else this.feedback(state,result,status === "COMPLETED");
+        } else this.feedback(bundle,state,result,status === "COMPLETED");
         await this.store.event(c,state,"READ_RECEIPT",{operation_id:op.id,status}); await this.store.save(c,state);
       });
     }
