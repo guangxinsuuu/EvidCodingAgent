@@ -18,7 +18,7 @@ import { refreshNextPullRequest } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
 import { GitHubPublicationStore } from "./publication-store.js";
 import { publishNextAdvisory } from "./publication-worker.js";
-import { GitHubReleaseAssembler, type ReviewAssemblyOptions } from "./review-assembly.js";
+import { GitHubReleaseAssembler,previewPullRequest,type ReviewAssemblyOptions } from "./review-assembly.js";
 import { GitHubReviewStore } from "./review-store.js";
 import { cancelSupersededReview, planNextReview } from "./review-worker.js";
 import { createGitHubApp } from "./server.js";
@@ -75,7 +75,7 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
       } }, request: { owner_ref: "test-owner", goal: "Compare release behavior", requirements: [], known_gaps: [] },
       phasePlanning: false, python: python!, scratchDirectory: staging };
     const assembler = new GitHubReleaseAssembler(options);
-    const frozen = await assembler.prepare({ run_id: randomUUID(), pr_key: `11:${profile.repo}:5`, revision: 2,
+    const frozen = await assembler.prepare({ revision: 2,
       scope_sha256: assembler.scope.scope_sha256, profile_sha256: assembler.scope.profile_sha256,
       snapshot: { installation_id: "11", repository_id: profile.repo, pull_request: 5, state: "open", draft: false,
         candidate_sha: candidate, target_sha: target, target_ref: "refs/heads/main", source_repository_id: profile.repo },
@@ -131,6 +131,16 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
       assert.match(selected.bundle.review_request!.requester_ref, /^github-installation:11:intent:[a-f0-9]{64}$/);
       assert.equal(selected.task.comparison.baseline.commit, baseline);
       assert.deepEqual(selected.bundle.current_candidate_coverage, []);
+      const preview=await previewPullRequest(first,{async readPullRequest(){return snapshot;}},snapshot.pull_request);
+      assert.deepEqual(preview.comparison,selected.task.comparison);
+      assert.equal(preview.change_intent,"REGISTERED");
+      assert.equal(preview.business_verification,"NOT_RUN");
+      assert.equal(preview.advisory_check_published,false);
+      let reads=0;
+      await assert.rejects(previewPullRequest(first,{async readPullRequest(){
+        return reads++===0?snapshot:{...snapshot,candidate_sha:target};
+      }},snapshot.pull_request),/GITHUB_PREVIEW_PULL_REQUEST_CHANGED/);
+      assert.equal(reads,2,"装配后必须重读同一 PR，检测此期间的候选变化");
       const revised = install({ ...catalog, entries: [{ ...entry, revision: 2, new_requirement_refs: [] }] });
       assert.equal(first.scope.scope_sha256, revised.scope.scope_sha256);
       assert.notEqual(first.scope.profile_sha256, revised.scope.profile_sha256, "同一 SHA 的意图修订应登记新审查");

@@ -52,6 +52,7 @@
     "github:manifest": "pnpm --silent build && node apps/github-app/dist/main.js manifest",
     "github:discover-installation": "pnpm --silent build && node apps/github-app/dist/main.js discover-installation",
     "github:preflight": "pnpm build && node apps/github-app/dist/main.js preflight",
+    "github:preview-pr": "pnpm --silent build && node apps/github-app/dist/main.js preview-pr",
     "github:final-preview": "pnpm build && node apps/github-app/dist/main.js final-preview",
     "github:final-qualification": "pnpm build && node apps/github-app/dist/main.js final-qualification",
     "github:final-check-audit": "pnpm build && node apps/github-app/dist/main.js final-check-audit",

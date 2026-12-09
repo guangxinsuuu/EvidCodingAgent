@@ -1,5 +1,6 @@
 import { constants } from "node:fs";
-import { mkdir, open, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -18,7 +19,7 @@ import {auditLiveAdvisory} from "./live-audit.js";
 import {auditGitHubFinalChecks,parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal} from "./final-preview.js";
 import { GitHubPublicationStore } from "./publication-store.js";
 import { publishNextAdvisory } from "./publication-worker.js";
-import { GitHubReleaseAssembler, type ReviewRequestTemplate } from "./review-assembly.js";
+import { GitHubReleaseAssembler,previewPullRequest,type ReviewRequestTemplate } from "./review-assembly.js";
 import { GitHubReviewStore } from "./review-store.js";
 import { cancelSupersededReview, planNextReview, type PlanningProject } from "./review-worker.js";
 import { createGitHubApp } from "./server.js";
@@ -100,6 +101,35 @@ function projectAdmission(project:ProjectConfig,repositoryUrl:string) {
     comparison:project.comparison,business_pack:installedBusinessPack(project.business_pack_id,project.business_pack_revision),
     repository:{kind:"GITHUB_PULL_REQUEST",installation_id:project.repository.installation_id,
       repository_id:project.repository.repository_id,allowed_target_refs:project.target_refs,repository_url:repositoryUrl}});
+}
+
+/** 部署配置是产品包与 PR 意图目录的唯一入口。Workbench/候选均无法指定这些文件。 */
+async function buildAssembler(config:AppConfig,configFilename:string,project:ProjectConfig,github:GitHubClient,scratchDirectory:string) {
+  const python=config.registry_python??join(root,"tools","registry",".venv","bin","python");
+  if(!isAbsolute(python))throw new GitHubAppError("GITHUB_PYTHON_PATH_MUST_BE_ABSOLUTE");
+  const changeIntents=project.change_intents_file===undefined?undefined:
+    JSON.parse(await privateText(resolve(dirname(configFilename),project.change_intents_file)));
+  const admission=projectAdmission(project,github.repositoryUrl);
+  const assembler=new GitHubReleaseAssembler({admission,source:github,request:project.request,phasePlanning:project.phase_planning,
+    python,scratchDirectory,changeIntents,...(config.installed_platform_commit?{installedPlatformCommit:config.installed_platform_commit}:{})});
+  return {admission,assembler};
+}
+
+/** 运维只读检查指定仓库的 PR 装配，不要求已经上线 Webhook，也不启动数据库或模型。 */
+async function previewPr(args:string[]) {
+  const selector=args.length===4&&args[2]==="--pull-request"?/^([1-9][0-9]{0,19})\/([1-9][0-9]{0,15})$/.exec(args[3]!):null;
+  if(args[0]!=="--config"||!selector||!Number.isSafeInteger(Number(selector[2])))
+    throw new GitHubAppError("GITHUB_PREVIEW_PR_USAGE",400);
+  const filename=resolve(args[1]!),config=await loadAppConfig(filename);
+  const projects=config.projects.filter(project=>project.repository.repository_id===selector[1]);
+  if(projects.length!==1)throw new GitHubAppError("GITHUB_PREVIEW_REPOSITORY_NOT_REGISTERED",409);
+  const project=projects[0]!,pem=await privateText(resolve(dirname(filename),config.app_private_key_file));
+  const github=new GitHubClient(config.app_id,pem,project.repository);
+  const scratchDirectory=await mkdtemp(join(tmpdir(),"egap-pr-preview-"));
+  try {
+    const {assembler}=await buildAssembler(config,filename,project,github,scratchDirectory);
+    process.stdout.write(JSON.stringify(await previewPullRequest(assembler,github,Number(selector[2])))+"\\n");
+  } finally {await rm(scratchDirectory,{recursive:true,force:true});}
 }
 
 /** 配置前先核对精确的安装范围。只读 PEM 文件，输出可填入 projects[].repository 的公开身份。 */
@@ -213,6 +243,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   }
   if(argv[0]==="preflight")return preflight(argv.slice(1));
   if(argv[0]==="discover-installation")return discoverInstallation(argv.slice(1));
+  if(argv[0]==="preview-pr")return previewPr(argv.slice(1));
   if(argv[0]==="final-preview")return finalPreview(argv.slice(1));
   if(argv[0]==="final-qualification")return finalPreview(argv.slice(1),"qualify");
   if(argv[0]==="final-check-audit")return finalPreview(argv.slice(1),"audit-checks");
@@ -229,7 +260,6 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if (!/^[0-9a-f]{64}$/.test(runtimeKey)) throw new GitHubAppError("GITHUB_RUNTIME_TOKEN_KEY_INVALID");
   if ([config.graph_python, config.registry_python].some(python => python !== undefined && !isAbsolute(python)))
     throw new GitHubAppError("GITHUB_PYTHON_PATH_MUST_BE_ABSOLUTE");
-  const registryPython = config.registry_python ?? join(root, "tools", "registry", ".venv", "bin", "python");
   const graphPython = config.graph_python ?? join(root, "services", "verify-agent", ".venv", "bin", "python");
   const scratchDirectory = join(root, "tmp", "github-app");
   await mkdir(scratchDirectory, { mode: 0o700, recursive: true });
@@ -261,13 +291,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       const routeKey = `${project.repository.installation_id}:${project.repository.repository_id}`;
       if (routes.has(routeKey)) throw new GitHubAppError("GITHUB_DUPLICATE_REPOSITORY_REGISTRATION");
       const github = new GitHubClient(config.app_id, pem, project.repository);
-      const admission=projectAdmission(project,github.repositoryUrl);
-      // 只有部署配置能指定意图目录。PR、候选对象和 Webhook 内容均不能指定该路径。
-      const changeIntents = project.change_intents_file === undefined ? undefined :
-        JSON.parse(await privateText(configFile(project.change_intents_file)));
-      const assembler = new GitHubReleaseAssembler({ admission, source: github, request: project.request,
-        phasePlanning: project.phase_planning, python: registryPython, scratchDirectory, changeIntents,
-        ...(config.installed_platform_commit ? {installedPlatformCommit:config.installed_platform_commit} : {}) });
+      const {admission,assembler}=await buildAssembler(config,path,project,github,scratchDirectory);
       const runtime = new Runtime({ databaseUrl, model: config.model, plannerPrompt, registeredProject: admission.profile,
         registeredRunFence: { admit: reviews.admitRuntime.bind(reviews), mayDispatch: reviews.runtimeMayDispatch.bind(reviews),
           leaseCurrent:reviews.runtimeLeaseCurrent.bind(reviews) } });

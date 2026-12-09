@@ -8,7 +8,8 @@ import { digest, ProjectReviewAdmission, validateBundle, type ReleaseBundle } fr
 import { GitHubChangeIntents, type ChangeIntentStatus } from "./change-intent.js";
 import { GitHubAppError } from "./errors.js";
 import { initializeSource, pullRequestMergeBase, requireGitCommit, type ProductGitSource } from "./git-source.js";
-import type { RegisteredPullRequestReview, ReviewScope } from "./review-store.js";
+import type {GitHubClient} from "./github.js";
+import {snapshotDigest,type RegisteredPullRequestReview,type ReviewScope} from "./review-store.js";
 
 const execute = promisify(execFile);
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -66,7 +67,9 @@ export class GitHubReleaseAssembler {
         ...(this.#changeIntents ? { change_intents: this.#changeIntents.catalogDigest } : {}) }) });
   }
 
-  async prepare(review: RegisteredPullRequestReview, predecessorRunId: string | null): Promise<FrozenReviewInputs> {
+  /** 部署预览和生产 Worker 共用同一装配，任务身份由各自的入口提供。 */
+  async prepare(review: Pick<RegisteredPullRequestReview,"revision"|"scope_sha256"|"profile_sha256"|"snapshot">,
+    predecessorRunId: string | null): Promise<FrozenReviewInputs> {
     const { source, admission, phasePlanning, python, scratchDirectory, installedPlatformCommit } = this.options;
     const registered = admission.profile.repository;
     const { snapshot } = review;
@@ -119,6 +122,22 @@ export class GitHubReleaseAssembler {
       await rm(privateDirectory, { recursive: true, force: true });
     }
   }
+}
+
+/**
+ * 运维预览 → App 的两次 PR 读 → 常规装配。只有前后快照相同才返回比较对象与业务包身份。
+ * 预览不登记 Run 或消耗模型预算。输出没有 diff 或业务材料正文，不能充作验收证据。
+ */
+export async function previewPullRequest(assembler:GitHubReleaseAssembler,github:Pick<GitHubClient,"readPullRequest">,pullRequest:number) {
+  const snapshot=await github.readPullRequest(pullRequest);
+  const {scope_sha256,profile_sha256}=assembler.scope;
+  const {bundle,task,change_intent}=await assembler.prepare({revision:1,scope_sha256,profile_sha256,snapshot},null);
+  if(snapshotDigest(snapshot)!==snapshotDigest(await github.readPullRequest(pullRequest)))
+    throw new GitHubAppError("GITHUB_PREVIEW_PULL_REQUEST_CHANGED",409);
+  return {status:"GITHUB_PR_INPUTS_PREVIEWED",source:task.source,comparison:task.comparison,
+    business_pack:task.business_pack,change_intent:change_intent??"NO_INTENT_CATALOG",
+    changed_files:bundle.changes.length,requirement_refs:bundle.requirement_refs,gap_count:bundle.gaps.length,
+    business_verification:"NOT_RUN",advisory_check_published:false,release_authorized:false} as const;
 }
 
 async function assembleBundle(python: string, requestFile: string, bundleFile: string, sourceDirectory: string,
