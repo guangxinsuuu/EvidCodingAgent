@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parseReviewRequest, type ReviewRequest, type ReviewTask } from "@egap/contracts";
 import { digest, ProjectReviewAdmission, validateBundle, type ReleaseBundle } from "@egap/verify-runtime";
+import { GitHubChangeIntents, type ChangeIntentStatus } from "./change-intent.js";
 import { GitHubAppError } from "./errors.js";
 import { initializeSource, pullRequestMergeBase, requireGitCommit, type ProductGitSource } from "./git-source.js";
 import type { RegisteredPullRequestReview, ReviewScope } from "./review-store.js";
@@ -17,6 +18,7 @@ export type ReviewRequestTemplate = Pick<ReviewRequest, "goal" | "owner_ref" | "
 export interface FrozenReviewInputs {
   readonly bundle: ReleaseBundle;
   readonly task: ReviewTask;
+  readonly change_intent?: ChangeIntentStatus;
 }
 
 export interface ReviewAssemblyOptions {
@@ -26,6 +28,7 @@ export interface ReviewAssemblyOptions {
   readonly phasePlanning: boolean;
   readonly python: string;
   readonly scratchDirectory: string;
+  readonly changeIntents?: unknown;
 }
 
 type GitHubRepositoryBinding={repository_url:string;installation_id:string;repository_id:string};
@@ -37,6 +40,7 @@ type GitHubRepositoryBinding={repository_url:string;installation_id:string;repos
 export class GitHubReleaseAssembler {
   readonly scope: ReviewScope;
   readonly #template: ReviewRequest;
+  readonly #changeIntents?: GitHubChangeIntents;
 
   constructor(private readonly options: ReviewAssemblyOptions) {
     const { source, admission, request, phasePlanning } = options;
@@ -50,8 +54,12 @@ export class GitHubReleaseAssembler {
       goal: request.goal, non_goals: [], requirements: request.requirements, known_gaps: request.known_gaps,
       baseline: { commit: "0".repeat(40), reason: "登记的比较基线", source_ref: source.repositoryUrl },
       candidate: { commit: "0".repeat(40), source_ref: source.repositoryUrl }, predecessor_run_id: null });
+    if (options.changeIntents !== undefined)
+      this.#changeIntents = new GitHubChangeIntents(options.changeIntents, repository, this.#template);
+    // 配置目录本身属于受信安装修订。同 SHA 的意图更新在下一次有效 PR 观察中会登记新 Run。
     this.scope = Object.freeze({ scope_sha256: admission.scopeDigest, target_refs: repository.allowed_target_refs,
-      profile_sha256: digest({ profile: admission.profileDigest, request: this.#template, phasePlanning }) });
+      profile_sha256: digest({ profile: admission.profileDigest, request: this.#template, phasePlanning,
+        ...(this.#changeIntents ? { change_intents: this.#changeIntents.catalogDigest } : {}) }) });
   }
 
   async prepare(review: RegisteredPullRequestReview, predecessorRunId: string | null): Promise<FrozenReviewInputs> {
@@ -76,7 +84,8 @@ export class GitHubReleaseAssembler {
       for (const commit of new Set(commits)) await requireGitCommit(gitDirectory, commit);
       const baseline = comparison.basis === "REGISTERED_BASELINE" ? comparison.baseline_commit :
         await pullRequestMergeBase(gitDirectory, snapshot.target_sha, snapshot.candidate_sha);
-      const request = parseReviewRequest({ ...this.#template,
+      const change = this.#changeIntents?.resolve(snapshot, baseline);
+      const request = parseReviewRequest({ ...this.#template, ...change?.request,
         request_id: `github:${snapshot.installation_id}:${snapshot.repository_id}:${snapshot.pull_request}`,
         revision: review.revision, predecessor_run_id: predecessorRunId,
         baseline: { ...this.#template.baseline, commit: baseline, reason: comparison.basis },
@@ -98,7 +107,7 @@ export class GitHubReleaseAssembler {
       const task = admission.freezeTask(bundle, { kind: "GITHUB_PULL_REQUEST", installation_id: snapshot.installation_id,
         repository_id: snapshot.repository_id, pull_request: snapshot.pull_request,
         target_ref: snapshot.target_ref, target_commit: snapshot.target_sha });
-      return { bundle, task };
+      return { bundle, task, ...(change ? { change_intent: change.status } : {}) };
     } finally {
       // 任务和原件在数据库按身份保存。仅移除本次 mkdtemp 创建的对象库与装配中间件。
       await rm(privateDirectory, { recursive: true, force: true });

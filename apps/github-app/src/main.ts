@@ -35,6 +35,7 @@ interface ProjectConfig {
   readonly target_refs: readonly string[];
   readonly comparison: RegisteredReviewProject["comparison"];
   readonly request: ReviewRequestTemplate;
+  readonly change_intents_file?: string;
   readonly phase_planning: boolean;
   readonly limits: Limits;
 }
@@ -83,6 +84,8 @@ async function workerLoop(name: string, signal: AbortSignal, step: () => Promise
 async function loadAppConfig(filename:string):Promise<AppConfig> {
   const config=JSON.parse(await privateText(filename)) as AppConfig;
   if(!config||!Array.isArray(config.projects)||config.projects.length<1||
+    config.projects.some(project=>!project||project.change_intents_file!==undefined&&
+      (typeof project.change_intents_file!=="string"||!project.change_intents_file.trim()))||
     (config.port!==undefined&&(!Number.isInteger(config.port)||config.port<0||config.port>65_535)))
     throw new GitHubAppError("GITHUB_APP_CONFIG_INVALID");
   return config;
@@ -234,8 +237,11 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       if (routes.has(routeKey)) throw new GitHubAppError("GITHUB_DUPLICATE_REPOSITORY_REGISTRATION");
       const github = new GitHubClient(config.app_id, pem, project.repository);
       const admission=projectAdmission(project,github.repositoryUrl);
+      // 只有部署配置能指定意图目录。PR、候选对象和 Webhook 内容均不能指定该路径。
+      const changeIntents = project.change_intents_file === undefined ? undefined :
+        JSON.parse(await privateText(configFile(project.change_intents_file)));
       const assembler = new GitHubReleaseAssembler({ admission, source: github, request: project.request,
-        phasePlanning: project.phase_planning, python: registryPython, scratchDirectory });
+        phasePlanning: project.phase_planning, python: registryPython, scratchDirectory, changeIntents });
       const runtime = new Runtime({ databaseUrl, model: config.model, plannerPrompt, registeredProject: admission.profile,
         registeredRunFence: { admit: reviews.admitRuntime.bind(reviews), mayDispatch: reviews.runtimeMayDispatch.bind(reviews),
           leaseCurrent:reviews.runtimeLeaseCurrent.bind(reviews) } });

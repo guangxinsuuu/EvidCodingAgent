@@ -7,9 +7,10 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { installedBusinessPack, ProjectReviewAdmission, Runtime } from "@egap/verify-runtime";
+import { digest, installedBusinessPack, ProjectReviewAdmission, Runtime } from "@egap/verify-runtime";
 import { createVerifyServer } from "@egap/verify-runtime/server";
 import { GitHubAppError } from "./errors.js";
+import { advisoryReport } from "./advisory-report.js";
 import type { AdvisoryCheck, GitHubPullRequestSnapshot } from "./github.js";
 import { localGraphDriver } from "./graph-driver.js";
 import { GitHubInbox } from "./inbox.js";
@@ -17,7 +18,7 @@ import { refreshNextPullRequest } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
 import { GitHubPublicationStore } from "./publication-store.js";
 import { publishNextAdvisory } from "./publication-worker.js";
-import { GitHubReleaseAssembler } from "./review-assembly.js";
+import { GitHubReleaseAssembler, type ReviewAssemblyOptions } from "./review-assembly.js";
 import { GitHubReviewStore } from "./review-store.js";
 import { cancelSupersededReview, planNextReview } from "./review-worker.js";
 import { createGitHubApp } from "./server.js";
@@ -64,7 +65,7 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
         repository_url:url },
       comparison: { basis: "PULL_REQUEST_MERGE_BASE" }, business_pack: installedBusinessPack(profile.pack,"revision" in profile?profile.revision:undefined) });
     let fetchCount = 0;
-    const assembler = new GitHubReleaseAssembler({ admission, source: { repositoryUrl: url,
+    const options: ReviewAssemblyOptions = { admission, source: { repositoryUrl: url,
       async fetchCommits(path, commits) {
         assert.equal(commits[0], candidate);
         assert([target, baseline].includes(commits[1]!));
@@ -72,7 +73,8 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
         git(path, "-c", "protocol.file.allow=always", "fetch", "--quiet", "--no-tags", repository, ...commits);
         assert.deepEqual(await readdir(path), [".git"]);
       } }, request: { owner_ref: "test-owner", goal: "Compare release behavior", requirements: [], known_gaps: [] },
-      phasePlanning: false, python: python!, scratchDirectory: staging });
+      phasePlanning: false, python: python!, scratchDirectory: staging };
+    const assembler = new GitHubReleaseAssembler(options);
     const frozen = await assembler.prepare({ run_id: randomUUID(), pr_key: `11:${profile.repo}:5`, revision: 2,
       scope_sha256: assembler.scope.scope_sha256, profile_sha256: assembler.scope.profile_sha256,
       snapshot: { installation_id: "11", repository_id: profile.repo, pull_request: 5, state: "open", draft: false,
@@ -98,6 +100,66 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
         /REVIEW_PROJECT_GITHUB_PRODUCT_SOURCE_MISMATCH/);
     }
     assert.deepEqual(await readdir(staging), []);
+
+    if (profile.product === "evid-support") await t.test("意图绑定实际 Git 比较，换目标或换 PR 保留缺项", async () => {
+      const request: ReviewAssemblyOptions["request"] = { ...options.request,
+        requirements: [
+          { id: "R1", kind: "PRESERVE", statement: "Retain the requirements for intake.", material_ref: "rule:R1",
+            authority: "LOCAL_CALIBRATION", status: "CONFIRMED_LOCAL", owner_ref: "test-owner" },
+          { id: "R6", kind: "NEW", statement: "Check the declared reevaluation behavior.", material_ref: "rule:R6",
+            authority: "LOCAL_CALIBRATION", status: "CONFIRMED_LOCAL", owner_ref: "test-owner" },
+        ] };
+      const snapshot: GitHubPullRequestSnapshot = { installation_id: "11", repository_id: profile.repo, pull_request: 5,
+        state: "open", draft: false, candidate_sha: candidate, target_sha: target, target_ref: "refs/heads/main",
+        source_repository_id: profile.repo };
+      const goal = "Verify the declared reevaluation behavior for this change.";
+      const entry = { intent_ref: "delivery:591", revision: 1, pull_request: 5, target_ref: snapshot.target_ref, target_sha: target,
+        candidate_sha: candidate, baseline_sha: baseline, goal, non_goals: ["Refund execution"], new_requirement_refs: ["R6"] };
+      const catalog = { schema_version: 1, installation_id: "11", repository_id: profile.repo, entries: [entry] };
+      const install = (changeIntents: unknown) => new GitHubReleaseAssembler({ ...options, request, changeIntents });
+      const first = install(catalog);
+      const prepare = (instance: GitHubReleaseAssembler, version = snapshot) => {
+        const review = { run_id: randomUUID(), pr_key: `11:${profile.repo}:${version.pull_request}`, revision: 1,
+          ...instance.scope, snapshot: version };
+        return instance.prepare(review, null).then(inputs => ({ review, inputs }));
+      };
+      const selected = (await prepare(first)).inputs;
+      assert.equal(selected.change_intent, "REGISTERED");
+      assert.equal(selected.bundle.review_request?.goal, goal);
+      assert.deepEqual(selected.bundle.review_request?.non_goals, ["Refund execution"]);
+      assert.deepEqual(selected.bundle.review_request?.requirements, request.requirements);
+      assert.match(selected.bundle.review_request!.requester_ref, /^github-installation:11:intent:[a-f0-9]{64}$/);
+      assert.equal(selected.task.comparison.baseline.commit, baseline);
+      assert.deepEqual(selected.bundle.current_candidate_coverage, []);
+      const revised = install({ ...catalog, entries: [{ ...entry, revision: 2, new_requirement_refs: [] }] });
+      assert.equal(first.scope.scope_sha256, revised.scope.scope_sha256);
+      assert.notEqual(first.scope.profile_sha256, revised.scope.profile_sha256, "同一 SHA 的意图修订应登记新审查");
+      const changed = (await prepare(revised)).inputs;
+      assert.deepEqual(changed.bundle.review_request?.requirements, [request.requirements[0]]);
+      assert.notEqual(changed.bundle.review_request?.requester_ref, selected.bundle.review_request?.requester_ref);
+
+      for (const version of [{ ...snapshot, target_sha: baseline }, { ...snapshot, pull_request: 6 }]) {
+        const { review, inputs } = await prepare(first, version);
+        assert.equal(inputs.change_intent, "MISSING_FOR_SNAPSHOT");
+        assert.deepEqual(inputs.bundle.review_request?.requirements, [request.requirements[0]]);
+        assert(inputs.bundle.review_request?.known_gaps.some(gap => gap.id === "gap:github-change-intent" && !gap.requirement_refs.length));
+        const advisory = advisoryReport(review, inputs, { run_id: review.run_id, task_identity: {
+          candidate_sha: candidate, registered_review_task_sha256: digest(inputs.task) },
+          final_eligibility: { eligible: false }, current_candidate_coverage: [], status: "STOPPED" });
+        assert.match(advisory.summary, /Change-specific review intent is missing/);
+        assert.match(advisory.summary, /Business verification `NOT_RUN`/);
+        assert(!advisory.summary.includes(goal));
+      }
+
+      await assert.rejects(prepare(install({ ...catalog, entries: [{ ...entry, baseline_sha: target }] })),
+        /GITHUB_CHANGE_INTENT_BASELINE_MISMATCH/);
+      for (const invalid of [{ ...catalog, repository_id: "34" },
+        { ...catalog, entries: [entry, { ...entry, revision: 2 }] },
+        { ...catalog, entries: [{ ...entry, new_requirement_refs: ["R1"] }] },
+        { ...catalog, entries: [{ ...entry, requirements: request.requirements }] }])
+        assert.throws(() => install(invalid), /GITHUB_CHANGE_INTENT_CATALOG_INVALID/);
+      assert.deepEqual(await readdir(staging), []);
+    });
 
     await t.test("签名投递到实际 LangGraph，再以 PostgreSQL 原操作对账 Check", { skip: !databaseUrl || !graphPython }, async () => {
       const callsBefore = fetchCount;

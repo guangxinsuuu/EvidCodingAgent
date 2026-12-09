@@ -38,6 +38,8 @@ export function advisoryReport(review: RegisteredPullRequestReview, inputs: Froz
     "Business verification `NOT_RUN`",
     `Review run \`${review.run_id}\``,
   ];
+  if (inputs.change_intent === "REGISTERED") lines.push("Change-specific review intent registered for this comparison.");
+  if (inputs.change_intent === "MISSING_FOR_SNAPSHOT") lines.push("Change-specific review intent is missing for this comparison.");
   const accepted = status === "PLANNED" && typeof cycle["accepted_plan_ref"] === "string" &&
     cycle["accepted_plan_ref"] === draft["ref"] && draft["status"] === "BOUND_PLAN";
   if (accepted) {
