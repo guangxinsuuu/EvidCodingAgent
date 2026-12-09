@@ -5,7 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from .reference_resolver import LocalGitReader, MaterialError
+from .reference_resolver import BlobReader, LocalGitReader, MaterialError
 
 ROOT = Path(__file__).resolve().parents[2]
 INSTALLATION = "config/ml-inference-business-pack.v1.json"
@@ -14,8 +14,8 @@ CONTRACT = "protocols/verify-agent/capabilities/ml-lease-recovery-plan.v1.json"
 REQUIREMENT = "ML.JOB_RECOVERY"
 
 
-def installed_catalog(root, catalog_commit, requirement_refs):
-    """已登记产品 → 安装锁 → 固定规则 Git 原件和规划合同。
+def installed_catalog(root, catalog_commit, requirement_refs, *, source: BlobReader | None = None):
+    """已登记产品 → 安装锁 → 固定版本规则原件和规划合同。
 
     catalog_commit 来自同一安装绑定。受信装配器不从候选读取规则或允许调用方
     以请求里的文件路径决定规则。目录缺项保留给公共 ReviewRequest 检查。
@@ -30,7 +30,7 @@ def installed_catalog(root, catalog_commit, requirement_refs):
         if catalog_commit != binding["knowledge"]["revision"]:
             raise MaterialError("ML_PACK_CATALOG_REVISION_MISMATCH")
         contract_bytes = _installed_bytes(CONTRACT)
-        rules = LocalGitReader(root).read(catalog_commit, RULE)
+        rules = (LocalGitReader(root) if source is None else source).read(catalog_commit, RULE)
         for role, path, raw in (("knowledge", RULE, rules), ("execution", CONTRACT, contract_bytes)):
             manifest = record["files"][role]
             manifest_sha = hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

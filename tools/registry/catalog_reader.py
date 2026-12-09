@@ -10,7 +10,7 @@ import hashlib
 import json
 from pathlib import Path
 
-from .reference_resolver import LocalGitReader, MaterialError, ReadScope, ReferenceResolver
+from .reference_resolver import BlobReader, LocalGitReader, MaterialError, ReadScope, ReferenceResolver
 from .validate_catalog import (
     FILES, PACK, ROOT, CatalogError, parse_yaml, referenced_files,
     validate_documents, verify_history, verify_provenance, walk,
@@ -51,18 +51,18 @@ def local_plan_scope(root: Path = ROOT, catalog_commit: str = CATALOG_COMMIT) ->
 class CatalogReader:
     """保持原始 DRAFT 状态的目录快照；所有公开返回值都与内部索引隔离。"""
 
-    def __init__(self, root: Path, catalog_commit: str, scope: ReadScope):
+    def __init__(self, root: Path, catalog_commit: str, scope: ReadScope, *, source: BlobReader | None = None):
         _check(isinstance(scope, ReadScope) and scope.allow_metadata, "ACCESS_DENIED")
         _check(scope.purpose == "LOCAL_PLAN", "MATERIAL_PURPOSE_DENIED")
         self.catalog_commit, self.scope = catalog_commit, scope
-        self._git = LocalGitReader(root)
-        catalog_bytes = {name: self._git.read(catalog_commit, str(PACK / name)) for name in FILES}
+        self._source = LocalGitReader(root) if source is None else source
+        catalog_bytes = {name: self._source.read(catalog_commit, str(PACK / name)) for name in FILES}
         docs = {name: parse_yaml(raw) for name, raw in catalog_bytes.items()}
         counts = validate_documents(docs)
-        manifest = parse_yaml(self._git.read(catalog_commit, str(PACK / "provenance.yaml")))
+        manifest = parse_yaml(self._source.read(catalog_commit, str(PACK / "provenance.yaml")))
         self.catalog_basis_commit = docs[FILES[0]]["catalog_basis_commit"]
         _check(manifest.get("catalog_basis_commit") == self.catalog_basis_commit, "PROVENANCE_BASIS_MISMATCH")
-        self.resolver = ReferenceResolver(self._git, manifest.get("files"), scope)
+        self.resolver = ReferenceResolver(self._source, manifest.get("files"), scope)
         records = {row["path"]: row for row in manifest["files"]}
         _check(set(records) == referenced_files(docs), "PROVENANCE_CLOSURE_MISMATCH")
         _check(all(row["git_commit"] == self.catalog_basis_commit for row in records.values()),
@@ -80,7 +80,7 @@ class CatalogReader:
                 return self.resolver._read_verified_bytes(path)
             counts["pinned_source_files"] = verify_provenance(
                 root, PACK, docs, registered_reader=registered_read,
-                catalog_reader=lambda path: self._git.read(catalog_commit, path))
+                catalog_reader=lambda path: self._source.read(catalog_commit, path))
             counts["historical_observed_stages"] = verify_history(
                 root, docs, read_file=self.resolver._read_verified_bytes)
         self.validation = {
@@ -214,7 +214,7 @@ class CatalogReader:
     def gap_records(self) -> dict:
         """固定目录提交中的补充元数据，不伪装成 provenance 的第 67 项历史材料。"""
         self._metadata_access()
-        raw = self._git.read(self.catalog_commit, GAP_PATH)
+        raw = self._source.read(self.catalog_commit, GAP_PATH)
         try:
             gaps = json.loads(raw)
             _check(isinstance(gaps, dict) and isinstance(gaps.get("gaps"), list)
@@ -226,9 +226,9 @@ class CatalogReader:
                            "sha256": hashlib.sha256(raw).hexdigest()}, "gaps": deepcopy(gaps["gaps"])}
 
 
-def load_catalog(root: Path, catalog_commit: str, scope: ReadScope) -> CatalogReader:
+def load_catalog(root: Path, catalog_commit: str, scope: ReadScope, *, source: BlobReader | None = None) -> CatalogReader:
     """工厂入口：任何读取失败均保留稳定错误码，不把来源失败解释为目录无匹配。"""
     try:
-        return CatalogReader(root, catalog_commit, scope)
+        return CatalogReader(root, catalog_commit, scope, source=source)
     except CatalogError as error:
         raise MaterialError(str(error)) from None

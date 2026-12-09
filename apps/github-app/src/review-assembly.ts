@@ -90,7 +90,7 @@ export class GitHubReleaseAssembler {
       const githubBinding=registered.repository_url ? {repository_url:registered.repository_url,
         installation_id:registered.installation_id,repository_id:registered.repository_id} : undefined;
       await assembleBundle(python, requestFile, bundleFile, gitDirectory, admission.profile.product_id,
-        admission.profile.business_pack.knowledge.revision, phasePlanning, githubBinding);
+        admission.profile.business_pack.knowledge, phasePlanning, githubBinding);
       if ((await stat(bundleFile)).size > 2 * 1024 * 1024) throw new GitHubAppError("GITHUB_BUNDLE_TOO_LARGE", 409);
       const bundle = validateBundle(JSON.parse(await readFile(bundleFile, "utf8")));
       if (bundle.baseline_sha !== baseline || bundle.candidate_sha !== snapshot.candidate_sha ||
@@ -107,11 +107,15 @@ export class GitHubReleaseAssembler {
 }
 
 async function assembleBundle(python: string, requestFile: string, bundleFile: string, sourceDirectory: string,
-  productId: string, catalogCommit: string, phasePlanning: boolean, githubBinding?:GitHubRepositoryBinding): Promise<void> {
+  productId: string, knowledge: { revision: string; sha256: string }, phasePlanning: boolean,
+  githubBinding?: GitHubRepositoryBinding): Promise<void> {
   try {
+    // 子进程用已冻结的知识包摘要核对安装文件。旧目录 commit 仍是来源标识，
+    // 但 App 部署无需获取它的 Git 对象。候选和基线始终来自独立的临时对象库。
     await execute(python, ["-Es", "-m", "tools.registry.release_assembler", "--review-request", requestFile,
       "--output", bundleFile, "--candidate-root", sourceDirectory, "--product-id", productId,
-      "--catalog-commit", catalogCommit, "--input-provenance", "REGISTERED_EXTERNAL_PRODUCT",
+      "--catalog-commit", knowledge.revision, "--installed-knowledge-digest", knowledge.sha256,
+      "--input-provenance", "REGISTERED_EXTERNAL_PRODUCT",
       ...(githubBinding ? ["--github-repository",JSON.stringify(githubBinding)] : []),
       ...(phasePlanning ? ["--phase-planning"] : [])], { cwd: root, timeout: 65_000, maxBuffer: 32_768,
       env: { PATH: process.env["PATH"], LANG: "C.UTF-8" } });

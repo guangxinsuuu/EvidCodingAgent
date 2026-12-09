@@ -18,6 +18,7 @@ import re
 import sys
 
 from .catalog_reader import CATALOG_COMMIT, load_catalog
+from .installed_knowledge import InstalledKnowledgeReader
 from .reference_resolver import LocalGitReader, MaterialError, ReadScope, _registered_path
 from .validate_catalog import ROOT
 
@@ -217,7 +218,7 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
                       input_provenance: str = "LOCAL_COMMITTED_RELEASE",
                       retain_missing_requirements: bool = False, product_id: str | None = None,
                       published_rules: dict | None = None, related_pair_paths: tuple[str, ...] = (),
-                      github_repository: dict | None = None) -> dict:
+                      github_repository: dict | None = None, installed_knowledge_digest: str | None = None) -> dict:
     """冻结 B/C、真实差异及可读材料，返回尚未运行或获准派发的发布任务。
 
     root 是可信目录所在仓库。旧 candidate_root 入口仍只接受隔离合成版本对；
@@ -230,6 +231,8 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
     candidate_root = Path(candidate_root).resolve() if candidate_root is not None else root
     external = product_id is not None
     _require(github_repository is None or external, "PRODUCT_GITHUB_SOURCE_REQUIRES_REGISTRATION")
+    _require(installed_knowledge_digest is None or external and published_rules is None,
+             "INSTALLED_KNOWLEDGE_REQUIRES_REGISTRATION")
     _require(input_provenance in ({"REGISTERED_EXTERNAL_PRODUCT"} if external else
              {"LOCAL_COMMITTED_RELEASE", "CALIBRATION_SYNTHETIC"}), "RELEASE_PROVENANCE_INVALID")
     _require(external or candidate_root == root or input_provenance == "CALIBRATION_SYNTHETIC", "RELEASE_SYNTHETIC_LABEL_REQUIRED")
@@ -238,12 +241,16 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
     _require(isinstance(refs, list) and (bool(refs) or retain_missing_requirements) and len(refs) <= 16
              and all(isinstance(ref, str) for ref in refs)
              and len(set(refs)) == len(refs), "RELEASE_REQUIREMENTS_INVALID")
-    # 产品登记决定目录。客服历史目录继续通过原 ACL；ML 读取独立固定的知识版本。
+    # App 用登记摘要读取知识原件；本地历史工具仍使用 Git。候选源始终单独由 Git 读取。
+    source = None
+    if installed_knowledge_digest is not None:
+        pack_id = "ml-inference" if product_id == "ml-inference" else "saas-support"
+        source = InstalledKnowledgeReader(root, pack_id, catalog_commit, installed_knowledge_digest)
     materials: list[dict] = []
     if product_id == "ml-inference":
         from .ml_inference_pack import RULE, REQUIREMENT, installed_catalog
         _require(published_rules is None, "ML_PACK_EXTERNAL_RULES_NOT_INSTALLED")
-        catalog, contract, rule = installed_catalog(root, catalog_commit, refs)
+        catalog, contract, rule = installed_catalog(root, catalog_commit, refs, source=source)
         if REQUIREMENT in refs:
             materials.append(_material("rule:" + REQUIREMENT, "REGISTERED_RULE_EXCERPT",
                                        "已受理推理任务的 Worker 恢复", catalog_commit, RULE, rule))
@@ -252,7 +259,7 @@ def _assemble_release(root: Path, baseline_sha: str, candidate_sha: str, goal: s
     else:
         scope = ReadScope(principal_id="local-release-assembler", purpose="LOCAL_PLAN",
                           allowed_materials=frozenset({RULES_PATH}), model_egress_allowed=False)
-        reader = load_catalog(root, catalog_commit, scope)
+        reader = load_catalog(root, catalog_commit, scope, source=source)
         catalog = _catalog_projection(reader, refs, materials, retain_missing_requirements=retain_missing_requirements,
                                       published_rules=published_rules)
         planning_contracts = _planning_contract_overlay(catalog)
@@ -380,13 +387,14 @@ def assemble_review_request(root: Path, request: object, *, candidate_root: Path
                             catalog_commit: str = CATALOG_COMMIT,
                             input_provenance: str = "LOCAL_COMMITTED_RELEASE", product_id: str | None = None,
                             published_rules: dict | None = None, phase_planning: bool = False,
-                            github_repository: dict | None = None) -> dict:
+                            github_repository: dict | None = None, installed_knowledge_digest: str | None = None) -> dict:
     """ReviewRequest v1 → ReleaseBundle v2，保留准确任务及所有材料缺项。
 
     格式、Git 对象、固定目录及材料字节分别校验。请求只能引用现有规则，不能
     用 material_ref 开放文件读取；未接入/错配的要求保留供 Runtime 澄清。
     CONFIRMED_LOCAL 仅表示操作员的本地确认声明。App 提供 github_repository 时，
-    Git 来源冻结到实际安装仓库，发版规则和读取白名单仍来自本产品安装资产。
+    Git 来源冻结到实际安装仓库。App 的 installed_knowledge_digest 由运营侧登记提供，
+    让目录原件保持同一历史身份，同时支持缺少历史 Git 对象的部署。
     """
     # 延迟导入使既有 v1 CLI 不额外要求新协议的 Python 校验依赖。
     from .review_request import validate_review_request
@@ -414,7 +422,7 @@ def assemble_review_request(root: Path, request: object, *, candidate_root: Path
                                catalog_commit=catalog_commit, input_provenance=input_provenance,
                                retain_missing_requirements=True, product_id=product_id, published_rules=published_rules,
                                related_pair_paths=tuple(policy["caller_source_sha256"]) if policy else (),
-                               github_repository=github_repository)
+                               github_repository=github_repository, installed_knowledge_digest=installed_knowledge_digest)
     if product_id is not None:
         _require(all(value[side]["source_ref"] == bundle["product_binding"]["repository_url"]
                      for side in ("baseline", "candidate")), "REVIEW_PRODUCT_SOURCE_MISMATCH")
@@ -475,6 +483,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--candidate-root", type=Path)
     parser.add_argument("--product-id", help="安装侧登记的独立产品；必须同时提供正式请求与候选仓库")
     parser.add_argument("--github-repository", help="App 安装侧的仓库绑定 JSON，保留实际 URL 和数字身份")
+    parser.add_argument("--installed-knowledge-digest", help="已登记项目的安装知识清单 SHA-256")
     parser.add_argument("--phase-planning", action="store_true", help="显式登记固定阶段实验的规划接口；不授予派发权限")
     parser.add_argument("--catalog-commit", default=CATALOG_COMMIT,
                         help="受信安装侧登记的规则目录提交；默认保留本地校准目录版本")
@@ -485,6 +494,9 @@ def main(argv: list[str] | None = None) -> int:
         _require(not args.phase_planning or args.review_request is not None, "PHASE_REVIEW_REQUEST_REQUIRED")
         _require(args.product_id is None or (args.review_request is not None and args.candidate_root is not None),
                  "REGISTERED_PRODUCT_REVIEW_REQUEST_REQUIRED")
+        _require(args.installed_knowledge_digest is None or args.product_id is not None
+                 and re.fullmatch(r"[a-f0-9]{64}", args.installed_knowledge_digest),
+                 "INSTALLED_KNOWLEDGE_REQUIRES_REGISTRATION")
         github_repository = None
         if args.github_repository is not None:
             _require(args.product_id is not None and len(args.github_repository) <= 1024,
@@ -501,7 +513,8 @@ def main(argv: list[str] | None = None) -> int:
             bundle = assemble_review_request(args.root, read_review_request(args.review_request),
                                              candidate_root=args.candidate_root, input_provenance=args.input_provenance, product_id=args.product_id,
                                              catalog_commit=args.catalog_commit, phase_planning=args.phase_planning,
-                                             github_repository=github_repository)
+                                             github_repository=github_repository,
+                                             installed_knowledge_digest=args.installed_knowledge_digest)
         else:
             _require(all(value is not None for value in (args.baseline, args.candidate, args.goal)),
                      "RELEASE_ARGUMENTS_REQUIRED")
