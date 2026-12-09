@@ -1,4 +1,4 @@
-import {verify,type KeyObject} from "node:crypto";
+import {createPublicKey,verify,type KeyObject} from "node:crypto";
 import type {PoolClient} from "pg";
 import {validateFinalCandidateScope,type FinalCandidateScope,type ProtectedFinalStore} from "./protected-final-store.js";
 import {Store} from "./store.js";
@@ -24,6 +24,28 @@ const identifier=/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$/;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const ref=/^final:[0-9a-f]{64}$/;
 const roleName=/^[a-z_][a-z0-9_]{0,62}$/;
+
+/** 接收独立发布岗位的公钥配置。调用方按当前私有装配读取，签名文件自身不能携带信任根。 */
+export function parseActiveReleaseKeys(input:unknown):ProtectedReleaseKey[] {
+  type Row=Omit<ProtectedReleaseKey,"public_key">&{public_key_pem:string;active:boolean};
+  requireThat(Array.isArray(input)&&input.length>0&&input.length<=32,"FINAL_RELEASE_KEYRING_INVALID",400);
+  const keys:ProtectedReleaseKey[]=[];
+  for(const value of input) {
+    const row=value as Row;
+    requireThat(exact(row,["key_id","reviewer_ref","tenant_id","project_id","public_key_pem","active"])&&
+      [row.key_id,row.reviewer_ref,row.tenant_id,row.project_id].every(part=>typeof part==="string"&&identifier.test(part))&&
+      typeof row.active==="boolean"&&typeof row.public_key_pem==="string"&&row.public_key_pem.length<=512&&
+      /^-----BEGIN PUBLIC KEY-----\r?\n(?:[A-Za-z0-9+/=]+\r?\n)+-----END PUBLIC KEY-----(?:\r?\n)?$/.test(row.public_key_pem),
+      "FINAL_RELEASE_KEYRING_INVALID",400);
+    const {public_key_pem,active,...identity}=row;
+    let key:KeyObject;
+    try {key=createPublicKey(public_key_pem);}
+    catch {requireThat(false,"FINAL_RELEASE_KEYRING_INVALID",400);}
+    requireThat(key.asymmetricKeyType==="ed25519","FINAL_RELEASE_KEYRING_INVALID",400);
+    if(active)keys.push({...identity,public_key:key});
+  }
+  return keys;
+}
 
 export function finalReleaseSigningBytes(authorization:FinalReleaseAuthorization){
   return Buffer.from(canonical(authorization),"utf8");
@@ -120,15 +142,49 @@ export class ProtectedFinalReleaseApprovals {
     return auth;
   }
 
+  private checkRow(row:LedgerRow|undefined,id:string,scope:FinalCandidateScope):asserts row is LedgerRow {
+    requireThat(row&&digest(row.scope)===digest(scope)&&row.approval_sha256===digest(row.approval)&&
+      row.approval.authorization.approval_id===id,"FINAL_RELEASE_APPROVAL_MISMATCH",404);
+  }
+
+  private checkActive(scope:FinalCandidateScope,row:LedgerRow,decisionRef:string,currentAt:Date){
+    const auth=this.verifyOwner(scope,row.approval,"APPROVE");
+    requireThat(auth.action==="APPROVE"&&auth.decision_ref===decisionRef&&row.revoked_at===null&&
+      instant(auth.issued_at)<=currentAt.getTime()&&currentAt.getTime()<instant(auth.expires_at),
+      "FINAL_RELEASE_APPROVAL_INACTIVE",409);
+    return auth;
+  }
+
   private async lock(client:PoolClient,id:string,scope:FinalCandidateScope){
     await client.query("SET LOCAL statement_timeout = '5s'");
     const row=(await client.query<LedgerRow>(`SELECT approval,approval_sha256,scope,reserved_at,revocation,revoked_at
       FROM protected_final_release.approvals WHERE approval_id=$1 FOR UPDATE`,[id])).rows[0];
-    requireThat(row&&digest(row.scope)===digest(scope)&&row.approval_sha256===digest(row.approval)&&
-      row.approval.authorization.approval_id===id,"FINAL_RELEASE_APPROVAL_MISMATCH",404);
+    this.checkRow(row,id,scope);
     // 在取得行锁之后读数据库时间，阻止排队等待期间到期的签名进入新预约。
     const currentAt=(await client.query<{now:Date}>("SELECT clock_timestamp() AS now")).rows[0]!.now;
     return {row,currentAt};
+  }
+
+  /**
+   * GitHub 资格审计在读取原投递和规则前、后调用。同一查询截面核对原签名、预约、撤回与时效。
+   * 使用只读数据库角色即可。结果只陈述此时观察到的权限，未锁定未来派发。
+   */
+  async readReservation(scope:FinalCandidateScope,approvalId:string,decisionRef:string){
+    const subject=checkedScope(scope);
+    requireThat(typeof approvalId==="string"&&uuid.test(approvalId)&&typeof decisionRef==="string"&&ref.test(decisionRef),
+      "FINAL_RELEASE_RESERVATION_INPUT_INVALID",400);
+    return this.db.transaction(async client=>{
+      await client.query("SET TRANSACTION READ ONLY");
+      await client.query("SET LOCAL statement_timeout = '5s'");
+      const row=(await client.query<LedgerRow&{checked_at:Date}>(`SELECT approval,approval_sha256,scope,
+        reserved_at,revocation,revoked_at,clock_timestamp() AS checked_at FROM protected_final_release.approvals WHERE approval_id=$1`,
+        [approvalId])).rows[0];
+      this.checkRow(row,approvalId,subject);
+      const auth=this.checkActive(subject,row,decisionRef,row.checked_at);
+      requireThat(row.reserved_at,"FINAL_RELEASE_RESERVATION_REQUIRED",409);
+      return {status:"FINAL_RELEASE_RESERVATION_CURRENT" as const,approval_id:approvalId,scope_sha256:auth.scope_sha256,
+        decision_ref:decisionRef,reserved_at:row.reserved_at.toISOString(),checked_at:row.checked_at.toISOString(),release_authorized:false};
+    });
   }
 
   /** 签名明确覆盖候选、发布者和原决定。重复提交只能恢复同一份签名。 */
@@ -163,10 +219,7 @@ export class ProtectedFinalReleaseApprovals {
     requireThat(proof.status==="FINAL_ORIGINALS_VERIFIED"&&proof.decision_ref===decisionRef,"FINAL_RELEASE_CURRENT_ORIGINALS_REQUIRED",409);
     return this.db.transaction(async client=>{
       const {row,currentAt}=await this.lock(client,approvalId,subject);
-      const auth=this.verifyOwner(subject,row.approval,"APPROVE");
-      requireThat(auth.action==="APPROVE"&&auth.decision_ref===decisionRef&&row.revoked_at===null&&
-        instant(auth.issued_at)<=currentAt.getTime()&&currentAt.getTime()<instant(auth.expires_at),
-        "FINAL_RELEASE_APPROVAL_INACTIVE",409);
+      const auth=this.checkActive(subject,row,decisionRef,currentAt);
       // 同一已批准身份只预约一次。原件核对的时间保留给未来派发前的资格重验。
       const reservedAt=row.reserved_at??currentAt;
       if(!row.reserved_at)await client.query("UPDATE protected_final_release.approvals SET reserved_at=$2 WHERE approval_id=$1",

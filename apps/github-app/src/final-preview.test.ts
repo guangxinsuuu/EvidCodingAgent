@@ -8,7 +8,9 @@ import pg from "pg";
 import {digest,installedBusinessPack,ProjectReviewAdmission} from "@egap/verify-runtime";
 import {finalAssertionSigningBytes,ProtectedFinalStore,type FinalAssertionReceipt,
   type FinalCandidateScope,type ProtectedAcceptanceProfile} from "@egap/verify-runtime/protected-final";
-import {auditGitHubFinalChecks,parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal} from "./final-preview.js";
+import {finalReleaseSigningBytes,ProtectedFinalReleaseApprovals,
+  type FinalReleaseAuthorization} from "@egap/verify-runtime/protected-final-release";
+import {auditGitHubFinalChecks,auditGitHubFinalReservation,parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal} from "./final-preview.js";
 import {GitHubClient,protectedFinalCheckName} from "./github.js";
 import {main} from "./main.js";
 
@@ -224,6 +226,9 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
   const snapshot={review,issuer_keys:[{key_id:"qa-1",issuer_ref:profile.publisher_ref,tenant_id:f.scope.tenant_id,project_id:f.scope.project_id,
     profile_sha256:digest(profile),active:true,public_key_pem:signer.publicKey.export({type:"spki",format:"pem"})}]};
   const keys=[f.scope.tenant_id,f.scope.project_id,f.scope.run_id];
+  const owner=generateKeyPairSync("ed25519"),approvalId=randomUUID(),ownerRef="release:independent";
+  const approvalStore=new ProtectedFinalReleaseApprovals(database!,store,()=>[{key_id:"release-1",reviewer_ref:ownerRef,
+    tenant_id:f.scope.tenant_id,project_id:f.scope.project_id,public_key:owner.publicKey}]);
   try {
     // GitHub 接口和 QA 是夹具，签名验收、原件读取和规则撤销走实际 PostgreSQL。
     await store.migrate();
@@ -243,6 +248,74 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
       {type:"required_status_checks",ruleset_id:5,parameters:{strict_required_status_checks_policy:false,
         required_status_checks:[{context:protectedFinalCheckName,integration_id:Number(f.target.final_check_app_id)}]}}];}});
     assert.equal((await qualifyGitHubFinal(request,f.project,github,store)).status,"GITHUB_FINAL_QUALIFICATION_OBSERVED");
+    // 同一真实批准在读取远端保护规则时撤回。即使 Git 树和原始验收均通过，审计也必须停住。
+    await approvalStore.migrate();
+    const authorization={schema_version:1,purpose:"PUBLISH_PROTECTED_FINAL_CHECK",approval_id:approvalId,decision_ref:result.decision_ref,
+      scope_sha256:scopeHash,reviewer_ref:ownerRef,issued_at:new Date(Date.now()-5_000).toISOString()} as const;
+    const envelope=(authorization:FinalReleaseAuthorization)=>({authorization,key_id:"release-1",
+      signature:sign(null,finalReleaseSigningBytes(authorization),owner.privateKey).toString("base64url")});
+    await approvalStore.register(f.scope,envelope({...authorization,action:"APPROVE",expires_at:new Date(Date.now()+300_000).toISOString()}));
+    let publisherReads=0;
+    const publisher={async verifyFinalPublisherInstallation(id:string){
+      publisherReads++;assert.equal(id,f.target.app_id);
+      return {status:"GITHUB_FINAL_PUBLISHER_INSTALLATION_VERIFIED",app_id:f.target.final_check_app_id,repository_id:f.target.repository_id,
+        installation_id:"51",repository_selection:"selected",check_published:false,release_authorized:false} as const;
+    }};
+    const auditReservation=(client=publisher)=>auditGitHubFinalReservation(request,approvalId,f.project,github,client,store,approvalStore);
+    await assert.rejects(auditReservation(),/FINAL_RELEASE_RESERVATION_REQUIRED/);
+    assert.equal(publisherReads,0);
+    await approvalStore.reserve(f.scope,approvalId,result.decision_ref);
+    const valid=await auditReservation();
+    assert.equal(valid.status,"GITHUB_FINAL_RESERVATION_CURRENT_AT_AUDIT");
+    assert.equal(valid.release_authorized,false);
+    assert.equal(valid.check_published,false);
+    const normalRules=github.readActiveBranchRules.bind(github);
+    const scratch=await mkdtemp(join(tmpdir(),"egap-final-preview-"));
+    t.after(()=>rm(scratch,{recursive:true,force:true}));
+    const appFile=join(scratch,"app.private.json"),requestFile=join(scratch,"request.private.json"),approvalFile=join(scratch,"approval.private.json");
+    const writePrivate=(name:string,body:unknown)=>writeFile(join(scratch,name),JSON.stringify(body),{mode:0o600});
+    await Promise.all([writePrivate("app.private.json",{app_id:f.target.app_id,app_private_key_file:"test.pem",
+      projects:[{tenant_id:f.scope.tenant_id,project_id:f.scope.project_id,product_id:"evid-support",business_pack_id:"saas-support",
+        repository:registration,target_refs:[f.target.target_ref],comparison:{basis:"PULL_REQUEST_MERGE_BASE"}}]}),
+    writePrivate("request.private.json",request),writeFile(join(scratch,"test.pem"),pem,{mode:0o600}),
+    writeFile(join(scratch,request.final_database_url_file),database!,{mode:0o600}),
+    writePrivate("approval.private.json",{schema_version:1,approval_id:approvalId,publisher_config_file:"publisher.private.json",
+      release_database_url_file:request.final_database_url_file,keys_file:"release-keys.private.json"}),
+    writePrivate("publisher.private.json",{schema_version:1,app_id:f.target.final_check_app_id,installation_id:"51",
+      repository_id:f.target.repository_id,app_private_key_file:"publisher.pem"}),
+    writeFile(join(scratch,"publisher.pem"),generateKeyPairSync("rsa",{modulusLength:2048}).privateKey.export({format:"pem",type:"pkcs8"}),{mode:0o600}),
+    writePrivate("release-keys.private.json",[{key_id:"release-1",reviewer_ref:ownerRef,tenant_id:f.scope.tenant_id,
+      project_id:f.scope.project_id,active:true,public_key_pem:owner.publicKey.export({format:"pem",type:"spki"})}])]);
+    const auditFetch:typeof fetch=async(url,init)=>{
+      const {pathname}=new URL(String(url));
+      if(pathname==="/repos/example/support/installation")return Response.json({id:51,app_id:Number(f.target.final_check_app_id),
+        suspended_at:null,repository_selection:"selected",permissions:{checks:"write",metadata:"read"}});
+      if(pathname.endsWith("/access_tokens")){
+        const {permissions,repository_ids:ids}=JSON.parse(String(init?.body));
+        if(permissions.metadata||permissions.checks){
+          assert.deepEqual(ids,[33]);
+          assert.deepEqual(permissions,permissions.metadata?{metadata:"read"}:{checks:"write"});
+          return Response.json({token:"fixture_only_approved_purpose",permissions,expires_at:new Date(Date.now()+300_000).toISOString()});
+        }
+      }
+      if(pathname==="/repos/example/support")return Response.json({id:33,full_name:"example/support"});
+      if(pathname==="/repos/example/support/rules/branches/main")return Response.json(await normalRules());
+      // 只有已登记的读取/令牌端点可达。意外发 Check 会被 fixture 拒绝。
+      return f.requestGitHub(url,init);
+    };
+    const fake=t.mock.method(globalThis,"fetch",auditFetch);
+    try {
+      await main(["final-preview","--config",appFile,"--request",requestFile]);
+      await main(["final-reservation-audit","--config",appFile,"--request",requestFile,"--approval",approvalFile]);
+    } finally {fake.mock.restore();}
+    assert.equal(process.exitCode,undefined);
+
+    github.readActiveBranchRules=async()=>{
+      await approvalStore.revoke(f.scope,envelope({...authorization,action:"REVOKE"}));
+      return normalRules();
+    };
+    await assert.rejects(auditReservation(),/FINAL_RELEASE_APPROVAL_INACTIVE/);
+    github.readActiveBranchRules=normalRules;
     // 故障注入只修改本测试的原件正文，保留 scope、ref、期望摘要与签名。
     await db.query("UPDATE protected_final.originals SET bytes=$4 WHERE scope_sha256=$1 AND evidence_ref=$2 AND evidence_sha256=$3",
       [scopeHash,assertion.evidence_ref,evidenceHash,Buffer.from("different evidence bytes")]);
@@ -253,18 +326,6 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
     assert.equal(corrupt.check_published,false);assert.equal(corrupt.release_authorized,false);
     await db.query("UPDATE protected_final.originals SET bytes=$4 WHERE scope_sha256=$1 AND evidence_ref=$2 AND evidence_sha256=$3",
       [scopeHash,assertion.evidence_ref,evidenceHash,evidence]);
-    const scratch=await mkdtemp(join(tmpdir(),"egap-final-preview-"));
-    t.after(()=>rm(scratch,{recursive:true,force:true}));
-    const appFile=join(scratch,"app.private.json"),requestFile=join(scratch,"request.private.json");
-    await Promise.all([writeFile(appFile,JSON.stringify({app_id:f.target.app_id,app_private_key_file:"test.pem",
-      projects:[{tenant_id:f.scope.tenant_id,project_id:f.scope.project_id,product_id:"evid-support",business_pack_id:"saas-support",
-        repository:registration,target_refs:[f.target.target_ref],comparison:{basis:"PULL_REQUEST_MERGE_BASE"}}]}),{mode:0o600}),
-    writeFile(requestFile,JSON.stringify(request),{mode:0o600}),writeFile(join(scratch,"test.pem"),pem,{mode:0o600}),
-    writeFile(join(scratch,request.final_database_url_file),database!,{mode:0o600})]);
-    const fake=t.mock.method(globalThis,"fetch",f.requestGitHub);
-    try {await main(["final-preview","--config",appFile,"--request",requestFile]);}
-    finally {fake.mock.restore();}
-    assert.equal(process.exitCode,undefined);
     const expectedSecondRead=f.counts.reads+2;
     f.onRefRead(async()=>{
       if(f.counts.reads===expectedSecondRead)await db.query("UPDATE protected_final.registry SET revision=2,snapshot=$4 WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",
@@ -277,8 +338,10 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
     assert.equal(stale.registry_revision,"2");
     assert.equal((await db.query("SELECT 1 FROM protected_final.decisions WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",keys)).rowCount,1);
   } finally {
+    await approvalStore.close();
     await store.close();
     try {
+      await db.query("DELETE FROM protected_final_release.approvals WHERE approval_id=$1",[approvalId]);
       await db.query("DELETE FROM protected_final.decisions WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",keys);
       await db.query("DELETE FROM protected_final.registry WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",keys);
       await db.query("DELETE FROM protected_final.originals WHERE scope_sha256=$1",[scopeHash]);

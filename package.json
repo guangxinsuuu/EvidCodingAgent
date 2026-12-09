@@ -59,6 +59,7 @@
     "github:final-check-audit": "pnpm build && node apps/github-app/dist/main.js final-check-audit",
     "github:final-branch-policy": "pnpm build && node apps/github-app/dist/main.js final-branch-policy",
     "github:final-publisher-preflight": "pnpm build && node apps/github-app/dist/main.js final-publisher-preflight",
+    "github:final-reservation-audit": "pnpm build && node apps/github-app/dist/main.js final-reservation-audit",
     "setup:support:legacy": "python3 tools/support-service.py setup",
     "test:support:legacy": "pnpm check:support-protocol && python3 -m unittest discover -s tools -p 'test_*support*.py' -v && python3 tools/support-service.py test",
     "dev:support:legacy": "python3 tools/support-service.py start",

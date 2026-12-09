@@ -1,5 +1,6 @@
 import {validateFinalCandidateScope,type FinalCandidateScope,
   type ProtectedFinalStore} from "@egap/verify-runtime/protected-final";
+import type {ProtectedFinalReleaseApprovals} from "@egap/verify-runtime/protected-final-release";
 import type {ProjectReviewAdmission} from "@egap/verify-runtime";
 import {GitHubAppError} from "./errors.js";
 import type {GitHubClient,GitHubMergeGroupProof,GitHubPullRequestMergeProof} from "./github.js";
@@ -12,6 +13,8 @@ type FinalPreviewRequest={
 type FinalPreviewClient=Pick<GitHubClient,"verifyWebhookConfiguration"|"readMergeGroupDeliveryProof"|"readMergeGroupTree"|
   "readPullRequestMergeDeliveryProof"|"readPullRequestTestMergeTree">;
 type FinalReceiptReader=Pick<ProtectedFinalStore,"receiptFreshness">;
+type FinalQualificationClient=FinalPreviewClient&Pick<GitHubClient,"readActiveBranchRules">;
+type FinalQualificationReader=FinalReceiptReader&Pick<ProtectedFinalStore,"verifyPublicationOriginals">;
 
 /** 操作员只选择待核对的原投递和已登记收据。预检接口不接受自报结论或证据正文。 */
 export function parseFinalPreviewRequest(value:unknown):FinalPreviewRequest {
@@ -83,8 +86,7 @@ export async function previewGitHubFinal(request:FinalPreviewRequest,project:Pro
  * 此入口没有锁定远端规则、检查绕过名单、发 Check 或消耗人员批准的权限。
  */
 export async function qualifyGitHubFinal(request:FinalPreviewRequest,project:ProjectReviewAdmission,
-  github:FinalPreviewClient&Pick<GitHubClient,"readActiveBranchRules">,
-  final:FinalReceiptReader&Pick<ProtectedFinalStore,"verifyPublicationOriginals">) {
+  github:FinalQualificationClient,final:FinalQualificationReader) {
   const captured=parseFinalPreviewRequest(request);
   const preview=()=>previewGitHubFinal(captured,project,github,final);
   let receipt=await preview();
@@ -110,6 +112,29 @@ export async function qualifyGitHubFinal(request:FinalPreviewRequest,project:Pro
       originals?.status!=="FINAL_ORIGINALS_VERIFIED"?"GITHUB_FINAL_QUALIFICATION_ORIGINALS_UNAVAILABLE":
       "GITHUB_FINAL_QUALIFICATION_OBSERVED",
     receipt,branch,originals,check_published:false,release_authorized:false};
+}
+
+/**
+ * 已预约批准 → 独立 App 安装、准确合并树、生效规则与原件 → 再读批准。
+ * 对账在撤回、权限变化或到期时停止。三处系统的读取不构成原子派发，也不写 Check。
+ */
+export async function auditGitHubFinalReservation(request:FinalPreviewRequest,approvalId:string,project:ProjectReviewAdmission,
+  github:FinalQualificationClient,publisher:Pick<GitHubClient,"verifyFinalPublisherInstallation">,final:FinalQualificationReader,
+  approvals:Pick<ProtectedFinalReleaseApprovals,"readReservation">) {
+  const captured=parseFinalPreviewRequest(request),scope=captured.expected_scope,target=scope.github_target!;
+  if(!target.final_check_app_id)throw new GitHubAppError("GITHUB_FINAL_QUALIFICATION_PUBLISHER_UNBOUND",409);
+  const before=await approvals.readReservation(scope,approvalId,captured.decision_ref);
+  const installation=await publisher.verifyFinalPublisherInstallation(target.app_id);
+  if(installation.app_id!==target.final_check_app_id||installation.repository_id!==target.repository_id)
+    throw new GitHubAppError("GITHUB_FINAL_PUBLISHER_SCOPE_MISMATCH",409);
+  const qualification=await qualifyGitHubFinal(captured,project,github,final);
+  if(qualification.status!=="GITHUB_FINAL_QUALIFICATION_OBSERVED")
+    return {status:"GITHUB_FINAL_RESERVATION_TARGET_UNAVAILABLE",qualification,check_published:false,release_authorized:false};
+  const reservation=await approvals.readReservation(scope,approvalId,captured.decision_ref);
+  if(reservation.scope_sha256!==before.scope_sha256||reservation.reserved_at!==before.reserved_at)
+    throw new GitHubAppError("GITHUB_FINAL_RESERVATION_CHANGED",409);
+  return {status:"GITHUB_FINAL_RESERVATION_CURRENT_AT_AUDIT",qualification,reservation,installation,
+    check_published:false,release_authorized:false};
 }
 
 /**

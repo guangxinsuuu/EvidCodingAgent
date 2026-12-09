@@ -17,3 +17,9 @@
 此次回执的 `release_authorized` 一律为 `false`。完成预约后仍需在实际派发前重新核对批准、当前证据、GitHub 保护规则和独立 App 身份。当前实现停在账本预约，真实 GitHub Check、规则变更及发布需要另行验收。
 
 [批准账本](../../../packages/verify-runtime/src/protected-final-release.ts) · [操作入口](../../../apps/review-workbench/src/protected-final-release-cli.ts) · [隔离测试](../../../packages/verify-runtime/src/protected-final.test.ts)
+
+## 预约与 GitHub 资格的联合审计
+
+`github:final-reservation-audit` 在读取两套 App 安装、合并树、当前保护规则和 Final 原件前后，重新读取同一批准、预约和当前公钥。后一次读取发现撤回、过期或公钥停用时退出。审批账本连接使用只读事务。GitHub 生效规则、人员批准和 Registry 分属不同系统，审计只确认所观察的时点，成功回执仍不授权发布。
+
+实际 CLI 使用隔离 PostgreSQL 原件和授权账本、GitHub 协议响应夹具。确认合格时得到 `GITHUB_FINAL_RESERVATION_CURRENT_AT_AUDIT`。在读取远端规则时撤回同一批准，结果为 `FINAL_RELEASE_APPROVAL_INACTIVE`。22 项相关回归通过。GitHub 旧版保护和规则绕过名单仍需实际环境的只读审计权限。
