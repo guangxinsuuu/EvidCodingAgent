@@ -140,7 +140,8 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
   const runtime = new Runtime({ databaseUrl: databaseUrl!, plannerPrompt: "Github integration fixture",
     registeredProject: admission.profile, model: { name: "github-test-model", digest: "4".repeat(64), timeoutMs: 5000,
       maxOutputTokens: 800, endpoint: `http://127.0.0.1:${(model.address() as AddressInfo).port}` },
-    registeredRunFence: { admit: reviews.admitRuntime.bind(reviews), mayDispatch: reviews.runtimeMayDispatch.bind(reviews) } });
+    registeredRunFence: { admit: reviews.admitRuntime.bind(reviews), mayDispatch: reviews.runtimeMayDispatch.bind(reviews),
+      leaseCurrent:reviews.runtimeLeaseCurrent.bind(reviews) } });
   const runtimeServer = createVerifyServer(runtime);
   const secret = "local-signed-webhook-for-graph-integration";
   const receiver = createGitHubApp({ inbox, webhookSecret: secret, isInstalledProject: () => true });
@@ -178,7 +179,11 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
     await inbox.migrate(); await reviews.migrate(); await runtime.store.migrate();
     const local = await runtimeServer.listen({ host: "127.0.0.1", port: 0 });
     const graph = localGraphDriver(graphPython!, local, 30_000);
-    const interrupted = async () => { throw new GitHubAppError("GITHUB_GRAPH_INTERRUPTED", 503); };
+    let expiredBearer="";
+    const interrupted:typeof graph=async(_run,token)=>{
+      expiredBearer=token;
+      throw new GitHubAppError("GITHUB_GRAPH_INTERRUPTED",503);
+    };
     const tokenKey = randomBytes(32), lifetime = new AbortController();
     const plan = (drive: typeof graph) => planNextReview(reviews, new Map([[profile, { assembler, github, runtime, graph: drive,
       limits: { model_calls: 4, reads: 1, no_progress: 2, plan_repairs: 0 } }]]), tokenKey, lifetime.signal);
@@ -186,7 +191,21 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
     assert(await plan(interrupted));
     assert.equal((await runtime.reconcileProjection(first.run_id))["status"], "ACTIVE");
     await inbox.pool.query("UPDATE egap_github_app.review_runs SET ready_at=now() WHERE run_id=$1", [first.run_id]);
-    assert(await plan(graph));
+    assert(await plan(async(runId,bearer,signal)=>{
+      assert.equal(runId,first.run_id);
+      const [oldToken,oldLease]=expiredBearer.split(".");
+      assert.equal(bearer.split(".")[0],oldToken,"Run 主 token 和预算身份保留");
+      assert.notEqual(bearer,expiredBearer,"新 Worker 使用新领取凭据");
+      const read=await runtimeServer.inject({method:"GET",url:`/runs/${runId}`,headers:{authorization:`Bearer ${expiredBearer}`}});
+      assert.equal(read.statusCode,409);assert.deepEqual(read.json(),{error_code:"REGISTERED_EXECUTION_LEASE_LOST"});
+      const projection=await runtime.reconcileProjection(runId);
+      const command={command_id:String(projection.next_command_id),based_on_decision_revision:Number(projection.decision_basis_revision)};
+      // 旧请求已通过前置身份检查的竞态仍由同一派发事务阻止。
+      await assert.rejects(runtime.decide(runId,command,oldLease),/REGISTERED_EXECUTION_LEASE_LOST/);
+      assert.equal((await runtime.reconcileProjection(runId)).model_calls_used,0);
+      assert.equal(modelRequests,0);
+      await graph(runId,bearer,signal);
+    }));
     assert.equal(assemblies(), 1, "恢复不能再次装配 Git 输入");
     assert.equal(modelRequests, 1);
     const end = await runtime.reconcileProjection(first.run_id);

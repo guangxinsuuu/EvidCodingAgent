@@ -229,7 +229,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       const assembler = new GitHubReleaseAssembler({ admission, source: github, request: project.request,
         phasePlanning: project.phase_planning, python: registryPython, scratchDirectory });
       const runtime = new Runtime({ databaseUrl, model: config.model, plannerPrompt, registeredProject: admission.profile,
-        registeredRunFence: { admit: reviews.admitRuntime.bind(reviews), mayDispatch: reviews.runtimeMayDispatch.bind(reviews) } });
+        registeredRunFence: { admit: reviews.admitRuntime.bind(reviews), mayDispatch: reviews.runtimeMayDispatch.bind(reviews),
+          leaseCurrent:reviews.runtimeLeaseCurrent.bind(reviews) } });
       runtimeByScope.set(assembler.scope.scope_sha256, runtime);
       await runtime.store.migrate();
       const server = createVerifyServer(runtime);

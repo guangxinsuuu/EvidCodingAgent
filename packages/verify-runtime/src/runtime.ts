@@ -124,7 +124,7 @@ export class Runtime {
       planning_registry_sha256: planningForProduct(productId).identity,
       ...(this.project ? { registered_review_profile_sha256: this.project.profileDigest,
         review_task_schema_sha256: digest(reviewTaskSchema),
-        ...(config.registeredRunFence ? { registered_run_fence: "ATOMIC_ADMISSION_AND_DISPATCH" } : {}) } : {}),
+        ...(config.registeredRunFence ? { registered_run_fence: "ATOMIC_ADMISSION_DISPATCH_AND_EXECUTION_LEASE" } : {}) } : {}),
       // 测量说明虽无裁决权，也会影响 Agent 的选择；恢复必须绑定同一登记件，
       // 不能保持 JS 不变而悄悄切换源码摘录，再把不同上下文算成同一次实验。
       observation_definition_sha256:observationDefinitionDigest,
@@ -146,7 +146,7 @@ export class Runtime {
   async close(): Promise<void> { await this.store.close(); }
   /** 可信装配器 → Runtime 准入 → 同一 PostgreSQL 事务绑定输入、项目身份和配额。 */
   async acceptRun(input: unknown, token: string, limits: Limits = { model_calls: 6, reads: 4, no_progress: 2 },
-    id: string = randomUUID(), registeredTask?: unknown): Promise<string> {
+    id: string = randomUUID(), registeredTask?: unknown,executionLease?:string): Promise<string> {
     const bundle = (input as {task_mode?:string})?.task_mode === "EVIDENCE_REVIEW" ? parseEvidenceReviewInput(input) : validateBundle(input);
     requireThat(Boolean(this.project) === (registeredTask !== undefined) &&
       (!this.project || bundle.task_mode === "RELEASE_VERIFICATION"), "REGISTERED_REVIEW_TASK_REQUIRED", 400);
@@ -197,7 +197,8 @@ export class Runtime {
     await this.store.transaction(async c => {
       if (this.config.registeredRunFence && task && scope) {
         // 先锁外部当前修订，再锁 Run。登记回执和 Run 插入必须一起提交，撤销方才可精确清理。
-        requireThat(await this.config.registeredRunFence.admit(c, id, scope, task), "REGISTERED_REVIEW_NO_LONGER_CURRENT", 409);
+        requireThat(executionLease&&await this.config.registeredRunFence.admit(c,id,scope,task,executionLease),
+          "REGISTERED_REVIEW_NO_LONGER_CURRENT",409);
       }
       if (bundle.task_mode === "RELEASE_VERIFICATION" && bundle.review_request) {
         const request = bundle.review_request;
@@ -280,14 +281,23 @@ export class Runtime {
     });
     return id;
   }
-  async authorize(runId: string, token: string): Promise<void> {
+  /** 登记工作流的 HTTP 凭据与本次领取绑定，Run 主凭据继续用于恢复相同输入与预算。 */
+  async authorize(runId: string, bearer: string): Promise<string|undefined> {
     requireThat(/^[0-9a-f-]{36}$/.test(runId), "RUN_NOT_FOUND", 404);
+    let token=bearer,executionLease:string|undefined;
+    if(this.config.registeredRunFence) {
+      const parts=bearer.split(".");
+      requireThat(parts.length===2&&/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(parts[1]!),"ACCESS_DENIED",403);
+      [token,executionLease]=parts as [string,string];
+    }
     const rows = await this.store.pool.query<{ token_hash: string; scope: string | null }>(
       "SELECT token_hash,state->>'project_scope_sha256' AS scope FROM verify_runtime.runs WHERE id=$1", [runId]);
     const row = rows.rows[0];
     this.assertProjectAccess(row?.scope);
     const expected = row?.token_hash;
     requireThat(expected && timingSafeEqual(Buffer.from(expected, "hex"), Buffer.from(sha(token), "hex")), "ACCESS_DENIED", 403);
+    if(executionLease)await this.store.transaction(c=>this.assertExecutionLease(c,runId,executionLease));
+    return executionLease;
   }
   private assertProjectAccess(scope: string | null | undefined): void {
     requireThat((scope ?? null) === (this.project?.scopeDigest ?? null), "ACCESS_DENIED", 403);
@@ -296,10 +306,21 @@ export class Runtime {
     requireThat(row.state.status === "ACTIVE", "RUN_NOT_ACTIVE");
     requireThat(row.state.config_digest === this.configDigest, "CONFIG_DRIFT");
   }
-  /** 调用顺序固定为调度账本行 → Runtime 行，避免准入、撤销和派发交错时形成反向锁。 */
-  private async registeredReviewCurrent(client: PoolClient, id: string): Promise<boolean> {
-    return this.config.registeredRunFence && this.project ?
-      this.config.registeredRunFence.mayDispatch(client, id, this.project.scopeDigest) : true;
+  private async assertExecutionLease(client:PoolClient,id:string,executionLease?:string):Promise<void> {
+    const fence=this.config.registeredRunFence;
+    if(fence)requireThat(executionLease&&await fence.leaseCurrent(client,id,this.project!.scopeDigest,executionLease),
+      "REGISTERED_EXECUTION_LEASE_LOST",409);
+  }
+  /**
+   * 调度行 → Runtime 行是固定顺序。候选取代取消 Run；仅领取者变化则拒绝旧请求，
+   * 让新领取者恢复原预留、在途请求及已登记回执。
+   */
+  private async registeredReviewCurrent(client: PoolClient, id: string,executionLease?:string): Promise<boolean> {
+    const fence=this.config.registeredRunFence;
+    if(!fence)return true;
+    if(!await fence.mayDispatch(client,id,this.project!.scopeDigest))return false;
+    await this.assertExecutionLease(client,id,executionLease);
+    return true;
   }
   private nextCommand(state: RunState): string { return `decision:${state.decision_basis_revision}:${state.model_calls_used}`; }
   /** 上游原件的使用权限独立于 Run token；历史缓存、已读回执和模型上下文均不能绕过撤权。
@@ -332,10 +353,10 @@ export class Runtime {
     return this.authorizeSources(row.bundle);
   }
   /** UNKNOWN 无自动补发。只恢复还未派发的 READ；GET 查询不产生新模型调用。 */
-  async projection(id: string, options: { dispatchReads?: boolean } = {}): Promise<Json> {
+  async projection(id: string, options: { dispatchReads?: boolean; executionLease?:string|undefined } = {}): Promise<Json> {
     await this.sourceAccess(id);
     await this.reconcile(id);
-    if (options.dispatchReads !== false) await this.drainReads(id);
+    if (options.dispatchReads !== false) await this.drainReads(id,options.executionLease);
     return this.store.transaction(async c => {
       const { bundle, state } = await this.store.lock(c, id);
       const calls = await c.query<CallRow>("SELECT * FROM verify_runtime.calls WHERE run_id=$1 ORDER BY created_at,id", [id]);
@@ -471,14 +492,14 @@ export class Runtime {
    * 先原子预留预算/调用/outbox，再提交 DISPATCHED，最后发送请求。
    * 崩溃在发送前但 DISPATCHED 已登记也会保守 UNKNOWN；不声称 exactly-once。
    */
-  async decide(id: string, command: { command_id: string; based_on_decision_revision: number }): Promise<Json> {
+  async decide(id: string, command: { command_id: string; based_on_decision_revision: number },executionLease?:string): Promise<Json> {
     // 先授权再预留：来源故障不能消耗一次本可避免的模型预算。
     await this.sourceAccess(id);
     requireThat(typeof command.command_id === "string" && command.command_id.length <= 120 && Number.isSafeInteger(command.based_on_decision_revision), "INVALID_DECISION_COMMAND", 400);
     await this.reconcile(id);
-    await this.drainReads(id);
+    await this.drainReads(id,executionLease);
     const registered = await this.store.transaction(async c => {
-      const mayDispatch = await this.registeredReviewCurrent(c, id);
+      const mayDispatch = await this.registeredReviewCurrent(c,id,executionLease);
       const row = await this.store.lock(c, id); const s = row.state;
       if (!mayDispatch) await this.cancelActiveRun(c, s, "REGISTERED_REVIEW_SUPERSEDED");
       const existing = await c.query<CallRow>("SELECT * FROM verify_runtime.calls WHERE run_id=$1 AND command_id=$2", [id, command.command_id]);
@@ -568,13 +589,13 @@ export class Runtime {
       await this.store.save(c, s); return { ...result.rows[0]!, run_status: s.status };
     });
     if (!registered) {
-      const state = (await this.projection(id));
+      const state = (await this.projection(id,{executionLease}));
       if (state.status === "CANCELLED") return { status: "CANCELLED", run_status: "CANCELLED" };
       return { status: "BLOCKED", reason: state.stop_reason };
     }
     if (registered.status !== "RESERVED") return this.callProjection(registered);
     const dispatch = await this.store.transaction(async c => {
-      const mayDispatch = await this.registeredReviewCurrent(c, id);
+      const mayDispatch = await this.registeredReviewCurrent(c,id,executionLease);
       const row = await this.store.lock(c, id);
       if (!mayDispatch) await this.cancelActiveRun(c, row.state, "REGISTERED_REVIEW_SUPERSEDED");
       const call = (await c.query<CallRow>("SELECT * FROM verify_runtime.calls WHERE id=$1", [registered.id])).rows[0]!;
@@ -848,12 +869,12 @@ export class Runtime {
       correction:"Keep reference types separate. Use registered hypothesis IDs, not rule/material IDs. Select a current capability before drafting. Return a complete corrected action; all repairs share the same finite allowance."};
   }
   /** 模型提案、假设更新、预算与 READ outbox 原子登记；假设只能保留为模型判断。 */
-  async submit(id: string, input: unknown): Promise<Json> {
+  async submit(id: string, input: unknown,executionLease?:string): Promise<Json> {
     await this.sourceAccess(id);
     const version = (input as {schema_version?:number})?.schema_version;
     const p: RuntimeProposal = version === 2 ? parseEvidenceDecisionProposal(input) : version === 3 ? parseReviewDecisionProposal(input) : parseDecisionProposal(input);
     const admitted = await this.store.transaction(async c => {
-      const current = await this.registeredReviewCurrent(c, id);
+      const current = await this.registeredReviewCurrent(c,id,executionLease);
       const row = await this.store.lock(c, id); const s = row.state;
       if (!current) {
         await this.cancelActiveRun(c, s, "REGISTERED_REVIEW_SUPERSEDED");
@@ -1118,7 +1139,7 @@ export class Runtime {
       await this.store.save(c, s); return opId;
     });
     requireThat(admitted, "RUN_NOT_ACTIVE");
-    await this.drainReads(id);
+    await this.drainReads(id,executionLease);
     return this.operation(id, admitted);
   }
   /**
@@ -1126,9 +1147,9 @@ export class Runtime {
    * 最后短事务重检撤销并登记回执。并发 projection 不会重复派发同一 operation。
    * 进程在派发后崩溃时保留 UNKNOWN 和预算，不把未知副作用当失败重试。
    */
-  private async drainReads(id: string): Promise<void> {
+  private async drainReads(id: string,executionLease?:string): Promise<void> {
     const reserved = await this.store.transaction(async c => {
-      const current = await this.registeredReviewCurrent(c, id);
+      const current = await this.registeredReviewCurrent(c,id,executionLease);
       const row = await this.store.lock(c, id);
       if (!current) await this.cancelActiveRun(c, row.state, "REGISTERED_REVIEW_SUPERSEDED");
       const queued = await c.query<OperationRow>("SELECT * FROM verify_runtime.operations WHERE run_id=$1 AND status='QUEUED' ORDER BY created_at", [id]);
@@ -1221,13 +1242,14 @@ export class Runtime {
     requireThat(op, "OPERATION_NOT_FOUND", 404);
     return { operation_id: op.id, status: op.status, result: op.result };
   }
-  async cancel(id: string): Promise<Json> {
+  async cancel(id: string,executionLease?:string): Promise<Json> {
     await this.store.transaction(async c => {
+      if(executionLease)await this.assertExecutionLease(c,id,executionLease);
       const { state } = await this.store.lock(c, id);
       this.assertProjectAccess(state.project_scope_sha256);
       await this.cancelActiveRun(c, state, "OPERATOR_CANCELLED");
     });
-    try { return await this.projection(id); }
+    try { return await this.projection(id,{dispatchReads:!this.config.registeredRunFence}); }
     catch (error) {
       // 撤权禁止再取原件，但不能阻止停止任务。返回最小停止状态，不回送历史正文。
       if (!(error instanceof RuntimeError) || !error.code.startsWith("SOURCE_")) throw error;

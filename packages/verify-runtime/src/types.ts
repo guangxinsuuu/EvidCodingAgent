@@ -69,8 +69,9 @@ export interface RuntimeConfig {
    * 不在事务中访问 GitHub 或调用模型。已经登记派发的调用仍按正常回执和费用对账。
    */
   registeredRunFence?: {
-    admit(client: PoolClient, runId: string, scopeSha: string, task: ReviewTask): Promise<boolean>;
+    admit(client: PoolClient, runId: string, scopeSha: string, task: ReviewTask, leaseId: string): Promise<boolean>;
     mayDispatch(client: PoolClient, runId: string, scopeSha: string): Promise<boolean>;
+    leaseCurrent(client: PoolClient, runId: string, scopeSha: string, leaseId: string): Promise<boolean>;
   };
 }
 /** plan_repairs 从 model_calls 总额内预留，不能作为额外、未计费调用。 */

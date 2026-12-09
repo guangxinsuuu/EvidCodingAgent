@@ -43,12 +43,12 @@ export async function planNextReview(reviews: GitHubReviewStore, projects: Reado
     }
     const inputs = review.inputs ?? await project.assembler.prepare(review, await reviews.predecessor(review));
     if (available.aborted || !await reviews.freezeInputs(review, inputs)) return true;
-    // 唯一私有密钥不入库；之后的接管者按同一 Run/项目导出同一凭据，不能借 token 启动新 Run。
+    // Run 主密钥按原身份导出以恢复预算与账本。Graph 额外获得当次租约，接管后旧凭据失效。
     const token = createHmac("sha256", tokenKey).update(`egap-github-run-v1:${review.scope_sha256}:${review.run_id}`).digest("base64url");
-    await project.runtime.acceptRun(inputs.bundle, token, project.limits, review.run_id, inputs.task);
+    await project.runtime.acceptRun(inputs.bundle, token, project.limits, review.run_id, inputs.task,review.lease_id);
     let projection = await project.runtime.reconcileProjection(review.run_id);
     if (projection["status"] === "ACTIVE" && !available.aborted) {
-      await project.graph(review.run_id, token, available);
+      await project.graph(review.run_id, `${token}.${review.lease_id}`, available);
       projection = await project.runtime.reconcileProjection(review.run_id);
     }
     if (available.aborted) return true;

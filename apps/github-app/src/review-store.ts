@@ -322,12 +322,12 @@ export class GitHubReviewStore {
   }
 
   /** 与 Runtime.acceptRun 共用事务。旧修订如果先被取代，就不能在取消之后补建 Run。 */
-  async admitRuntime(client: PoolClient, runId: string, scopeSha: string, task: ReviewTask): Promise<boolean> {
+  async admitRuntime(client: PoolClient, runId: string, scopeSha: string, task: ReviewTask, leaseId: string): Promise<boolean> {
     const result = await client.query(`
       UPDATE egap_github_app.review_runs SET runtime_admitted=true
-      WHERE run_id=$1 AND scope_sha256=$2 AND inputs->'task'=$3::jsonb AND work_state='LEASED'
+      WHERE run_id=$1 AND scope_sha256=$2 AND inputs->'task'=$3::jsonb AND work_state='LEASED' AND lease_id=$4
         AND superseded_at IS NULL AND lease_until>clock_timestamp()
-    `, [runId, scopeSha, task]);
+    `, [runId, scopeSha, task,leaseId]);
     return result.rowCount === 1;
   }
 
@@ -338,6 +338,15 @@ export class GitHubReviewStore {
         AND runtime_admitted AND superseded_at IS NULL AND work_state IN ('LEASED','QUEUED') FOR UPDATE
     `, [runId, scopeSha]);
     return result.rowCount === 1;
+  }
+
+  /** 读凭据与派发事务共同核对领取者。仅租约丢失可由新 Worker 接管，PR 取代另走撤销。 */
+  async runtimeLeaseCurrent(client:PoolClient,runId:string,scopeSha:string,leaseId:string):Promise<boolean> {
+    const result=await client.query(`
+      SELECT 1 FROM egap_github_app.review_runs WHERE run_id=$1 AND scope_sha256=$2 AND lease_id=$3
+        AND runtime_admitted AND superseded_at IS NULL AND work_state='LEASED' AND lease_until>clock_timestamp() FOR UPDATE
+    `,[runId,scopeSha,leaseId]);
+    return result.rowCount===1;
   }
 
   async settleReview(review: ClaimedReview, state: "BLOCKED" | "QUEUED", resultCode: string): Promise<boolean> {
