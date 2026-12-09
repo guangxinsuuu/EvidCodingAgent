@@ -25,3 +25,9 @@
 - 9 项 Python 测试、43 项非数据库 TypeScript 相关测试通过。额外 5 项数据库用例由托管协议 CI 执行。 [工作流](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/48217988514)
 
 审计入口现从两侧原件按案例与阶段比较 QA 提醒，给出两侧材料引用。再次复验同一 Run，候选有四项基线同样触发的范围提醒，以及一项仅在候选 `late_usage/initial` 观察到的资格暗示提醒。若任一侧缺原件，审计将基线对应提醒保留为未知。复验消耗 0 次新模型调用，语义验收仍待执行。
+
+## 单个待审阶段的私有原件包
+
+用原许可定位 `late_usage / initial` 的 `ELIGIBILITY_HINT_WITH_MISSING_EVIDENCE`。实际工具重验两侧原 QA 输入和原会话私有备注，只保存这一阶段的两份原文、结构化决定、证据指纹和定版 R5 摘录。对同一请求重复运行，得到相同摘要 `9fa29af6a759e9d4540329ed454d7deadf2597c7625a19fd3d92ea7437898995`。命令输出只含状态和摘要，正文保存于本机私有目录。 [单阶段取证代码](../../../tools/platform-boundary/saas_wording_review_packet.py)
+
+两侧结构决定都是 `NEEDS_MORE_EVIDENCE`，动作均为 `REQUEST_INFORMATION`。当时用量是否超限为未知，缺项为 `USAGE_COMPLETENESS`。两份草稿都使用了疑似超限的措辞。基线请求提供完整用量记录，候选仅让对方等待审核，并加入「以确保符合退款标准」。实验范围与模拟付款说明均出现在产品加上的私有备注外层。候选措辞是否暗示已获资格、是否充分说明待补证据，已列为语义审查问题。当前状态为 `AWAITING_INDEPENDENT_REVIEW`。 [R5 原规则](../../../business-source-pack/v1/policies/rules.md#r5-输出和失败语义)
