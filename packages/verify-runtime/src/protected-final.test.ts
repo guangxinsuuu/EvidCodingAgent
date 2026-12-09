@@ -5,7 +5,7 @@ import test from "node:test";
 import pg from "pg";
 import {evaluateProtectedFinal,type FinalAssertionReceipt,type FinalCandidateScope,type FinalEvidenceKey,
   type FinalEvidenceReader,type FinalReadSnapshot,type ProtectedAcceptanceProfile} from "./protected-final.js";
-import {ProtectedFinalStore} from "./protected-final-store.js";
+import {ProtectedFinalAuthorityWriter,ProtectedFinalStore} from "./protected-final-store.js";
 import {canonical,digest,sha} from "./types.js";
 
 const now=new Date("2026-12-09T01:02:00.000Z");
@@ -133,6 +133,8 @@ test("实际 PostgreSQL 权限允许独立写入与裁决，拒绝跨角色篡�
   };
   const registry=new pg.Pool({connectionString:login(roles.registry_writer),max:1,connectionTimeoutMillis:3000});
   const qa=new pg.Pool({connectionString:login(roles.qa_original_writer),max:1,connectionTimeoutMillis:3000});
+  const registryWriter=new ProtectedFinalAuthorityWriter(login(roles.registry_writer));
+  const qaWriter=new ProtectedFinalAuthorityWriter(login(roles.qa_original_writer));
   const evalStore=new ProtectedFinalStore(login(roles.evaluator));
   const evalSql=new pg.Pool({connectionString:login(roles.evaluator),max:1,connectionTimeoutMillis:3000});
   const f=fixture(new Date(),"isolated-"+suffix);
@@ -150,11 +152,17 @@ test("实际 PostgreSQL 权限允许独立写入与裁决，拒绝跨角色篡�
     await assert.rejects(adminStore.migrate({...roles,evaluator:roles.registry_writer}),/FINAL_DATABASE_ROLES_INVALID/);
     await adminStore.migrate(roles);
     await adminStore.migrate(roles);
-    await registry.query("INSERT INTO protected_final.registry(tenant_id,project_id,run_id,revision,snapshot) VALUES($1,$2,$3,1,$4)",
-      [...selector,snapshot]);
+    const published=await Promise.all([registryWriter.registerSnapshot(snapshot,"0"),registryWriter.registerSnapshot(snapshot,"0")]);
+    assert.deepEqual(published.map(result=>result.status).sort(),["FINAL_REGISTRY_ALREADY_REGISTERED","FINAL_REGISTRY_REGISTERED"]);
+    assert.ok(published.every(row=>row.revision==="1"&&row.snapshot_sha256===digest(snapshot)));
+    await assert.rejects(qaWriter.registerSnapshot(snapshot,"0"),{code:"42501"});
     for(const {receipt} of f.snapshot.receipts){
-      await qa.query("INSERT INTO protected_final.originals VALUES($1,$2,$3,$4)",
-        [scopeHash,receipt.evidence_ref,receipt.evidence_sha256,raw(receipt.evidence_ref)]);
+      const original=raw(receipt.evidence_ref);
+      await assert.rejects(qaWriter.addOriginal(f.scope,receipt.evidence_ref,receipt.evidence_sha256,Buffer.from("different")),
+        /FINAL_ORIGINAL_DIGEST_MISMATCH/);
+      await assert.rejects(registryWriter.addOriginal(f.scope,receipt.evidence_ref,receipt.evidence_sha256,original),{code:"42501"});
+      assert.equal((await qaWriter.addOriginal(f.scope,receipt.evidence_ref,receipt.evidence_sha256,original)).status,"FINAL_ORIGINAL_RECORDED");
+      assert.equal((await qaWriter.addOriginal(f.scope,receipt.evidence_ref,receipt.evidence_sha256,original)).status,"FINAL_ORIGINAL_ALREADY_INDEXED");
     }
     await evalStore.assertEvaluatorRole(roles.evaluator);
     await assert.rejects(adminStore.assertEvaluatorRole(roles.evaluator),/FINAL_DATABASE_EVALUATOR_ROLE_UNSAFE/);
@@ -201,11 +209,12 @@ test("实际 PostgreSQL 权限允许独立写入与裁决，拒绝跨角色篡�
     await assert.rejects(adminStore.migrate(roles),/FINAL_DATABASE_ROLES_NOT_INDEPENDENT/);
     await admin.query(`REVOKE ${roles.registry_writer} FROM ${roles.evaluator}`);
     await evalStore.assertEvaluatorRole(roles.evaluator);
-    const revoked={...snapshot,review:{...f.snapshot,profile_status:"REVOKED"}};
+    const revoked={...snapshot,review:{...f.snapshot,profile_status:"REVOKED" as const}};
     await assert.rejects(registry.query("UPDATE protected_final.registry SET snapshot=$4 WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",
       [...selector,revoked]),/FINAL_REGISTRY_REVISION_MUST_ADVANCE/);
-    await registry.query("UPDATE protected_final.registry SET revision=2,snapshot=$4 WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",
-      [...selector,revoked]);
+    await assert.rejects(registryWriter.registerSnapshot(revoked,"0"),/FINAL_REGISTRY_REVISION_CONFLICT/);
+    assert.equal((await registryWriter.registerSnapshot(revoked,"1")).revision,"2");
+    assert.equal((await registryWriter.registerSnapshot(revoked,"1")).status,"FINAL_REGISTRY_ALREADY_REGISTERED");
     await assert.rejects(registry.query("UPDATE protected_final.registry SET revision=1,snapshot=$4 WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",
       [...selector,snapshot]),/FINAL_REGISTRY_REVISION_MUST_ADVANCE/);
     assert.equal((await evalStore.receiptFreshness(f.scope,eligible.decision_ref)).status,"REGISTRY_RECEIPT_SUPERSEDED");
@@ -213,7 +222,7 @@ test("实际 PostgreSQL 权限允许独立写入与裁决，拒绝跨角色篡�
       "REGISTRY_RECEIPT_SUPERSEDED");
     assert.equal((await evalStore.evaluate(key)).status,"BLOCKED");
   }finally{
-    await Promise.all([registry.end(),qa.end(),evalSql.end(),evalStore.close(),adminStore.close()]);
+    await Promise.all([registry.end(),qa.end(),evalSql.end(),evalStore.close(),adminStore.close(),registryWriter.close(),qaWriter.close()]);
     try{
       const installed=(await admin.query("SELECT to_regclass('protected_final.registry') IS NOT NULL AS present")).rows[0]!.present;
       if(installed){

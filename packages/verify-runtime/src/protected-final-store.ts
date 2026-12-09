@@ -1,17 +1,18 @@
-import {createPublicKey} from "node:crypto";
+import {createHash,createPublicKey} from "node:crypto";
 import type {PoolClient} from "pg";
 import {Store} from "./store.js";
-import {evaluateProtectedFinal,validateFinalCandidateScope,type FinalReadSnapshot,type FinalEvidenceKey,type FinalCandidateScope} from "./protected-final.js";
+import {evaluateProtectedFinal,finalOriginalByteLimit,validateFinalCandidateScope,validateFinalRegistryReview,
+  type FinalReadSnapshot,type FinalEvidenceKey,type FinalCandidateScope} from "./protected-final.js";
 import {digest,requireThat} from "./types.js";
-export {isFinalMergeQueueRef,isFinalTargetBranch,validateFinalCandidateScope,finalAssertionSigningBytes,type FinalCandidateScope,
+export {isFinalMergeQueueRef,isFinalTargetBranch,validateFinalCandidateScope,finalAssertionSigningBytes,finalOriginalByteLimit,type FinalCandidateScope,
   type FinalGitHubTarget,type FinalAssertionReceipt,type ProtectedAcceptanceProfile} from "./protected-final.js";
 
 interface FinalSubjectKey {tenant_id:string;project_id:string;run_id:string}
-interface AuthoritySnapshot {
+export interface FinalAuthoritySnapshot {
   review:FinalReadSnapshot;
   issuer_keys:readonly (Omit<FinalEvidenceKey,"public_key">&{public_key_pem:string})[];
 }
-interface RegistryRow {revision:string;snapshot:AuthoritySnapshot}
+interface RegistryRow {revision:string;snapshot:FinalAuthoritySnapshot}
 interface DecisionRow extends RegistryRow {
   snapshot_sha256:string;registry_revision:string;checked_at:Date;recorded_at:Date;gate_version:string;originals_present:boolean;
   decision:{scope_sha256:string;status:string;final_eligible:boolean;release_authorized:boolean};
@@ -31,6 +32,79 @@ function finalSubjectParameters(key:FinalSubjectKey):string[] {
 
 function referenceForDecision(key:string[],revision:string,snapshotHash:string,decision:unknown,gateVersion=version) {
   return "final:"+digest({key,revision,snapshotHash,version:gateVersion,decision});
+}
+
+function registryKeys(issuerKeys:FinalAuthoritySnapshot["issuer_keys"]):FinalEvidenceKey[]{
+  requireThat(Array.isArray(issuerKeys)&&issuerKeys.length<=32,"FINAL_REGISTRY_KEYRING_INVALID");
+  return issuerKeys.map(row=>{
+    requireThat(row&&typeof row.public_key_pem==="string"&&row.public_key_pem.length<=512&&
+      row.public_key_pem.startsWith("-----BEGIN PUBLIC KEY-----"),"FINAL_REGISTRY_KEYRING_INVALID");
+    const {public_key_pem,...metadata}=row;
+    const publicKey=createPublicKey(public_key_pem);
+    requireThat(publicKey.asymmetricKeyType==="ed25519","FINAL_REGISTRY_KEYRING_INVALID");
+    return {...metadata,public_key:publicKey};
+  });
+}
+
+/**
+ * 独立业务 Registry 和 QA 使用各自的 PostgreSQL 登录身份写入受保护资料。
+ * Registry 可以推进快照代次，QA 只能添加原件。此适配器没有签发签名和写 Final 决定的入口。
+ */
+export class ProtectedFinalAuthorityWriter {
+  private readonly db:Store;
+  constructor(url:string){this.db=new Store(url);}
+  async close(){await this.db.close();}
+
+  /**
+   * Registry 导入已发布的快照。expectedRevision=0 表示首次登记。
+   * 同一输入因回执不明重送时返回原代次；并发更新需要使用新的权威快照重新发起。
+   */
+  async registerSnapshot(input:FinalAuthoritySnapshot,expectedRevision:string){
+    requireThat(typeof expectedRevision==="string"&&/^(0|[1-9][0-9]{0,18})$/.test(expectedRevision)&&
+      BigInt(expectedRevision)<9223372036854775807n,"FINAL_REGISTRY_REVISION_INVALID",400);
+    requireThat(input&&typeof input==="object"&&Object.keys(input).length===2,"FINAL_REGISTRY_SNAPSHOT_INVALID",400);
+    const snapshot=structuredClone(input);
+    validateFinalRegistryReview(snapshot.review);
+    const scope=snapshot.review.subject,params=finalSubjectParameters(scope),keys=registryKeys(snapshot.issuer_keys);
+    // Registry 只保存公钥与作用域。禁止在 PEM 后附带私钥或在条目中夹带额外字段。
+    const keyFields=["key_id","issuer_ref","tenant_id","project_id","profile_sha256","active","public_key_pem"];
+    requireThat(snapshot.issuer_keys.every(row=>Object.keys(row).length===keyFields.length&&
+      keyFields.every(field=>Object.hasOwn(row,field))&&
+      /^-----BEGIN PUBLIC KEY-----\r?\n(?:[A-Za-z0-9+/=]+\r?\n)+-----END PUBLIC KEY-----(?:\r?\n)?$/.test(row.public_key_pem)),
+      "FINAL_REGISTRY_PUBLIC_KEY_REQUIRED",400);
+    requireThat(keys.every(key=>typeof key.active==="boolean"&&typeof key.key_id==="string"&&ref.test(key.key_id)&&
+      key.issuer_ref===snapshot.review.profile.publisher_ref&&key.tenant_id===scope.tenant_id&&key.project_id===scope.project_id&&
+      key.profile_sha256===scope.acceptance_profile_sha256)&&new Set(keys.map(key=>key.key_id)).size===keys.length,
+      "FINAL_REGISTRY_KEY_SCOPE_INVALID",400);
+    const revision=(BigInt(expectedRevision)+1n).toString(),snapshotHash=digest(snapshot);
+    return this.db.transaction(async client=>{
+      await client.query("SET LOCAL statement_timeout = '5s'");
+      const change=expectedRevision==="0"?await client.query(`INSERT INTO protected_final.registry
+        (tenant_id,project_id,run_id,revision,snapshot) VALUES($1,$2,$3,$4,$5) ON CONFLICT DO NOTHING`,
+        [...params,revision,snapshot]):await client.query(`UPDATE protected_final.registry SET revision=$4,snapshot=$5
+          WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3 AND revision=$6`,[...params,revision,snapshot,expectedRevision]);
+      if(change.rowCount)return {status:"FINAL_REGISTRY_REGISTERED",revision,snapshot_sha256:snapshotHash};
+      const current=(await client.query<RegistryRow>(`SELECT revision::text,snapshot FROM protected_final.registry
+        WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3`,params)).rows[0];
+      requireThat(current?.revision===revision&&digest(current.snapshot)===snapshotHash,"FINAL_REGISTRY_REVISION_CONFLICT",409);
+      return {status:"FINAL_REGISTRY_ALREADY_REGISTERED",revision,snapshot_sha256:snapshotHash};
+    });
+  }
+
+  /** QA 原件的期望摘要来自签发端。写入副本的摘要必须一致，重送只命中既有不可变记录。 */
+  async addOriginal(scope:FinalCandidateScope,evidenceRef:string,expectedSha:string,bytes:Uint8Array){
+    validateFinalCandidateScope(scope);
+    requireThat(typeof evidenceRef==="string"&&ref.test(evidenceRef)&&typeof expectedSha==="string"&&
+      /^[a-f0-9]{64}$/.test(expectedSha)&&bytes instanceof Uint8Array&&bytes.byteLength>0&&bytes.byteLength<=finalOriginalByteLimit,
+      "FINAL_ORIGINAL_INPUT_INVALID",400);
+    const original=Buffer.from(bytes),scopeHash=digest(scope);
+    requireThat(createHash("sha256").update(original).digest("hex")===expectedSha,"FINAL_ORIGINAL_DIGEST_MISMATCH",400);
+    // QA 没有原件 SELECT 或 UPDATE。冲突时保留原记录，内容可用性由后续 Final 角色复验。
+    const result=await this.db.pool.query(`INSERT INTO protected_final.originals(scope_sha256,evidence_ref,evidence_sha256,bytes)
+      VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,[scopeHash,evidenceRef,expectedSha,original]);
+    return {status:result.rowCount?"FINAL_ORIGINAL_RECORDED":"FINAL_ORIGINAL_ALREADY_INDEXED",
+      scope_sha256:scopeHash,evidence_sha256:expectedSha};
+  }
 }
 
 /** 部署者先创建各自的登录身份。此处只授予现有角色在 Final schema 内的权限。 */
@@ -80,7 +154,7 @@ export class ProtectedFinalStore {
         CREATE TABLE IF NOT EXISTS protected_final.originals (
           scope_sha256 text NOT NULL CHECK(scope_sha256~'^[a-f0-9]{64}$'), evidence_ref text NOT NULL,
           evidence_sha256 text NOT NULL CHECK(evidence_sha256~'^[a-f0-9]{64}$'), bytes bytea NOT NULL,
-          CHECK(octet_length(bytes) BETWEEN 1 AND 33554432),
+          CHECK(octet_length(bytes) BETWEEN 1 AND ${finalOriginalByteLimit}),
           PRIMARY KEY(scope_sha256,evidence_ref,evidence_sha256));
         CREATE TABLE IF NOT EXISTS protected_final.decisions (
           decision_ref text PRIMARY KEY, tenant_id text NOT NULL, project_id text NOT NULL, run_id text NOT NULL,
@@ -263,14 +337,7 @@ export class ProtectedFinalStore {
     const subject=review?.subject;
     requireThat(subject&&subject.tenant_id===params[0]&&subject.project_id===params[1]&&subject.run_id===params[2],
       "FINAL_REGISTRY_SUBJECT_MISMATCH");
-    requireThat(Array.isArray(issuerKeys)&&issuerKeys.length<=32,"FINAL_REGISTRY_KEYRING_INVALID");
-    const keys:FinalEvidenceKey[]=issuerKeys.map(({public_key_pem,...metadata})=>{
-      requireThat(typeof public_key_pem==="string"&&public_key_pem.length<=512&&public_key_pem.startsWith("-----BEGIN PUBLIC KEY-----"),
-        "FINAL_REGISTRY_KEYRING_INVALID");
-      const publicKey=createPublicKey(public_key_pem);
-      requireThat(publicKey.asymmetricKeyType==="ed25519","FINAL_REGISTRY_KEYRING_INVALID");
-      return {...metadata,public_key:publicKey};
-    });
+    const keys=registryKeys(issuerKeys);
     return evaluateProtectedFinal(review,keys,{read:async(scope,evidenceRef,sha256)=>{
       // 同一个 ref 可以跨候选出现。原件必须同时命中完整 scope hash、对象名和摘要。
       const original=(await db.query<{bytes:Buffer}>(

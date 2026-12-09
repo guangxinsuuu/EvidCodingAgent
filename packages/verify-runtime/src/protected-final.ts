@@ -59,7 +59,7 @@ const ref=/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$/;
 const validRef=(value:unknown)=>typeof value==="string"&&ref.test(value);
 const githubId=/^[1-9][0-9]{0,19}$/;
 const deliveryId=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
-const maxEvidenceBytes=32*1024*1024;
+export const finalOriginalByteLimit=32*1024*1024;
 
 function branch(value:unknown):value is string {
   return typeof value==="string"&&value.startsWith("refs/heads/")&&value.length<=512&&
@@ -124,6 +124,23 @@ function requiredSlots(profile:ProtectedAcceptanceProfile) {
     }
   }
   return slots;
+}
+
+/** Registry 写入入口验证规则版本可以装载。待批、撤销和本地规则都保留原状态，由 Final 决定资格。 */
+export function validateFinalRegistryReview(review:FinalReadSnapshot):void {
+  requireThat(review&&typeof review==="object","FINAL_REGISTRY_REVIEW_INVALID");
+  validateFinalCandidateScope(review.subject);
+  const {subject,profile,profile_status:profileStatus,receipts,interruptions}=review;
+  requireThat(profile&&digest(profile)===subject.acceptance_profile_sha256&&
+    ["INDEPENDENT_PROTECTED_RELEASE","LOCAL_CALIBRATION"].includes(profile.authority)&&
+    instant(profile.valid_from)<instant(profile.expires_at)&&["CURRENT_APPROVED","REVOKED","PENDING"].includes(profileStatus),
+    "FINAL_REGISTRY_PROFILE_INVALID");
+  const slots=requiredSlots(profile);
+  requireThat(Array.isArray(receipts)&&receipts.length<=slots.size*2&&
+    receipts.every(item=>item?.receipt&&validRef(item.receipt.slot_ref)&&validRef(item.key_id)&&typeof item.signature==="string"),
+    "FINAL_REGISTRY_RECEIPTS_INVALID");
+  requireThat(Array.isArray(interruptions)&&interruptions.length<=256&&interruptions.every(gap=>gap&&validRef(gap.subject_ref)&&
+    ["BLOCKING_FINDING","UNKNOWN_EFFECT","CLEANUP_PENDING"].includes(gap.kind)),"FINAL_INTERRUPTION_SET_INVALID");
 }
 
 /**
@@ -201,7 +218,7 @@ export async function evaluateProtectedFinal(input:FinalReadSnapshot,keys:readon
     let original:Uint8Array;
     try {original=await source.read(scope,r.evidence_ref,r.evidence_sha256);}
     catch {issue("INCOMPLETE","FINAL_ORIGINAL_UNAVAILABLE",slot);continue;}
-    if(!(original instanceof Uint8Array)||original.byteLength<1||original.byteLength>maxEvidenceBytes||
+    if(!(original instanceof Uint8Array)||original.byteLength<1||original.byteLength>finalOriginalByteLimit||
       createHash("sha256").update(original).digest("hex")!==r.evidence_sha256) {
       issue("BLOCKED","FINAL_ORIGINAL_DIGEST_MISMATCH",slot);continue;
     }
