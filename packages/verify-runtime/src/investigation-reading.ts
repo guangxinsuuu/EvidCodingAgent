@@ -20,9 +20,13 @@ export function investigationReadingFocus(bundle:ReleaseBundle,state:RunState,gr
     return {...recheck,restricted_material_refs:recheck.unread_material_refs,
       next_question:"Read the exact C1 and baseline originals for the retained obligation."};
   }
+  const phaseResult=phaseResultReadStatus(bundle,state);
+  if(phaseResult.purpose==="WORDING_ORIGINAL_LINKS")return {...phaseResult,
+    restricted_material_refs:phaseResult.unread_material_refs,
+    next_question:"Which observed stage first diverged, and which wording question still requires a semantic reviewer?"};
   const basis=assessReviewBasis(bundle,state.planning_confirmation);
   if(basis.eligible_requirement_refs.some(ref=>grounded.includes(ref))) {
-    const result=phaseResultReadStatus(bundle,state);
+    const result=phaseResult;
     if(result.status==="PAIRED_RESULTS_READ_REQUIRED")return {...result,restricted_material_refs:result.unread_material_refs,
       next_question:"Read the paired observations, original plan and both QA follow-up materials before choosing another experiment. Keep assertion failures, forecasts and semantic gaps separate."};
     // 结果复核已完成必需取证。规划阶段的结构前提仍由能力选择校验，不能遮住此处的原件回看。

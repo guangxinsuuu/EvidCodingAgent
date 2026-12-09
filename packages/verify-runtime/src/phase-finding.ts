@@ -4,7 +4,7 @@ import {bindPhaseAssertion,phaseAssertionPolicy} from "./phase-assertions.js";
 import {bindMlLeaseFinding,mlLeaseFindingPolicyDigest,mlLeasePairMatches,mlLeaseQaOriginal} from "./business-packs/ml-lease-recovery-finding.js";
 import {bindMlLeaseSettlementFinding,mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-settlement-evidence.js";
 import {bindSaasReevaluationAdmission,saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reevaluation-admission-evidence.js";
-import {saasAdmissionReviewProfile,validatePhaseResultBinding} from "./phase-result-source.js";
+import {saasAdmissionReviewProfile,saasWordingReviewProfile,validatePhaseResultBinding} from "./phase-result-source.js";
 import {verifiedReadReceipt} from "./working-evidence.js";
 import {assessReviewBasis} from "./review-planning.js";
 import {digest,sha,requireThat,type Json,type ReleaseBundle,type RunState,type Material} from "./types.js";
@@ -75,6 +75,9 @@ export function assessPhaseFinding(bundle:ReleaseBundle,state:RunState):PhaseFin
   const materialRefs=source.materials.map(m=>m.material_ref),materials=materialRefs.map(ref=>bundle.materials.find(m=>m.material_ref===ref)!);
   const receipts=materials.map(m=>fullyRead(bundle,state,m));
   if(receipts.some(r=>!r))return result("READ_REQUIRED","CURRENT_MCP_ORIGINALS_NOT_FULLY_READ");
+  // 文本传递关系只说明各阶段原件是否一致。它没有附带独立的语义判断。
+  if(source.review_profile===saasWordingReviewProfile)
+    return result("UNSUPPORTED_RULE","WORDING_REVIEW_REQUIRES_SEMANTIC_ASSESSMENT");
   let comparison:Json,plan:Json,qa:Json[];
   try{
     const values=materials.map(m=>JSON.parse(m.content));

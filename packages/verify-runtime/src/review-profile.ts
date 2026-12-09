@@ -6,7 +6,7 @@ import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./pa
 import { sourceInvestigation } from "./source-investigation.js";
 import { admissionControlForecast, admissionForecastFields, primaryAdmissionEffect, uniqueAdmissionContrast } from "./business-packs/saas-support-admission-effect.js";
 import { investigationReadingFocus, investigationReadCatalog } from "./investigation-reading.js";
-import {phaseResultReadStatus} from "./phase-result-source.js";
+import {phaseResultReadStatus,saasWordingReviewProfile} from "./phase-result-source.js";
 import {repairRecheckReadStatus} from "./repair-recheck-source.js";
 import {assessPhaseFinding} from "./phase-finding.js";
 import {modelActionEncoding,modelActionName,expandModelActionNames,capabilityGapModelName,capabilityGapLedgerName} from "./model-action-names.js";
@@ -26,6 +26,7 @@ export function currentSelection(bundle: ReleaseBundle, state: RunState): NonNul
 /** 主图阶段由权威回执导出，不由模型自由声明；当前反例可进入限定问题审查。 */
 export function reviewPlanningStage(bundle: ReleaseBundle, state: RunState): string {
   if(bundle.repair_recheck_source)return "REVIEW_CURRENT_REPAIR_RECHECK";
+  if(bundle.phase_result_source?.review_profile===saasWordingReviewProfile)return "REVIEW_WORDING_ORIGINALS";
   if (assessPhaseFinding(bundle,state).status === "SCOPED_FAILURE_SUPPORTED") return "REVIEW_SCOPED_FINDING";
   if (currentPlanReady(bundle,state)) return "REVIEW_BOUND_PLAN";
   if (state.review_repair?.status === "PENDING") return "REPAIR_REJECTED_PROPOSAL";
@@ -381,6 +382,11 @@ export function reviewObservationBasis(bundle: ReleaseBundle, state: RunState): 
 export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, grounded: readonly string[] = []): string[] {
   if(bundle.repair_recheck_source) {
     const ready=repairRecheckReadStatus(bundle,state).status==="REPAIR_RECHECK_READ_COMPLETE";
+    return ready||state.reads_used>=state.limits.reads ? ["STOP"] : ["READ","STOP"];
+  }
+  if(bundle.phase_result_source?.review_profile===saasWordingReviewProfile) {
+    // 补充调查只读四份已登记的原件。原方案的行为反例仍在独立的审查任务里处理。
+    const ready=phaseResultReadStatus(bundle,state).status==="PAIRED_RESULTS_READ_COMPLETE";
     return ready||state.reads_used>=state.limits.reads ? ["STOP"] : ["READ","STOP"];
   }
   const cycle = state.review_cycle;

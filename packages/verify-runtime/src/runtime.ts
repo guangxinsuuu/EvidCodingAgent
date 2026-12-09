@@ -6,7 +6,8 @@ import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phas
 import {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} from "./phase-finding.js";
 import {mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-settlement-evidence.js";
 import {saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reevaluation-admission-evidence.js";
-import {phaseResultRequestId,saasAdmissionReviewProfile,validatePhaseResultParent,type PhaseResultReviewBundle} from "./phase-result-source.js";
+import {isSaasPhaseResultReviewProfile,phaseResultRequestId,saasAdmissionReviewProfile,validatePhaseResultParent,
+  type PhaseResultReviewBundle} from "./phase-result-source.js";
 import {repairRecheckPrompt,repairRecheckDiagnosticPrompt,repairRecheckReadStatus,repairRecheckDiagnosticRequestId,
   type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
 import { assessReviewBasis } from "./review-planning.js";
@@ -247,7 +248,7 @@ export class Runtime {
               requireThat(digest(parentTask.source)===digest(task?.source),"REGISTERED_PHASE_RESULT_SOURCE_CHANGED",409);
               validatePhaseResultParent(parentBundle,bundle as PhaseResultReviewBundle);
             }
-            if(phase?.review_profile===saasAdmissionReviewProfile) {
+            if(isSaasPhaseResultReviewProfile(phase?.review_profile)) {
               // 补充验收有独立任务键，业务范围、旧规则、父包与原许可仍须逐字相符。
               validatePhaseResultParent(validateBundle(original.bundle),bundle as PhaseResultReviewBundle);
               requireThat(!this.project&&original.status==="STOPPED","PHASE_RESULT_SCOPED_LOCAL_PARENT_REQUIRED",409);

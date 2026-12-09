@@ -1,6 +1,7 @@
 import {compactStructureReceipt} from "./structure-context.js";
 import {primaryAdmissionEffect,uniqueAdmissionContrast} from "./business-packs/saas-support-admission-effect.js";
 import {bindMlLeaseSettlementFinding} from "./business-packs/ml-lease-settlement-evidence.js";
+import {saasWordingReviewProfile} from "./phase-result-source.js";
 import {sourceInvestigation} from "./source-investigation.js";
 import {digest,sha,type Json,type Material,type ReleaseBundle,type RunState} from "./types.js";
 import type {ReadWindow} from "./read-windows.js";
@@ -107,6 +108,35 @@ function observedPhaseSummary(bundle:ReleaseBundle,state:RunState):Json|undefine
       obligation_ref:plan.obligation_ref,observation_field:plan.observation_field,main_case:plan.main_case,control_case:plan.control_case,
       baseline_sha:bundle.baseline_sha,candidate_sha:bundle.candidate_sha,originals,
       full_coverage:false,attribution:"REQUIRES_SEPARATE_DIAGNOSIS"};
+    if(source.review_profile===saasWordingReviewProfile&&record(envelope.wording_review)&&record(baselineQa)&&record(candidateQa)) {
+      // READ 账本已校验 MCP 字节。模型取得逐阶段的关系与 QA 待审项，省略重复的文本指纹。
+      // 这条路径不使用 R6 的布尔判定解释文案语义。
+      const observations=[];
+      for(const [side,qa] of [["baseline",baselineQa],["candidate",candidateQa]] as const) {
+        const wording=qa.wording_review,original=sides[side];
+        if(!record(wording)||!Array.isArray(wording.cases)||!record(original)||!record(original.qa_receipt)||
+          wording.candidate_sha!==(side==="baseline"?bundle.baseline_sha:bundle.candidate_sha)||
+          wording.independent_qa!==qa.original_ref||qa.original_ref!=="qa:"+String(original.qa_receipt.attempt_id)||
+          qa.output_sha256!==original.qa_receipt.output_sha256)return;
+        const cases=[];
+        for(const trial of wording.cases) {
+          if(!record(trial)||!record(trial.stages))return;
+          const stages:Json={};
+          for(const stage of ["initial","after_seal"]) {
+            const reading=trial.stages[stage];
+            if(!record(reading)||reading.semantic_verdict!=="NOT_EVALUATED")return;
+            stages[stage]={decision:reading.decision,provider_text_equals_stored:reading.provider_text_equals_stored,
+              stored_text_in_private_note:reading.stored_text_in_private_note,qa_review_items:reading.qa_review_items,gaps:reading.gaps};
+          }
+          cases.push({case:trial.case,reevaluation_reused_initial_job:trial.reevaluation_reused_initial_job,
+            reevaluation_reused_initial_snapshot:trial.reevaluation_reused_initial_snapshot,stages});
+        }
+        observations.push({side,independent_qa:qa.original_ref,cases});
+      }
+      return {status:"CURRENT_WORDING_ORIGINAL_LINKS",baseline_sha:bundle.baseline_sha,candidate_sha:bundle.candidate_sha,
+        wording_evidence_digest:envelope.wording_review.wording_evidence_digest,originals,observations,
+        semantic_verdict:"NOT_EVALUATED",full_coverage:false};
+    }
     if(comparison.status==="INCOMPLETE_PAIR"&&bundle.product_binding?.product_id==="ml-inference"&&
       record(envelope.settlement_review)&&record(baselineQa)&&record(candidateQa)) {
       const qa=[baselineQa,candidateQa];

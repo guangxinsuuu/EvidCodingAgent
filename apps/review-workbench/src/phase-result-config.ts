@@ -1,6 +1,6 @@
 import path from "node:path";
 import {createHash} from "node:crypto";
-import {digest,mlSettlementFindingReviewProfile,ProjectReviewAdmission,saasAdmissionReviewProfile,SourceReaderSet,validateModelConfig,
+import {digest,mlSettlementFindingReviewProfile,ProjectReviewAdmission,saasAdmissionReviewProfile,saasWordingReviewProfile,SourceReaderSet,validateModelConfig,
   type Json,type RegisteredReviewProject} from "@egap/verify-runtime/review-inputs";
 import type {RuntimeConfig,Limits} from "@egap/verify-runtime";
 import {assertLocalDatabase} from "./config.js";
@@ -38,10 +38,14 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     exact(config,[...common,"native_result_protocol","intake_policy","review_profile"]);
   const settlementSource=revisedMl||settlement&&record(config)&&config.schema_version===6&&
     exact(config,[...common,"native_result_protocol","intake_policy"]);
-  const scopedAdmission=record(config)&&config.schema_version===7&&config.native_result_protocol===saasAdmissionReviewProfile&&
-    config.intake_policy==="BOUND_ORIGINALS_AND_RULE_V1"&&exact(config,[...common,"native_result_protocol","intake_policy"]);
+  // 文案原件只用于诊断。历史 R6 规则的读取回执不能充作文案的语义验收标准。
+  const scopedSaas=record(config)&&exact(config,[...common,"native_result_protocol","intake_policy"])?
+    config.schema_version===7&&config.native_result_protocol===saasAdmissionReviewProfile&&
+      config.intake_policy==="BOUND_ORIGINALS_AND_RULE_V1"?saasAdmissionReviewProfile:
+    config.schema_version===9&&config.native_result_protocol===saasWordingReviewProfile&&
+      config.intake_policy==="BOUND_ORIGINALS_V1"?saasWordingReviewProfile:undefined:undefined;
   const ml=settlementSource||record(config)&&config.native_result_protocol==="ml-lease-v1"&&(intake||legacyNative&&config.schema_version===2);
-  const approved=scopedAdmission||record(config)&&config.native_result_protocol==="saas-qa-approved-v1"&&
+  const approved=Boolean(scopedSaas)||record(config)&&config.native_result_protocol==="saas-qa-approved-v1"&&
     (intake||legacyNative&&config.schema_version===3);
   requireThat(ml||approved||exact(config,common)&&(config as Json).schema_version===1,"PHASE_WORKER_CONFIG_INVALID");
   const c=config as Json,model=c.model as RuntimeConfig["model"],limits=c.limits as Limits;
@@ -88,9 +92,9 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
   return {databaseUrl,phaseConfigFile:phaseFile.absolute,parentRunId:String(p.run_id),permitId:String(c.permit_id),
     baselineSha:String(p.baseline_sha),candidateSha:String(p.candidate_sha),model,limits,installationDigest,
     ...(sourcePaths.length?{sourceReader:SourceReaderSet.fromFiles(sourcePaths)}:{}),
-    ...(approved?{nativeResultProtocol:scopedAdmission?saasAdmissionReviewProfile:"saas-qa-approved-v1" as const}:{}),
-    ...(intake||settlementSource||scopedAdmission?{intakePolicy:c.intake_policy as RuntimeConfig["phaseResultIntake"]}:{}),
-    ...(revisedMl?{reviewProfile:mlSettlementFindingReviewProfile}:scopedAdmission?{reviewProfile:saasAdmissionReviewProfile}:{}),
+    ...(approved?{nativeResultProtocol:scopedSaas??"saas-qa-approved-v1" as const}:{}),
+    ...(intake||settlementSource||scopedSaas?{intakePolicy:c.intake_policy as RuntimeConfig["phaseResultIntake"]}:{}),
+    ...(revisedMl?{reviewProfile:mlSettlementFindingReviewProfile}:scopedSaas?{reviewProfile:scopedSaas}:{}),
     ...(registeredProject?{registeredProject,nativeResultProtocol:settlementSource?"ml-lease-settlement-v1" as const:"ml-lease-v1" as const}:{}),
     async assertInstallation(){
       for(const [name,meta] of frozen){

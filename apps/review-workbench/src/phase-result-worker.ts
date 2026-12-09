@@ -4,7 +4,8 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {ProjectReviewAdmission,Runtime,type RegisteredReviewProject,type RuntimeConfig,type Limits} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
-import {assessPhaseFinding,digest,mlSettlementFindingReviewProfile,phaseFindingPolicyDigest,phaseResultReadStatus,saasAdmissionReviewProfile,
+import {assessPhaseFinding,digest,isSaasPhaseResultReviewProfile,mlSettlementFindingReviewProfile,phaseFindingPolicyDigest,
+  phaseResultReadStatus,saasAdmissionReviewProfile,saasWordingReviewProfile,
   saasReevaluationAdmissionPolicyDigest,validateBundle,type Json,
   type PhaseResultReviewProfile,type PlanningConfirmation,type SourceReader,type PhaseResultSourcePort,type PhaseResultReviewBundle,type RunState} from "@egap/verify-runtime/review-inputs";
 import {PhaseResultLease,phaseLaunchCredential,publishPrivateOnce} from "./phase-result-launch-store.js";
@@ -35,11 +36,12 @@ function workerBuild(protocol:NativePhaseResultProtocol):string {
   if(protocol==="ml-lease-v1"||protocol==="ml-lease-settlement-v1")paths.push("../../../tools/ml-inference/lease_result_handoff.py");
   if(protocol==="ml-lease-settlement-v1")paths.push("../../../tools/ml-inference/lease_settlement_witness.py",
     "../../../protocols/verify-agent/assertions/ml-lease-settlement-review.v1.json");
-  if(protocol==="saas-qa-approved-v1"||protocol===saasAdmissionReviewProfile)paths.push("../../../tools/platform-boundary/qa_approved_phase.py",
+  if(protocol==="saas-qa-approved-v1"||isSaasPhaseResultReviewProfile(protocol))paths.push("../../../tools/platform-boundary/qa_approved_phase.py",
     "../../../tools/platform-boundary/saas_transition_witness.py",
     "phase-plan-admission-cli.js","phase-plan-source.js","phase-plan-reviews.js");
   if(protocol===saasAdmissionReviewProfile)paths.push("../../../tools/platform-boundary/saas_reevaluation_admission.py",
     "../../../protocols/verify-agent/assertions/saas-reevaluation-admission.v1.json");
+  if(protocol===saasWordingReviewProfile)paths.push("../../../tools/platform-boundary/saas_wording_originals.py");
   return digest(Object.fromEntries(paths.map(name=>[name,createHash("sha256").update(readFileSync(new URL(name,import.meta.url))).digest("hex")])));
 }
 
@@ -101,7 +103,8 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
 }={}):Promise<Json> {
   const protocol=input.nativeResultProtocol??"saas-phase-v1";
   const reviewProfile=input.reviewProfile;
-  requireThat((protocol===saasAdmissionReviewProfile)===(reviewProfile===saasAdmissionReviewProfile)&&
+  const scopedSaas=isSaasPhaseResultReviewProfile(protocol);
+  requireThat((!scopedSaas&&!isSaasPhaseResultReviewProfile(reviewProfile)||protocol===reviewProfile)&&
     (reviewProfile!==mlSettlementFindingReviewProfile||protocol==="ml-lease-settlement-v1"),
     "PHASE_WORKER_REVIEW_PROFILE_MISMATCH");
   const runId=phaseResultRunId(input.parentRunId,input.permitId,reviewProfile);
@@ -124,7 +127,7 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
       parent.candidate_sha===input.candidateSha,"PHASE_WORKER_PARENT_CHANGED");
     const nativeMl=protocol==="ml-lease-v1"||protocol==="ml-lease-settlement-v1";
     requireThat(nativeMl===Boolean(input.registeredProject),"PHASE_WORKER_RESULT_PROFILE_MISMATCH");
-    const approvedSaas=protocol==="saas-qa-approved-v1"||protocol===saasAdmissionReviewProfile;
+    const approvedSaas=protocol==="saas-qa-approved-v1"||scopedSaas;
     if(approvedSaas)requireThat(saved.state.status==="STOPPED","PHASE_WORKER_QA_APPROVED_PARENT_REQUIRED");
     // 只有已登记的原生结果通道可自动读取；两类通道继续由各自的控制器逐次复核来源。
     requireThat(input.intakePolicy===undefined||approvedSaas||nativeMl,

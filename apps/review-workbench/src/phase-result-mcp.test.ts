@@ -6,7 +6,7 @@ import {createServer} from "node:http";
 import type {AddressInfo} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {digest,validateBundle,phaseResultReadStatus,phaseResultRequestId,saasAdmissionReviewProfile,type ReleaseBundle,
+import {digest,validateBundle,phaseResultReadStatus,phaseResultRequestId,saasAdmissionReviewProfile,saasWordingReviewProfile,type ReleaseBundle,
   type Json,type RunState} from "@egap/verify-runtime/review-inputs";
 import {Runtime,type RuntimeConfig} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
@@ -166,7 +166,7 @@ test("result task uses one stable run, increments request revision and preserves
   f.deny();await assert.rejects(authorizePhaseResultTask(task,f.registry),/SOURCE_ACCESS_DENIED/);
 });
 
-test("versioned admission review can share a permit with the original task without sharing its revision identity",async()=>{
+function registeredSaasParent() {
   const parent=parentBundle(),url="https://github.com/guangxinsuuu/EvidSupportSUT.git",prefix="services/genai-support-sut/";
   parent.input_provenance="REGISTERED_EXTERNAL_PRODUCT";
   parent.product_binding={schema_version:1,product_id:"evid-support",logical_prefix:prefix,repository_url:url,
@@ -175,6 +175,11 @@ test("versioned admission review can share a permit with the original task witho
   const request=parent.review_request!;
   parent.review_request={...request,baseline:{...request.baseline,source_ref:url},candidate:{...request.candidate,source_ref:url}};
   Object.assign(parent.materials[0]!,{path:prefix+"src/example.py",source_path:"src/example.py",repository_id:"evid-support"});
+  return parent;
+}
+
+test("versioned admission review can share a permit with the original task without sharing its revision identity",async()=>{
+  const parent=registeredSaasParent();
   const f=fixture(digest(parent));
   const legacy={...f.grant,review_run_id:phaseResultRunId(f.grant.parent_run_id,f.grant.permit_id)};
   f.registry.register(legacy);
@@ -196,6 +201,30 @@ test("versioned admission review can share a permit with the original task witho
   await assert.rejects(authorizePhaseResultTask(task,f.registry),/PHASE_RESULT_SCOPE_DENIED/);
   const missing=structuredClone(task);delete missing.phase_result_source.review_profile;
   await assert.rejects(authorizePhaseResultTask(missing,scoped),/PHASE_TASK_MANIFEST_CHANGED/);
+});
+
+test("wording review binds both candidate and QA identities without creating a semantic verdict",async()=>{
+  const parent=registeredSaasParent(),f=fixture(digest(parent)),review_profile=saasWordingReviewProfile;
+  const grant={...f.grant,review_profile,review_run_id:phaseResultRunId(f.grant.parent_run_id,f.grant.permit_id,review_profile)};
+  const {evidence}=f.original,main="late_usage",control="post_claim_usage";
+  const sides=Object.fromEntries((["baseline","candidate"] as const).map(side=>[side,{
+    candidate_sha:evidence.sides[side].candidate_sha,independent_qa:evidence.qa_follow_up[side].original_ref,
+    cases:[{case:main},{case:control}],
+  }]));
+  const wording={schema_version:1,status:"SAAS_WORDING_ORIGINALS_AUDITED",run_id:grant.parent_run_id,permit_id:grant.permit_id,
+    paired_evidence_digest:"4".repeat(64),wording_evidence_digest:"5".repeat(64),sides,semantic_verdict:"NOT_EVALUATED",
+    current_candidate_coverage:[],business_reexecuted:false,final_eligible:false,release_authorized:false};
+  const fresh={...f.original,evidence:{...evidence,plan:{...evidence.plan,main_case:main,control_case:control},wording_review:wording}};
+  const registry=new RegisteredPhaseResults({async readFresh(){return fresh;}});
+  registry.register(grant);
+  const task=await assemblePhaseResultTask(parent,grant,registry);
+  assert.deepEqual(task.current_candidate_coverage,[]);
+  assert.equal(task.evaluation_status,"NOT_RUN");
+  assert.equal(task.phase_result_source.review_profile,review_profile);
+  const original=(await registry.snapshot(grant.review_run_id))[3]!;
+  assert.deepEqual(JSON.parse(original.content).wording_review,sides.candidate);
+  sides.candidate!.independent_qa=sides.baseline!.independent_qa;
+  await assert.rejects(authorizePhaseResultTask(task,registry),/PHASE_RESULT_WORDING_SCOPE_MISMATCH/);
 });
 
 for(const revokeDuringModel of [false,true])test(revokeDuringModel

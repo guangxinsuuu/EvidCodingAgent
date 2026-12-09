@@ -1,8 +1,11 @@
 import {digest,requireThat,type Json,type ReleaseBundle,type EvidenceReadPort,type RunState} from "./types.js";
 
 export const saasAdmissionReviewProfile = "saas-reevaluation-admission-v1" as const;
+export const saasWordingReviewProfile = "saas-wording-review-v1" as const;
 export const mlSettlementFindingReviewProfile = "ml-settlement-finding-v2" as const;
-export type PhaseResultReviewProfile = typeof saasAdmissionReviewProfile | typeof mlSettlementFindingReviewProfile;
+export type PhaseResultReviewProfile = typeof saasAdmissionReviewProfile | typeof saasWordingReviewProfile | typeof mlSettlementFindingReviewProfile;
+export const isSaasPhaseResultReviewProfile=(profile:unknown):profile is typeof saasAdmissionReviewProfile | typeof saasWordingReviewProfile=>
+  profile===saasAdmissionReviewProfile||profile===saasWordingReviewProfile;
 
 export interface PhaseResultTaskBinding {
   schema_version:1;kind:"PAIRED_PHASE_RESULT_REVIEW";
@@ -39,7 +42,7 @@ export function validatePhaseResultBinding(bundle:ReleaseBundle):void {
     "plan_binding_digest","evidence_digest","baseline_sha","candidate_sha","materials","authority","business_execution_authorized",
     "inherits_parent_coverage","release_authorized"];
   const product=bundle.product_binding?.product_id;
-  if(record(source)&&(source.review_profile===saasAdmissionReviewProfile&&product==="evid-support"||
+  if(record(source)&&(isSaasPhaseResultReviewProfile(source.review_profile)&&product==="evid-support"||
       source.review_profile===mlSettlementFindingReviewProfile&&product==="ml-inference"))
     keys.push("review_profile");
   requireThat(record(source)&&Object.keys(source).length===keys.length&&keys.every(key=>Object.hasOwn(source,key))&&
@@ -95,5 +98,7 @@ export function phaseResultReadStatus(bundle:ReleaseBundle,state:RunState):Json 
     return material&&through>=material.content.split("\n").length ? [] : [item.material_ref];
   });
   return {status:unread.length ? "PAIRED_RESULTS_READ_REQUIRED" : "PAIRED_RESULTS_READ_COMPLETE",unread_material_refs:unread,
+    ...(source.review_profile===saasWordingReviewProfile?{purpose:"WORDING_ORIGINAL_LINKS",
+      review_scope:"Compare provider draft, stored draft and delivered note links. QA wording flags are review items. Record remaining semantic questions for a reviewer."}:{}),
     proves_full_business_correctness:false,final_eligible:false};
 }

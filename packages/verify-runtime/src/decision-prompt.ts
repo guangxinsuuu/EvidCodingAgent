@@ -50,6 +50,7 @@ export const boundPlanCloseContextVersion = "BOUND_PLAN_CLOSE_V1";
 export const phaseResultContextVersion = "BOUND_PHASE_RESULT_CONTEXT_V2";
 export const scopedFindingContextVersion = "BOUND_SCOPED_FINDING_CONTEXT_V1";
 export const repairRecheckContextVersion = "BOUND_REPAIR_RECHECK_CONTEXT_V1";
+export const wordingReviewContextVersion = "BOUND_WORDING_REVIEW_CONTEXT_V1";
 const phaseResultActions=new Set(["UPDATE_DIRECTION","READ","REPORT_FINDING","CLARIFY","STOP"]);
 
 /**
@@ -89,6 +90,17 @@ export function projectBoundPlanCloseContext(view: Json) {
  */
 export function projectPhaseResultContext(view:Json) {
   const actions=view.allowed_actions,observations=view.current_paired_observations as Json|undefined;
+  const phase=view.phase_result_review as Json|undefined;
+  if(phase?.purpose==="WORDING_ORIGINAL_LINKS"&&Array.isArray(actions)&&!actions.some(action=>action!=="READ"&&action!=="STOP")) {
+    const projected:Json={model_context_projection:wordingReviewContextVersion,task:view.task,phase_result_review:phase,
+      allowed_actions:actions,investigation_focus:view.investigation_focus,material_index:view.material_index,
+      current_paired_observations:observations??null,finding_assessment:view.finding_assessment,
+      allowed_evidence_refs:view.allowed_evidence_refs,latest_feedback:view.latest_feedback,
+      current_candidate_coverage:view.current_candidate_coverage,final_eligibility:view.final_eligibility};
+    const fullBytes=Buffer.byteLength(JSON.stringify(view)),modelBytes=Buffer.byteLength(JSON.stringify(projected));
+    if(modelBytes<fullBytes)return {view:projected,receipt:{version:wordingReviewContextVersion,full_bytes:fullBytes,
+      projected_bytes:modelBytes,paired_originals_retained:observations?.status==="CURRENT_WORDING_ORIGINAL_LINKS"}};
+  }
   const settlement=((view.finding_assessment as Json|undefined)?.basis as Json|undefined)?.independent_settlement_witness;
   if(!Array.isArray(actions)||!actions.length||actions.some(action=>!phaseResultActions.has(action))||
     (observations?.status!=="CURRENT_PAIRED_OBSERVATIONS"&&!settlement)||view.current_selection||!view.phase_result_review||

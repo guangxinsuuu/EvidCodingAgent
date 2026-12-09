@@ -4,7 +4,8 @@ import {constants} from "node:fs";
 import {open,realpath} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
 import path from "node:path";
-import {mlSettlementFindingReviewProfile,saasAdmissionReviewProfile,type PhaseResultReviewProfile} from "@egap/verify-runtime/review-inputs";
+import {isSaasPhaseResultReviewProfile,mlSettlementFindingReviewProfile,saasAdmissionReviewProfile,
+  saasWordingReviewProfile,type PhaseResultReviewProfile} from "@egap/verify-runtime/review-inputs";
 import {createBoundedReadMcpServer,McpArchiveReader,type ArchiveRead,type ArchiveReadResult,type BoundedReadRegistry} from "./evidence-mcp.js";
 
 type Json=Record<string,unknown>;
@@ -101,18 +102,20 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
     // 协议仅由可信 Worker 的安装配置选择。模型、MCP 和候选均不能注入命令或环境变量。
     const settlement=this.protocol==="ml-lease-settlement-v1";
     const ml=this.protocol==="ml-lease-v1"||settlement;
-    const scopedAdmission=this.protocol===saasAdmissionReviewProfile;
-    requireThat(scopedAdmission===(grant.review_profile===saasAdmissionReviewProfile),"PHASE_RESULT_REVIEW_PROFILE_MISMATCH");
+    const scopedSaas=isSaasPhaseResultReviewProfile(this.protocol);
+    const wording=this.protocol===saasWordingReviewProfile;
+    requireThat(!scopedSaas&&!isSaasPhaseResultReviewProfile(grant.review_profile)||this.protocol===grant.review_profile,
+      "PHASE_RESULT_REVIEW_PROFILE_MISMATCH");
     requireThat(grant.review_profile!==mlSettlementFindingReviewProfile||settlement,"PHASE_RESULT_REVIEW_PROFILE_MISMATCH");
     const qaApproved=this.protocol==="saas-qa-approved-v1";
     const command=path.join(root,ml?"tools/product-boundary/.venv/bin/python":"services/genai-support-sut/.venv/bin/python");
     const args=ml ? [path.join(root,"tools/ml-inference",settlement?"lease_settlement_witness.py":"lease_result_handoff.py"),
       "--config",config,"--permit-id",grant.permit_id,...(settlement?["--phase-source"]:[])] :
-      scopedAdmission?[path.join(root,"tools/platform-boundary","saas_reevaluation_admission.py"),
+      scopedSaas?[path.join(root,"tools/platform-boundary",wording?"saas_wording_originals.py":"saas_reevaluation_admission.py"),
         "--config",config,"--permit-id",grant.permit_id,"--phase-source"] :
         [path.join(root,"tools/platform-boundary",qaApproved?"saas_transition_witness.py":"phase_review.py"),
           qaApproved?"--paired-originals":"results","--config",config,"--permit-id",grant.permit_id];
-    const limit=ml||scopedAdmission?512_000:16_384;
+    const limit=ml||scopedSaas?512_000:16_384;
     const raw=await new Promise<string>((resolve,reject)=>{
       const child=spawn(command,args,{cwd:root,detached:true,stdio:["ignore","pipe","ignore"],env:{
         PATH:process.env.PATH,LANG:process.env.LANG ?? "en_US.UTF-8",PYTHONNOUSERSITE:"1",PYTHONDONTWRITEBYTECODE:"1"}});
@@ -136,9 +139,10 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
         summary.evidence.run_id===grant.parent_run_id,"PHASE_RESULT_READER_BINDING_MISMATCH");
       return summary;
     }
-    if(scopedAdmission) {
+    if(scopedSaas) {
       requireThat(record(summary)&&summary.status==="PHASE_RESULT_HANDOFF_READY"&&hash(summary.evidence_digest)&&
-        record(summary.evidence)&&record(summary.evidence.transition_review)&&summary.evidence.run_id===grant.parent_run_id,
+        record(summary.evidence)&&record(summary.evidence[wording?"wording_review":"transition_review"])&&
+        summary.evidence.run_id===grant.parent_run_id,
         "PHASE_RESULT_READER_BINDING_MISMATCH");
       this.assertQaApproval(summary);
       return summary;
@@ -164,6 +168,37 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
   }
 }
 
+/**
+ * 先核准补充调查的授权和候选，再把双方已脱敏的阶段关系附到各自的 QA 材料。
+ * 完整文本留在原件权限域。关联核对不能写入验收断言、语义裁决或候选覆盖。
+ */
+function checkedWordingReview(evidence:Json,grant:Readonly<PhaseResultGrant>) {
+  const wording=evidence.wording_review;
+  if(grant.review_profile!==saasWordingReviewProfile)return;
+  if(!record(wording)||wording.schema_version!==1||wording.status!=="SAAS_WORDING_ORIGINALS_AUDITED"||
+    wording.run_id!==grant.parent_run_id||wording.permit_id!==grant.permit_id||
+    !hash(wording.paired_evidence_digest)||!hash(wording.wording_evidence_digest)||
+    wording.semantic_verdict!=="NOT_EVALUATED"||!Array.isArray(wording.current_candidate_coverage)||
+    wording.current_candidate_coverage.length||wording.business_reexecuted!==false||
+    wording.final_eligible!==false||wording.release_authorized!==false||!record(wording.sides))
+    throw new Error("PHASE_RESULT_WORDING_SCOPE_MISMATCH");
+  const plan=evidence.plan as Json,qa=evidence.qa_follow_up as Record<string,Json>;
+  const cases=[plan.main_case,plan.control_case];
+  requireThat(cases.every(label=>typeof label==="string"&&label.length>0)&&cases[0]!==cases[1],"PHASE_RESULT_WORDING_SCOPE_MISMATCH");
+  const sides=new Map<string,Json>();
+  for(const side of ["baseline","candidate"] as const) {
+    const summary=wording.sides[side];
+    const trials=record(summary)&&Array.isArray(summary.cases)?summary.cases:[];
+    if(!record(summary)||summary.candidate_sha!==grant[side==="baseline"?"baseline_sha":"candidate_sha"]||
+      summary.independent_qa!==qa[side]?.original_ref||trials.length!==2||
+      !cases.every(label=>trials.filter(row=>record(row)&&row.case===label).length===1))
+      throw new Error("PHASE_RESULT_WORDING_SCOPE_MISMATCH");
+    sides.set(side,summary);
+  }
+  return {comparison:{status:wording.status,paired_evidence_digest:wording.paired_evidence_digest,
+    wording_evidence_digest:wording.wording_evidence_digest,semantic_verdict:wording.semantic_verdict},sides};
+}
+
 /** 来源身份与权限重新核验后才生成工具材料；不把上一次成功缓存当作当前授权。 */
 export class RegisteredPhaseResults implements BoundedReadRegistry {
   private readonly grants=new Map<string,Readonly<PhaseResultGrant>>();
@@ -171,7 +206,7 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
   register(grant:PhaseResultGrant):void {
     const keys=["review_run_id","parent_run_id","permit_id","config_file","baseline_sha","candidate_sha",
       "plan_binding_digest","permit_binding_digest","evidence_digest","parent_bundle_digest"];
-    if(grant.review_profile===saasAdmissionReviewProfile||grant.review_profile===mlSettlementFindingReviewProfile)keys.push("review_profile");
+    if(isSaasPhaseResultReviewProfile(grant.review_profile)||grant.review_profile===mlSettlementFindingReviewProfile)keys.push("review_profile");
     requireThat(record(grant) && Object.keys(grant).length===keys.length && keys.every(key=>Object.hasOwn(grant,key)) &&
       [grant.review_run_id,grant.parent_run_id,grant.permit_id].every(uuid) && grant.review_run_id!==grant.parent_run_id &&
       [grant.baseline_sha,grant.candidate_sha].every(v=>/^[a-f0-9]{40}$/.test(v)) &&
@@ -192,6 +227,8 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
       record(original.evidence),"PHASE_RESULT_FRESH_ORIGINAL_REQUIRED");
     const evidence=(original as Json).evidence as Json;
     requireThat(Object.hasOwn(evidence,"transition_review")===(grant!.review_profile===saasAdmissionReviewProfile),
+      "PHASE_RESULT_REVIEW_PROFILE_MISMATCH");
+    requireThat(Object.hasOwn(evidence,"wording_review")===(grant!.review_profile===saasWordingReviewProfile),
       "PHASE_RESULT_REVIEW_PROFILE_MISMATCH");
     requireThat(grant!.review_profile!==mlSettlementFindingReviewProfile||record(evidence.settlement_review),
       "PHASE_RESULT_REVIEW_PROFILE_MISMATCH");
@@ -222,17 +259,23 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
       permit_binding_digest:grant!.permit_binding_digest,plan_binding_digest:grant!.plan_binding_digest,
       baseline_sha:grant!.baseline_sha,candidate_sha:grant!.candidate_sha,evidence_digest:grant!.evidence_digest};
     const controlComparison=phaseControlComparison(evidence.plan as Json,evidence.comparison as Json);
+    const wording=checkedWordingReview(evidence,grant!);
+    const qaFor=(side:"baseline"|"candidate")=>{
+      const original=(evidence.qa_follow_up as Json)[side] as Json;
+      return wording?{...original,wording_review:wording.sides.get(side)}:original;
+    };
     const values:[string,string,unknown][]=[
       ["comparison","B/C 实际观察、业务断言与预测比较",{comparison:evidence.comparison,sides:evidence.sides,
         ...(evidence.plan_approval?{plan_approval:evidence.plan_approval}:{}),
         ...(evidence.settlement_review?{settlement_review:evidence.settlement_review}:{}),
         ...(evidence.transition_review?{transition_review:evidence.transition_review}:{}),
+        ...(wording?{wording_review:wording.comparison}:{}),
         ...(controlComparison?{versioned_control_comparisons:controlComparison}:{}),
         ...(evidence.result_profile==="ml-lease-v1"?{result_profile:evidence.result_profile}:{}),
         final_eligible:false,release_authorized:false,scope:"SCOPED_OBSERVATIONS_NOT_FULL_BUSINESS_PASS"}],
       ["plan","原 Agent 计划及不变的业务断言",evidence.plan],
-      ["baseline-qa","基线独立 QA 的问题与未完成项",(evidence.qa_follow_up as Json).baseline],
-      ["candidate-qa","候选独立 QA 的问题与未完成项",(evidence.qa_follow_up as Json).candidate]];
+      ["baseline-qa","基线独立 QA 的问题与未完成项",qaFor("baseline")],
+      ["candidate-qa","候选独立 QA 的问题与未完成项",qaFor("candidate")]];
     return values.map(([suffix,title,value])=>{const content=JSON.stringify(value,null,2);
       requireThat(Buffer.byteLength(content)<=300_000,"PHASE_RESULT_MATERIAL_LIMIT");
       return {material_ref:"phase-result:"+grant!.evidence_digest+":"+suffix,kind:"CURRENT_PHASE_RESULT",title,

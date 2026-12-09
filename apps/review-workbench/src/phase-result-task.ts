@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import {digest,mlSettlementFindingReviewProfile,phaseResultRequestId,saasAdmissionReviewProfile,validateBundle,validateConfirmation,validatePhaseResultBinding,
+import {digest,isSaasPhaseResultReviewProfile,mlSettlementFindingReviewProfile,phaseResultRequestId,validateBundle,validateConfirmation,validatePhaseResultBinding,
   validatePhaseResultParent,type Json,type ReleaseBundle,type PlanningConfirmation,
   type PhaseResultReviewProfile,type PhaseResultTaskBinding,type PhaseResultReviewBundle} from "@egap/verify-runtime/review-inputs";
 import {RegisteredPhaseResults,type PhaseResultGrant} from "./phase-result-mcp.js";
@@ -14,7 +14,7 @@ const namespace=Buffer.from("3ddfcde29fd54aac96809b0f6ac2cf71","hex");
  */
 export function phaseResultRunId(parentRunId:string,permitId:string,profile?:PhaseResultReviewProfile):string {
   requireThat([parentRunId,permitId].every(v=>/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(v)),"PHASE_TASK_IDENTITY_INVALID");
-  requireThat(profile===undefined||profile===saasAdmissionReviewProfile||profile===mlSettlementFindingReviewProfile,
+  requireThat(profile===undefined||isSaasPhaseResultReviewProfile(profile)||profile===mlSettlementFindingReviewProfile,
     "PHASE_TASK_PROFILE_INVALID");
   const identity=`phase-result-review.v1/${parentRunId}/${permitId}`+(profile?`/${profile}`:"");
   const bytes=createHash("sha1").update(namespace).update(identity).digest().subarray(0,16);
