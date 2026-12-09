@@ -2,27 +2,12 @@ import { readFileSync } from "node:fs";
 import { readBusinessPackInstallation } from "../business-pack-installation.js";
 import { freezeInstalledContract, PlanningCapabilityRegistry, type InstalledPlanningCapability } from "../planning-capability-registry.js";
 import { compileProfiledPhasePlan, type ProfileAssertionBinding } from "../profiled-phase-planning.js";
+import { comparedSource } from "../source-structure-sides.js";
 import { digest, requireThat, sha, type Json, type Material, type ReleaseBundle } from "../types.js";
 
 const root = new URL("../../../../", import.meta.url);
 const read = (name:string)=>readFileSync(new URL(name,root),"utf8");
 const readSpec = (name:string)=>freezeInstalledContract(JSON.parse(read(name)) as Json);
-
-/** 展开装配器对相同源码结构行的引用，供业务能力分别检查 B 和 C 的确切语法。 */
-function comparedSource(structure:Material) {
-  try {
-    const rows=structure.content.trimEnd().split("\n").map(line=>JSON.parse(line) as Json);
-    const baseline=rows.findIndex(row=>row.side==="baseline"),candidate=rows.findIndex(row=>row.side==="candidate");
-    if(baseline<1||candidate<=baseline)return;
-    const base=rows.slice(baseline+1,candidate),head=rows.slice(candidate+1).flatMap(row=>{
-      const bounds=row.same_baseline_rows;
-      return Array.isArray(bounds)&&bounds.length===2&&bounds.every(Number.isSafeInteger)&&
-        (bounds[0] as number)>=1&&(bounds[1] as number)>=(bounds[0] as number)&&(bounds[1] as number)<=base.length?
-        base.slice(Number(bounds[0])-1,Number(bounds[1])):[row];
-    });
-    return {base,head,baseMarker:rows[baseline]!,headMarker:rows[candidate]!};
-  } catch {return;}
-}
 
 /** 只定位两侧异常分支的结果写入。原件里的语法坐标只能说明优先看哪一种测试。 */
 export function invalidImageSourceImpact(structure:Material):Json|undefined {

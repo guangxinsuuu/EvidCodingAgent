@@ -9,7 +9,8 @@ import { PlanningCapabilityRegistry } from "./planning-capability-registry.js";
 import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { validateConfirmation, type PlanningConfirmation } from "./planning-confirmation.js";
 import { assessReviewBasis } from "./review-planning.js";
-import { digest, sha, type Json, type ReleaseBundle } from "./types.js";
+import { investigatedCapabilityImpacts } from "./capability-selection.js";
+import { digest, sha, type Json, type Material, type ReleaseBundle, type RunState } from "./types.js";
 
 type B = ReleaseBundle & { review_request: ReviewRequest };
 type P = Extract<ReviewDecisionProposal, {action_kind:"PLAN_DRAFT"}>;
@@ -72,6 +73,46 @@ test("已登记的两组输入只改变事件相对于原申请的时点，保�
   profiles[0]!.claim_window_units_in_registered_coverage = "999";
   const original = planningContractView(phaseContract).fixture_inputs as Json;
   assert.equal((original.profiles as Json[])[0]!.claim_window_units_in_registered_coverage, "1");
+});
+
+test("客服用量返回值提示需要当前候选的完整语法 READ，复杂控制流保留调查",()=>{
+  const {b}=fixture(),diff="diff:persistence";
+  const path="services/genai-support-sut/src/genai_support/integrations/commercial.py";
+  const material:Material={path,kind:"STATIC_SOURCE_STRUCTURE",material_ref:"structure:commercial",title:"用量返回关系",
+    git_commit:b.candidate_sha,content:"",sha256:""};
+  Object.assign(b.changes[0]!,{path,source_structure_material_ref:material.material_ref});
+  b.materials[0]!.path=path;b.materials.push(material);
+  const state={candidate_epoch:1,read_receipts:[]} as unknown as RunState;
+  const marker=(side:string)=>({side,changed_source_lines:[15],changes_truncated:false});
+  const sourceRow=(line:number,kind:string,expression:string)=>({line,kind,expression,expression_truncated:false,enclosing:[]});
+  const assignment="inside = sum(row.units for row in expected if row.occurred_at <= end)";
+  const rows=[{schema_version:1},marker("baseline"),{scope:"_coverage_units",start_line:10,end_line:15},
+    sourceRow(11,"ASSIGN",assignment),sourceRow(12,"ASSIGN","global_units = sum(row.units for row in expected)"),
+    sourceRow(15,"RETURN","inside"),marker("candidate"),{same_baseline_rows:[1,3]},sourceRow(15,"RETURN","global_units")];
+  const read=(source:object[])=>{
+    const content=source.map(row=>JSON.stringify(row)).join("\n");
+    material.content=content;material.sha256=sha(content);
+    return {status:"COMPLETED",candidate_epoch:1,receipt_ref:"read:commercial",material_ref:material.material_ref,
+      source_sha256:material.sha256,fragment_sha256:material.sha256,git_commit:b.candidate_sha,start_line:1,end_line:source.length,content};
+  };
+  const impacts=()=>investigatedCapabilityImpacts(b,state,diff);
+  const exact=read(rows);
+  assert.deepEqual(impacts(),[]);
+  state.read_receipts=[{...exact,candidate_epoch:0}];
+  assert.deepEqual(impacts(),[]);
+  const partial=exact.content.split("\n").slice(0,-1).join("\n");
+  state.read_receipts=[{...exact,end_line:rows.length-1,content:partial,fragment_sha256:sha(partial)}];
+  assert.deepEqual(impacts(),[]);
+  state.read_receipts=[exact];
+  const [result]=impacts();
+  assert.equal(result?.kind,"USAGE_COVERAGE_RETURN_SOURCE");
+  assert.deepEqual(result?.baseline,{return_line:15,returned_name:"inside",assignment_line:11,assignment});
+  assert.equal((result?.candidate as Json).returned_name,"global_units");
+  assert.equal(result?.source_sha256,material.sha256);
+  assert.equal(result?.observation_field,undefined);
+  // 有复杂的作用域标记时保留旧读证路径，不输出看似确定的数据流关系。
+  state.read_receipts=[read([...rows.slice(0,-1),sourceRow(14,"COMPLEX_CONTROL_FLOW_SOURCE_READ_REQUIRED","Try"),rows.at(-1)!])];
+  assert.deepEqual(impacts(),[]);
 });
 
 test("第二业务接口探针复用注册和成对编译，不能从任务启用或虚构观察", () => {

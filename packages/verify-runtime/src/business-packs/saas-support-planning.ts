@@ -8,6 +8,7 @@ import { compilePlanDraft } from "../review-planning.js";
 import { requireThat, sha, type Json } from "../types.js";
 import { capabilityContract, phaseContract } from "./saas-support-contracts.js";
 import { phaseUsageInputsView } from "./saas-support-phase-fixtures.js";
+import { usageCoverageReturnImpact } from "./saas-usage-source-impact.js";
 
 const root = new URL("../../../../", import.meta.url);
 
@@ -53,6 +54,7 @@ export const saasSupportPlanning = new PlanningCapabilityRegistry([
   {
     contract: phaseContract,
     sourceScope: "DECLARED_PHASE_RELATION",
+    describeSourceImpact: usageCoverageReturnImpact,
     verifyInstalledSource() {
       for (const [path, expected] of Object.entries(phaseContract.source_files as Json)) {
         requireThat(sha(readFileSync(new URL(path, root), "utf8")) === expected, "PHASE_CAPABILITY_SOURCE_DRIFT");
