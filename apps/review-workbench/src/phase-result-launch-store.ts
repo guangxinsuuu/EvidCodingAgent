@@ -71,7 +71,16 @@ export class PhaseResultLease {
                proposal->>'action_kind' AS action_kind,result->'finding'->>'ref' AS finding_ref,
                result->'finding'->'basis'->>'ref' AS basis_ref
           FROM verify_runtime.operations WHERE run_id=$1 ORDER BY created_at,id`,[this.runId])).rows;
-      return {row,calls:calls.filter(call=>call.run_id===this.runId),planningCalls:calls.filter(call=>call.run_id===parentRunId),operations};
+      const ownCalls=calls.filter(call=>call.run_id===this.runId);
+      // 连接原提案与已消费的操作。只返回有限状态和固定码，原始回复继续留在私有账本。
+      const byProposal=new Map(operations.map(op=>[op.proposal_id,op]));
+      const stableCode=(value:string|null|undefined)=>value&&/^[A-Z0-9_]{1,100}$/.test(value)?value:null;
+      const modelDecisions=ownCalls.map(call=>{
+        const op=call.proposal_id?byProposal.get(call.proposal_id):undefined;
+        return {call_status:call.status,action_kind:stableCode(call.action_kind),applied:call.applied,
+          operation_status:op?.status??null,error_code:stableCode(op?.error_code??call.error_code)};
+      });
+      return {row,calls:ownCalls,planningCalls:calls.filter(call=>call.run_id===parentRunId),operations,modelDecisions};
     } finally {await this.client.query("ROLLBACK");}
   }
   async close():Promise<void> {

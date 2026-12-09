@@ -60,7 +60,8 @@ export function phaseWorkerSummary(runId:string,projection:Json,graphStarted:boo
 
 /** 旧审查可跨 Runner 构建读取。程序重验原件和已消费的回执，当前规则不同时保留历史状态。 */
 async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBundle,registeredTask:unknown) {
-  const {row,calls,planningCalls,operations}=await lease.auditSnapshot(task.phase_result_source.parent_run_id),state=row.state as unknown as RunState;
+  const {row,calls,planningCalls,operations,modelDecisions}=await lease.auditSnapshot(task.phase_result_source.parent_run_id),
+    state=row.state as unknown as RunState;
   requireThat(state.run_id===lease.runId&&digest(row.bundle)===row.bundle_digest&&row.bundle_digest===digest(task)&&
     digest(state.review_task??null)===digest(registeredTask??null),"PHASE_WORKER_AUDIT_SUBJECT_CHANGED");
   const policyMatches=state.identities?.phase_finding_policy_sha256===phaseFindingPolicyDigest&&
@@ -77,14 +78,6 @@ async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBun
     return {model_calls:rows.length,unknown_calls:rows.filter(call=>call.status==="UNKNOWN").length,
       known_input_tokens:tokenCount("prompt_tokens"),known_output_tokens:tokenCount("output_tokens")};
   };
-  // 同一只读 PG 截面连接模型提案与实际操作。原文不在投影中，拒绝、停止及在途未知各有状态。
-  const byProposal=new Map(operations.map(op=>[op.proposal_id,op]));
-  const code=(value:string|null|undefined)=>value&&/^[A-Z0-9_]{1,100}$/.test(value)?value:null;
-  const modelDecisions=calls.map(call=>{
-    const operation=call.proposal_id?byProposal.get(call.proposal_id):undefined;
-    return {call_status:call.status,action_kind:code(call.action_kind),applied:call.applied,
-      operation_status:operation?.status??null,error_code:code(operation?.error_code??call.error_code)};
-  });
   return {status:"HISTORICAL_PHASE_RESULT_AUDITED",run_id:lease.runId,run_status:state.status,stop_reason:state.stop_reason,candidate_sha:task.candidate_sha,
     baseline_sha:task.baseline_sha,permit_id:task.phase_result_source.permit_id,
     evidence_digest:task.phase_result_source.evidence_digest,original_read_status:phaseResultReadStatus(task,state).status,

@@ -4,7 +4,8 @@ import path from "node:path";
 import {pathToFileURL} from "node:url";
 import {ProjectReviewAdmission,Runtime} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
-import {digest,validateBundle,type Json,type RepairRecheckSourcePort} from "@egap/verify-runtime/review-inputs";
+import {digest,repairRecheckReadStatus,validateBundle,type Json,type RepairRecheckReviewBundle,
+  type RepairRecheckSourcePort,type RunState} from "@egap/verify-runtime/review-inputs";
 import {launchGraph} from "./evidence-worker.js";
 import {loadPhaseResultWorker} from "./phase-result-config.js";
 import {PhaseResultLease,phaseLaunchCredential,publishPrivateOnce} from "./phase-result-launch-store.js";
@@ -77,11 +78,30 @@ function bindOriginal(original:unknown,runId:string,permitId:string,protocol:Rep
     protocol};
 }
 
+/** 已读的当前 C1 回执是下一次人工审查的候选材料，原 C0 Finding 仍是此前那一次的历史事实。 */
+function summarizeRepairRecheckAudit(task:RepairRecheckReviewBundle,state:RunState,unsettled:boolean):Json {
+  const source=task.repair_recheck_source,proof=repairRecheckReadStatus(task,state);
+  const remaining=(proof.unread_material_refs as string[]).length;
+  const status=unsettled?"OPERATION_RECONCILIATION_REQUIRED":remaining?"ORIGINAL_READ_REQUIRED":
+    state.status!=="STOPPED"?"REVIEW_NOT_FINISHED":proof.business_verdict==="SCOPED_RECOVERY_REGRESSION"?
+      "RECURRENT_FAILURE_READY_FOR_REPAIR_REVIEW":proof.business_verdict==="SCOPED_RECOVERY_PRESERVED"?
+        "SCOPED_RECOVERY_PRESERVED":"INDEPENDENT_VERDICT_INCOMPLETE";
+  // 后续评审所需的义务与确切候选随摘要冻结。任何新派发仍依赖新的候选审查和独立批准。
+  const scope={schema_version:1,status,review_run_id:source.review_run_id,experiment_run_id:source.experiment_run_id,
+    permit_id:source.permit_id,source_finding_ref:source.finding_ref,baseline:source.baseline,
+    previous_repair_input:source.repair_input,current_candidate:source.candidate,
+    requirement_ref:source.requirement_ref,obligation_ref:source.obligation_ref,evidence_digest:source.evidence_digest,
+    read_status:proof.status,verdict:proof.business_verdict??"NOT_EVALUATED",remaining_materials:remaining,
+    materials:source.materials,full_coverage:false,repair_authorized:false,final_eligible:false,release_authorized:false};
+  return {...scope,audit_scope_digest:digest(scope)};
+}
+
 /**
  * 操作员 CLI → 原 Finding → C1 原生 QA → MCP → 同一 LangGraph / Runtime。
- * PG 锁和私有启动规格组成恢复身份。run 先读取已绑定的原件，status 只查看已登记状态。
+ * PG 锁和私有启动规格组成恢复身份。run 可以启动 Graph，status 使用原运行身份对账，
+ * audit 只重验已固定的原件和 PG 账本，能在 Worker 构建变化后审读历史复验。
  */
-export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"status",abort:AbortSignal):Promise<Json> {
+export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"status"|"audit",abort:AbortSignal):Promise<Json> {
   const installation=await loadInstallation(filename);
   const {prior,permitId,port,protocol}=installation;
   const findingRun=phaseResultRunId(prior.parentRunId,prior.permitId,prior.reviewProfile);
@@ -97,7 +117,7 @@ export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"st
   const monitor=setInterval(()=>{void lease.assertHeld().catch(()=>{});},1000);
   try {
     await fence();
-    if(mode==="status")requireThat(await lease.exists(),"REPAIR_RECHECK_WORKER_NOT_STARTED");
+    if(mode!=="run")requireThat(await lease.exists(),"REPAIR_RECHECK_WORKER_NOT_STARTED");
     const brief=await exportPhaseRepairBrief(prior);
     const saved=await lease.parent(findingRun),parent=validateBundle(saved.bundle);
     requireThat(brief.review_run_id===findingRun&&digest(parent)===saved.bundle_digest&&
@@ -108,6 +128,19 @@ export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"st
     const registry=new RegisteredRepairRecheckEvidence(binding,port,fence);
     const task=await assembleRepairRecheckReview(parent,brief,binding,registry);
     const registeredTask=project.freezeTask(task,originalTask.source);
+    if(mode==="audit") {
+      const snapshot=await lease.auditSnapshot(findingRun),state=snapshot.row.state as unknown as RunState;
+      requireThat(state.run_id===runId&&digest(snapshot.row.bundle)===snapshot.row.bundle_digest&&
+        snapshot.row.bundle_digest===digest(task)&&digest(state.review_task??null)===digest(registeredTask),
+        "REPAIR_RECHECK_WORKER_AUDIT_SCOPE_CHANGED");
+      // 重验实际来源的当前授权，再输出同一截面的只读事实。无需为历史结果创建新的 Runtime 或模型调用。
+      await registry.snapshot(runId);
+      await fence();
+      const unsettled=[...snapshot.calls,...snapshot.operations].some(row=>["DISPATCHED","QUEUED","RESERVED","UNKNOWN"].includes(row.status));
+      return {status:"HISTORICAL_REPAIR_RECHECK_AUDITED",run_status:state.status,
+        pending_reconciliation:unsettled,model_decisions:snapshot.modelDecisions,
+        scope:summarizeRepairRecheckAudit(task,state,unsettled),business_executed:false,final_eligible:false,release_authorized:false};
+    }
     const mcpToken=randomBytes(32).toString("hex");
     mcp=createRepairRecheckMcpServer(registry,mcpToken);
     await mcp.listen({host:"127.0.0.1",port:0});
@@ -163,20 +196,20 @@ export async function runLocalRepairRecheckReview(filename:string,mode:"run"|"st
 }
 
 export async function repairRecheckMain(argv=process.argv.slice(2)):Promise<void> {
-  if(argv.length!==3||!["run","status"].includes(argv[0]!)||argv[1]!=="--config")
-    throw new Error("REPAIR_RECHECK_WORKER_USAGE_RUN_OR_STATUS_CONFIG");
+  if(argv.length!==3||!["run","status","audit"].includes(argv[0]!)||argv[1]!=="--config")
+    throw new Error("REPAIR_RECHECK_WORKER_USAGE_RUN_STATUS_OR_AUDIT_CONFIG");
   process.chdir(PHASE_WORKER_ROOT);
   const stop=new AbortController(),onStop=()=>stop.abort();
   process.once("SIGINT",onStop);process.once("SIGTERM",onStop);
   try {
-    const result=await runLocalRepairRecheckReview(argv[2]!,argv[0] as "run"|"status",stop.signal);
+    const result=await runLocalRepairRecheckReview(argv[2]!,argv[0] as "run"|"status"|"audit",stop.signal);
     process.stdout.write(JSON.stringify(result)+"\n");
   } finally {process.off("SIGINT",onStop);process.off("SIGTERM",onStop);}
 }
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href) {
   void repairRecheckMain().catch(error=>{
-    const code=error instanceof Error&&/^(REPAIR_RECHECK_|PHASE_WORKER_|SOURCE_REPAIR_RECHECK_|RUN_IDENTITY_)[A-Z0-9_]+$/.test(error.message)
+    const code=error instanceof Error&&/^(REPAIR_RECHECK_|REPAIR_BRIEF_|PHASE_WORKER_|PHASE_RESULT_|SOURCE_REPAIR_RECHECK_|RUN_IDENTITY_)[A-Z0-9_]+$/.test(error.message)
       ?error.message:"REPAIR_RECHECK_WORKER_FAILED";
     process.stderr.write(JSON.stringify({status:"REPAIR_RECHECK_REVIEW_FAILED",code})+"\n");
     process.exitCode=1;
