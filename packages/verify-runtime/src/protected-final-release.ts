@@ -20,6 +20,9 @@ interface LedgerRow {
   approval:SignedFinalReleaseAuthorization;approval_sha256:string;scope:FinalCandidateScope;
   reserved_at:Date|null;revocation:SignedFinalReleaseAuthorization|null;revoked_at:Date|null;
 }
+export interface FinalPublisherIdentity {
+  app_id:string;installation_id:string;repository_id:string;
+}
 const identifier=/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,199}$/;
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const ref=/^final:[0-9a-f]{64}$/;
@@ -87,6 +90,10 @@ export class ProtectedFinalReleaseApprovals {
           reserved_at timestamptz,revocation jsonb,revoked_at timestamptz,
           CHECK((revocation IS NULL)=(revoked_at IS NULL))
         );
+        CREATE TABLE IF NOT EXISTS protected_final_release.prepared_checks(
+          approval_id uuid PRIMARY KEY REFERENCES protected_final_release.approvals(approval_id),
+          operation_ref text UNIQUE NOT NULL, binding jsonb NOT NULL, prepared_at timestamptz NOT NULL
+        );
         CREATE OR REPLACE FUNCTION protected_final_release.keep_approval_history()
           RETURNS trigger LANGUAGE plpgsql AS $history$
         BEGIN
@@ -119,7 +126,8 @@ export class ProtectedFinalReleaseApprovals {
         const role='"'+writerRole+'"';
         await client.query(`GRANT USAGE ON SCHEMA protected_final_release TO ${role};
           GRANT SELECT, INSERT (approval_id,approval,approval_sha256,scope), UPDATE (reserved_at,revocation,revoked_at)
-          ON protected_final_release.approvals TO ${role};`);
+          ON protected_final_release.approvals TO ${role};
+          GRANT SELECT, INSERT ON protected_final_release.prepared_checks TO ${role};`);
       }
     });
   }
@@ -226,6 +234,42 @@ export class ProtectedFinalReleaseApprovals {
         [approvalId,reservedAt]);
       return {status:"FINAL_CHECK_RESERVED_FOR_REVALIDATION",approval_id:approvalId,scope_sha256:auth.scope_sha256,
         decision_ref:decisionRef,reserved_at:reservedAt.toISOString(),release_authorized:false};
+    });
+  }
+
+  /**
+   * GitHub 资格审计完成后保存待派发的准确对象。预约、撤回和准备共用授权行锁。
+   * 相同批准只登记一次。此表只接受追加，后续派发仍必须读取批准当前状态和实时门禁。
+   */
+  async prepareCheck(scope:FinalCandidateScope,approvalId:string,decisionRef:string,publisher:FinalPublisherIdentity){
+    const subject=checkedScope(scope),target=subject.github_target!;
+    requireThat(typeof approvalId==="string"&&uuid.test(approvalId)&&typeof decisionRef==="string"&&ref.test(decisionRef),
+      "FINAL_RELEASE_RESERVATION_INPUT_INVALID",400);
+    requireThat(exact(publisher,["app_id","installation_id","repository_id"])&&
+      typeof publisher.installation_id==="string"&&/^[1-9][0-9]{0,19}$/.test(publisher.installation_id)&&
+      publisher.app_id===target.final_check_app_id&&publisher.repository_id===target.repository_id,
+      "FINAL_RELEASE_PUBLICATION_TARGET_INVALID",400);
+    const binding={schema_version:1,purpose:"PREPARE_PROTECTED_FINAL_CHECK",approval_id:approvalId,decision_ref:decisionRef,
+      scope_sha256:digest(subject),candidate_sha:subject.candidate_commit,candidate_tree:subject.candidate_tree,publisher:{...publisher}};
+    const operationRef="final-check:"+digest(binding);
+    requireThat(this.final,"FINAL_RELEASE_FINAL_READER_REQUIRED");
+    const proof=await this.final.verifyPublicationOriginals(subject,decisionRef);
+    requireThat(proof.status==="FINAL_ORIGINALS_VERIFIED"&&proof.decision_ref===decisionRef,"FINAL_RELEASE_CURRENT_ORIGINALS_REQUIRED",409);
+    return this.db.transaction(async client=>{
+      const {row,currentAt}=await this.lock(client,approvalId,subject);
+      this.checkActive(subject,row,decisionRef,currentAt);
+      requireThat(row.reserved_at,"FINAL_RELEASE_RESERVATION_REQUIRED",409);
+      const inserted=await client.query(`INSERT INTO protected_final_release.prepared_checks
+        (approval_id,operation_ref,binding,prepared_at) VALUES($1,$2,$3,$4) ON CONFLICT(approval_id) DO NOTHING`,
+        [approvalId,operationRef,binding,currentAt]);
+      const saved=(await client.query<{operation_ref:string;binding:unknown;prepared_at:Date}>(
+        "SELECT operation_ref,binding,prepared_at FROM protected_final_release.prepared_checks WHERE approval_id=$1",
+        [approvalId])).rows[0];
+      requireThat(saved&&saved.operation_ref===operationRef&&digest(saved.binding)===digest(binding),
+        "FINAL_RELEASE_PUBLICATION_PREPARATION_CONFLICT",409);
+      return {status:"FINAL_CHECK_PREPARED_FOR_REVALIDATION",operation_ref:operationRef,approval_id:approvalId,
+        decision_ref:decisionRef,scope_sha256:binding.scope_sha256,prepared_at:saved.prepared_at.toISOString(),
+        replayed:!inserted.rowCount,check_published:false,release_authorized:false};
     });
   }
 

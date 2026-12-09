@@ -25,3 +25,9 @@
 实际 CLI 使用隔离 PostgreSQL 原件和授权账本、GitHub 协议响应夹具。确认合格时得到 `GITHUB_FINAL_RESERVATION_CURRENT_AT_AUDIT`。在读取远端规则时撤回同一批准，结果为 `FINAL_RELEASE_APPROVAL_INACTIVE`。22 项相关回归通过。GitHub 旧版保护和规则绕过名单仍需实际环境的只读审计权限。
 
 原件重验结束后，资格预检重新获取适用的 Final 规则、测试合并树及 Registry 收据。夹具覆盖读原件期间撤销收据、合并树变化、发布 App 变化，以及同名同 App 的 required check 换到不同规则集。响应顺序变化保持原判定。隔离 PostgreSQL 与实际 CLI 的 14 项相关测试通过。资格回执记录观察时点，发布授权仍为 `false`。
+
+## 待派发对象登记
+
+`github:final-publication-prepare` 经过同一联合审计及 Final 原件重验，再围绕同一批准行锁登记准确合并提交、树、决定和发布 App 安装。并发重试得到同一操作身份。换装同名 App 的不同安装会发生冲突。预约后撤回保留原记录，之后的准备被拒绝。
+
+隔离 PostgreSQL 和实际 CLI 验收展示了只读审计、首次登记、幂等回读及撤回。登记回执为 `FINAL_CHECK_PREPARED_FOR_REVALIDATION`，`check_published=false`，`release_authorized=false`。远端派发、写回执对账与实际保护配置尚待接通。

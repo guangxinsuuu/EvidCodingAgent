@@ -259,6 +259,7 @@ test("签名 Final 授权锁定候选和原裁决，预约后撤回立即阻断�
     t.after(async()=>{
       await release.close();await final.close();
       try {
+        await sql.query("DELETE FROM protected_final_release.prepared_checks WHERE approval_id=ANY($1::uuid[])",[ids]);
         await sql.query("DELETE FROM protected_final_release.approvals WHERE approval_id=ANY($1::uuid[])",[ids]);
         await sql.query("DELETE FROM protected_final.decisions WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",subject);
         await sql.query("DELETE FROM protected_final.registry WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",subject);
@@ -285,16 +286,31 @@ test("签名 Final 授权锁定候选和原裁决，预约后撤回立即阻断�
     await assert.rejects(release.register({...scope,candidate_epoch:2},authorization),/FINAL_RELEASE_APPROVAL_SCOPE_INVALID/);
     const registered=await release.register(scope,authorization);
     assert.deepEqual(await release.register(scope,authorization),registered);
+    const publisher={app_id:"31",installation_id:"51",repository_id:"22"};
+    const prepare=()=>release.prepareCheck(scope,ids[0]!,decision.decision_ref,publisher);
+    await assert.rejects(prepare(),/FINAL_RELEASE_RESERVATION_REQUIRED/);
     const [left,right]=await Promise.all(ids.slice(0,2).map(()=>release.reserve(scope,ids[0]!,decision.decision_ref)));
     assert.deepEqual(left,right);
     assert.equal(left!.status,"FINAL_CHECK_RESERVED_FOR_REVALIDATION");
     assert.equal(left!.release_authorized,false);
+    const preparations=await Promise.all([prepare(),prepare()]);
+    assert.deepEqual(preparations.map(record=>record.replayed).sort(),[false,true]);
+    assert.equal(preparations[0].operation_ref,preparations[1].operation_ref);
+    assert.equal(preparations[0].prepared_at,preparations[1].prepared_at);
+    assert.equal(preparations[0].check_published,false);
+    await assert.rejects(release.prepareCheck(scope,ids[0]!,decision.decision_ref,{...publisher,installation_id:"52"}),
+      /FINAL_RELEASE_PUBLICATION_PREPARATION_CONFLICT/);
 
     const revocation=signed({...identity,approval_id:ids[0]!,action:"REVOKE",issued_at:new Date(current-500).toISOString()});
     const revoked=await release.revoke(scope,revocation);
     assert.equal(revoked.previously_reserved,true);
     assert.deepEqual(revoked,await release.revoke(scope,revocation));
     await assert.rejects(release.reserve(scope,ids[0]!,decision.decision_ref),/FINAL_RELEASE_APPROVAL_INACTIVE/);
+    await assert.rejects(prepare(),/FINAL_RELEASE_APPROVAL_INACTIVE/);
+    const withdrawn=(await sql.query(`SELECT p.operation_ref FROM protected_final_release.prepared_checks p
+      JOIN protected_final_release.approvals a USING(approval_id) WHERE p.approval_id=$1 AND a.revoked_at IS NOT NULL`,
+      [ids[0]])).rows;
+    assert.deepEqual(withdrawn,[{operation_ref:preparations[0].operation_ref}]);
     assert.equal((await sql.query("SELECT reserved_at, revoked_at FROM protected_final_release.approvals WHERE approval_id=$1",[ids[0]])).rowCount,1);
 
     const later=(await sql.query<{now:Date}>("SELECT clock_timestamp() AS now")).rows[0]!.now.getTime();

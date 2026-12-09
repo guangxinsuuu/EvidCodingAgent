@@ -319,6 +319,15 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
     try {
       await main(["final-preview","--config",appFile,"--request",requestFile]);
       await main(["final-reservation-audit","--config",appFile,"--request",requestFile,"--approval",approvalFile]);
+      const prepared=()=>db.query<{operation_ref:string}>(
+        "SELECT operation_ref FROM protected_final_release.prepared_checks WHERE approval_id=$1",[approvalId]);
+      assert.equal((await prepared()).rowCount,0);
+      const stage=["final-publication-prepare","--config",appFile,"--request",requestFile,"--approval",approvalFile];
+      await main(stage);
+      const original=(await prepared()).rows;
+      assert.equal(original.length,1);assert.match(original[0]!.operation_ref,/^final-check:[a-f0-9]{64}$/);
+      await main(stage);
+      assert.deepEqual((await prepared()).rows,original);
     } finally {fake.mock.restore();}
     assert.equal(process.exitCode,undefined);
 
@@ -353,6 +362,7 @@ test("GitHub 队列影子预检读取真实 PG 收据并捕获回读期间撤销
     await approvalStore.close();
     await store.close();
     try {
+      await db.query("DELETE FROM protected_final_release.prepared_checks WHERE approval_id=$1",[approvalId]);
       await db.query("DELETE FROM protected_final_release.approvals WHERE approval_id=$1",[approvalId]);
       await db.query("DELETE FROM protected_final.decisions WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",keys);
       await db.query("DELETE FROM protected_final.registry WHERE tenant_id=$1 AND project_id=$2 AND run_id=$3",keys);

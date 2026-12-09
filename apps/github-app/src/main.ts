@@ -277,8 +277,11 @@ async function finalPublisherPreflight(args:string[]) {
   process.stdout.write(JSON.stringify(await publisher.verifyFinalPublisherInstallation(installed.app_id))+"\n");
 }
 
-/** 本机私有批准索引 → 两套 App 身份、原投递与签名批准的只读联合审计。 */
-async function finalReservationAudit(args:string[]) {
+/**
+ * 本机批准索引 → 两套 App 身份、准确合并树和当前规则 → 当前批准。
+ * 只有 final-publication-prepare 入口可以把审计通过的这一份对象登记到本地账本。
+ */
+async function finalReservationAudit(args:string[],prepare=false) {
   if(args.length!==6||args[0]!=="--config"||args[2]!=="--request"||args[4]!=="--approval")
     throw new GitHubAppError("GITHUB_FINAL_RESERVATION_AUDIT_USAGE",400);
   const approvalFile=resolve(args[5]!),readPath=(name:string)=>resolve(dirname(approvalFile),name);
@@ -295,15 +298,27 @@ async function finalReservationAudit(args:string[]) {
     if(!target.final_check_app_id)throw new GitHubAppError("GITHUB_FINAL_QUALIFICATION_PUBLISHER_UNBOUND",409);
     const [publisher,dsn]=await Promise.all([loadFinalPublisher(config,readPath(value.publisher_config_file),{
       app_id:target.final_check_app_id,repository_id:target.repository_id}),privateText(readPath(value.release_database_url_file))]);
+    const keysNow=async()=>parseActiveReleaseKeys(JSON.parse(await privateText(readPath(value.keys_file))));
     const result=await auditGitHubFinalReservation(request,value.approval_id,project,github,publisher,final,{
       async readReservation(scope,id,decisionRef) {
         // 前后都读当前公钥配置，不能依赖远端网络请求开始前缓存的人员权限。
-        const keys=parseActiveReleaseKeys(JSON.parse(await privateText(readPath(value.keys_file))));
+        const keys=await keysNow();
         const reader=new ProtectedFinalReleaseApprovals(dsn,undefined,()=>keys);
         try {return await reader.readReservation(scope,id,decisionRef);}
         finally {await reader.close();}
       },
     });
+    if(prepare&&result.status==="GITHUB_FINAL_RESERVATION_CURRENT_AT_AUDIT"&&result.installation) {
+      const {app_id,installation_id,repository_id}=result.installation;
+      const keys=await keysNow();
+      const writer=new ProtectedFinalReleaseApprovals(dsn,final,()=>keys);
+      try {
+        const staged=await writer.prepareCheck(request.expected_scope,value.approval_id,request.decision_ref,
+          {app_id,installation_id,repository_id});
+        process.stdout.write(JSON.stringify(staged)+"\n");
+      } finally {await writer.close();}
+      return;
+    }
     process.stdout.write(JSON.stringify(result)+"\n");
     if(result.status!=="GITHUB_FINAL_RESERVATION_CURRENT_AT_AUDIT")process.exitCode=2;
   } catch(error){
@@ -331,6 +346,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if(argv[0]==="final-branch-policy")return finalBranchPolicy(argv.slice(1));
   if(argv[0]==="final-publisher-preflight")return finalPublisherPreflight(argv.slice(1));
   if(argv[0]==="final-reservation-audit")return finalReservationAudit(argv.slice(1));
+  if(argv[0]==="final-publication-prepare")return finalReservationAudit(argv.slice(1),true);
   if (argv.length !== 2 || argv[0] !== "--config") throw new GitHubAppError("GITHUB_CONFIG_FILE_REQUIRED");
   const path = resolve(argv[1]!);
   const config=await loadAppConfig(path);
