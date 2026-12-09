@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "id": "ml-lease-settlement-review.v1",
+  "authority_scope": "LOCAL_CALIBRATION",
+  "source_result_profile": "ml-lease-v1",
+  "source_policy_ref": "ml-lease-recovery-assertions.v1",
+  "obligation_ref": "ML.JOB_RECOVERY:SAME_JOB_AND_QUEUE_SETTLEMENT",
+  "observation_field": "accepted_job_completed_by_deadline",
+  "observation_kind": "ORIGINAL_JOB_DONE_WITH_ORIGINAL_ENTRY_PENDING_AT_DEADLINE"
+}

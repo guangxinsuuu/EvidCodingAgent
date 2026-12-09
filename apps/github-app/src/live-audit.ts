@@ -25,7 +25,7 @@ interface AuditRow {
  */
 export async function auditLiveAdvisory(inbox:GitHubInbox,github:Pick<GitHubClient,"readPullRequest"|"findAdvisoryCheck">,
   scope:string,proof:GitHubDeliveryProof) {
-  const row=await inbox.transaction(async client=>{
+  const readAudit=()=>inbox.transaction(async client=>{
     await client.query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY");
     await client.query("SET LOCAL statement_timeout = '5s'");
     return (await client.query<AuditRow>(`
@@ -42,6 +42,7 @@ export async function auditLiveAdvisory(inbox:GitHubInbox,github:Pick<GitHubClie
        WHERE d.delivery_id=$1 AND d.installation_id=$3 AND d.repository_id=$4 AND d.pull_request=$5 AND d.action=$6
     `,[proof.delivery_id,proof.signature_sha256,proof.installation_id,proof.repository_id,proof.pull_request,proof.action,scope])).rows[0];
   });
+  const row=await readAudit();
   if(!row)throw new GitHubAppError("GITHUB_LIVE_AUDIT_SIGNED_INBOX_RECEIPT_MISSING",409);
   const base={delivery_id:proof.delivery_id,remote_delivery_id:proof.remote_id,repository_id:proof.repository_id,
     pull_request:proof.pull_request,advisory_only:true,business_verification:"NOT_ESTABLISHED",release_authorized:false};
@@ -62,6 +63,14 @@ export async function auditLiveAdvisory(inbox:GitHubInbox,github:Pick<GitHubClie
   if(!row.request||row.request.candidate_sha!==snapshot.candidate_sha||!row.check_id||
     await github.findAdvisoryCheck(row.request)!==row.check_id)
     throw new GitHubAppError("GITHUB_LIVE_AUDIT_ADVISORY_CHECK_MISMATCH",409);
+  // Check 对账可能跨多页。第二次读取同时覆盖 GitHub 版本变化和本地安装撤销，
+  // 避免把查询开始时的旧审查当作查询结束时仍有效的同一 PR。
+  const live=await github.readPullRequest(proof.pull_request);
+  const latest=await readAudit();
+  if(!latest?.is_current||latest.run_id!==row.run_id||latest.snapshot_sha256!==row.snapshot_sha256||
+    snapshotDigest(live)!==row.snapshot_sha256)return view("GITHUB_REVIEW_SUPERSEDED");
+  if(latest.check_state!=="CONFIRMED"||latest.check_id!==row.check_id||latest.runtime_status!==row.runtime_status)
+    return view("GITHUB_CURRENT_REVIEW_AWAITING_CONFIRMED_ADVISORY");
   return {...view("GITHUB_LIVE_ADVISORY_VERIFIED"),candidate_sha:snapshot.candidate_sha,runtime_status:row.runtime_status,
     check_id:row.check_id,conclusion:"neutral"};
 }

@@ -55,18 +55,19 @@ export class PhaseResultLease {
     return (await this.client.query("SELECT 1 FROM verify_runtime.runs WHERE id=$1",[this.runId])).rowCount===1;
   }
   /** 原审查与已记账的消耗在同一个只读截面中取得。无需启动凭据，也不结算迟到操作。 */
-  async auditSnapshot() {
+  async auditSnapshot(parentRunId:string) {
     await this.assertHeld();
     await this.client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     try {
       const row=await this.parent(this.runId);
-      const calls=(await this.client.query<{status:string;usage:Json|null}>(
-        "SELECT status,usage FROM verify_runtime.calls WHERE run_id=$1 ORDER BY created_at,id",[this.runId])).rows;
+      const calls=(await this.client.query<{run_id:string;status:string;usage:Json|null}>(
+        "SELECT run_id::text,status,usage FROM verify_runtime.calls WHERE run_id=ANY($1::uuid[]) ORDER BY created_at,id",
+        [[this.runId,parentRunId]])).rows;
       const operations=(await this.client.query<{status:string;action_kind:string;finding_ref:string|null;basis_ref:string|null}>(`
         SELECT status,proposal->>'action_kind' AS action_kind,result->'finding'->>'ref' AS finding_ref,
                result->'finding'->'basis'->>'ref' AS basis_ref
           FROM verify_runtime.operations WHERE run_id=$1 ORDER BY created_at,id`,[this.runId])).rows;
-      return {row,calls,operations};
+      return {row,calls:calls.filter(call=>call.run_id===this.runId),planningCalls:calls.filter(call=>call.run_id===parentRunId),operations};
     } finally {await this.client.query("ROLLBACK");}
   }
   async close():Promise<void> {

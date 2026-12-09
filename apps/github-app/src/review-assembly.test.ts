@@ -145,6 +145,7 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
   const runtimeServer = createVerifyServer(runtime);
   const secret = "local-signed-webhook-for-graph-integration";
   const receiver = createGitHubApp({ inbox, webhookSecret: secret, isInstalledProject: () => true });
+  let moveOnCheckLookup=false;
   const github = {
     async readPullRequest(number: number) { assert.equal(number, snapshot.pull_request); return snapshot; },
     async createAdvisoryCheck(check: AdvisoryCheck): Promise<string> {
@@ -152,7 +153,11 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
       published = check;
       throw new GitHubAppError("GITHUB_REQUEST_UNCONFIRMED", 502);
     },
-    async findAdvisoryCheck(check: AdvisoryCheck) { assert.deepEqual(check, published); return "9001"; },
+    async findAdvisoryCheck(check: AdvisoryCheck) {
+      assert.deepEqual(check,published);
+      if(moveOnCheckLookup)snapshot={...original,target_sha:newTarget};
+      return "9001";
+    },
   };
   const { scope_sha256: scope, profile_sha256: profile } = assembler.scope;
   const route=`${original.installation_id}:${original.repository_id}`;
@@ -236,6 +241,10 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
     assert.equal(audited.release_authorized,false);
     await assert.rejects(auditLiveAdvisory(inbox,github,scope,{...proof,signature_sha256:"0".repeat(64)}),
       /GITHUB_LIVE_AUDIT_SIGNED_INBOX_RECEIPT_MISSING/);
+    moveOnCheckLookup=true;
+    assert.equal((await auditLiveAdvisory(inbox,github,scope,proof)).status,"GITHUB_REVIEW_SUPERSEDED",
+      "分页对账期间的版本变化不能取得当前 PR 审计成功");
+    moveOnCheckLookup=false;snapshot=original;
     assert.equal(postCount,1,"运维审计只回读 GitHub");
 
     // 同一候选位于新的目标提交时也要新身份。第二轮先留在 Graph 启动前，再用第三轮取代。

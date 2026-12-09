@@ -7,6 +7,7 @@ import {createVerifyServer} from "@egap/verify-runtime/server";
 import {assessPhaseFinding,digest,phaseFindingPolicyDigest,phaseResultReadStatus,validateBundle,type Json,
   type PlanningConfirmation,type SourceReader,type PhaseResultSourcePort,type PhaseResultReviewBundle,type RunState} from "@egap/verify-runtime/review-inputs";
 import {PhaseResultLease,phaseLaunchCredential,publishPrivateOnce} from "./phase-result-launch-store.js";
+import {auditNativePhaseOutcome} from "./phase-outcome-audit.js";
 import {assemblePhaseResultTask,continueLocalPlanning,phaseResultRunId} from "./phase-result-task.js";
 import {LocalPhaseResultPort,RegisteredPhaseResults,createPhaseResultMcpServer,McpPhaseResultReader,type PhaseResultBootstrapPort,
   type NativePhaseResultProtocol} from "./phase-result-mcp.js";
@@ -52,25 +53,31 @@ export function phaseWorkerSummary(runId:string,projection:Json,graphStarted:boo
 
 /** 旧审查可跨 Runner 构建读取。程序重验原件和已消费的回执，当前规则不同时保留历史状态。 */
 async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBundle,registeredTask:unknown) {
-  const {row,calls,operations}=await lease.auditSnapshot(),state=row.state as unknown as RunState;
+  const {row,calls,planningCalls,operations}=await lease.auditSnapshot(task.phase_result_source.parent_run_id),state=row.state as unknown as RunState;
   requireThat(state.run_id===lease.runId&&digest(row.bundle)===row.bundle_digest&&row.bundle_digest===digest(task)&&
     digest(state.review_task??null)===digest(registeredTask??null),"PHASE_WORKER_AUDIT_SUBJECT_CHANGED");
   const policyMatches=state.identities?.phase_finding_policy_sha256===phaseFindingPolicyDigest;
   const assessment=policyMatches?assessPhaseFinding(task,state):undefined;
   const finding=state.review_cycle?.registered_finding_ref;
   const recorded=operations.find(op=>op.status==="COMPLETED"&&op.action_kind==="REPORT_FINDING"&&op.finding_ref&&op.finding_ref===finding);
-  const counts=(field:string)=>calls.reduce((sum,call)=>sum+(Number.isSafeInteger(call.usage?.[field])&&Number(call.usage![field])>=0?
-    Number(call.usage![field]):0),0);
+  const usage=(rows:typeof calls)=>{
+    const tokenCount=(key:string)=>rows.reduce((sum,{usage})=>{
+      const value=usage?.[key];
+      return typeof value==="number"&&Number.isSafeInteger(value)&&value>=0?sum+value:sum;
+    },0);
+    return {model_calls:rows.length,unknown_calls:rows.filter(call=>call.status==="UNKNOWN").length,
+      known_input_tokens:tokenCount("prompt_tokens"),known_output_tokens:tokenCount("output_tokens")};
+  };
   return {status:"HISTORICAL_PHASE_RESULT_AUDITED",run_id:lease.runId,run_status:state.status,stop_reason:state.stop_reason,candidate_sha:task.candidate_sha,
     baseline_sha:task.baseline_sha,permit_id:task.phase_result_source.permit_id,
     evidence_digest:task.phase_result_source.evidence_digest,original_read_status:phaseResultReadStatus(task,state).status,
+    native_outcome:auditNativePhaseOutcome(task),planning_model_usage:usage(planningCalls),
     independent_evidence_status:assessment?.status??"RECORDED_POLICY_UNAVAILABLE",reason:assessment?.reason??null,
     basis_ref:assessment?.basis?.ref??null,
     evidence_material_refs:assessment?.basis?.evidence_material_refs??[],recorded_finding_ref:recorded?.finding_ref??null,
     finding_basis_revalidated:!!recorded&&recorded.basis_ref===assessment?.basis?.ref,
     pending_reconciliation:[...calls,...operations].some(record=>["UNKNOWN","DISPATCHED","RESERVED","QUEUED"].includes(record.status)),
-    model_usage:{model_calls:state.model_calls_used,unknown_calls:calls.filter(call=>call.status==="UNKNOWN").length,
-      known_input_tokens:counts("prompt_tokens"),known_output_tokens:counts("output_tokens")},
+    model_usage:usage(calls),
     graph_started:false,business_executed:false,final_eligible:false,release_authorized:false};
 }
 
