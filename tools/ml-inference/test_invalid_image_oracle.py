@@ -3,6 +3,7 @@ from copy import deepcopy
 import unittest
 
 from invalid_image_oracle import assess, observe
+from evaluate_selection import observed_test_value
 
 
 FIXTURE = {"observation_seconds": 15, "valid_control_prediction_count": 5}
@@ -20,6 +21,17 @@ def side(job_prefix):
 
 
 class InvalidImageOracleTest(unittest.TestCase):
+    def test_evaluation_requires_reference_witness_even_if_model_forecasts_match(self):
+        expected = "SCOPED_INVALID_IMAGE_BEHAVIOR_REGRESSION"
+        actual = {"baseline": {"main": True, "control": True}, "candidate": {"main": False, "control": True}}
+        comparison = {"status": "OBSERVED_PAIR", "actual": actual, "independent_verdict": expected,
+                      "forecast_matches": {"baseline": False, "candidate": False}}
+        self.assertEqual(observed_test_value(comparison, expected), "SCOPED_TEST_VALUE_OBSERVED")
+        self.assertEqual(observed_test_value(comparison, expected.replace("REGRESSION", "PRESERVED")), "REFERENCE_WITNESS_MISMATCH")
+        actual["candidate"]["control"] = None
+        comparison["forecast_matches"] = {"baseline": True, "candidate": True}
+        self.assertEqual(observed_test_value(comparison, expected), "INCONCLUSIVE")
+
     def test_wrong_terminal_on_original_invalid_job_is_a_scoped_regression(self):
         baseline, candidate = side("a"), side("b")
         self.assertEqual(assess(baseline, candidate, FIXTURE)["independent_verdict"],
