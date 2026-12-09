@@ -9,4 +9,8 @@
 
 旧决定、原提案、消耗和一次续单均已结算。两次尝试都未产生可交付候选。真实 SaaS Codex 修复和它的新候选业务复验仍待完成。已核实的 R6 Finding 保持有效。此前 ML 样本的实际 Codex C1 与独立实验继续作为另一条业务链的证据。
 
-[修复交接](../../../apps/review-workbench/src/repair-brief.ts) · [编辑引用](../../../apps/review-workbench/src/repair-edit-context.ts) · [一次续单](../../../apps/review-workbench/src/repair-approvals.ts)
+## 独立复验入口的隔离验收
+
+通过受控的 Codex 协议响应，在独立 PostgreSQL 里验证了批准、派发与封存 Git 包的对应关系。改写候选提交并重新计算外层摘要的票据被拒绝。夹具候选成功构建。原生准备先遇到跨 UTC 日期的初始账单未生成，改用当日合成账期后，两侧原生对象均已建立。第二次在候选来源预检时，记录中的 Keycloak 因内存不足退出。恢复原容器可读取 OIDC，但 Docker 重新分配了宿主端口，旧部署登记正确拒绝该漂移。此次准备未发放业务执行许可，尚无夹具 B/C1 业务复验结论。已创建的实验服务按登记范围停止，保留本地数据与失败回执。
+
+[修复交接](../../../apps/review-workbench/src/repair-brief.ts) · [编辑引用](../../../apps/review-workbench/src/repair-edit-context.ts) · [一次续单](../../../apps/review-workbench/src/repair-approvals.ts) · [SaaS 候选身份核验](../../../apps/review-workbench/src/repair-saas-custody.ts) · [独立复验入口](../../../tools/platform-boundary/saas_r6_repair_recheck.py)
