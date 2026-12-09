@@ -1,4 +1,4 @@
-import {digest,type Json,type ReleaseBundle} from "@egap/verify-runtime/review-inputs";
+import {digest,projectReevaluationAdmission,type Json,type ReleaseBundle} from "@egap/verify-runtime/review-inputs";
 import {usesCheckedScopeAdapter} from "./repair-scope-request.js";
 
 export const observedContractRepairAdapter="codex-local-stdio.v5";
@@ -40,4 +40,22 @@ export function buildInvalidImageRepairContext(bundle:ReleaseBundle,materialRefs
     baseline:side("baseline"),candidate:side("candidate")};
 }
 
-export type ScopedRepairBehavior=ReturnType<typeof buildInvalidImageRepairContext>;
+/** 只交给 Codex 受理义务和两侧现象；完整客户、Job、沙盒许可及判定原件继续留在独立域。 */
+export function buildSaasAdmissionRepairContext(bundle:ReleaseBundle,materialRefs:readonly string[],witness:Json) {
+  const rule=bundle.materials.find(row=>row.material_ref==="rule:R6"&&row.kind==="REGISTERED_RULE_EXCERPT"&&
+    materialRefs.includes(row.material_ref));
+  requireThat(rule&&rule.content.length>0&&Buffer.byteLength(rule.content)<=4000,"REPAIR_BRIEF_BEHAVIOR_ORIGINAL_REQUIRED");
+  const {observations}=projectReevaluationAdmission(witness);
+  requireThat(Array.isArray(observations)&&observations.length===4,"REPAIR_BRIEF_BEHAVIOR_OBSERVATION_REQUIRED");
+  const side=(name:string)=>observations.filter((row:Json)=>row.side===name).map((row:Json)=>{
+    const {role,scenario,source_state,retry_returned_original_job,reevaluation_returned_original_job,
+      reevaluation_linked_new_job,reevaluation_read_back_same_snapshot}=row;
+    return {role,scenario,source_state,retry_returned_original_job,reevaluation_returned_original_job,
+      reevaluation_linked_new_job,reevaluation_read_back_same_snapshot};
+  });
+  return {kind:"READ_ONLY_SCOPED_REEVALUATION_BEHAVIOR" as const,
+    rule:{material_ref:rule.material_ref,sha256:rule.sha256,excerpt:rule.content},
+    baseline:side("baseline"),candidate:side("candidate")};
+}
+
+export type ScopedRepairBehavior=ReturnType<typeof buildInvalidImageRepairContext>|ReturnType<typeof buildSaasAdmissionRepairContext>;

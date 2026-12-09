@@ -1,3 +1,4 @@
+import {projectReevaluationAdmission} from "./business-packs/saas-reevaluation-admission-evidence.js";
 import {sha,type Json} from "./types.js";
 import {modelActionEncoding,capabilityGapModelName,capabilityGapLedgerName,runtimeActionName} from "./model-action-names.js";
 
@@ -211,38 +212,6 @@ function projectFindingEvidence(assessment:Json):Json {
     failed_checks:row.failed_checks,semantic_review_count:row.semantic_review_items.length,
     ...(Array.isArray(row.incomplete_cases)?{incomplete_cases:row.incomplete_cases}:{}),
   })),qa_projection:"Original QA completion and semantic review bodies remain in the exact evidence_material_refs."}};
-}
-
-/**
- * 给出通过受理规则复核的具体动作和结果。仅有布尔值时，模型仍要回看 B/C 原件才知道
- * 新事实是否已封存、两次请求是否复用同一 Job。按当前阶段投影这些已核实字段，保留原件入口。
- */
-function projectReevaluationAdmission(admission:Json):Json {
-  const scope={status:admission.status,witness_digest:admission.witness_digest,
-    original_result_digest:admission.original_result_digest,actual:admission.actual,
-    scope:"SEALED_NEW_FACTS_EXPLICIT_REEVALUATION_ADMISSION_ONLY"};
-  if(admission.status!=="SCOPED_REEVALUATION_ADMISSION_FAILURE_SUPPORTED"||!admission.sides||
-    typeof admission.sides!=="object"||Array.isArray(admission.sides))return scope;
-  const pair=admission.sides as Json;
-  const observations:Json[]=[];
-  for(const side of ["baseline","candidate"]) {
-    const result=pair[side] as Json|undefined;
-    if(!result||typeof result.qa_original_ref!=="string"||typeof result.qa_output_sha256!=="string")return scope;
-    for(const role of ["main","control"]){
-      const observed=result[role] as Json|undefined;
-      const source=observed?.source_barrier as Json|undefined;
-      const retry=observed?.retry as Json|undefined,reevaluate=observed?.reevaluation as Json|undefined;
-      if(!observed||typeof observed.case!=="string"||source?.status!=="SEALED_BEFORE_REQUEST"||
-        retry?.returned_original_job!==true||typeof reevaluate?.returned_original_job!=="boolean"||
-        typeof reevaluate.new_job_links_original!=="boolean"||typeof observed.reevaluation_read_back_same_snapshot!=="boolean")return scope;
-      observations.push({side,role,scenario:observed.case,qa_ref:result.qa_original_ref,
-        source_state:source.status,retry_returned_original_job:retry.returned_original_job,
-        reevaluation_returned_original_job:reevaluate.returned_original_job,
-        reevaluation_linked_new_job:reevaluate.new_job_links_original,
-        reevaluation_read_back_same_snapshot:observed.reevaluation_read_back_same_snapshot});
-    }
-  }
-  return {...scope,observations};
 }
 
 /**

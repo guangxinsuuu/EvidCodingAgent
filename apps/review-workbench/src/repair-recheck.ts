@@ -12,6 +12,7 @@ export function retainedRepairObligation(brief:PhaseRepairBrief) {
     original_evidence_digest:result.evidence_digest,
     ...(result.source_result_protocol?{source_result_protocol:result.source_result_protocol}:{}),
     ...(result.settlement_witness_digest?{settlement_witness_digest:result.settlement_witness_digest}:{}),
+    ...(result.admission_witness_digest?{admission_witness_digest:result.admission_witness_digest}:{}),
     acceptance_assertion:result.acceptance_assertion,observation_field:result.observation_field,
     expected_value:result.expected_value,main_case:result.main_case,control_case:result.control_case};
 }

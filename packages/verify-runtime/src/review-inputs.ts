@@ -8,7 +8,7 @@ export type {RunState} from "./types.js";
 export type {PhaseResultTaskBinding,PhaseResultReviewBundle,PhaseResultSourcePort,PhaseResultReviewProfile} from "./phase-result-source.js";
 export {isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,mlSettlementFindingReviewProfile,phaseResultRequestId,
   saasAdmissionClosureProfile,saasAdmissionReviewProfile,saasWordingReviewProfile,validateSaasAdmissionClosurePredecessor} from "./phase-result-source.js";
-export {saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reevaluation-admission-evidence.js";
+export {projectReevaluationAdmission,saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reevaluation-admission-evidence.js";
 export {mlInvalidImageResultProfile} from "./business-packs/ml-invalid-image-finding.js";
 export {SourceReaderSet} from "./source-authority.js";
 export type {SourceReader} from "./source-authority.js";

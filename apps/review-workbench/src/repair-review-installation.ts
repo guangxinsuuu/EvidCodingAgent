@@ -1,6 +1,6 @@
 import type {LocalIdentity} from "./auth.js";
 import {loadPhaseResultWorker} from "./phase-result-config.js";
-import {exportPhaseRepairBrief} from "./repair-brief.js";
+import {exportPhaseRepairBrief,readLocalRepairProject} from "./repair-brief.js";
 import {runLocalRepairRecheckReview} from "./repair-recheck-worker.js";
 import {validateLocalRepairPolicy,type RepairApprovalStore} from "./repair-approvals.js";
 
@@ -16,16 +16,21 @@ export async function installLocalRepairReviews(store:RepairApprovalStore,entrie
     const followUp=Object.hasOwn(raw,"repair_recheck_worker_config");
     const continuation:unknown=raw.continuation_of;
     const hasContinuation=Object.hasOwn(raw,"continuation_of");
-    if(Object.keys(raw).length!==(hasContinuation?3:2)||hasContinuation&&(followUp||typeof continuation!=="string"))
+    const hasSaasProject=Object.hasOwn(raw,"saas_repair_project_file");
+    const saasProjectFile:unknown=raw.saas_repair_project_file;
+    if(Object.keys(raw).length!==2+Number(hasContinuation)+Number(hasSaasProject)||
+      hasContinuation&&(followUp||typeof continuation!=="string")||
+      hasSaasProject&&(followUp||typeof saasProjectFile!=="string"||saasProjectFile.length<1||saasProjectFile.length>1024))
       throw new Error("REPAIR_REVIEW_INSTALLATION_INVALID");
     const filename:unknown=followUp?raw.repair_recheck_worker_config:raw.phase_worker_config;
     if(typeof filename!=="string"||filename.length<1||filename.length>1024)
       throw new Error("REPAIR_REVIEW_INSTALLATION_INVALID");
     const policy=validateLocalRepairPolicy(raw.policy);
     const input=followUp?undefined:await loadPhaseResultWorker(filename);
-    // 安装、人员决定与派发都从真实来源重建同一对象，并核对同租户 QA 身份。
+    // 安装、人员决定与派发都从真实来源重建同一对象，并核对同租户的源码负责人。
     await store.install(async()=>{
-      const brief=input?await exportPhaseRepairBrief(input,policy.provider?.adapter):
+      const project=typeof saasProjectFile==="string"?await readLocalRepairProject(saasProjectFile):undefined;
+      const brief=input?await exportPhaseRepairBrief(input,policy.provider?.adapter,project):
         (await runLocalRepairRecheckReview(filename,"load-follow-up",new AbortController().signal)).brief;
       if(!identities.some(identity=>identity.actor.id===policy.approver_actor_id&&
         identity.actor.tenant_id===brief.project.tenant_id&&identity.actor.role==="SOURCE"))
