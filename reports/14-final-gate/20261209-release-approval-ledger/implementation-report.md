@@ -23,3 +23,5 @@
 `github:final-reservation-audit` 在读取两套 App 安装、合并树、当前保护规则和 Final 原件前后，重新读取同一批准、预约和当前公钥。后一次读取发现撤回、过期或公钥停用时退出。审批账本连接使用只读事务。GitHub 生效规则、人员批准和 Registry 分属不同系统，审计只确认所观察的时点，成功回执仍不授权发布。
 
 实际 CLI 使用隔离 PostgreSQL 原件和授权账本、GitHub 协议响应夹具。确认合格时得到 `GITHUB_FINAL_RESERVATION_CURRENT_AT_AUDIT`。在读取远端规则时撤回同一批准，结果为 `FINAL_RELEASE_APPROVAL_INACTIVE`。22 项相关回归通过。GitHub 旧版保护和规则绕过名单仍需实际环境的只读审计权限。
+
+原件重验结束后，资格预检重新获取适用的 Final 规则、测试合并树及 Registry 收据。夹具覆盖读原件期间撤销收据、合并树变化、发布 App 变化，以及同名同 App 的 required check 换到不同规则集。响应顺序变化保持原判定。隔离 PostgreSQL 与实际 CLI 的 14 项相关测试通过。资格回执记录观察时点，发布授权仍为 `false`。

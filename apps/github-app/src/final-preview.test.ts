@@ -82,30 +82,42 @@ test("队列预检拒绝普通 PR、其他仓库、不同候选和错 Git 树",a
 });
 
 test("Final 资格诊断要求源收据和正确 App 的生效规则都保持可用",async()=>{
-  const good=(appId:number)=>[{type:"merge_queue"},
-    {type:"required_status_checks",ruleset_id:12,parameters:{strict_required_status_checks_policy:false,
+  const good=(appId:number,rulesetId=12)=>[{type:"merge_queue"},
+    {type:"required_status_checks",ruleset_id:rulesetId,parameters:{strict_required_status_checks_policy:false,
       required_status_checks:[{context:protectedFinalCheckName,integration_id:appId}]}}];
-  for(const scenario of ["current","wrong_app","rules_move","receipt_revoked"] as const) {
-    const f=fixture();let calls=0,revoked=false;
+  for(const scenario of ["current","wrong_app","rules_move","receipt_revoked","ruleset_replaced",
+    "receipt_revoked_during_originals","tree_moved_during_originals"] as const) {
+    const f=fixture();let pulls=0,originalsRead=false,revoked=false;
     const github=Object.assign(f.github,{async readActiveBranchRules(branch:string){
-      assert.equal(branch,f.target.target_ref);calls++;
+      assert.equal(branch,f.target.target_ref);pulls++;
       if(scenario==="receipt_revoked")revoked=true;
-      return scenario==="wrong_app"||scenario==="rules_move"&&calls===2?good(21):good(31);
+      if(scenario==="wrong_app"||scenario==="rules_move"&&originalsRead)return good(21);
+      if(scenario==="ruleset_replaced"&&originalsRead)return good(31,13);
+      return originalsRead?good(31).reverse():good(31);
     }});
     const final={async receiptFreshness(scope:FinalCandidateScope,ref:string){
       return {status:revoked?"REGISTRY_RECEIPT_SUPERSEDED" as const:"REGISTRY_RECEIPT_CURRENT" as const,recorded_status:"ELIGIBLE",
         expected_scope_sha256:digest(scope),recorded_scope_sha256:digest(scope),recorded_at:"2026-12-08T00:00:00Z",
         checked_at:"2026-12-09T00:00:00Z",decision_ref:ref,recorded_revision:"1",current_revision:revoked?"2":"1",release_authorized:false};
     },async verifyPublicationOriginals(scope:FinalCandidateScope,ref:string){
-      assert.equal(scenario,"current");
+      assert.notEqual(scenario,"wrong_app");assert.notEqual(scenario,"receipt_revoked");
       assert.deepEqual(scope,f.scope);assert.equal(ref,f.request.decision_ref);
+      originalsRead=true;
+      if(scenario==="receipt_revoked_during_originals")revoked=true;
+      if(scenario==="tree_moved_during_originals")f.changeTree("2".repeat(40));
       return {status:"FINAL_ORIGINALS_VERIFIED" as const,receipt_status:"REGISTRY_RECEIPT_CURRENT" as const,
         decision_ref:ref,checked_at:"2026-12-09T00:00:00Z",issue_codes:[]};
     }};
-    const result=await qualifyGitHubFinal(f.request,f.project,github,final);
+    const verdict=qualifyGitHubFinal(f.request,f.project,github,final);
+    if(scenario==="tree_moved_during_originals"){
+      await assert.rejects(verdict,/GITHUB_FINAL_PREVIEW_TREE_MISMATCH/);
+      continue;
+    }
+    const result=await verdict;
     assert.equal(result.status,scenario==="current"?"GITHUB_FINAL_QUALIFICATION_OBSERVED":
-      scenario==="receipt_revoked"?"GITHUB_FINAL_QUALIFICATION_RECEIPT_UNAVAILABLE":"GITHUB_FINAL_QUALIFICATION_RULE_GAPS");
-    assert.equal(calls,scenario==="wrong_app"||scenario==="receipt_revoked"?1:2);
+      scenario==="ruleset_replaced"?"GITHUB_FINAL_QUALIFICATION_RULES_CHANGED":
+        revoked?"GITHUB_FINAL_QUALIFICATION_RECEIPT_UNAVAILABLE":"GITHUB_FINAL_QUALIFICATION_RULE_GAPS");
+    assert.equal(pulls,scenario==="wrong_app"||scenario==="receipt_revoked"?1:2);
     assert.equal(result.release_authorized,false);assert.equal(result.check_published,false);
   }
 });

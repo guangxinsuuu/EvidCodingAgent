@@ -1,6 +1,7 @@
 import {validateFinalCandidateScope,type FinalCandidateScope,
   type ProtectedFinalStore} from "@egap/verify-runtime/protected-final";
 import type {ProtectedFinalReleaseApprovals} from "@egap/verify-runtime/protected-final-release";
+import {digest} from "@egap/verify-runtime/review-inputs";
 import type {ProjectReviewAdmission} from "@egap/verify-runtime";
 import {GitHubAppError} from "./errors.js";
 import type {GitHubClient,GitHubMergeGroupProof,GitHubPullRequestMergeProof} from "./github.js";
@@ -82,8 +83,7 @@ export async function previewGitHubFinal(request:FinalPreviewRequest,project:Pro
 
 /**
  * GitHub 安装 → 准确候选和 Final 收据 → 独立发布者的生效规则 → 原件与签名复验。
- * 这些观察给未来发布 Worker 提供资格诊断。GitHub 与 Registry 分属两个系统，
- * 此入口没有锁定远端规则、检查绕过名单、发 Check 或消耗人员批准的权限。
+ * 原件复验可能较慢，完成后再读分支规则和准确候选。跨系统结果仍是观察，不是派发锁。
  */
 export async function qualifyGitHubFinal(request:FinalPreviewRequest,project:ProjectReviewAdmission,
   github:FinalQualificationClient,final:FinalQualificationReader) {
@@ -96,19 +96,32 @@ export async function qualifyGitHubFinal(request:FinalPreviewRequest,project:Pro
   type Policy=ReturnType<typeof assessActiveFinalBranchRules>;
   let branch:Policy|null=null;
   const checkPolicy=async(appId:string)=>assessActiveFinalBranchRules(await github.readActiveBranchRules(target.target_ref),appId,mode);
+  const policyIdentity=(value:Policy)=>digest({target_mode:value.target_mode,
+    merge_queue_observed:value.merge_queue_observed,pull_request_rule_observed:value.pull_request_rule_observed,
+    matched_contexts:value.matched_contexts.map(row=>digest(row)).sort()});
+  let rulesChanged=false;
+  let originals:Awaited<ReturnType<FinalQualificationReader["verifyPublicationOriginals"]>>|null=null;
   // 同一 App 的 Checks 写权限覆盖整个仓库。检查名隔离必须由 GitHub 规则中的独立发布者完成。
   if(receipt.status==="GITHUB_FINAL_SHADOW_MATCHED"&&publisher) {
     branch=await checkPolicy(publisher);
     if(branch.status==="GITHUB_FINAL_REQUIRED_CHECK_OBSERVED") {
       receipt=await preview();
-      if(receipt.status==="GITHUB_FINAL_SHADOW_MATCHED")branch=await checkPolicy(publisher);
+      if(receipt.status==="GITHUB_FINAL_SHADOW_MATCHED") {
+        originals=await final.verifyPublicationOriginals(captured.expected_scope,captured.decision_ref);
+        if(originals.status==="FINAL_ORIGINALS_VERIFIED") {
+          const after=await checkPolicy(publisher);
+          rulesChanged=policyIdentity(branch)!==policyIdentity(after);
+          branch=after;
+          // 再验真实合并树和 Registry，避免在慢原件读取期间更换候选或撤回决定。
+          receipt=await preview();
+        }
+      }
     }
   }
-  const originals=receipt.status==="GITHUB_FINAL_SHADOW_MATCHED"&&branch?.status==="GITHUB_FINAL_REQUIRED_CHECK_OBSERVED"?
-    await final.verifyPublicationOriginals(captured.expected_scope,captured.decision_ref):null;
   return {status:receipt.status!=="GITHUB_FINAL_SHADOW_MATCHED"?"GITHUB_FINAL_QUALIFICATION_RECEIPT_UNAVAILABLE":
     !publisher?"GITHUB_FINAL_QUALIFICATION_PUBLISHER_UNBOUND":
       branch?.status!=="GITHUB_FINAL_REQUIRED_CHECK_OBSERVED"?"GITHUB_FINAL_QUALIFICATION_RULE_GAPS":
+      rulesChanged?"GITHUB_FINAL_QUALIFICATION_RULES_CHANGED":
       originals?.status!=="FINAL_ORIGINALS_VERIFIED"?"GITHUB_FINAL_QUALIFICATION_ORIGINALS_UNAVAILABLE":
       "GITHUB_FINAL_QUALIFICATION_OBSERVED",
     receipt,branch,originals,check_published:false,release_authorized:false};
