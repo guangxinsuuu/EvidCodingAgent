@@ -141,6 +141,43 @@ test("坏图片验收只绑定 v2 发布的规则，预测失败时仍要求自�
   assert.equal(planningForBundle(bundle).compile(bundle,proposal).status,"NEEDS_REVISION");
 });
 
+test("租约接管提示只用本候选已读语法和 Runner 配置，保留独立判定",()=>{
+  const {bundle,proposal}=fixture();
+  const diff="diff:queue",window={scope:"Consumer.claim",start_line:34,end_line:55};
+  const assign=(arg:string,truncated=false)=>({kind:"ASSIGN",line:41,enclosing:[],expression_truncated:truncated,
+    expression:`claimed = r.xautoclaim(QUEUE_KEY, CONSUMER_GROUP, self.name, ${arg}, start_id=self.cursor, count=1)`});
+  const material:Material={kind:"STATIC_SOURCE_STRUCTURE",material_ref:"structure:queue",title:"接管分支",
+    path:String(bundle.changes[0]!.path),git_commit:bundle.candidate_sha,sha256:"",content:""};
+  bundle.changes[0]!.source_structure_material_ref=material.material_ref;
+  bundle.materials.push(material);
+  const state={candidate_epoch:1,read_receipts:[]} as unknown as RunState;
+  const update=(candidate:string,truncated=false)=>{
+    const lines=[{schema_version:1},{side:"baseline"},window,assign("settings.worker_lease_ms"),
+      {side:"candidate"},{same_baseline_rows:[1,1]},assign(candidate,truncated)];
+    material.content=lines.map(row=>JSON.stringify(row)).join("\n");
+    material.sha256=sha(material.content);
+    state.read_receipts=[{status:"COMPLETED",candidate_epoch:1,receipt_ref:"read:queue",material_ref:material.material_ref,
+      source_sha256:material.sha256,fragment_sha256:material.sha256,git_commit:material.git_commit,
+      start_line:1,end_line:lines.length,content:material.content}];
+    return investigatedCapabilityImpacts(bundle,state,diff);
+  };
+  const [extended]=update("settings.worker_lease_ms + 60000");
+  assert.equal(extended?.capability_ref,contract.capability_ref);
+  assert.deepEqual(extended?.baseline,{line:41,expression:"settings.worker_lease_ms",min_idle_ms:750});
+  assert.deepEqual(extended?.candidate,{line:41,expression:"settings.worker_lease_ms + 60000",min_idle_ms:60750});
+  assert.equal(extended?.fixture_observation_window_ms,15000);
+  assert.equal(extended?.candidate_threshold_exceeds_window,true);
+  assert.equal(extended?.sets_candidate_forecast,false);
+  assert.equal(update("settings.worker_lease_ms * 2")[0]?.candidate_threshold_exceeds_window,false);
+  assert.deepEqual(update("settings.worker_lease_ms + jitter()"),[]);
+  assert.deepEqual(update("settings.worker_lease_ms - 900"),[]);
+  assert.deepEqual(update("settings.worker_lease_ms + 60000",true),[]);
+  update("settings.worker_lease_ms + 60000");
+  state.read_receipts[0]!.candidate_epoch=0;
+  assert.deepEqual(investigatedCapabilityImpacts(bundle,state,diff),[]);
+  assert.equal(planningForBundle(bundle).compile(bundle,proposal).dispatch_qualified,false);
+});
+
 test("坏图优先观察提示绑定已读异常路径，保留可选的相邻租约实验",()=>{
   const {bundle}=fixture(),pack=installedBusinessPack("ml-inference","local-advisory.v2");
   const capability=JSON.parse(readFileSync(new URL("../../../protocols/verify-agent/capabilities/ml-invalid-image-plan.v1.json",

@@ -8,9 +8,8 @@ const root = new URL("../../../../", import.meta.url);
 const read = (name:string)=>readFileSync(new URL(name,root),"utf8");
 const readSpec = (name:string)=>freezeInstalledContract(JSON.parse(read(name)) as Json);
 
-/** 只定位两侧异常分支的结果写入。原件里的语法坐标只能说明优先看哪一种测试。 */
-export function invalidImageSourceImpact(structure:Material):Json|undefined {
-  if(structure.path!=="sut/ml-inference/src/inference_service/worker/main.py")return;
+/** 展开装配器对相同源码结构行的引用，供业务能力分别检查 B 和 C 的确切语法。 */
+function comparedSource(structure:Material) {
   try {
     const rows=structure.content.trimEnd().split("\n").map(line=>JSON.parse(line) as Json);
     const baseline=rows.findIndex(row=>row.side==="baseline"),candidate=rows.findIndex(row=>row.side==="candidate");
@@ -21,31 +20,80 @@ export function invalidImageSourceImpact(structure:Material):Json|undefined {
         (bounds[0] as number)>=1&&(bounds[1] as number)>=(bounds[0] as number)&&(bounds[1] as number)<=base.length?
         base.slice(Number(bounds[0])-1,Number(bounds[1])):[row];
     });
-    const locate=(side:Json[])=>{
-      const run=side.find(row=>row.scope==="run_once"&&Number.isSafeInteger(row.start_line)&&Number.isSafeInteger(row.end_line));
-      if(!run)return;
-      const matches=side.filter(row=>row.kind==="CHANGED_CALL"&&Number.isSafeInteger(row.line)&&Number(row.line)>=Number(run.start_line)&&
-        Number(row.line)<=Number(run.end_line)&&typeof row.expression==="string"&&row.expression.startsWith("owner.update(")&&
-        row.expression_truncated===false&&Array.isArray(row.enclosing)&&row.enclosing.some(branch=>branch?.branch==="EXCEPT_BODY"));
-      return matches.length===1?matches[0]:undefined;
-    };
-    const prior=locate(base),updated=locate(head);
-    if(!prior||!updated||prior.expression===updated.expression)return;
-    const onlyChangedCall=(marker:Json,call:Json)=>marker.changes_truncated===false&&
-      Array.isArray(marker.changed_source_lines)&&marker.changed_source_lines.length===1&&marker.changed_source_lines[0]===call.line;
-    return {requirement_ref:"ML.INVALID_IMAGE",observation_field:"input_handled_and_entry_settled",
-      baseline_line:prior.line,candidate_line:updated.line,
-      sole_changed_operation:onlyChangedCall(rows[baseline]!,prior)&&onlyChangedCall(rows[candidate]!,updated),
-      observed_change:"run_once changes a job result update inside an exception handler. The malformed input and healthy control directly exercise that result boundary.",
-      reachability:"STATIC_SOURCE_SCOPE_ONLY"};
+    return {base,head,baseMarker:rows[baseline]!,headMarker:rows[candidate]!};
   } catch {return;}
+}
+
+/** 只定位两侧异常分支的结果写入。原件里的语法坐标只能说明优先看哪一种测试。 */
+export function invalidImageSourceImpact(structure:Material):Json|undefined {
+  if(structure.path!=="sut/ml-inference/src/inference_service/worker/main.py")return;
+  const source=comparedSource(structure);
+  if(!source)return;
+  const locate=(side:Json[])=>{
+    const run=side.find(row=>row.scope==="run_once"&&Number.isSafeInteger(row.start_line)&&Number.isSafeInteger(row.end_line));
+    if(!run)return;
+    const matches=side.filter(row=>row.kind==="CHANGED_CALL"&&Number.isSafeInteger(row.line)&&Number(row.line)>=Number(run.start_line)&&
+      Number(row.line)<=Number(run.end_line)&&typeof row.expression==="string"&&row.expression.startsWith("owner.update(")&&
+      row.expression_truncated===false&&Array.isArray(row.enclosing)&&row.enclosing.some(branch=>branch?.branch==="EXCEPT_BODY"));
+    return matches.length===1?matches[0]:undefined;
+  };
+  const prior=locate(source.base),updated=locate(source.head);
+  if(!prior||!updated||prior.expression===updated.expression)return;
+  const onlyChangedCall=(marker:Json,call:Json)=>marker.changes_truncated===false&&
+    Array.isArray(marker.changed_source_lines)&&marker.changed_source_lines.length===1&&marker.changed_source_lines[0]===call.line;
+  return {requirement_ref:"ML.INVALID_IMAGE",observation_field:"input_handled_and_entry_settled",
+    baseline_line:prior.line,candidate_line:updated.line,
+    sole_changed_operation:onlyChangedCall(source.baseMarker,prior)&&onlyChangedCall(source.headMarker,updated),
+    observed_change:"run_once changes a job result update inside an exception handler. The malformed input and healthy control directly exercise that result boundary.",
+    reachability:"STATIC_SOURCE_SCOPE_ONLY"};
+}
+
+const reclaimAssignment=/^claimed = r\.xautoclaim\(QUEUE_KEY, CONSUMER_GROUP, self\.name, (settings\.worker_lease_ms(?: [*+-] [0-9]+)?|[0-9]+), start_id=self\.cursor, count=1\)$/;
+
+/**
+ * 已读源码结构 → Consumer.claim 的 Redis idle 门槛 → 与本地 Runner 观察窗并列。
+ * 只计算白名单整数字面式，复杂表达式、间接调用或多条匹配交给 Agent 调查。
+ * Redis 的 idle 时钟起点与 Runner 见证原任务的时钟起点可能不同，数值比较只指导实验。
+ */
+function leaseReclaimTimingImpact(structure:Material,fixture:Json):Json|undefined {
+  if(structure.path!=="sut/ml-inference/src/inference_service/worker/queue.py")return;
+  const source=comparedSource(structure),lease=fixture.worker_lease_ms,seconds=fixture.observation_seconds;
+  if(!source||typeof lease!=="number"||!Number.isSafeInteger(lease)||lease<=0||
+    typeof seconds!=="number"||!Number.isSafeInteger(seconds*1000)||seconds<=0)return;
+  const deadline=seconds*1000;
+  const threshold=(side:Json[])=>{
+    const scopes=side.filter(row=>row.scope==="Consumer.claim"&&Number.isSafeInteger(row.start_line)&&Number.isSafeInteger(row.end_line));
+    if(scopes.length!==1)return;
+    const claim=scopes[0]!;
+    const assignments=side.filter(row=>row.kind==="ASSIGN"&&row.expression_truncated===false&&
+      Array.isArray(row.enclosing)&&row.enclosing.length===0&&Number.isSafeInteger(row.line)&&
+      Number(row.line)>=Number(claim.start_line)&&Number(row.line)<=Number(claim.end_line)&&
+      typeof row.expression==="string"&&row.expression.startsWith("claimed = r.xautoclaim("));
+    if(assignments.length!==1)return;
+    const row=assignments[0]!,expression=reclaimAssignment.exec(String(row.expression))?.[1];
+    if(!expression)return;
+    const [operand,operator,value]=expression.split(" ");
+    let idleMs=operand==="settings.worker_lease_ms"?lease:Number(operand);
+    if(operator==="*")idleMs*=Number(value);
+    if(operator==="+")idleMs+=Number(value);
+    if(operator==="-")idleMs-=Number(value);
+    if(!Number.isSafeInteger(idleMs)||idleMs<0)return;
+    return {line:row.line,expression,min_idle_ms:idleMs};
+  };
+  const baseline=threshold(source.base),candidate=threshold(source.head);
+  if(!baseline||!candidate||baseline.expression===candidate.expression)return;
+  return {kind:"LEASE_RECLAIM_TIMING",requirement_ref:"ML.JOB_RECOVERY",observation_field:"accepted_job_completed_by_deadline",
+    baseline,candidate,fixture_lease_ms:lease,fixture_observation_window_ms:deadline,
+    candidate_threshold_exceeds_window:candidate.min_idle_ms>deadline,
+    reachability:"STATIC_SOURCE_SCOPE_ONLY",sets_candidate_forecast:false,
+    observed_change:"XAUTOCLAIM uses the minimum Redis entry idle time. Compare both thresholds to the observation window before forecasting. The Redis idle clock can start before the Runner's window. Observe the original Job and entry at the deadline and use the fresh Job to check the healthy path."};
 }
 
 /** 同一阶段编译器接收已安装的 ML 合同与独立断言；原生派发仍由另一入口准入。 */
 function mlPhase(options:{
   installation:string; rule:string; contract:string; assertion:string; catalogRevision?:string;
   scope:string; invalidCaseCode:string; invalidCaseMessage:string;
-  describeSourceImpact?:InstalledPlanningCapability["describeSourceImpact"];
+  describeSourceImpact?:(structure:Material,fixture:Json)=>Json|undefined;
 }):InstalledPlanningCapability {
   const contract=readSpec(options.contract),policy=readSpec(options.assertion),ruleDigest=sha(read(options.rule));
   const installation=new URL(options.installation,root);
@@ -68,7 +116,7 @@ function mlPhase(options:{
   return {
     contract,sourceScope:"DECLARED_PHASE_RELATION",
     ...(options.catalogRevision?{catalogRevision:options.catalogRevision}:{}),
-    ...(options.describeSourceImpact?{describeSourceImpact:options.describeSourceImpact}:{}),
+    ...(options.describeSourceImpact?{describeSourceImpact:(structure:Material)=>options.describeSourceImpact!(structure,contract.fixture as Json)}:{}),
     verifyInstalledSource() {
       const binding=readBusinessPackInstallation(installation,root,{
         knowledge:[options.rule],execution:[options.contract],acceptance:[options.assertion]});
@@ -114,6 +162,7 @@ export const mlInferencePlanning=new PlanningCapabilityRegistry([
     installation:"config/ml-inference-business-pack.v1.json",rule:"registry/packs/ml-inference/lease-recovery.txt",
     contract:"protocols/verify-agent/capabilities/ml-lease-recovery-plan.v1.json",
     assertion:"protocols/verify-agent/assertions/ml-lease-recovery.v1.json",
+    describeSourceImpact:leaseReclaimTimingImpact,
     scope:"A fixed image is accepted by the Gateway. With an abandoned lease, a replacement worker must complete the original Job and settle that stream entry. The healthy profile checks a new request through the same service.",
     invalidCaseCode:"ML_RECOVERY_REQUIRES_ABANDONED_LEASE",
     invalidCaseMessage:"将原租约被遗弃的 Job 作为主实验，保留新请求在健康 Worker 的运行作为对照。",

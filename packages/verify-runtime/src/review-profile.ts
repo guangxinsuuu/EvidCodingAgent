@@ -317,8 +317,9 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
           selection_status:"NO_CHANGED_ENTRYPOINT_IN_THIS_TASK",execution_authorized:false} : c), current_selection: selected ? cycle.selection : null,
       source_investigation: bundle.changes.map(c=>{
         const diffRef=String(c.diff_material_ref),source=sourceInvestigation(bundle,state,diffRef);
-        if(selected||source.status!=="READ_COMPLETE")return source;
-        const impacts=investigatedCapabilityImpacts(bundle,state,diffRef);
+        if(source.status!=="READ_COMPLETE"||selected&&selected.diff_ref!==diffRef)return source;
+        const impacts=investigatedCapabilityImpacts(bundle,state,diffRef)
+          .filter(impact=>!selected||impact.capability_ref===selected.capability_ref);
         return impacts.length?{...source,impact_signals:impacts}:source;
       }),
       investigation_focus:investigationReadingFocus(bundle,state,grounded),
