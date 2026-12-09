@@ -42,6 +42,36 @@ def observed_test_value(comparison, expected):
     return "SCOPED_TEST_VALUE_OBSERVED"
 
 
+def recorded_planning_progress(snapshot, target, requirement):
+    """区分方向选中、草案编译和实际接受。状态与已应用模型提案、原动作回执须相互印证。"""
+    state = snapshot["run"]["state"]
+    cycle = state.get("review_cycle") or {}
+    applied = [call["proposal"] for call in snapshot["calls"] if call["status"] == "COMPLETED" and call["applied"]]
+    operations = snapshot["operations"]
+
+    def operation(record, action, status):
+        proposal = record.get("proposal")
+        if not isinstance(proposal, dict) or proposal.get("action_kind") != action or proposal not in applied:
+            return None
+        matches = [row["result"] for row in operations if row["proposal_id"] == proposal.get("proposal_id")
+                   and row["proposal"] == proposal and row["status"] == status]
+        return matches[0] if len(matches) == 1 and isinstance(matches[0], dict) else None
+
+    selection = cycle.get("selection") or {}
+    chose = operation(selection, "SELECT_CAPABILITY", "COMPLETED")
+    selected = bool(selection.get("status") == "BOUND_CAPABILITY" and chose and chose.get("status") == "CAPABILITY_SELECTED"
+                    and chose.get("selection") == selection)
+    draft = cycle.get("draft") or {}
+    draft_status = draft.get("status")
+    drafted = operation(draft, "PLAN_DRAFT", "REJECTED" if draft_status == "NEEDS_REVISION" else "COMPLETED")
+    bound = bool(draft_status in {"NEEDS_REVISION", "BOUND_PLAN"} and drafted and drafted.get("status") == draft_status
+                 and drafted.get("draft_ref") == draft.get("ref") and drafted.get("draft_digest") == draft.get("digest"))
+    capability = selection.get("capability_ref") if selected else None
+    return {"recorded_selection": capability, "target_match_at_selection": (
+        capability == target and selection.get("requirement_ref") == requirement if selected else None),
+        "recorded_draft_status": draft_status if bound else None, "stop_reason": state.get("stop_reason")}
+
+
 def evaluate(args):
     """私有评估标准 → 已冻结的原 Run 与已接受计划 → 可选原许可 QA。无产品或模型调用。"""
     rubric = json.loads(read_private(within_assets(args.rubric), limit=8192))
@@ -67,6 +97,7 @@ def evaluate(args):
               "run_id": args.run_id, "baseline_sha": rubric["baseline_sha"], "candidate_sha": rubric["candidate_sha"],
               "rubric_digest": digest(rubric), "required_capability": rubric["target_capability"], "requirement_ref": requirement,
               "model_call_statuses": [row["status"] for row in snapshot["calls"]], "permits_observed": permits,
+              "planning_progress": recorded_planning_progress(snapshot, rubric["target_capability"], requirement),
               "native_observation": "NOT_EVALUATED", "forecast_matches": None, "current_candidate_coverage": [],
               "business_execution_authorized": False, "final_eligible": False, "release_authorized": False}
     if state["status"] != "PLANNED":

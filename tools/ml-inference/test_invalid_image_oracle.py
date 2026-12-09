@@ -3,7 +3,7 @@ from copy import deepcopy
 import unittest
 
 from invalid_image_oracle import assess, observe
-from evaluate_selection import observed_test_value
+from evaluate_selection import observed_test_value, recorded_planning_progress
 
 
 FIXTURE = {"observation_seconds": 15, "valid_control_prediction_count": 5}
@@ -21,6 +21,31 @@ def side(job_prefix):
 
 
 class InvalidImageOracleTest(unittest.TestCase):
+    def test_timed_out_closure_preserves_prior_verified_planning_progress(self):
+        selection_proposal = {"proposal_id": "select", "action_kind": "SELECT_CAPABILITY"}
+        draft_proposal = {"proposal_id": "draft", "action_kind": "PLAN_DRAFT"}
+        capability, requirement = "experiment.ml_invalid_image_settlement", "ML.INVALID_IMAGE"
+        selection = {"status": "BOUND_CAPABILITY", "proposal": selection_proposal, "capability_ref": capability,
+                     "requirement_ref": requirement}
+        draft = {"status": "BOUND_PLAN", "proposal": draft_proposal, "ref": "draft:original", "digest": "a" * 64}
+        snapshot = {"run": {"state": {"status": "BLOCKED", "stop_reason": "MODEL_EXECUTION_UNCERTAIN",
+                                     "review_cycle": {"selection": selection, "draft": draft}}},
+                    "calls": [{"status": "COMPLETED", "applied": True, "proposal": proposal}
+                              for proposal in (selection_proposal, draft_proposal)],
+                    "operations": [{"proposal_id": "select", "proposal": selection_proposal, "status": "COMPLETED",
+                                    "result": {"status": "CAPABILITY_SELECTED", "selection": deepcopy(selection)}},
+                                   {"proposal_id": "draft", "proposal": draft_proposal, "status": "COMPLETED",
+                                    "result": {"status": "BOUND_PLAN", "draft_ref": draft["ref"], "draft_digest": draft["digest"]}}]}
+        result = recorded_planning_progress(snapshot, capability, requirement)
+        self.assertEqual(result, {"recorded_selection": capability, "target_match_at_selection": True,
+                                  "recorded_draft_status": "BOUND_PLAN", "stop_reason": "MODEL_EXECUTION_UNCERTAIN"})
+        snapshot["calls"][0]["applied"] = False
+        draft["digest"] = "b" * 64
+        result = recorded_planning_progress(snapshot, capability, requirement)
+        self.assertIsNone(result["recorded_selection"])
+        self.assertIsNone(result["target_match_at_selection"])
+        self.assertIsNone(result["recorded_draft_status"])
+
     def test_evaluation_requires_reference_witness_even_if_model_forecasts_match(self):
         expected = "SCOPED_INVALID_IMAGE_BEHAVIOR_REGRESSION"
         actual = {"baseline": {"main": True, "control": True}, "candidate": {"main": False, "control": True}}
