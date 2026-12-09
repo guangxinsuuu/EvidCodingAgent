@@ -14,7 +14,7 @@ function record(value:unknown):value is Json {return value!==null&&typeof value=
  * 返回内容只用于人工评审，不能安装为已有 C0 批准、调用 Codex 或签发 C2 实验许可。
  */
 export function buildRepairFollowUpDraft(task:RepairRecheckReviewBundle,prior:PhaseRepairBrief,
-  state:RunState,snapshot:Pick<AuditSnapshot,"calls"|"operations">,sourceProof:unknown):Json {
+  state:RunState,snapshot:Pick<AuditSnapshot,"calls"|"operations">,sourceProof:unknown) {
   const source=task.repair_recheck_source,recheck=repairRecheckReadStatus(task,state);
   requireThat(source.schema_version===3&&recheck.status==="REPAIR_RECHECK_READ_COMPLETE"&&
     recheck.business_verdict==="SCOPED_RECOVERY_REGRESSION"&&
@@ -49,14 +49,17 @@ export function buildRepairFollowUpDraft(task:RepairRecheckReviewBundle,prior:Ph
     const qa:unknown=JSON.parse(material.content);
     requireThat(record(qa)&&record(qa.observation)&&record(qa.observation.facts),"REPAIR_RECHECK_FOLLOWUP_QA_REQUIRED");
     const {recovered_same_job,original_entry_pending,original_job_status,fresh_done,observed_seconds_after_loss}=qa.observation.facts;
+    requireThat(typeof recovered_same_job==="boolean"&&typeof original_entry_pending==="boolean"&&typeof original_job_status==="string"&&
+      typeof fresh_done==="boolean"&&typeof observed_seconds_after_loss==="number"&&Number.isFinite(observed_seconds_after_loss),
+      "REPAIR_RECHECK_FOLLOWUP_QA_REQUIRED");
     return [side,{recovered_same_job,original_entry_pending,original_job_status,fresh_done,observed_seconds_after_loss}];
   }));
   const body={schema_version:1,kind:"PROPOSED_FOLLOWUP_REPAIR",authority:"LOCAL_INDEPENDENT_RECHECK",
     review_run_id:source.review_run_id,review_bundle_digest:digest(task),original_finding_run_id:prior.review_run_id,
     source_finding_ref:source.finding_ref,original_repair_brief_digest:prior.brief_digest,
-    project:prior.project,source:{...prior.source,candidate:source.candidate},previous_repair_input:source.repair_input,
+    project:prior.project,source:{...prior.source,candidate:{...source.candidate}},previous_repair_input:{...source.repair_input},
     proposed_source_paths:[{path:sourceProof.source_path,candidate_sha256:sourceProof.source_sha256,
-      diff_material_ref:delta.material_ref,diff_sha256:delta.sha256}],
+      diff_material_ref:delta.material_ref,diff_sha256:delta.sha256}] as const,
     recurrence:{requirement_ref:source.requirement_ref,obligation_ref:source.obligation_ref,verdict:recheck.business_verdict,
       experiment_run_id:source.experiment_run_id,permit_id:source.permit_id,evidence_digest:source.evidence_digest,
       subject_digest:source.subject_digest,observations,evidence:source.materials,root_cause:"NOT_ESTABLISHED"},
@@ -65,4 +68,24 @@ export function buildRepairFollowUpDraft(task:RepairRecheckReviewBundle,prior:Ph
     repair_authorized:false,final_eligible:false,release_authorized:false};
   const fingerprint=digest(body);
   return {...body,brief_ref:"repair-followup:"+fingerprint,brief_digest:fingerprint};
+}
+
+type RepairFollowUpDraft=ReturnType<typeof buildRepairFollowUpDraft>;
+type FollowUpBasis=Pick<RepairFollowUpDraft,"brief_ref"|"brief_digest"|"previous_repair_input"|"recurrence"|
+  "model_review_status"|"model_unknown_calls"|"model_reconciliation_required">;
+export type LocalRepairBrief=PhaseRepairBrief & {readonly follow_up?:FollowUpBasis};
+
+/** 授权对象继续使用同一个领域协议。新范围的审批身份来自 C1 审查，而非原 C0 的批准。 */
+export function followUpApprovalBrief(prior:PhaseRepairBrief,draft:RepairFollowUpDraft):LocalRepairBrief {
+  const {brief_ref:_ref,brief_digest:_digest,...initial}=prior;
+  const {brief_ref,brief_digest,previous_repair_input,recurrence,model_review_status,model_unknown_calls,model_reconciliation_required}=draft;
+  const {baseline,candidate}=recurrence.observations;
+  requireThat(baseline?.recovered_same_job===true&&candidate?.recovered_same_job===false,
+    "REPAIR_RECHECK_FOLLOWUP_QA_REQUIRED");
+  const body={...initial,review_run_id:draft.review_run_id,review_bundle_digest:draft.review_bundle_digest,source:draft.source,
+    proposed_source_paths:draft.proposed_source_paths,
+    finding:{...prior.finding,observed:{baseline:baseline.recovered_same_job,candidate:candidate.recovered_same_job}},
+    follow_up:{brief_ref,brief_digest,previous_repair_input,recurrence,model_review_status,model_unknown_calls,model_reconciliation_required}};
+  const fingerprint=digest(body);
+  return {...body,brief_ref:"repair-brief:"+fingerprint,brief_digest:fingerprint};
 }

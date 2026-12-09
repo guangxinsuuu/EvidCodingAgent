@@ -2,7 +2,7 @@ import {createHash,randomUUID} from "node:crypto";
 import type {Pool,PoolClient} from "pg";
 import {digest} from "@egap/verify-runtime/review-inputs";
 import {ReviewError,type Actor} from "./types.js";
-import type {PhaseRepairBrief} from "./repair-brief.js";
+import type {LocalRepairBrief} from "./repair-follow-up.js";
 
 export interface LocalRepairPolicy {
   approver_actor_id:string;
@@ -14,7 +14,7 @@ export interface LocalRepairPolicy {
 export interface RepairReviewObject {
   schema_version:1;
   action:"LOCAL_ISOLATED_CODE_REPAIR";
-  brief:PhaseRepairBrief;
+  brief:LocalRepairBrief;
   approver_actor_id:string;
   allowed_paths:readonly string[];
   approval_ttl_seconds:number;
@@ -22,7 +22,7 @@ export interface RepairReviewObject {
   approved_provider?:LiveRepairProvider;
   release_authorized:false;
 }
-interface Installation {id:string;object:RepairReviewObject;readCurrent:()=>Promise<PhaseRepairBrief>}
+interface Installation {id:string;object:RepairReviewObject;readCurrent:()=>Promise<LocalRepairBrief>}
 type Decision="APPROVED"|"REJECTED";
 interface DecisionRecord {
   decision:Decision;actor_ref:string;reason:string;recorded_at:string;expires_at:string|null;
@@ -126,7 +126,7 @@ export function validateLocalRepairPolicy(value:unknown):LocalRepairPolicy {
   return value as unknown as LocalRepairPolicy;
 }
 
-function makeReviewObject(brief:PhaseRepairBrief,policyInput:LocalRepairPolicy):RepairReviewObject {
+function makeReviewObject(brief:LocalRepairBrief,policyInput:LocalRepairPolicy):RepairReviewObject {
   const policy=validateLocalRepairPolicy(policyInput);
   const {brief_ref,brief_digest,...basis}=brief;
   requireThat(brief.kind==="PROPOSED_REPAIR_BRIEF"&&brief.authority==="LOCAL_SCOPED_VERIFICATION"&&
@@ -203,7 +203,7 @@ export class RepairApprovalStore {
   }
 
   /** 只供受信启动器安装。重复加载同一对象不创建新批准，也不改预算或恢复已撤销对象。 */
-  async install(readCurrent:()=>Promise<PhaseRepairBrief>,policy:LocalRepairPolicy,expectedId?:string):Promise<string> {
+  async install(readCurrent:()=>Promise<LocalRepairBrief>,policy:LocalRepairPolicy,expectedId?:string):Promise<string> {
     const reviewed=makeReviewObject(await readCurrent(),policy),id=digest(reviewed);
     requireThat(expectedId===undefined||id===expectedId,"REPAIR_REVIEW_OBJECT_CONFLICT");
     await this.tx(async c=>{
@@ -230,7 +230,7 @@ export class RepairApprovalStore {
   }
   hasReviews(actor:Actor):boolean {return [...this.installed.values()].some(target=>this.visible(target,actor));}
   private async fresh(target:Installation):Promise<void> {
-    let verified:PhaseRepairBrief;
+    let verified:LocalRepairBrief;
     try {verified=await target.readCurrent();}
     catch {throw new ReviewError("REPAIR_SOURCE_UNVERIFIED",409);}
     requireThat(digest(verified)===digest(target.object.brief),"REPAIR_SOURCE_CHANGED");

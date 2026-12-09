@@ -13,12 +13,13 @@ export interface CodingInput {
   deadline:string;
   dispatch_id:string;
   comparison?:{baseline_commit:string;repair_input_commit:string;files:ApprovedComparisonDelta[];
-    retained_assertion:unknown;original_evidence_digest:string};
+    retained_assertion:unknown;original_evidence_digest:string;
+    previous_repair?:{input_commit:string;verdict:string;observations:unknown;evidence_digest:string}};
   recordProviderEvidence(kind:"launch"|"model-request"|"model-response"|"cleanup",value:unknown):Promise<void>;
 }
 export interface CodingProposalPort {
   identity:RepairDispatchReceipt["provider"];
-  readonly sourceContext?:"VERSIONED_DIFF_V1";
+  readonly sourceContext?:"VERSIONED_DIFF_V1"|"VERSIONED_FOLLOWUP_V1";
   propose(input:CodingInput,signal:AbortSignal):Promise<{proposal:unknown;usage:RepairDispatchReceipt["usage"]}>;
 }
 /** 适配器可能已收取模型回执，但后续的提案格式或沙盒终态失败。原消耗独立结算。 */
@@ -73,7 +74,7 @@ async function recoverReceipt(store:RepairApprovalStore,request:RepairReservatio
 }
 
 /**
- * 授权 → 精确 C0 对象 → 单次派发 → 结构化提案 → 可信 Git 收集器。模型不访问
+ * 授权 → 精确修复输入对象 → 单次派发 → 结构化提案 → 可信 Git 收集器。模型不访问
  * 工作库、最终验收资产或发布接口。进程重启只回读同一尝试，无法自动重发。
  */
 export async function runLocalRepair(store:RepairApprovalStore,approvalId:string,sourceCheckout:string,
@@ -83,6 +84,9 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
     usage:{input_tokens:null,output_tokens:null},business_verified:false,release_authorized:false});
   const reviewed=store.executionObject(approvalId);
   assertRepairProvider(reviewed,providerIdentity);
+  // 新材料范围需要由当前批准明确绑定。旧编码通道不能读取后续复验原件。
+  if(Boolean(reviewed.brief.follow_up)!==(provider.sourceContext==="VERSIONED_FOLLOWUP_V1"))
+    throw new Error("REPAIR_FOLLOWUP_PROVIDER_CONTEXT_MISMATCH");
   const request=localRepairReservation(reviewed);
   const attemptFolder=path.join(artifactRoot,request.attempt_id);
   const settled=await store.outcome(request);
@@ -98,9 +102,13 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
   const scratch=await mkdtemp(path.join(artifactRoot,".repair-input-"));
   try {
     const workspace=await prepareRepairWorkspace(scratch,sourceCheckout,reviewed);
-    const comparison=provider.sourceContext==="VERSIONED_DIFF_V1"?{baseline_commit:workspace.baseline,repair_input_commit:workspace.parent,
+    const latest=reviewed.brief.follow_up;
+    // 追加上轮独立实验的事实，让编码器以当前 C1 作修复输入。历史 C0 判断留作来源。
+    const comparison=provider.sourceContext?{baseline_commit:workspace.baseline,repair_input_commit:workspace.parent,
       files:await readApprovedComparison(workspace),retained_assertion:reviewed.brief.recheck.acceptance_assertion,
-      original_evidence_digest:reviewed.brief.recheck.evidence_digest}:undefined;
+      original_evidence_digest:reviewed.brief.recheck.evidence_digest,
+      ...(latest?{previous_repair:{input_commit:latest.previous_repair_input.commit,verdict:String(latest.recurrence.verdict),
+        observations:latest.recurrence.observations,evidence_digest:latest.recurrence.evidence_digest}}:{})}:undefined;
     const dispatch=await store.beginDispatch(request,providerIdentity);
     if(!dispatch.dispatch_authorized)return {state:"POSSIBLY_IN_FLIGHT",attempt_id:request.attempt_id,dispatch_id:dispatch.dispatch_id} as const;
     if(!dispatch.dispatch_id||!dispatch.max_run_until)throw new Error("REPAIR_DISPATCH_RECEIPT_INVALID");

@@ -56,7 +56,7 @@ export interface RepairEdits {
 type CandidateProposal=Extract<RepairAttemptResult,{status:"CANDIDATE_PROPOSED"}>;
 interface CandidateBinding {attempt_id:string;dispatch_id:string;reviewed_object_digest:string}
 /**
- * 修复从批准的 C0 开始。在受信临时区只导入 B/C0 的本地 Git 对象，永不 checkout
+ * 修复从批准的输入候选开始。在受信临时区只导入基线与当前候选的 Git 对象，永不 checkout
  * 候选代码或运行 Git hooks。编码器收的是逐文件已核验的内容，看不到对象区和历史。
  */
 export async function prepareRepairWorkspace(directory:string,sourceCheckout:string,review:RepairReviewObject):Promise<RepairWorkspace> {

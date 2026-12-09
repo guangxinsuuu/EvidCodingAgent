@@ -10,6 +10,7 @@ import {PHASE_WORKER_ROOT} from "./phase-result-worker.js";
 import {localRepairReservation,RepairApprovalStore,repairApprovalId,validateLocalRepairPolicy} from "./repair-approvals.js";
 import {exportPhaseRepairBrief} from "./repair-brief.js";
 import {prepareLocalRepairRecheck} from "./repair-recheck.js";
+import {runLocalRepairRecheckReview} from "./repair-recheck-worker.js";
 import {runLocalRepair} from "./repair-worker.js";
 import {ReviewStore} from "./store.js";
 
@@ -17,10 +18,10 @@ function exact(value:unknown,keys:readonly string[]):boolean{
   return !!value&&typeof value==="object"&&!Array.isArray(value)&&Object.keys(value).length===keys.length&&
     keys.every(key=>Object.hasOwn(value,key));
 }
-interface RepairConfig {
-  schema_version:1;provider:LocalCodexConfig;phase_worker_config_file:string;workbench_dsn_file:string;
+type RepairConfig = {
+  provider:LocalCodexConfig;workbench_dsn_file:string;
   source_checkout:string;attempt_root:string;policy:unknown;approval_id:string;
-}
+}&({schema_version:1;phase_worker_config_file:string}|{schema_version:2;repair_recheck_worker_config_file:string});
 
 /**
  * identify 只返回供 Workbench 登记的通道身份。run 从私有配置重装同一审阅对象，
@@ -33,9 +34,10 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
   const filename=path.resolve(argv[2]!),read=async(name:string)=>
     (await readPhasePrivateFile(path.resolve(path.dirname(filename),name),65536)).toString("utf8").trim();
   const config:RepairConfig=JSON.parse(await read(filename));
+  const followUp=config?.schema_version===2;
   const fields=["schema_version","provider",...(argv[0]==="identify"?[]:[
-    "phase_worker_config_file","workbench_dsn_file","source_checkout","attempt_root","policy","approval_id"])];
-  if(!exact(config,fields)||config.schema_version!==1||!exact(config.provider,["docker_binary","docker_socket","image_id","model",
+    followUp?"repair_recheck_worker_config_file":"phase_worker_config_file","workbench_dsn_file","source_checkout","attempt_root","policy","approval_id"])];
+  if(!exact(config,fields)||(config.schema_version!==1&&!followUp)||!exact(config.provider,["docker_binary","docker_socket","image_id","model",
     ...(config.provider?.source_context!==undefined?["source_context"]:[])])||
     !exact(config.provider.model,["endpoint","name","digest","timeoutMs","maxOutputTokens",...(config.provider.model?.seed!==undefined?["seed"]:[])]))
     throw new Error("REPAIR_CODEX_CONFIG_INVALID");
@@ -51,20 +53,32 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
   const dsn=await read(config.workbench_dsn_file);
   assertLocalDatabase(dsn);
   process.chdir(PHASE_WORKER_ROOT);
-  const input=await loadPhaseResultWorker(path.resolve(path.dirname(filename),config.phase_worker_config_file));
+  const resolveSource=(name:string)=>{
+    if(typeof name!=="string"||!name.trim())throw new Error("REPAIR_CODEX_CONFIG_INVALID");
+    return path.resolve(path.dirname(filename),name);
+  };
+  const input=config.schema_version===1?await loadPhaseResultWorker(resolveSource(config.phase_worker_config_file)):undefined;
+  const followUpFile=config.schema_version===2?resolveSource(config.repair_recheck_worker_config_file):undefined;
+  const currentFollowUp=()=>runLocalRepairRecheckReview(followUpFile!,"load-follow-up",new AbortController().signal);
   const workbench=new ReviewStore(dsn);
   try{
     const approvals=new RepairApprovalStore(workbench.pool);
     await approvals.migrate();
-    const id=await approvals.install(()=>exportPhaseRepairBrief(input),policy,config.approval_id);
+    const id=await approvals.install(async()=>input?exportPhaseRepairBrief(input):(await currentFollowUp()).brief,policy,config.approval_id);
     if(argv[0]==="prepare-recheck") {
       const reservation=localRepairReservation(approvals.executionObject(id));
       const folder=path.join(config.attempt_root,reservation.attempt_id);
       const recheck=await prepareLocalRepairRecheck(approvals,id,config.attempt_root,path.join(folder,"independent-input"));
       if(recheck.subject.provider_mode!=="live")throw new Error("REPAIR_CODEX_LIVE_CANDIDATE_REQUIRED");
-      const ticket={classification:"LOCAL_LIVE_CODEX_CALIBRATION",subject:recheck.subject,
-        subject_digest:recheck.subject_digest,verified_git_repository:recheck.repository,original_phase_file:input.phaseConfigFile,
-        original_permit_id:input.permitId};
+      const previous=followUpFile?await currentFollowUp():undefined;
+      if(previous&&digest(previous.brief)!==digest(approvals.executionObject(id).brief))
+        throw new Error("REPAIR_CODEX_FOLLOWUP_SOURCE_CHANGED");
+      const ticket={classification:previous?"LOCAL_LIVE_CODEX_CALIBRATION_FOLLOW_UP":"LOCAL_LIVE_CODEX_CALIBRATION",
+        subject:recheck.subject,subject_digest:recheck.subject_digest,verified_git_repository:recheck.repository,
+        original_phase_file:previous?.original_phase_file??input!.phaseConfigFile,
+        original_permit_id:previous?.original_permit_id??input!.permitId,
+        ...(previous?{prior_recheck_ticket_file:previous.prior_recheck_ticket_file,
+          prior_recheck_permit_id:previous.prior_recheck_permit_id}:{})};
       const output=path.join(folder,"recheck-input.private.json"),bytes=Buffer.from(JSON.stringify(ticket)+"\n");
       await publishPrivateOnce(output,bytes);
       if(!(await readPhasePrivateFile(output,65536)).equals(bytes))throw new Error("REPAIR_CODEX_RECHECK_TICKET_CONFLICT");

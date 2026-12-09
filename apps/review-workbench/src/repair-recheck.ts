@@ -15,8 +15,13 @@ export async function prepareLocalRepairRecheck(store:RepairApprovalStore,approv
   const binding={attempt_id:request.attempt_id,dispatch_id:settled.dispatch_id,reviewed_object_digest:request.reviewed_object_digest};
   const imported=await importRepairCandidate(recheckRoot,path.join(artifactRoot,request.attempt_id),review,settled.receipt.result,binding);
   const brief=review.brief;
-  const subject={schema_version:1,kind:"LOCAL_REPAIR_RECHECK_SOURCE",...binding,project:brief.project,
+  const subject={schema_version:brief.follow_up?2:1,kind:"LOCAL_REPAIR_RECHECK_SOURCE",...binding,project:brief.project,
     source:imported.source,provider_mode:settled.receipt.provider.execution_mode,original_review_run_id:brief.review_run_id,
+    ...(brief.follow_up?{prior_recheck:{review_bundle_digest:brief.review_bundle_digest,
+      follow_up_brief_digest:brief.follow_up.brief_digest,
+      evidence_digest:brief.follow_up.recurrence.evidence_digest,subject_digest:brief.follow_up.recurrence.subject_digest,
+      permit_id:brief.follow_up.recurrence.permit_id,experiment_run_id:brief.follow_up.recurrence.experiment_run_id,
+      previous_repair_input:brief.follow_up.previous_repair_input}}:{}),
     retained_obligation:{finding_ref:brief.finding.ref,basis_digest:brief.finding.basis_digest,requirement_ref:brief.finding.requirement_ref,
       obligation_ref:brief.finding.obligation_ref,original_plan_binding_digest:brief.recheck.original_plan_binding_digest,
       original_evidence_digest:brief.recheck.evidence_digest,

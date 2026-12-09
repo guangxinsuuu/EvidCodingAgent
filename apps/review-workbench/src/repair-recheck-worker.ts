@@ -13,7 +13,7 @@ import {readPhasePrivateFile} from "./phase-result-mcp.js";
 import {phaseResultRunId} from "./phase-result-task.js";
 import {PHASE_WORKER_ROOT,phaseWorkerSummary} from "./phase-result-worker.js";
 import {exportPhaseRepairBrief} from "./repair-brief.js";
-import {buildRepairFollowUpDraft} from "./repair-follow-up.js";
+import {buildRepairFollowUpDraft,followUpApprovalBrief,type LocalRepairBrief} from "./repair-follow-up.js";
 import {createRepairRecheckMcpServer,LocalRepairRecheckOriginalPort,McpRepairRecheckReader,
   RegisteredRepairRecheckEvidence,type RepairRecheckEvidenceBinding,type RepairRecheckProtocol} from "./repair-recheck-mcp.js";
 import {assembleRepairRecheckReview,McpRepairRecheckSource,repairRecheckReviewRunId} from "./repair-recheck-review.js";
@@ -39,7 +39,7 @@ async function loadInstallation(filename:string) {
     "REPAIR_RECHECK_WORKER_PRIOR_PHASE_INVALID");
   const ticketFile=path.resolve(PHASE_WORKER_ROOT,c.ticket_file),ticket=await readPhasePrivateFile(ticketFile,65536);
   const installationDigest=digest({prior:prior.installationDigest,config_sha256:sha(config),ticket_sha256:sha(ticket)});
-  return {prior,permitId:c.permit_id,installationDigest,protocol,
+  return {prior,permitId:c.permit_id,ticketFile,installationDigest,protocol,
     port:new LocalRepairRecheckOriginalPort(ticketFile,protocol,protocol===1?c.runner_sha256 as string:undefined),
     async assertCurrent() {
       await prior.assertInstallation();
@@ -103,7 +103,15 @@ function summarizeRepairRecheckAudit(task:RepairRecheckReviewBundle,state:RunSta
  * audit 只重验已固定的原件和 PG 账本，能在 Worker 构建变化后审读历史复验。
  */
 type ReviewMode="run"|"status"|"audit"|"draft-follow-up";
-export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMode,abort:AbortSignal):Promise<Json> {
+export interface LocalFollowUpReviewSource {
+  readonly brief:LocalRepairBrief;
+  readonly original_phase_file:string;readonly original_permit_id:string;
+  readonly prior_recheck_ticket_file:string;readonly prior_recheck_permit_id:string;
+}
+export function runLocalRepairRecheckReview(filename:string,mode:"load-follow-up",abort:AbortSignal):Promise<LocalFollowUpReviewSource>;
+export function runLocalRepairRecheckReview(filename:string,mode:ReviewMode,abort:AbortSignal):Promise<Json>;
+export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMode|"load-follow-up",
+  abort:AbortSignal):Promise<Json|LocalFollowUpReviewSource> {
   const installation=await loadInstallation(filename);
   const {prior,permitId,port,protocol}=installation;
   const findingRun=phaseResultRunId(prior.parentRunId,prior.permitId,prior.reviewProfile);
@@ -130,17 +138,20 @@ export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMod
     const registry=new RegisteredRepairRecheckEvidence(binding,port,fence);
     const task=await assembleRepairRecheckReview(parent,brief,binding,registry);
     const registeredTask=project.freezeTask(task,originalTask.source);
-    if(mode==="audit"||mode==="draft-follow-up") {
+    if(mode==="audit"||mode==="draft-follow-up"||mode==="load-follow-up") {
       const snapshot=await lease.auditSnapshot(findingRun),state=snapshot.row.state as unknown as RunState;
       requireThat(state.run_id===runId&&digest(snapshot.row.bundle)===snapshot.row.bundle_digest&&
         snapshot.row.bundle_digest===digest(task)&&digest(state.review_task??null)===digest(registeredTask),
         "REPAIR_RECHECK_WORKER_AUDIT_SCOPE_CHANGED");
       // 重验实际来源的当前授权，再输出同一截面的只读事实。无需为历史结果创建新的 Runtime 或模型调用。
       await registry.snapshot(runId);
-      if(mode==="draft-follow-up") {
+      if(mode!=="audit") {
         const proof=await port.loadFollowUpSource(permitId);
         await fence();
         const draft=buildRepairFollowUpDraft(task,brief,state,snapshot,proof);
+        if(mode==="load-follow-up")return {brief:followUpApprovalBrief(brief,draft),
+          original_phase_file:prior.phaseConfigFile,original_permit_id:prior.permitId,
+          prior_recheck_ticket_file:installation.ticketFile,prior_recheck_permit_id:permitId};
         const output=path.join("artifacts/repair-followups",String(draft.brief_digest),"brief.private.json");
         const filename=path.join(PHASE_WORKER_ROOT,output),bytes=Buffer.from(JSON.stringify(draft,null,2)+"\n");
         await publishPrivateOnce(filename,bytes);

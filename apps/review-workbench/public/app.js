@@ -401,12 +401,15 @@ function renderPhasePlanReview(main, view) {
 
 function renderRepairReview(main, view) {
   const reviewed = view.reviewed_object, brief = reviewed.brief;
+  const followUp = brief.follow_up;
+  const inputLabel = followUp ? 'C1' : 'C0';
+  const outputLabel = followUp ? 'C2' : 'C1';
   const approval = view.decision_record, revoked = view.revocation_record;
   const decision = approval?.decision === 'APPROVED' ? '已批准' : approval?.decision === 'REJECTED' ? '已拒绝' : '待审批';
-  // 修复回执只说明执行结果。已封存 C1 还需要独立复验，历史审批不能给它通过状态。
+  // 同一页面审阅首次修复和后续修复。新的候选还需要自己的独立复验。
   const result = view.outcome?.result;
   const resultLabel = {
-    CANDIDATE_PROPOSED: '已封存 C1，待独立复验', NO_CHANGE_PROPOSED: '收到无修改提案',
+    CANDIDATE_PROPOSED: `已封存 ${outputLabel}，待独立复验`, NO_CHANGE_PROPOSED: '收到无修改提案',
     SCOPE_CHANGE_REQUEST: '收到范围变更请求', PROPOSAL_REJECTED: '提案未通过收集校验', UNKNOWN: '结果未知，待对账',
   }[result?.status];
   const effect = resultLabel || (view.possibly_dispatched ? '可能在途，待确认' : view.attempt?.state === 'BLOCKED_BEFORE_DISPATCH'
@@ -415,7 +418,7 @@ function renderRepairReview(main, view) {
     el('a', { href: '#/repairs' }, '返回审批列表')),
   panel('审阅范围', '', factList([
     ['项目', brief.project.project_id], ['仓库', brief.source.repository],
-    ['当前候选 C0', el('code', {}, brief.source.candidate.commit)], ['C0 Git 树', el('code', {}, brief.source.candidate.tree)],
+    [`当前修复输入 ${inputLabel}`, el('code', {}, brief.source.candidate.commit)], [`${inputLabel} Git 树`, el('code', {}, brief.source.candidate.tree)],
     ['审阅对象摘要', el('code', {}, view.reviewed_object_digest)],
     ['允许修改', listText(reviewed.allowed_paths)],
     ['编码通道', reviewed.approved_provider ? reviewed.approved_provider.adapter : '本地脚本校准'],
@@ -423,10 +426,16 @@ function renderRepairReview(main, view) {
     ['预算', `仅一次尝试，最长 ${reviewed.budget.max_run_seconds} 秒`],
     ['授权有效期', `自批准起 ${reviewed.approval_ttl_seconds} 秒`],
   ]), null),
+  ...(followUp ? [panel('上一次修复的独立复验', '', [
+    factList([['原修复输入 C0', el('code', {}, followUp.previous_repair_input.commit)],
+      ['C1 实验', el('code', {}, followUp.recurrence.experiment_run_id)],
+      ['原业务结论', followUp.recurrence.verdict],
+      ['模型审查', followUp.model_reconciliation_required ? '原调用待对账' : followUp.model_review_status]]),
+    technicalDetails('C1 独立观察与原件引用', followUp.recurrence)])] : []),
   panel('失败依据与复验要求', '', [technicalDetails('原 Finding 与观察', brief.finding),
     technicalDetails('独立复验绑定', brief.recheck)]),
   panel('人员决定', '', [factList([['历史决定', decision], ['撤销', revoked ? date(revoked.recorded_at) : '未撤销'],
-    ['执行', effect], ...(result?.candidate_commit ? [['新候选 C1', el('code', {}, result.candidate_commit)]] : []),
+    ['执行', effect], ...(result?.candidate_commit ? [[`新候选 ${outputLabel}`, el('code', {}, result.candidate_commit)]] : []),
     ['到期', approval?.expires_at ? date(approval.expires_at) : '待批准']]), repairReviewControls(view)]));
 }
 function renderTasks(main, tasks) {
