@@ -110,8 +110,8 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
       "--config",config,"--permit-id",grant.permit_id,...(settlement?["--phase-source"]:[])] :
       scopedAdmission?[path.join(root,"tools/platform-boundary","saas_reevaluation_admission.py"),
         "--config",config,"--permit-id",grant.permit_id,"--phase-source"] :
-        [path.join(root,"tools/platform-boundary",qaApproved?"qa_approved_phase.py":"phase_review.py"),
-          "results","--config",config,"--permit-id",grant.permit_id];
+        [path.join(root,"tools/platform-boundary",qaApproved?"saas_transition_witness.py":"phase_review.py"),
+          qaApproved?"--paired-originals":"results","--config",config,"--permit-id",grant.permit_id];
     const limit=ml||scopedAdmission?512_000:16_384;
     const raw=await new Promise<string>((resolve,reject)=>{
       const child=spawn(command,args,{cwd:root,detached:true,stdio:["ignore","pipe","ignore"],env:{

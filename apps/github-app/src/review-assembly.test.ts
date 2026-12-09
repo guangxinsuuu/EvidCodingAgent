@@ -28,7 +28,7 @@ const databaseUrl = process.env["EGAP_GITHUB_TEST_DATABASE_URL"];
 const graphPython = process.env["EGAP_GITHUB_TEST_GRAPH_PYTHON"];
 
 const appProjects=[
-  {product:"evid-support",pack:"saas-support",repo:"33",url:"https://github.com/guangxinsuuu/EvidSupportSUT.git",file:"src/refund_fixture.py"},
+  {product:"evid-support",pack:"saas-support",revision:"local-advisory.v5",repo:"33",url:"https://github.com/guangxinsuuu/EvidSupportSUT.git",file:"src/refund_fixture.py"},
   {product:"ml-inference",pack:"ml-inference",repo:"34",url:"https://github.com/example-team/ml-inference-fixture.git",
     file:"src/inference_service/worker/queue.py"},
 ] as const;
@@ -62,7 +62,7 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
     const admission = new ProjectReviewAdmission({ tenant_id: "test", project_id: profile.product, product_id: profile.product,
       repository: { kind: "GITHUB_PULL_REQUEST", repository_id: profile.repo, installation_id: "11", allowed_target_refs: ["refs/heads/main"],
         repository_url:url },
-      comparison: { basis: "PULL_REQUEST_MERGE_BASE" }, business_pack: installedBusinessPack(profile.pack) });
+      comparison: { basis: "PULL_REQUEST_MERGE_BASE" }, business_pack: installedBusinessPack(profile.pack,"revision" in profile?profile.revision:undefined) });
     let fetchCount = 0;
     const assembler = new GitHubReleaseAssembler({ admission, source: { repositoryUrl: url,
       async fetchCommits(path, commits) {
@@ -90,6 +90,7 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
     assert.equal(product.repository_url,url);
     assert.deepEqual(product.github_repository,{installation_id:"11",repository_id:profile.repo});
     assert.equal(frozen.task.business_pack.pack_id,profile.pack);
+    if("revision" in profile)assert.equal(frozen.task.business_pack.revision,profile.revision);
     for(const substitute of [{repository_url:"https://github.com/another-team/duplicate.git"},
       {github_repository:{...product.github_repository,repository_id:"98"}},
       {github_repository:{...product.github_repository,installation_id:"99"}}]) {

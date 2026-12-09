@@ -36,9 +36,10 @@ function workerBuild(protocol:NativePhaseResultProtocol):string {
   if(protocol==="ml-lease-settlement-v1")paths.push("../../../tools/ml-inference/lease_settlement_witness.py",
     "../../../protocols/verify-agent/assertions/ml-lease-settlement-review.v1.json");
   if(protocol==="saas-qa-approved-v1"||protocol===saasAdmissionReviewProfile)paths.push("../../../tools/platform-boundary/qa_approved_phase.py",
+    "../../../tools/platform-boundary/saas_transition_witness.py",
     "phase-plan-admission-cli.js","phase-plan-source.js","phase-plan-reviews.js");
   if(protocol===saasAdmissionReviewProfile)paths.push("../../../tools/platform-boundary/saas_reevaluation_admission.py",
-    "../../../tools/platform-boundary/saas_transition_witness.py","../../../protocols/verify-agent/assertions/saas-reevaluation-admission.v1.json");
+    "../../../protocols/verify-agent/assertions/saas-reevaluation-admission.v1.json");
   return digest(Object.fromEntries(paths.map(name=>[name,createHash("sha256").update(readFileSync(new URL(name,import.meta.url))).digest("hex")])));
 }
 

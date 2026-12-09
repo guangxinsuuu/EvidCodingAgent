@@ -24,19 +24,30 @@ export interface RegisteredReviewProject {
 
 const root = new URL("../../../", import.meta.url);
 const installations = new Map([
-  ["saas-support", { manifest: "config/saas-support-business-pack.v1.json", product: "evid-support" }],
-  ["ml-inference", { manifest: "config/ml-inference-business-pack.v1.json", product: "ml-inference" }],
+  ["saas-support", { product: "evid-support", manifests: new Map([
+    ["local-advisory.v4", "config/saas-support-business-pack.v1.json"],
+    ["local-advisory.v5", "config/saas-support-business-pack.v2.json"],
+  ]), defaultRevision: "local-advisory.v4" }],
+  ["ml-inference", { product: "ml-inference", manifests: new Map([
+    ["local-advisory.v1", "config/ml-inference-business-pack.v1.json"],
+  ]), defaultRevision: "local-advisory.v1" }],
 ]);
 const ref = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 const gitSha = /^[0-9a-f]{40}$/;
 const githubId = /^[1-9][0-9]{0,19}$/;
 
-/** 当前部署认识的安装锁。仓库中的候选配置不会登记新业务包。 */
-export function installedBusinessPack(packId: string): BusinessPackBinding {
+/**
+ * 受信项目配置选择明确的安装版本。默认沿用已有登记，部署新版验收可以分项目启用，
+ * 旧 Run 仍用其原绑定重验。版本字符串只能匹配已安装的清单，不能拼出文件路径。
+ */
+export function installedBusinessPack(packId: string, revision?: string): BusinessPackBinding {
   const registration = installations.get(packId);
   requireThat(registration, "BUSINESS_PACK_NOT_INSTALLED", 400);
-  const installed = readBusinessPackInstallation(new URL(registration.manifest, root), root);
-  requireThat(installed.pack_id === packId, "BUSINESS_PACK_INSTALLATION_ID_MISMATCH");
+  const selected=revision??registration.defaultRevision;
+  const manifest=registration.manifests.get(selected);
+  requireThat(manifest,"BUSINESS_PACK_REVISION_NOT_INSTALLED",400);
+  const installed = readBusinessPackInstallation(new URL(manifest, root), root);
+  requireThat(installed.pack_id === packId && installed.revision===selected, "BUSINESS_PACK_INSTALLATION_ID_MISMATCH");
   return installed;
 }
 
@@ -56,7 +67,7 @@ export class ProjectReviewAdmission {
     requireThat([tenant_id, project_id, product_id].every(id => typeof id === "string" && ref.test(id)),
       "REVIEW_PROJECT_IDENTITY_INVALID", 400);
     const pack = parseBusinessPackBinding(frozen.business_pack);
-    requireThat(installations.get(pack.pack_id)?.product === product_id && digest(pack) === digest(installedBusinessPack(pack.pack_id)),
+    requireThat(installations.get(pack.pack_id)?.product === product_id && digest(pack) === digest(installedBusinessPack(pack.pack_id,pack.revision)),
       "REVIEW_PROJECT_PACK_MISMATCH", 400);
     requireThat(comparison.basis === "REGISTERED_BASELINE" && gitSha.test(comparison.baseline_commit) ||
       comparison.basis === "PULL_REQUEST_MERGE_BASE" && repository.kind === "GITHUB_PULL_REQUEST",

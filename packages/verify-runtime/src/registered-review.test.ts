@@ -68,6 +68,23 @@ test("项目任务固定三类安装资产、准确 Git 树和审查修订", () 
   assert.throws(() => admission.freezeTask({ ...input, catalog_commit: "3".repeat(40) }, local), /REGISTERED_REVIEW_BUNDLE_SCOPE_MISMATCH/);
 });
 
+test("新旧验收资产可并行安装，知识与能力相同的任务仍不能跨版本复用",()=>{
+  const v2=installedBusinessPack("saas-support","local-advisory.v5"),original=project("tenant-a");
+  assert.deepEqual(v2.knowledge,pack.knowledge);
+  assert.deepEqual(v2.execution,pack.execution);
+  assert.notEqual(v2.acceptance.sha256,pack.acceptance.sha256);
+  const prior=new ProjectReviewAdmission(original),next=new ProjectReviewAdmission({...original,business_pack:v2}),input=bundle();
+  const oldTask=prior.freezeTask(input,local),task=next.freezeTask(input,local);
+  assert.equal(prior.scopeDigest,next.scopeDigest);
+  assert.notEqual(prior.profileDigest,next.profileDigest);
+  assert.deepEqual(prior.admit(input,oldTask),oldTask);
+  assert.deepEqual(next.admit(input,task),task);
+  assert.throws(()=>next.admit(input,oldTask),/REVIEW_TASK_BINDING_MISMATCH/);
+  assert.throws(()=>new ProjectReviewAdmission({...original,business_pack:{...v2,acceptance:pack.acceptance}}),
+    /REVIEW_PROJECT_PACK_MISMATCH/);
+  assert.throws(()=>installedBusinessPack("saas-support","../../other"),/BUSINESS_PACK_REVISION_NOT_INSTALLED/);
+});
+
 test("GitHub 来源绑定安装、仓库和目标分支，不能用数字相同的其他仓库替代", () => {
   const profile = project("tenant-a");
   const source = { kind: "GITHUB_PULL_REQUEST", installation_id: "100", repository_id: "200",

@@ -29,6 +29,7 @@ interface ProjectConfig {
   readonly project_id: string;
   readonly product_id: string;
   readonly business_pack_id: string;
+  readonly business_pack_revision?: string;
   readonly repository: GitHubRepositoryRegistration;
   readonly target_refs: readonly string[];
   readonly comparison: RegisteredReviewProject["comparison"];
@@ -88,7 +89,7 @@ async function loadAppConfig(filename:string):Promise<AppConfig> {
 
 function projectAdmission(project:ProjectConfig,repositoryUrl:string) {
   return new ProjectReviewAdmission({tenant_id:project.tenant_id,project_id:project.project_id,product_id:project.product_id,
-    comparison:project.comparison,business_pack:installedBusinessPack(project.business_pack_id),
+    comparison:project.comparison,business_pack:installedBusinessPack(project.business_pack_id,project.business_pack_revision),
     repository:{kind:"GITHUB_PULL_REQUEST",installation_id:project.repository.installation_id,
       repository_id:project.repository.repository_id,allowed_target_refs:project.target_refs,repository_url:repositoryUrl}});
 }

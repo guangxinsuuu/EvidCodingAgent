@@ -135,8 +135,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--permit-id", type=UUID, required=True)
+    parser.add_argument("--paired-originals", action="store_true", help="读取原 QA 审查交接，保持原材料身份")
     args = parser.parse_args()
-    print(json.dumps(load_transition_witnesses(args.config, args.permit_id), ensure_ascii=False, allow_nan=False))
+    if args.paired_originals:
+        result = _RecordedPhaseOriginals(args.config.absolute(), check_resources=False).results(args.permit_id)
+    else:
+        result = load_transition_witnesses(args.config, args.permit_id)
+    print(json.dumps(result, ensure_ascii=False, allow_nan=False))
 
 
 if __name__ == "__main__":
