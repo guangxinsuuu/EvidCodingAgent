@@ -10,12 +10,10 @@ from pathlib import Path
 import sys
 from uuid import UUID
 
-from guarded_phase import executor_digest
-from phase_evidence import EvidenceError, digest, load_live, read_private, require
-from phase_result_handoff import SIDES
-from qa_approved_phase import ApprovedPhaseInstallation, ROOT
+from phase_evidence import EvidenceError, ROOT, digest, load_live, read_private, require
 
 
+SIDES = ("baseline", "candidate")
 # 4a25385 → 6d51778 在许可绑定的组件中只改了 product_repository.py 的 GitHub 来源绑定。
 # 仅识别这一对完整执行器摘要。实际重验仍经过原计划、许可、源 ACL 与独立 QA 回执。
 _READ_COMPATIBILITY = {
@@ -24,19 +22,28 @@ _READ_COMPATIBILITY = {
 }
 
 
-class _RecordedPhaseOriginals(ApprovedPhaseInstallation):
-    """只供已结算来源读取入口使用。普通准入、恢复与派发继续要求现行准确执行器摘要。"""
+def _verify_recorded_plan(binding, handoff, current):
+    """匹配当前或准确已登记的历史组合。其他执行器变更须单独审核。"""
+    previous = _READ_COMPATIBILITY.get(current)
+    expected = binding["executor_digest"]
+    require(handoff["binding_digest"] == binding["plan_binding_digest"] and
+            (expected == current or previous is not None and expected == previous),
+            "QA_PHASE_EXECUTION_BASIS_CHANGED")
+    return handoff
 
-    def verified_plan(self, binding, *, historical=False):
-        require(historical is True, "TRANSITION_WITNESS_HISTORICAL_READ_ONLY")
-        current = executor_digest()
-        previous = _READ_COMPATIBILITY.get(current)
-        expected = binding["executor_digest"]
-        handoff = self.current_plan(historical=True)
-        require(handoff["binding_digest"] == binding["plan_binding_digest"] and
-                (expected == current or previous is not None and expected == previous),
-                "QA_PHASE_EXECUTION_BASIS_CHANGED")
-        return handoff
+
+def read_paired_originals(config_path, permit_id):
+    """只读已结算结果，并给可信调查方返回对应的私有安装参数。"""
+    from guarded_phase import executor_digest
+    from qa_approved_phase import ApprovedPhaseInstallation
+
+    class RecordedPhaseOriginals(ApprovedPhaseInstallation):
+        def verified_plan(self, binding, *, historical=False):
+            require(historical is True, "TRANSITION_WITNESS_HISTORICAL_READ_ONLY")
+            return _verify_recorded_plan(binding, self.current_plan(historical=True), executor_digest())
+
+    installation = RecordedPhaseOriginals(config_path.absolute(), check_resources=False)
+    return installation.results(permit_id), installation.phase
 
 
 def transition_witness(case, operations, qa, candidate_sha):
@@ -93,9 +100,7 @@ def transition_witness(case, operations, qa, candidate_sha):
 
 def load_transition_originals(config_path, permit_id, *, refine_case=transition_witness):
     """重授权原许可及 QA → 读取当前原操作 → 复核 QA 使用过同一份输入 → 有界调查事实。"""
-    installation = _RecordedPhaseOriginals(config_path.absolute(), check_resources=False)
-    phase = installation.phase
-    descriptor = installation.results(permit_id)
+    descriptor, phase = read_paired_originals(config_path, permit_id)
     raw = read_private(ROOT / descriptor["output"], limit=2 * 1024 * 1024)
     handed = json.loads(raw)
     evidence = handed["evidence"]
@@ -138,7 +143,7 @@ def main():
     parser.add_argument("--paired-originals", action="store_true", help="读取原 QA 审查交接，保持原材料身份")
     args = parser.parse_args()
     if args.paired_originals:
-        result = _RecordedPhaseOriginals(args.config.absolute(), check_resources=False).results(args.permit_id)
+        result, _ = read_paired_originals(args.config, args.permit_id)
     else:
         result = load_transition_witnesses(args.config, args.permit_id)
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))

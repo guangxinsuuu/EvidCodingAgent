@@ -9,8 +9,7 @@ import sys
 from uuid import UUID
 
 from phase_evidence import EvidenceError, digest, require
-from phase_result_handoff import SIDES
-from saas_transition_witness import load_transition_originals, transition_witness
+from saas_transition_witness import SIDES, load_transition_originals, transition_witness
 
 
 POLICY_PATH = Path(__file__).resolve().parents[2] / "protocols/verify-agent/assertions/saas-reevaluation-admission.v1.json"

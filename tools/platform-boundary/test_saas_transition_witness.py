@@ -1,10 +1,9 @@
 """保护来源封存与产品重新评估的独立语义。"""
 from copy import deepcopy
 import unittest
-from unittest.mock import Mock, patch
 
 from phase_evidence import EvidenceError
-from saas_transition_witness import _READ_COMPATIBILITY, _RecordedPhaseOriginals, transition_witness
+from saas_transition_witness import _READ_COMPATIBILITY, _verify_recorded_plan, transition_witness
 
 
 class TransitionWitnessTest(unittest.TestCase):
@@ -50,16 +49,12 @@ class TransitionWitnessTest(unittest.TestCase):
         with self.assertRaisesRegex(EvidenceError, "TRANSITION_WITNESS_PRODUCT_SCOPE_MISMATCH"):
             transition_witness(self.case, self.ops, self.qa, self.version)
 
-    def test_approved_digest_pair_only_applies_to_completed_originals(self):
+    def test_change_requires_exact_acknowledged_executor_pair(self):
         current, prior = next(iter(_READ_COMPATIBILITY.items()))
-        installation = Mock()
-        installation.current_plan.return_value = {"binding_digest": "plan"}
+        handoff = {"binding_digest": "plan"}
         binding = {"executor_digest": prior, "plan_binding_digest": "plan"}
-        with patch("saas_transition_witness.executor_digest", return_value=current):
-            self.assertEqual(_RecordedPhaseOriginals.verified_plan(installation, binding, historical=True),
-                             {"binding_digest": "plan"})
-            with self.assertRaisesRegex(EvidenceError, "TRANSITION_WITNESS_HISTORICAL_READ_ONLY"):
-                _RecordedPhaseOriginals.verified_plan(installation, binding)
-        with patch("saas_transition_witness.executor_digest", return_value="0" * 64):
-            with self.assertRaisesRegex(EvidenceError, "QA_PHASE_EXECUTION_BASIS_CHANGED"):
-                _RecordedPhaseOriginals.verified_plan(installation, binding, historical=True)
+        self.assertEqual(_verify_recorded_plan(binding, handoff, current), handoff)
+        with self.assertRaisesRegex(EvidenceError, "QA_PHASE_EXECUTION_BASIS_CHANGED"):
+            _verify_recorded_plan(binding, handoff, "0" * 64)
+        with self.assertRaisesRegex(EvidenceError, "QA_PHASE_EXECUTION_BASIS_CHANGED"):
+            _verify_recorded_plan(binding, {"binding_digest": "different-plan"}, current)

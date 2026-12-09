@@ -73,6 +73,8 @@ jobs:
           pnpm test:registry
           PYTHONPATH=tools/ml-inference:tools/platform-boundary services/verify-agent/.venv/bin/python \
             -m unittest -q test_lease_oracle test_lease_settlement_witness
+          PYTHONPATH=tools/platform-boundary services/verify-agent/.venv/bin/python \
+            -m unittest -q test_saas_transition_witness test_saas_reevaluation_admission
       - name: Test persisted Runtime and GitHub protocol
         env:
           EGAP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
