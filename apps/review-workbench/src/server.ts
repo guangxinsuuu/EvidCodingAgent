@@ -9,9 +9,12 @@ import type {RepairApprovalStore} from "./repair-approvals.js";
 import {registerRepairReviewRoutes} from "./repair-review-routes.js";
 import type {PhasePlanReviewStore} from "./phase-plan-reviews.js";
 import {registerPhasePlanReviewRoutes} from "./phase-plan-review-routes.js";
+import type {WordingReviewStore} from "./wording-reviews.js";
+import {registerWordingReviewRoutes} from "./wording-review-routes.js";
 
 export interface WebOptions {
   origin:string;identities:LocalIdentity[];assets?:URL;workflow?:WorkflowStore;repairs?:RepairApprovalStore;phasePlans?:PhasePlanReviewStore;
+  wordingReviews?:WordingReviewStore;
 }
 
 /**
@@ -63,16 +66,15 @@ export function createReviewServer(store: ReviewStore, options: WebOptions): Fas
     if (!result) return reply.code(401).send({ error_code: "LOGIN_REJECTED" });
     sessions.logout(sessionCookie(request.headers.cookie));
     reply.header("set-cookie", `egap_review_session=${result.token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800`);
-    return { actor: result.session.actor, csrf_token: result.session.csrf_token, mode: "LOCAL_EXPERIMENTAL_IDENTITIES",
-      ...(options.repairs?.hasReviews(result.session.actor)?{repair_reviews_enabled:true}:{}),
-      ...(options.phasePlans?.hasReviews(result.session.actor)?{phase_plan_reviews_enabled:true}:{}) };
+    return sessionView(result.session);
   });
-  app.get("/api/v1/session", async request => {
-    const session = sessions.get(sessionCookie(request.headers.cookie))!;
+  function sessionView(session:NonNullable<ReturnType<LocalSessions["get"]>>){
     return { actor: session.actor, csrf_token: session.csrf_token, mode: "LOCAL_EXPERIMENTAL_IDENTITIES",
       ...(options.repairs?.hasReviews(session.actor)?{repair_reviews_enabled:true}:{}),
-      ...(options.phasePlans?.hasReviews(session.actor)?{phase_plan_reviews_enabled:true}:{}) };
-  });
+      ...(options.phasePlans?.hasReviews(session.actor)?{phase_plan_reviews_enabled:true}:{}),
+      ...(options.wordingReviews?.hasReviews(session.actor)?{wording_reviews_enabled:true}:{}) };
+  }
+  app.get("/api/v1/session", async request => sessionView(sessions.get(sessionCookie(request.headers.cookie))!));
   app.post("/api/v1/logout", async (request, reply) => {
     sessions.logout(sessionCookie(request.headers.cookie));
     reply.header("set-cookie", "egap_review_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
@@ -86,6 +88,7 @@ export function createReviewServer(store: ReviewStore, options: WebOptions): Fas
   if (options.workflow) registerWorkflowRoutes(app, options.workflow);
   if (options.repairs) registerRepairReviewRoutes(app,options.repairs);
   if (options.phasePlans) registerPhasePlanReviewRoutes(app,options.phasePlans);
+  if (options.wordingReviews) registerWordingReviewRoutes(app,options.wordingReviews);
   app.setErrorHandler((error, _request, reply) => {
     const status = typeof (error as { statusCode?: unknown }).statusCode === "number" ? (error as { statusCode: number }).statusCode : 500;
     void reply.code(status >= 400 && status < 500 ? status : 500).send({ error_code: status < 500 ? "INVALID_REQUEST" : "INTERNAL_ERROR" });

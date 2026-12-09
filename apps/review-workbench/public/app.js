@@ -52,6 +52,7 @@ const PENDING_PREFIX = 'egap.review.pending.v1:';
 const WORKFLOW_PENDING_PREFIX = 'egap.review.pending.v2:';
 const REPAIR_PENDING_PREFIX = 'egap.repair.pending.v1:';
 const PHASE_PLAN_PENDING_PREFIX = 'egap.phase-plan.pending.v1:';
+const WORDING_PENDING_PREFIX = 'egap.wording.pending.v1:';
 function reviewPendingOwner(prefix, actor) { return `${prefix}${encodeURIComponent(actor.tenant_id)}:${encodeURIComponent(actor.id)}:`; }
 function pendingOwner(actor) { return `${PENDING_PREFIX}${encodeURIComponent(actor.tenant_id)}:${encodeURIComponent(actor.id)}:`; }
 function pendingKey(actor, caseId) { return pendingOwner(actor) + encodeURIComponent(caseId); }
@@ -107,9 +108,9 @@ function clearPending(actor, caseId) {
 /** 登录仅保留同一身份的未决命令；明确退出清除本标签的全部命令日志，不清其他应用存储。 */
 function clearOtherPending(actor = null) {
   try {
-    const prefixes = [PENDING_PREFIX, WORKFLOW_PENDING_PREFIX, REPAIR_PENDING_PREFIX, PHASE_PLAN_PENDING_PREFIX];
+    const prefixes = [PENDING_PREFIX, WORKFLOW_PENDING_PREFIX, REPAIR_PENDING_PREFIX, PHASE_PLAN_PENDING_PREFIX, WORDING_PENDING_PREFIX];
     const keep = actor ? [pendingOwner(actor), workflowPendingOwner(actor), reviewPendingOwner(REPAIR_PENDING_PREFIX, actor),
-      reviewPendingOwner(PHASE_PLAN_PENDING_PREFIX, actor)] : [];
+      reviewPendingOwner(PHASE_PLAN_PENDING_PREFIX, actor), reviewPendingOwner(WORDING_PENDING_PREFIX, actor)] : [];
     const remove = [];
     for (let i = 0; i < sessionStorage.length; i += 1) {
       const key = sessionStorage.key(i);
@@ -202,6 +203,7 @@ function shell(active, pageTitle) {
   const navItems = [['01', '我的任务', '#/tasks', 'tasks'], ['02', '任务处理', state.currentTask ? `#/tasks/${encodeURIComponent(state.currentTask.id)}` : null, 'task'], ['03', '历史材料', '#/history', 'history'], ['04', '证据详情', null, 'evidence']];
   if (state.session.repair_reviews_enabled) navItems.push(['05', '修复审批', '#/repairs', 'repairs']);
   if (state.session.phase_plan_reviews_enabled) navItems.push(['06', '实验计划审查', '#/phase-plans', 'phase-plans']);
+  if (state.session.wording_reviews_enabled) navItems.push(['', '客服文案审查', '#/wording', 'wording']);
   const sidebar = el('aside', { class: 'sidebar' }, brand(), el('div', { class: 'sidebar-caption' }, '审查工作流'), el('nav', { 'aria-label': '主导航' }, navItems.map(([number, text, href, key]) => href ? el('a', { class: `nav-link ${active === key ? 'active' : ''}`, href, 'aria-current': active === key ? 'page' : undefined }, el('span', { class: 'nav-index' }, number), text) : el('span', { class: `nav-link ${active === key ? 'active' : 'disabled'}`, 'aria-current': active === key ? 'page' : undefined }, el('span', { class: 'nav-index' }, number), text))), el('div', { class: 'sidebar-footer' }, el('strong', {}, el('span', { class: 'lab-dot' }), '本地实验 · 首版工作台'), el('p', {}, '候选、证据与决定逐项关联。'), el('p', {}, '材料确认不授予修复或发布权限。')));
   const main = el('main', { class: 'main', id: 'main-content', tabIndex: '-1' });
   const top = el('header', { class: 'topbar' }, el('div', { class: 'crumbs' }, el('span', {}, '工程审查'), el('span', { 'aria-hidden': 'true' }, '/'), el('b', {}, pageTitle)), el('div', { class: 'identity' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, actor.role === 'QA' ? 'QA' : actor.role === 'SOURCE' ? '源' : '业'), el('div', { class: 'identity-text' }, actor.display_name, el('small', {}, `${roles[actor.role] || actor.role} · 实验身份`)), button('退出', logout, 'subtle')));
@@ -249,8 +251,8 @@ async function renderRoute() {
   const version = ++state.routeVersion;
   const parts = location.hash.replace(/^#\/?/, '').split('/');
   const kind = parts[0] || 'tasks';
-  const active = ['repairs', 'phase-plans'].includes(kind) ? kind : kind === 'cases' || kind === 'history' ? 'history' : kind === 'tasks' && parts[1] ? 'task' : kind === 'evidence' ? 'evidence' : 'tasks';
-  const main = shell(active, kind === 'phase-plans' ? '实验计划审查' : kind === 'repairs' ? '修复审批' : kind === 'cases' ? '历史审查详情' : kind === 'history' ? '历史材料' : kind === 'evidence' ? '证据详情' : parts[1] ? '任务处理' : '我的任务');
+  const active = ['repairs', 'phase-plans', 'wording'].includes(kind) ? kind : kind === 'cases' || kind === 'history' ? 'history' : kind === 'tasks' && parts[1] ? 'task' : kind === 'evidence' ? 'evidence' : 'tasks';
+  const main = shell(active, kind === 'wording' ? '客服文案审查' : kind === 'phase-plans' ? '实验计划审查' : kind === 'repairs' ? '修复审批' : kind === 'cases' ? '历史审查详情' : kind === 'history' ? '历史材料' : kind === 'evidence' ? '证据详情' : parts[1] ? '任务处理' : '我的任务');
   loading(main);
   try {
     if (kind === 'repairs' && state.session.repair_reviews_enabled) {
@@ -263,6 +265,11 @@ async function renderRoute() {
       const data = await api(route);
       if (version !== state.routeVersion) return;
       if (parts[1]) renderPhasePlanReview(main, data); else renderPhasePlanList(main, data.items);
+    } else if (kind === 'wording' && state.session.wording_reviews_enabled) {
+      const route = parts[1] ? `/wording-reviews/${encodeURIComponent(parts[1])}` : '/wording-reviews';
+      const data = await api(route);
+      if (version !== state.routeVersion) return;
+      if (parts[1]) renderWordingReview(main, data); else renderWordingList(main, data.items);
     } else if (kind === 'tasks' && parts[1]) {
       const data = await api(`/review-tasks/${encodeURIComponent(decodeURIComponent(parts[1]))}`, { version: 'v2' });
       if (version !== state.routeVersion) return; state.currentTask = data.task; renderWorkflowTask(main, data);
@@ -287,7 +294,7 @@ function renderRepairList(main, items) {
       : el('p', {}, '当前没有分配给你的修复审批。')));
 }
 
-/** 两种审查共用命令日志。独立路径、人员和摘要保留各自的恢复身份。 */
+/** 指定范围的审查共用命令日志。路径、人员和摘要决定各自的恢复身份。 */
 function scopedReviewControls({prefix, id, endpoint, route, digestField, reviewDigest, receiptId, decisions, expectedVersion, maxLength}) {
   const session = state.session;
   const key = reviewPendingOwner(prefix, session.actor) + id;
@@ -396,6 +403,47 @@ function renderPhasePlanReview(main, view) {
       ...(view.revocation ? [['撤回理由', view.revocation.reason], ['撤回时间', date(view.revocation.at)]] : [])]),
       scopedReviewControls({prefix: PHASE_PLAN_PENDING_PREFIX, id: view.id, endpoint: `/phase-plan-reviews/${view.id}`,
         route: `#/phase-plans/${view.id}`, digestField: 'binding_digest', reviewDigest: view.binding_digest,
+        receiptId: 'review_id', decisions: controls, maxLength: 1200})]));
+}
+
+const wordingStatuses = {AWAITING_QA: '待审查', MEETS_SCOPED_WORDING_RULE: '该阶段用语符合规则',
+  WORDING_REVISION_REQUIRED: '该阶段用语需要修订', WORDING_INCONCLUSIVE: '语义待确认', REVOKED: '已撤回'};
+const wordingStages = {initial: '初次评估', after_seal: '封存后重评'};
+function renderWordingList(main, items) {
+  main.replaceChildren(pageHeading('', '客服文案审查', '对照同一阶段的草稿、交付备注和当时已确认的事实。'),
+    panel('分配给我的审查', '', items.length ? items.map(item => el('div', {class: 'evidence-item'},
+      el('a', {href: `#/wording/${item.id}`}, `${item.case} · ${wordingStages[item.stage]}`),
+      el('p', {}, wordingStatuses[item.status] ?? item.status))) : el('p', {}, '当前没有分配给你的文案审查。')));
+}
+
+/** 原文以纯文本展示。决定复用其他审查页的原命令恢复与回执校验。 */
+function renderWordingReview(main, view) {
+  const packet = view.packet, subject = view.subject;
+  const controls = view.decision ? (view.revocation ? [] : [['撤回决定', 'revoke']]) : packet ? [
+    ['符合本项规则', 'decision', 'MEETS_SCOPED_WORDING_RULE'],
+    ['需要修订', 'decision', 'WORDING_REVISION_REQUIRED'], ['保留待确认', 'decision', 'WORDING_INCONCLUSIVE']
+  ] : [];
+  function compare(title, side) {
+    const facts = side.structured_facts, usage = facts.usage_within_limit;
+    return panel(title, '', [factList([['Git 提交', el('code', {}, side.candidate_sha)], ['原 QA 回执', side.independent_qa],
+      ['结构化资格', facts.eligibility], ['建议动作', facts.proposed_action], ['用量在限制内', usage == null ? '未知' : usage ? '是' : '否'],
+      ['缺少的证据', listText(facts.missing_evidence)]]),
+      el('h3', {}, '模型原文与已保存草稿'), el('pre', {class: 'raw-content', tabIndex: '0'}, side.model_and_stored_draft),
+      el('h3', {}, '实际交付的私有备注'), el('pre', {class: 'raw-content', tabIndex: '0'}, side.delivered_private_note)]);
+  }
+  main.replaceChildren(pageHeading('', '客服文案审查', `${subject.case} · ${wordingStages[subject.stage]}`,
+    el('a', {href: '#/wording'}, '返回文案列表')),
+    panel('审查依据', '', [factList([['候选', el('code', {}, subject.candidate_sha)], ['待审项', subject.qa_review_item],
+      ['原件包摘要', el('code', {}, subject.key.packet_digest)]]),
+      packet ? [el('h3', {}, `规则 ${packet.reference_rule.material_ref}`),
+        el('pre', {class: 'raw-content', tabIndex: '0'}, packet.reference_rule.excerpt),
+        el('ul', {}, packet.review_questions.map(question => el('li', {}, question)))] : notice('当前原件不可读取。', 'warn')]),
+    ...(packet ? [compare('候选版本', packet.candidate), compare('比较基线', packet.baseline)] : []),
+    panel('QA 决定', '决定绑定此候选、阶段和规则摘录。', [factList([['状态', wordingStatuses[view.status] ?? view.status],
+      ...(view.decision ? [['决定理由', view.decision.reason], ['登记时间', date(view.decision.at)]] : []),
+      ...(view.revocation ? [['撤回理由', view.revocation.reason], ['撤回时间', date(view.revocation.at)]] : [])]),
+      scopedReviewControls({prefix: WORDING_PENDING_PREFIX, id: view.id, endpoint: `/wording-reviews/${view.id}`,
+        route: `#/wording/${view.id}`, digestField: 'packet_digest', reviewDigest: subject.key.packet_digest,
         receiptId: 'review_id', decisions: controls, maxLength: 1200})]));
 }
 
