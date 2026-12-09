@@ -1,0 +1,90 @@
+name: Project 2 Protocol
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+
+# 该工作流为平台协议回归提供结果。业务实验和受保护 Final 使用各自的验收身份。
+# PR 代码在临时 Runner 和独立数据库中运行，检出后不保存仓库凭据。
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  protocol:
+    name: Runtime, Workbench and GitHub App
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: egap_ci
+          POSTGRES_PASSWORD: isolated_fixture_password
+          POSTGRES_DB: egap_ci
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U egap_ci -d egap_ci"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    steps:
+      - name: Check out the event commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          # 规则装配器会读取当前提交之外的定版 Git 原件。
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Set up Python
+        uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: '3.14'
+      - name: Install pinned package managers
+        run: |
+          npm install --prefix "$RUNNER_TEMP/egap-pnpm" --ignore-scripts --no-audit --no-fund pnpm@11.7.0
+          printf '%s\n' "$RUNNER_TEMP/egap-pnpm/node_modules/.bin" >> "$GITHUB_PATH"
+          python -m pip install --disable-pip-version-check uv==0.13.7
+      - name: Restore pinned dependencies and build
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(pnpm --version)" = '11.7.0'
+          pnpm install --frozen-lockfile
+          uv sync --project services/verify-agent --locked
+          python -m venv tools/registry/.venv
+          tools/registry/.venv/bin/python -m pip install --require-hashes --only-binary=:all: -r tools/registry/requirements.lock
+          pnpm build
+      - name: Test Graph and business registry contracts
+        run: |
+          pnpm test:verify:python
+          pnpm test:registry
+      - name: Test persisted Runtime and GitHub protocol
+        env:
+          EGAP_CI_POSTGRES_PORT: ${{ job.services.postgres.ports[5432] }}
+        run: |
+          # 此连接只指向本次编排的合成数据库。三个应用用同一库验证真实事务交接。
+          export EGAP_VERIFY_TEST_DATABASE_URL="postgresql://egap_ci:isolated_fixture_password@127.0.0.1:$EGAP_CI_POSTGRES_PORT/egap_ci"
+          export EGAP_REVIEW_TEST_DATABASE_URL="$EGAP_VERIFY_TEST_DATABASE_URL"
+          export EGAP_GITHUB_TEST_DATABASE_URL="$EGAP_VERIFY_TEST_DATABASE_URL"
+          export EGAP_FINAL_ROLE_TEST_DATABASE_URL="$EGAP_VERIFY_TEST_DATABASE_URL"
+          export EGAP_GITHUB_TEST_ASSEMBLER_PYTHON="$GITHUB_WORKSPACE/tools/registry/.venv/bin/python"
+          export EGAP_GITHUB_TEST_GRAPH_PYTHON="$GITHUB_WORKSPACE/services/verify-agent/.venv/bin/python"
+          export EGAP_STATUS_TEST_DATABASE_FILE="$RUNNER_TEMP/egap-test-database.private"
+          (umask 077 && printf '%s\n' "$EGAP_VERIFY_TEST_DATABASE_URL" > "$EGAP_STATUS_TEST_DATABASE_FILE")
+          node --test --test-concurrency=2 \
+            packages/contracts/dist/verify.test.js packages/contracts/dist/review-*.test.js \
+            packages/verify-runtime/dist/*.test.js apps/review-workbench/dist/*.test.js \
+            apps/github-app/dist/*.test.js tools/verify-agent-status.test.mjs

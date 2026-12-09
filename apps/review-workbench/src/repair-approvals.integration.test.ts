@@ -1,7 +1,8 @@
 import test,{type TestContext} from "node:test";
 import assert from "node:assert/strict";
 import {randomUUID,createHash} from "node:crypto";
-import {mkdtemp,mkdir,readFile,readdir,rm,writeFile} from "node:fs/promises";
+import {mkdtemp,mkdir,readFile,readdir,realpath,rm,writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
 import path from "node:path";
 import {execFileSync} from "node:child_process";
 import {digest,installedBusinessPack} from "@egap/verify-runtime/review-inputs";
@@ -210,7 +211,8 @@ pgTest("真实编码通道只接受已审通道，旧校准授权不能变成模
 });
 
 async function localCandidate(t:TestContext,maxRunSeconds=90) {
-  const temporary=await mkdtemp("/private/tmp/egap-repair-objects-");
+  // 候选隔离层校验真实路径，CI 和本机分别使用各自的临时目录。
+  const temporary=await mkdtemp(path.join(await realpath(tmpdir()),"egap-repair-objects-"));
   t.after(()=>rm(temporary,{recursive:true,force:true}));
   const source=path.join(temporary,"local-source"),artifacts=path.join(temporary,"artifacts");
   await mkdir(path.dirname(path.join(source,sourcePath)),{recursive:true,mode:0o700});
