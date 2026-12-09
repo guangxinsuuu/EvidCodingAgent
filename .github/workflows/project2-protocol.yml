@@ -24,7 +24,8 @@ jobs:
     timeout-minutes: 12
     services:
       postgres:
-        image: postgres:16-alpine
+        # 使用已通过本工作流验证的 PostgreSQL 16 镜像，标签更新不会改变权限和并发测试底座。
+        image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
         env:
           POSTGRES_USER: egap_ci
           POSTGRES_PASSWORD: isolated_fixture_password
