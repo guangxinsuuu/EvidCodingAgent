@@ -1,5 +1,6 @@
 import path from "node:path";
 import {pathToFileURL} from "node:url";
+import {realpath,rm} from "node:fs/promises";
 import {digest} from "@egap/verify-runtime/review-inputs";
 import {LocalCodexProposalPort,type LocalCodexConfig} from "./codex-local-provider.js";
 import {assertLocalDatabase} from "./config.js";
@@ -68,21 +69,33 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
     if(argv[0]==="prepare-recheck") {
       const reservation=localRepairReservation(approvals.executionObject(id));
       const folder=path.join(config.attempt_root,reservation.attempt_id);
-      const recheck=await prepareLocalRepairRecheck(approvals,id,config.attempt_root,path.join(folder,"independent-input"));
+      const recheckRoot=path.join(folder,"independent-input");
+      const recheck=await prepareLocalRepairRecheck(approvals,id,config.attempt_root,recheckRoot);
       if(recheck.subject.provider_mode!=="live")throw new Error("REPAIR_CODEX_LIVE_CANDIDATE_REQUIRED");
       const previous=followUpFile?await currentFollowUp():undefined;
       if(previous&&digest(previous.brief)!==digest(approvals.executionObject(id).brief))
         throw new Error("REPAIR_CODEX_FOLLOWUP_SOURCE_CHANGED");
-      const ticket={classification:previous?"LOCAL_LIVE_CODEX_CALIBRATION_FOLLOW_UP":"LOCAL_LIVE_CODEX_CALIBRATION",
+      const invalidImage=recheck.subject.retained_obligation.source_result_protocol==="ml-invalid-image-v1";
+      const ticket={classification:invalidImage?"LOCAL_LIVE_CODEX_INVALID_IMAGE_RECHECK":
+        previous?"LOCAL_LIVE_CODEX_CALIBRATION_FOLLOW_UP":"LOCAL_LIVE_CODEX_CALIBRATION",
         subject:recheck.subject,subject_digest:recheck.subject_digest,verified_git_repository:recheck.repository,
         original_phase_file:previous?.original_phase_file??input!.phaseConfigFile,
         original_permit_id:previous?.original_permit_id??input!.permitId,
-        ...(previous?{workbench_dsn_file:resolveSource(config.workbench_dsn_file),
+        ...(invalidImage||previous?{workbench_dsn_file:resolveSource(config.workbench_dsn_file)}:{}),
+        ...(previous?{
           prior_recheck_ticket_file:previous.prior_recheck_ticket_file,
           prior_recheck_permit_id:previous.prior_recheck_permit_id}:{})};
       const output=path.join(folder,"recheck-input.private.json"),bytes=Buffer.from(JSON.stringify(ticket)+"\n");
       await publishPrivateOnce(output,bytes);
-      if(!(await readPhasePrivateFile(output,65536)).equals(bytes))throw new Error("REPAIR_CODEX_RECHECK_TICKET_CONFLICT");
+      // 重新导入同一 Git Bundle 会生成新的临时目录。并发者复用首张票的对象库，仍核对整份业务绑定。
+      const {verified_git_repository:savedRepo,...saved}=JSON.parse((await readPhasePrivateFile(output,65536)).toString("utf8"));
+      if(typeof savedRepo!=="string"||path.dirname(path.dirname(savedRepo))!==recheckRoot||
+        !/^\.recheck-candidate-[a-zA-Z0-9]+$/.test(path.basename(path.dirname(savedRepo)))||
+        path.basename(savedRepo)!=="objects"||await realpath(savedRepo)!==savedRepo)
+        throw new Error("REPAIR_CODEX_RECHECK_TICKET_CONFLICT");
+      if(savedRepo!==recheck.repository)await rm(recheck.directory,{recursive:true,force:true});
+      const {verified_git_repository:_generated,...expected}=ticket;
+      if(digest(saved)!==digest(expected))throw new Error("REPAIR_CODEX_RECHECK_TICKET_CONFLICT");
       process.stdout.write(JSON.stringify({status:"CODEX_RECHECK_TICKET_FROZEN",subject_digest:recheck.subject_digest,
         candidate_commit:recheck.subject.source.candidate.commit,ticket_file:output,execution_authorized:false,release_authorized:false})+"\n");
       return;

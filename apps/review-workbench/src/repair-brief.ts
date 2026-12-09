@@ -47,8 +47,9 @@ async function readRepairBasis(input:PhaseResultWorkerInput) {
  * 裁定实际可写路径与预算。此入口只读 PG 和原件，不启动 Codex、创建分支或推进发布。
  */
 export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput) {
-  const settlement=input.nativeResultProtocol==="ml-lease-settlement-v1";
-  requireThat((input.nativeResultProtocol==="ml-lease-v1"||settlement)&&input.registeredProject,
+  const protocol=input.nativeResultProtocol;
+  const settlement=protocol==="ml-lease-settlement-v1",invalidImage=protocol==="ml-invalid-image-v1";
+  requireThat((protocol==="ml-lease-v1"||settlement||invalidImage)&&input.registeredProject,
     "REPAIR_BRIEF_REGISTERED_LOCAL_PROJECT_REQUIRED");
   await input.assertInstallation();
   const project=new ProjectReviewAdmission(input.registeredProject);
@@ -80,7 +81,9 @@ export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput) {
     "REPAIR_BRIEF_FINDING_BASIS_CHANGED");
   const basis=assessment.basis,product=bundle.product_binding;
   const witness=basis.independent_settlement_witness as Json|undefined;
-  requireThat(settlement===Boolean(witness)&&(!witness||typeof witness.witness_digest==="string"),"REPAIR_BRIEF_FINDING_PROTOCOL_CHANGED");
+  // 各复验器按原结果协议选择反例和对照。缺席的历史字段继续保留原序列化身份。
+  requireThat(settlement===Boolean(witness)&&(!witness||typeof witness.witness_digest==="string")&&
+    basis.requirement_ref===(invalidImage?"ML.INVALID_IMAGE":"ML.JOB_RECOVERY"),"REPAIR_BRIEF_FINDING_PROTOCOL_CHANGED");
   const diff=bundle.materials.filter(item=>item.kind==="UNTRUSTED_DIFF"&&basis.evidence_material_refs.includes(item.material_ref));
   requireThat(product&&diff.length===1,"REPAIR_BRIEF_EXACT_DIFF_REQUIRED");
   const changed=bundle.changes.find(row=>row.diff_material_ref===diff[0]!.material_ref);
@@ -88,6 +91,9 @@ export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput) {
   requireThat(candidate?.git_commit===bundle.candidate_sha&&typeof candidate.source_path==="string"&&
     candidate.source_path===diff[0]!.source_path&&candidate.path===changed?.path,"REPAIR_BRIEF_SOURCE_SCOPE_CHANGED");
   await input.assertInstallation();
+  const origin:{source_result_protocol?:"ml-lease-settlement-v1"|"ml-invalid-image-v1";settlement_witness_digest?:string}=
+    settlement?{source_result_protocol:protocol,settlement_witness_digest:String(witness!.witness_digest)}:
+      invalidImage?{source_result_protocol:protocol}:{};
   const body={
     schema_version:1,kind:"PROPOSED_REPAIR_BRIEF",authority:"LOCAL_SCOPED_VERIFICATION",
     review_run_id:run.id,original_plan_run_id:parent.id,review_bundle_digest:run.bundle_digest,
@@ -101,7 +107,7 @@ export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput) {
     recheck:{original_plan_binding_digest:grant.plan_binding_digest,observation_field:basis.observation_field,
       expected_value:basis.expected_value,main_case:basis.main_case,control_case:basis.control_case,
       acceptance_assertion:basis.assertion,evidence_digest:grant.evidence_digest,
-      ...(settlement?{source_result_protocol:"ml-lease-settlement-v1" as const,settlement_witness_digest:String(witness!.witness_digest)}:{}),
+      ...origin,
       materials:bundle.materials.filter(item=>basis.evidence_material_refs.includes(item.material_ref))
         .map(item=>({material_ref:item.material_ref,sha256:item.sha256})),
       requires_new_candidate_and_independent_run:true},

@@ -2,6 +2,19 @@ import path from "node:path";
 import {digest} from "@egap/verify-runtime/review-inputs";
 import {localRepairReservation,type RepairApprovalStore} from "./repair-approvals.js";
 import {importRepairCandidate} from "./repair-candidate.js";
+import type {PhaseRepairBrief} from "./repair-brief.js";
+
+/** 封存和只读对账使用同一份义务投影，C1 仍须保留 C0 的主实验与对照。 */
+export function retainedRepairObligation(brief:PhaseRepairBrief) {
+  const result=brief.recheck;
+  return {finding_ref:brief.finding.ref,basis_digest:brief.finding.basis_digest,requirement_ref:brief.finding.requirement_ref,
+    obligation_ref:brief.finding.obligation_ref,original_plan_binding_digest:result.original_plan_binding_digest,
+    original_evidence_digest:result.evidence_digest,
+    ...(result.source_result_protocol?{source_result_protocol:result.source_result_protocol}:{}),
+    ...(result.settlement_witness_digest?{settlement_witness_digest:result.settlement_witness_digest}:{}),
+    acceptance_assertion:result.acceptance_assertion,observation_field:result.observation_field,
+    expected_value:result.expected_value,main_case:result.main_case,control_case:result.control_case};
+}
 
 /**
  * 独立复验入口。数据库里真实结算的派发 → 封存 C1 → 新 Git 对象库与反例绑定。
@@ -22,13 +35,7 @@ export async function prepareLocalRepairRecheck(store:RepairApprovalStore,approv
       evidence_digest:brief.follow_up.recurrence.evidence_digest,subject_digest:brief.follow_up.recurrence.subject_digest,
       permit_id:brief.follow_up.recurrence.permit_id,experiment_run_id:brief.follow_up.recurrence.experiment_run_id,
       previous_repair_input:brief.follow_up.previous_repair_input}}:{}),
-    retained_obligation:{finding_ref:brief.finding.ref,basis_digest:brief.finding.basis_digest,requirement_ref:brief.finding.requirement_ref,
-      obligation_ref:brief.finding.obligation_ref,original_plan_binding_digest:brief.recheck.original_plan_binding_digest,
-      original_evidence_digest:brief.recheck.evidence_digest,
-      ...(brief.recheck.source_result_protocol?{source_result_protocol:brief.recheck.source_result_protocol,
-        settlement_witness_digest:brief.recheck.settlement_witness_digest}:{}),
-      acceptance_assertion:brief.recheck.acceptance_assertion,observation_field:brief.recheck.observation_field,
-      expected_value:brief.recheck.expected_value,main_case:brief.recheck.main_case,control_case:brief.recheck.control_case},
+    retained_obligation:retainedRepairObligation(brief),
     current_candidate_coverage:[],execution_authorized:false,final_eligible:false,release_authorized:false} as const;
   // 新运行由独立准入创建和去重。内容摘要跨同一尝试的重复导入稳定。
   return {...imported,subject,subject_digest:digest(subject)};
