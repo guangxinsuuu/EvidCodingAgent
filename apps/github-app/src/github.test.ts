@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { GitHubClient, advisoryCheckName, protectedFinalCheckName, type AdvisoryCheck } from "./github.js";
-import {deliverySignatureDigest} from "./webhook.js";
+import {deliverySignatureDigest,webhookPingReceiptMac} from "./webhook.js";
 import {main} from "./main.js";
 
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
@@ -99,6 +99,38 @@ test("仓库权限取证区分有效账户安装、仓库不可见和身份不�
   assert.equal((await client.inspectInstallationScope()).repository_installation,"ACTIVE");
   repositoryId=124;
   assert.equal((await client.inspectInstallationScope()).repository_installation,"GITHUB_PREFLIGHT_INSTALLATION_MISMATCH");
+});
+
+test("App 只凭原 ping 和对应的验签响应核对连接，拒绝普通 202 或不同签名",async()=>{
+  const url="https://proofgate.example/webhooks/github",id="345",guid="217a1023-6ef6-459f-a90e-0786b56d1035";
+  const secret="fixture-receiver-secret-used-for-test",signature="sha256="+"a".repeat(64);
+  const fingerprint=deliverySignatureDigest(signature);
+  const receipt={receipt:"SIGNED_WEBHOOK_PING",delivery_id:guid,hook_id:"42",
+    signature_sha256:fingerprint,receipt_mac:webhookPingReceiptMac(secret,guid,"42",fingerprint)};
+  const delivery={id:Number(id),guid,url,event:"ping",status_code:202,delivered_at:"2026-12-10T20:00:00Z",
+    request:{headers:{"X-GitHub-Event":"ping","X-GitHub-Hook-ID":"42","X-GitHub-Delivery":guid,"X-Hub-Signature-256":signature},
+      payload:{hook_id:42,zen:"private-ping-text"}},response:{payload:JSON.stringify(receipt)}};
+  const calls:string[]=[];
+  const github=new GitHubClient("100",pem,registration,async(value,init)=>{
+    const path=new URL(String(value)).pathname;
+    assert.equal(init?.method,"GET");
+    calls.push(path);
+    return Response.json(delivery);
+  });
+  const proof=await github.readWebhookPing(id,url,secret);
+  assert.equal(proof.status,"GITHUB_SIGNED_WEBHOOK_PING_VERIFIED");
+  assert.equal(proof.repository_installation_verified,false);
+  assert.equal(proof.check_published,false);
+  assert.doesNotMatch(JSON.stringify(proof),/private-ping-text|sha256=/);
+  assert.deepEqual(calls,["/app/hook/deliveries/345"]);
+  await assert.rejects(github.readWebhookPing(id,url,"different-receiver-secret-for-rotation"),/GITHUB_PING_RECEIPT_MISMATCH/);
+  delivery.response.payload=JSON.stringify({receipt:"IGNORED"});
+  await assert.rejects(github.readWebhookPing(id,url,secret),/GITHUB_PING_RECEIPT_MISMATCH/);
+  delivery.response.payload=JSON.stringify({...receipt,signature_sha256:"0".repeat(64)});
+  await assert.rejects(github.readWebhookPing(id,url,secret),/GITHUB_PING_RECEIPT_MISMATCH/);
+  delivery.response.payload=JSON.stringify(receipt);
+  delivery.status_code=502;
+  await assert.rejects(github.readWebhookPing(id,url,secret),/GITHUB_PING_DELIVERY_MISMATCH/);
 });
 
 test("GitHub App 按准确仓库拆分源码、Check 发布和对账令牌，回执绑定原操作", async () => {

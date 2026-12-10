@@ -1,9 +1,9 @@
-import { createPrivateKey, sign, type KeyObject } from "node:crypto";
+import { createPrivateKey, sign, timingSafeEqual, type KeyObject } from "node:crypto";
 import { isFinalMergeQueueRef,isFinalTargetBranch } from "@egap/verify-runtime/protected-final";
 import type {ProtectedFinalReleaseApprovals} from "@egap/verify-runtime/protected-final-release";
 import { GitHubAppError } from "./errors.js";
 import { fetchGitHubObjects, type ProductGitSource } from "./git-source.js";
-import { canonicalDeliveryId,deliverySignatureDigest,githubNumericId,type PullRequestDelivery } from "./webhook.js";
+import { canonicalDeliveryId,deliverySignatureDigest,githubNumericId,signedPingReceipt,webhookPingReceiptMac,type PullRequestDelivery } from "./webhook.js";
 
 const api = "https://api.github.com";
 const apiVersion = "2026-03-10";
@@ -12,6 +12,11 @@ const maxCheckPages = 4, checksPerPage = 100;
 const sha = /^[0-9a-f]{40}$/;
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
+
+function uniqueHeader(headers:Record<string,unknown>,name:string) {
+  const values=Object.entries(headers).filter(([key])=>key.toLowerCase()===name);
+  return values.length===1?values[0]![1]:undefined;
+}
 
 export interface GitHubRepositoryRegistration {
   readonly installation_id: string;
@@ -411,6 +416,33 @@ export class GitHubClient implements ProductGitSource {
     return {...proof,pull_request:Number(body.number),action};
   }
 
+  /** 用 App JWT 回读 GitHub 保留的原 ping 和验签响应，独立核对 HTTPS 到本机接收器的传输。 */
+  async readWebhookPing(deliveryNumber:string,webhookUrl:string,receiverSecret:string) {
+    if(Buffer.byteLength(receiverSecret)<32||Buffer.byteLength(receiverSecret)>1024)throw new GitHubAppError("INVALID_WEBHOOK_SECRET",400);
+    const id=githubNumericId(deliveryNumber),expected=publicWebhookUrl(webhookUrl).href;
+    const value=await this.requestJson("/app/hook/deliveries/"+id,this.jwt(),"GET");
+    if(!object(value)||githubNumericId(value.id)!==id||value.event!=="ping"||value.url!==expected||value.status_code!==202||
+      typeof value.delivered_at!=="string"||!Number.isFinite(Date.parse(value.delivered_at))||
+      !object(value.request)||!object(value.request.headers)||!object(value.request.payload)||
+      !object(value.response)||typeof value.response.payload!=="string"||Buffer.byteLength(value.response.payload)>1024)
+      throw new GitHubAppError("GITHUB_PING_DELIVERY_MISMATCH",409);
+    const headers=value.request.headers,delivery=canonicalDeliveryId(value.guid);
+    const hook=githubNumericId(uniqueHeader(headers,"x-github-hook-id"));
+    const signature=deliverySignatureDigest(uniqueHeader(headers,"x-hub-signature-256"));
+    let receipt:unknown;
+    try{receipt=JSON.parse(value.response.payload);}catch{throw new GitHubAppError("GITHUB_PING_RECEIPT_MISSING",409);}
+    const mac=webhookPingReceiptMac(receiverSecret,delivery,hook,signature);
+    if(uniqueHeader(headers,"x-github-event")!=="ping"||canonicalDeliveryId(uniqueHeader(headers,"x-github-delivery"))!==delivery||
+      githubNumericId(value.request.payload.hook_id)!==hook||!object(receipt)||Object.keys(receipt).length!==5||
+      receipt.receipt!==signedPingReceipt||receipt.delivery_id!==delivery||receipt.hook_id!==hook||receipt.signature_sha256!==signature||
+      typeof receipt.receipt_mac!=="string"||!/^[a-f0-9]{64}$/.test(receipt.receipt_mac)||
+      !timingSafeEqual(Buffer.from(receipt.receipt_mac,"hex"),Buffer.from(mac,"hex")))
+      throw new GitHubAppError("GITHUB_PING_RECEIPT_MISMATCH",409);
+    return {status:"GITHUB_SIGNED_WEBHOOK_PING_VERIFIED",app_id:this.#appId,remote_delivery_id:id,delivery_id:delivery,
+      hook_id:hook,delivered_at:value.delivered_at,http_status:202,repository_installation_verified:false,
+      business_executed:false,check_published:false,release_authorized:false} as const;
+  }
+
   /** GitHub 原生投递回读绑定临时队列 head，独立于常规 PR 规划。 */
   async readMergeGroupDeliveryProof(deliveryNumber:string,webhookUrl:string):Promise<GitHubMergeGroupProof> {
     const {proof,action,body}=await this.readOriginalDelivery(deliveryNumber,webhookUrl,"merge_group");
@@ -441,10 +473,7 @@ export class GitHubClient implements ProductGitSource {
       !object(value.request.payload)||!object(value.request.headers))
       throw new GitHubAppError("GITHUB_DELIVERY_PROOF_MISMATCH",502);
     const raw=value.request.payload,headers=value.request.headers,deliveryId=canonicalDeliveryId(value.guid);
-    const header=(name:string)=>{
-      const values=Object.entries(headers).filter(([key])=>key.toLowerCase()===name);
-      return values.length===1?values[0]![1]:undefined;
-    };
+    const header=(name:string)=>uniqueHeader(headers,name);
     if(raw.action!==value.action||!object(raw.repository)||githubNumericId(raw.repository.id)!==this.#registration.repository_id||
       !object(raw.installation)||githubNumericId(raw.installation.id)!==this.#registration.installation_id||
       canonicalDeliveryId(header("x-github-delivery"))!==deliveryId||header("x-github-event")!==event)

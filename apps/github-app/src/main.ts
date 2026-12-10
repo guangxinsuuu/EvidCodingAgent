@@ -152,6 +152,17 @@ async function discoverInstallation(args:string[]) {
   process.stdout.write(JSON.stringify(result)+"\n");
 }
 
+/** 运维读取现有真实 ping 的结果。按 App 验证传输，仓库安装与正常 PR 回路由 preflight 单独核对。 */
+async function verifyWebhookPing(args:string[]) {
+  if(args.length!==6||args[0]!=="--config"||args[2]!=="--webhook-url"||args[4]!=="--delivery"||!/^[1-9][0-9]{0,19}$/.test(args[5]!))
+    throw new GitHubAppError("GITHUB_VERIFY_PING_USAGE",400);
+  const filename=resolve(args[1]!),config=await loadAppConfig(filename);
+  const [pem,webhookSecret]=await Promise.all([privateText(resolve(dirname(filename),config.app_private_key_file)),
+    privateText(resolve(dirname(filename),config.webhook_secret_file))]);
+  const github=new GitHubClient(config.app_id,pem,config.projects[0]!.repository);
+  process.stdout.write(JSON.stringify(await github.readWebhookPing(args[5]!,args[3]!,webhookSecret))+"\n");
+}
+
 /** 只用于实际部署前的安装核对，既不启动 Worker，也不写 GitHub Check 或 PostgreSQL。 */
 async function preflight(args:string[]) {
   const delivery=args.length===6&&args[4]==="--delivery"?/^([1-9][0-9]{0,19})\/([1-9][0-9]{0,19})$/.exec(args[5]!):null;
@@ -395,6 +406,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     return;
   }
   if(argv[0]==="preflight")return preflight(argv.slice(1));
+  if(argv[0]==="verify-ping")return verifyWebhookPing(argv.slice(1));
   if(argv[0]==="discover-installation")return discoverInstallation(argv.slice(1));
   if(argv[0]==="preview-pr")return previewPr(argv.slice(1));
   if(argv[0]==="final-preview")return finalPreview(argv.slice(1));

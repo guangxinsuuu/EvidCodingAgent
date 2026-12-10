@@ -4,6 +4,7 @@ import { GitHubAppError } from "./errors.js";
 
 const MAX_WEBHOOK_BYTES = 1024 * 1024;
 const actions = new Set(["opened", "reopened", "synchronize", "ready_for_review", "edited", "closed", "converted_to_draft"]);
+export const signedPingReceipt="SIGNED_WEBHOOK_PING";
 
 export interface PullRequestDelivery {
   readonly delivery_id: string;
@@ -43,6 +44,11 @@ export function deliverySignatureDigest(signature:unknown):string {
   if(typeof signature!=="string"||!/^sha256=[0-9a-f]{64}$/.test(signature))
     throw new GitHubAppError("INVALID_WEBHOOK_SIGNATURE",401);
   return createHash("sha256").update(signature,"ascii").digest("hex");
+}
+
+/** 返回回执的独立 HMAC，证明接收器持有本机配置的密钥。域标识与 GitHub 原请求签名分开。 */
+export function webhookPingReceiptMac(secret:string,deliveryId:string,hookId:string,signatureDigest:string):string {
+  return createHmac("sha256",secret).update(JSON.stringify(["egap-github-ping-receipt.v1",deliveryId,hookId,signatureDigest])).digest("hex");
 }
 
 export function githubNumericId(value: unknown): string {
@@ -119,6 +125,15 @@ export function registerWebhook(app: FastifyInstance, secret: string, inbox: Web
     (_request, bytes, done) => done(null, bytes));
   app.post<{ Body: Buffer }>("/webhooks/github", { bodyLimit: MAX_WEBHOOK_BYTES }, async (request, reply) => {
     if (!Buffer.isBuffer(request.body)) throw new GitHubAppError("WEBHOOK_JSON_REQUIRED", 415);
+    if(request.headers["x-github-event"]==="ping") {
+      // 原字节验签后将有界回执留在 GitHub 自己的投递记录。ping 无仓库任务，不进入收件队列。
+      const signature=assertWebhookSignature(secret,request.headers,request.body),ping=decode(request.body);
+      const hook=githubNumericId(request.headers["x-github-hook-id"]);
+      if(!record(ping)||githubNumericId(ping.hook_id)!==hook)throw new GitHubAppError("GITHUB_PING_HOOK_MISMATCH",400);
+      const id=canonicalDeliveryId(request.headers["x-github-delivery"]),sigDigest=deliverySignatureDigest(signature);
+      return reply.code(202).send({receipt:signedPingReceipt,delivery_id:id,hook_id:hook,signature_sha256:sigDigest,
+        receipt_mac:webhookPingReceiptMac(secret,id,hook,sigDigest)});
+    }
     if(lifecycle&&["installation","installation_repositories"].includes(String(request.headers["x-github-event"]))) {
       const removal=parseInstallationAccessRemoval(secret,request.headers,request.body);
       const affected=removal?lifecycle.registeredRepositories(removal.installation_id)

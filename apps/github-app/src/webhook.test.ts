@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHmac, randomInt, randomUUID } from "node:crypto";
+import { createHash, createHmac, randomInt, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { GitHubInbox } from "./inbox.js";
 import { createGitHubApp } from "./server.js";
@@ -16,6 +16,25 @@ const payload = (action = "synchronize") => JSON.stringify({
 const headers = (id: string, body: string) => ({
   "content-type": "application/json", "x-github-event": "pull_request", "x-github-delivery": id,
   "x-hub-signature-256": "sha256=" + createHmac("sha256", secret).update(body).digest("hex"),
+});
+
+test("签名 ping 返回原签名指纹，只核对入口传输", async t=>{
+  let queued=0;
+  const api=createGitHubApp({webhookSecret:secret,inbox:{async recordDelivery(){queued++;return "RECORDED";}},
+    isInstalledProject:()=>{throw new Error("ping must not consult tenant repositories");}});
+  t.after(()=>api.close());
+  const id=randomUUID(),body=JSON.stringify({hook_id:42,zen:"private-ping-text"});
+  const signed={...headers(id,body),"x-github-event":"ping","x-github-hook-id":"42"};
+  const send=(eventHeaders:typeof signed,received=body)=>api.inject({method:"POST",url:"/webhooks/github",headers:eventHeaders,payload:received});
+  assert.equal((await send(signed,body+" ")).statusCode,401);
+  assert.equal((await send({...signed,"x-github-hook-id":"43"})).statusCode,400);
+  const received=await send(signed);
+  assert.equal(received.statusCode,202);
+  const fingerprint=createHash("sha256").update(signed["x-hub-signature-256"]).digest("hex");
+  assert.deepEqual(received.json(),{receipt:"SIGNED_WEBHOOK_PING",delivery_id:id,hook_id:"42",
+    signature_sha256:fingerprint,receipt_mac:createHmac("sha256",secret).update(JSON.stringify([
+      "egap-github-ping-receipt.v1",id,"42",fingerprint])).digest("hex")});
+  assert.equal(queued,0);
 });
 
 test("Webhook 先验证原字节，再仅登记受信安装范围的路由身份", async () => {
