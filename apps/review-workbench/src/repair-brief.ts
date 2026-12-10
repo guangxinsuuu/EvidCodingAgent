@@ -92,7 +92,8 @@ export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput,approv
     digest(bundle)===run.bundle_digest&&bundle.phase_result_source?.parent_run_id===parent.id,"REPAIR_BRIEF_REVIEW_SCOPE_CHANGED");
   const historicalSaas=saas&&!input.registeredProject;
   if(saas) {
-    requireThat(project.profile.product_id==="evid-support"&&parent.state.status==="STOPPED","REPAIR_BRIEF_REVIEW_SCOPE_CHANGED");
+    requireThat(project.profile.product_id==="evid-support"&&(parent.state.status==="STOPPED"||
+      parent.state.status==="PLANNED"&&parent.state.stop_reason==="SCOPED_PLAN_ACCEPTED"),"REPAIR_BRIEF_REVIEW_SCOPE_CHANGED");
     await checkSaasRepairAuthority(input,project);
   } else requireThat(parent.state.status==="PLANNED"&&parent.state.stop_reason==="SCOPED_PLAN_ACCEPTED",
     "REPAIR_BRIEF_REVIEW_SCOPE_CHANGED");

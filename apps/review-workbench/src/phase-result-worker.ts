@@ -45,7 +45,7 @@ function workerBuild(protocol:NativePhaseResultProtocol):string {
     "../../../tools/ml-inference/queue_capacity_oracle.py","../../../tools/ml-inference/lease_result_handoff.py",
     "../../../protocols/verify-agent/assertions/ml-queue-capacity.v1.json");
   if(protocol==="saas-qa-approved-v1"||isSaasPhaseResultReviewProfile(protocol))paths.push("../../../tools/platform-boundary/qa_approved_phase.py",
-    "../../../tools/platform-boundary/saas_transition_witness.py",
+    "../../../tools/platform-boundary/saas_transition_witness.py","../../../tools/platform-boundary/phase_approval_history.py",
     "phase-plan-admission-cli.js","phase-plan-source.js","phase-plan-reviews.js");
   if(isSaasAdmissionProfile(protocol))paths.push("../../../tools/platform-boundary/saas_reevaluation_admission.py",
     "../../../protocols/verify-agent/assertions/saas-reevaluation-admission.v1.json");
@@ -151,7 +151,8 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     const pack=input.registeredProject?.business_pack.pack_id;
     requireThat(nativeMl?pack==="ml-inference":pack===undefined||approvedSaas&&pack==="saas-support",
       "PHASE_WORKER_RESULT_PROFILE_MISMATCH");
-    if(approvedSaas)requireThat(saved.state.status==="STOPPED","PHASE_WORKER_QA_APPROVED_PARENT_REQUIRED");
+    if(approvedSaas)requireThat(saved.state.status==="STOPPED"||saved.state.status==="PLANNED"&&
+      saved.state.stop_reason==="SCOPED_PLAN_ACCEPTED","PHASE_WORKER_QA_APPROVED_PARENT_REQUIRED");
     // 只有已登记的原生结果通道可自动读取；两类通道继续由各自的控制器逐次复核来源。
     requireThat(input.intakePolicy===undefined||approvedSaas||nativeMl,
       "PHASE_WORKER_INTAKE_PROFILE_MISMATCH");

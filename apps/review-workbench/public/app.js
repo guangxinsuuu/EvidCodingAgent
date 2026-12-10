@@ -376,7 +376,7 @@ function repairReviewControls(view) {
 const phasePlanStatuses = {AWAITING_QA: '待 QA 审查', APPROVE_FOR_ADMISSION: '同意提交实验准入',
   NEEDS_REVISION: '要求补充或修订', REVOKED: '已撤回决定'};
 function renderPhasePlanList(main, items) {
-  main.replaceChildren(pageHeading('', '实验计划审查', '审阅 Agent 停止前已形成的实验计划。'),
+  main.replaceChildren(pageHeading('', '实验计划审查', '审阅 Agent 提交的实验计划。'),
     panel('分配给我的计划', '', items.length ? items.map(item => el('div', { class: 'evidence-item' },
       el('a', { href: `#/phase-plans/${item.id}` }, `Run ${short(item.run_id)}`),
       el('p', {}, phasePlanStatuses[item.status] ?? item.status))) : el('p', {}, '当前没有分配给你的实验计划。')));
@@ -392,7 +392,8 @@ function renderPhasePlanReview(main, view) {
       ['比较基线 B', el('code', {}, plan.baseline_sha)], ['当前候选 C', el('code', {}, plan.candidate_sha)],
       ['审阅对象摘要', el('code', {}, view.binding_digest)], ['计划义务', observation.obligation_ref],
       ['主实验', observation.main_case], ['对照实验', observation.control_case],
-      ['观察字段', observation.observation_field], ['Agent 停止原因', plan.stop_reason],
+      ['观察字段', observation.observation_field],
+      ...(plan.source_run_status === 'PLANNED' ? [['Agent 计划状态', '已接受，待独立准入']] : [['Agent 停止原因', plan.stop_reason]]),
       ['仍需验证的要求', listText(scope.requirements_awaiting_business_verification)],
       ['同规则中未有计划的义务', listText(scope.sibling_obligations_without_a_plan.map(row => row.obligation_ref))],
       ['其他未有计划的要求', listText(scope.other_requirements_without_a_plan)],

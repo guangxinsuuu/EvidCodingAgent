@@ -11,6 +11,7 @@ import sys
 from uuid import UUID
 
 from phase_evidence import EvidenceError, ROOT, digest, load_live, read_private, require
+from phase_approval_history import verify_phase_approval_binding
 
 
 SIDES = ("baseline", "candidate")
@@ -29,10 +30,9 @@ def _verify_recorded_plan(binding, handoff, current):
     """匹配当前或准确已登记的历史组合。其他执行器变更须单独审核。"""
     previous = _READ_COMPATIBILITY.get(current, ())
     expected = binding["executor_digest"]
-    require(handoff["binding_digest"] == binding["plan_binding_digest"] and
-            (expected == current or expected in previous),
+    require(expected == current or expected in previous,
             "QA_PHASE_EXECUTION_BASIS_CHANGED")
-    return handoff
+    return verify_phase_approval_binding(binding["plan_binding_digest"], handoff, historical=True)
 
 
 def read_paired_originals(config_path, permit_id):

@@ -20,4 +20,4 @@ export type {RegisteredReviewProject} from "./registered-review.js";
 export {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} from "./phase-finding.js";
 export {repairRecheckReadStatus,validateRepairRecheckSource,repairRecheckDiagnosticRequestId,mlInvalidImageRecheckVerdict,
   type RepairRecheckReviewBundle,type RepairRecheckSourceBinding,type RepairRecheckSourcePort} from "./repair-recheck-source.js";
-export {buildRetainedPhasePlanReview,type PhaseReviewSnapshot} from "./phase-handoff.js";
+export {buildRetainedPhasePlanReview,buildPhasePlanForQAReview,type PhaseReviewSnapshot} from "./phase-handoff.js";

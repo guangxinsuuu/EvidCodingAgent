@@ -1,6 +1,6 @@
 import pg from "pg";
 import path from "node:path";
-import {buildRetainedPhasePlanReview,digest,ProjectReviewAdmission,SourceReaderSet,validateBundle,
+import {buildPhasePlanForQAReview,digest,ProjectReviewAdmission,SourceReaderSet,validateBundle,
   type Json,type PhaseReviewSnapshot,type RegisteredReviewProject} from "@egap/verify-runtime/review-inputs";
 import {assertLocalDatabase} from "./config.js";
 import {readPhasePrivateFile} from "./phase-result-mcp.js";
@@ -12,8 +12,8 @@ const person=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 function check(ok:unknown,code:string):asserts ok {if(!ok)throw new Error(code);}
 function object(value:unknown):value is Json {return value!==null&&typeof value==="object"&&!Array.isArray(value);}
 
-/** 工作台只读取原模型、提案和停止动作的同一 PostgreSQL 截面，不接受上传的投影。 */
-async function readStoppedSnapshot(databaseUrl:string,runId:string):Promise<PhaseReviewSnapshot> {
+/** 工作台从同一 PostgreSQL 截面核对模型、草案及接受或停止回执。 */
+async function readPhaseReviewSnapshot(databaseUrl:string,runId:string):Promise<PhaseReviewSnapshot> {
   const client=new pg.Client({connectionString:databaseUrl,connectionTimeoutMillis:3500,statement_timeout:5000,query_timeout:5500,
     application_name:"egap_phase_plan_review_readonly"});
   try {
@@ -82,8 +82,8 @@ export async function loadLocalPhasePlanReviewSource(filename:string):Promise<Lo
   return {tenant_id:tenant,reviewer_actor_id:reviewer,installation_digest:installationDigest,
     async readCurrent() {
       await assertInstalled();
-      const snapshot=await readStoppedSnapshot(databaseUrl,expected.run_id);
-      const draft=buildRetainedPhasePlanReview(snapshot,expected,project);
+      const snapshot=await readPhaseReviewSnapshot(databaseUrl,expected.run_id);
+      const draft=buildPhasePlanForQAReview(snapshot,expected,project);
       const bundle=validateBundle(snapshot.run.bundle);
       if(bundle.external_sources?.length) {
         check(sourceReader,"PHASE_DRAFT_REVIEW_SOURCE_READER_REQUIRED");

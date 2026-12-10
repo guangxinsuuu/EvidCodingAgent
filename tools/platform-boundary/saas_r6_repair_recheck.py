@@ -12,6 +12,7 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 
 from execution_permits import ExecutionPermits, require
 import native_platform_diagnosis
+import phase_approval_history
 from phase_evidence import digest, read_private
 from phase_result_handoff import completed_side
 from phase_review import SIDES, attempt_directory, experiment_locks, load_config, qa_identity
@@ -86,6 +87,7 @@ class SaasAdmissionRepairRecheck(ApprovedPhaseInstallation):
         self.config_digest = digest({"settings": settings, "phase": self.phase, "subject": self.subject_digest,
                                      "runner": sha256(Path(__file__).read_bytes()).hexdigest(),
                                      "platform_diagnosis": sha256(Path(native_platform_diagnosis.__file__).read_bytes()).hexdigest(),
+                                     "approval_history": sha256(Path(phase_approval_history.__file__).read_bytes()).hexdigest(),
                                      "custody": sha256(CUSTODY.read_bytes()).hexdigest()})
         self.store = ExecutionPermits(read_private(Path(self.phase["experiment_dsn_file"]), limit=16384).decode().strip())
 
@@ -103,9 +105,9 @@ class SaasAdmissionRepairRecheck(ApprovedPhaseInstallation):
                 json.loads(read_private(self.filename, limit=65536)) == self.settings and
                 json.loads(read_private(self.phase_file, limit=65536)) == self.phase,
                 "SAAS_R6_RECHECK_INSTALLATION_CHANGED")
-        authority = self.original.current_plan(historical=True)
-        require(authority["binding_digest"] == self.origin_plan_digest and
-                authority["approval"]["binding"]["reviewer_actor_id"] != ACTOR, "SAAS_R6_RECHECK_ORIGINAL_AUTHORITY_CHANGED")
+        authority = phase_approval_history.verify_phase_approval_binding(
+            self.origin_plan_digest, self.original.current_plan(historical=True), historical=True)
+        require(authority["approval"]["binding"]["reviewer_actor_id"] != ACTOR, "SAAS_R6_RECHECK_ORIGINAL_AUTHORITY_CHANGED")
         binding = {"run_id": self.run_id, "baseline_sha": self.phase["baseline_sha"], "candidate_sha": self.phase["candidate_sha"],
                    "plan": self.plan, "basis": self.subject_digest, "original_plan_binding_digest": self.origin_plan_digest}
         return {"status": "ACCEPTED_PHASE_PLAN_REVALIDATED", "binding": binding,

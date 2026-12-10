@@ -17,6 +17,7 @@ from uuid import UUID
 
 from execution_permits import ExecutionPermits, require
 from guarded_phase import GuardedPhaseExecution, executor_digest
+from phase_approval_history import verify_phase_approval_binding
 from phase_evidence import digest, load_live, read_private
 from phase_qa import run_checker
 from phase_result_handoff import compare_observations, completed_side
@@ -105,8 +106,8 @@ class ApprovedPhaseInstallation:
                 "QA_PHASE_APPROVAL_SCOPE_MISMATCH")
         adapter = digest({name: sha256((ROOT / name).read_bytes()).hexdigest()
                           for name in (*WORKBENCH_FILES, "tools/platform-boundary/qa_approved_phase.py")})
-        # 低层 pair_binding 的输入是统一的“已接受计划”。真实批准类型与原 STOP
-        # 由外部账本及此绑定保留；不会写回原 Run，也不会创建模型 ACCEPT_PLAN。
+        # pair_binding 消费同一种计划形状。QA 决定与原接受或停止回执各有独立身份，
+        # 读取准入交接不修改原 Run。
         return {"status": "ACCEPTED_PHASE_PLAN_REVALIDATED", "binding": plan,
                 "binding_digest": digest({"authority": approval["binding_digest"], "adapter": adapter}),
                 "approval": approval, "adapter_digest": adapter, "execution_authorized": False}
@@ -139,9 +140,8 @@ class ApprovedPhaseInstallation:
 
     def verified_plan(self, binding, *, historical=False):
         handoff = self.current_plan(historical=historical)
-        require(handoff["binding_digest"] == binding["plan_binding_digest"] and
-                binding["executor_digest"] == executor_digest(), "QA_PHASE_EXECUTION_BASIS_CHANGED")
-        return handoff
+        require(binding["executor_digest"] == executor_digest(), "QA_PHASE_EXECUTION_BASIS_CHANGED")
+        return verify_phase_approval_binding(binding["plan_binding_digest"], handoff, historical=historical)
 
     def run(self, permit_id, side):
         """现时批准 → 独立运行 QA 版本预检 → 原 Runner 的逐步授权与对账。"""

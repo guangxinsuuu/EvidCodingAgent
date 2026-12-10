@@ -43,6 +43,15 @@ export function buildRetainedPhasePlanReview(snapshot:PhaseReviewSnapshot,expect
   return revalidatePhaseHandoff(snapshot,expected,project,"STOPPED_DRAFT");
 }
 
+/** QA 入口复用同一编译和原模型回执校验。Agent 接受计划只形成待审对象。 */
+export function buildPhasePlanForQAReview(snapshot:PhaseReviewSnapshot,expected:ExpectedPhaseReview,
+  project?:ProjectReviewAdmission):Json {
+  if(snapshot.run.state.status==="STOPPED")return buildRetainedPhasePlanReview(snapshot,expected,project);
+  requireThat(project ? project.profile.repository.kind==="LOCAL_REGISTERED_GIT" : snapshot.run.state.review_task===undefined,
+    "PHASE_DRAFT_REVIEW_LOCAL_SCOPE_REQUIRED");
+  return revalidatePhaseHandoff(snapshot,expected,project,"ACCEPTED_FOR_QA");
+}
+
 /**
  * 只读交接 CLI → buildAcceptedPhaseHandoff → 现有编译器/身份校验器。
  * 复核 ACCEPT_PLAN、原 PLAN_DRAFT、模型回执和当前状态四者一致；不会派发业务，
@@ -50,7 +59,7 @@ export function buildRetainedPhasePlanReview(snapshot:PhaseReviewSnapshot,expect
  * 数据库/本机操作员仍是信任边界；摘要不能抵御拥有数据库写权限的攻击者。
  */
 function revalidatePhaseHandoff(snapshot: PhaseReviewSnapshot, expected: ExpectedPhaseReview,
-  project?: ProjectReviewAdmission, mode:"ACCEPTED"|"STOPPED_DRAFT"="ACCEPTED"): Json {
+  project?: ProjectReviewAdmission, mode:"ACCEPTED"|"STOPPED_DRAFT"|"ACCEPTED_FOR_QA"="ACCEPTED"): Json {
   const { run, operations, calls } = snapshot, state = run.state;
   const bundle = validateBundle(run.bundle);
   // 配对结果续查只能读原回执。即使模型在续查里形成新计划，也没有签出执行许可的资格。
@@ -173,10 +182,12 @@ function revalidatePhaseHandoff(snapshot: PhaseReviewSnapshot, expected: Expecte
     ...(project ? { registered_task: state.review_task, project_scope_sha256: project.scopeDigest,
       project_profile_sha256: project.profileDigest } : {}) };
   const originReceipts=[draftOrigin,closingOrigin].map(({call})=>({model_call_id:call.id,raw_response_sha256:sha(call.raw_response!)}));
-  if(stopped) {
+  if(mode!=="ACCEPTED") {
     const scope=phasePlanReviewScope(bundle,state);
     requireThat(scope,"PHASE_DRAFT_REVIEW_SCOPE_REQUIRED");
-    const binding={...base,draft_operation_id:original.id,stop_operation_id:closing.id,stop_reason:state.stop_reason,scope,
+    const binding={...base,draft_operation_id:original.id,
+      ...(stopped?{stop_operation_id:closing.id,stop_reason:state.stop_reason}:
+        {source_run_status:"PLANNED",accepted_operation_id:closing.id}),scope,
       origin_receipts:originReceipts};
     return {schema_version:1,status:"BOUND_PHASE_DRAFT_AWAITING_QA",binding,binding_digest:digest(binding),
       read_at:snapshot.observed_at,qa_review_authorized:false,execution_authorized:false,release_authorized:false,

@@ -10,7 +10,7 @@ import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { digest, sha, type Json, type Limits, type ReleaseBundle } from "./types.js";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
-import { buildAcceptedPhaseHandoff, buildRetainedPhasePlanReview, type PhaseReviewSnapshot } from "./phase-handoff.js";
+import { buildAcceptedPhaseHandoff, buildPhasePlanForQAReview, buildRetainedPhasePlanReview, type PhaseReviewSnapshot } from "./phase-handoff.js";
 
 const databaseUrl = process.env["EGAP_VERIFY_TEST_DATABASE_URL"];
 const pgTest = (name: string, fn: (t: TestContext) => Promise<void>) => test(name, { skip: !databaseUrl, timeout: 20_000 }, fn);
@@ -163,6 +163,12 @@ pgTest("阶段计划实际PG循环：独立确认、缺项修正、重启、主�
   assert.equal(handoff.execution_authorized,false);assert.equal(handoff.final_eligible,false);
   assert.deepEqual(handoff.current_candidate_coverage,[]);
   assert.deepEqual((handoff.binding as Json).plan,snapshot.run.state.review_cycle?.draft?.phase_plan);
+  const acceptedForQa=buildPhasePlanForQAReview(snapshot,expected);
+  assert.equal(acceptedForQa.status,"BOUND_PHASE_DRAFT_AWAITING_QA");
+  assert.equal(acceptedForQa.execution_authorized,false);
+  assert.equal((acceptedForQa.binding as Json).source_run_status,"PLANNED");
+  assert.equal((acceptedForQa.binding as Json).accepted_operation_id,(handoff.binding as Json).accepted_operation_id);
+  assert.equal((acceptedForQa.binding as Json).stop_operation_id,undefined);
   assert.notEqual((handoff.binding as Json).plan,snapshot.run.state.review_cycle?.draft?.phase_plan, "新编译内容不是共享引用");
   const tampering: [string,(copy:PhaseReviewSnapshot)=>void][] = [
     ["TASK_MISMATCH",copy=>{copy.run.bundle_digest="0".repeat(64);}],
@@ -176,7 +182,8 @@ pgTest("阶段计划实际PG循环：独立确认、缺项修正、重启、主�
     ["ACCEPT_AMBIGUOUS",copy=>{const op=structuredClone(copy.operations.find(o=>(o.proposal as Json)?.action_kind==="ACCEPT_PLAN")!);op.id=randomUUID();copy.operations.push(op);}],
   ];
   for(const [code,mutate] of tampering){const changed=structuredClone(snapshot);mutate(changed);
-    assert.throws(()=>buildAcceptedPhaseHandoff(changed,expected),new RegExp(code),code);}
+    assert.throws(()=>buildAcceptedPhaseHandoff(changed,expected),new RegExp(code),code);
+    assert.throws(()=>buildPhasePlanForQAReview(changed,expected),new RegExp(code),code);}
   assert.throws(()=>buildAcceptedPhaseHandoff(snapshot,{...expected,candidate_sha:"f".repeat(40)}),/TASK_MISMATCH/);
   const second=await harness(t,[phaseDecision(direction()),read,propose(true),
     phaseDecision(decision("STOP",{reason:"另一项独立义务仍未验证"}))],input,
@@ -186,6 +193,7 @@ pgTest("阶段计划实际PG循环：独立确认、缺项修正、重启、主�
   assert.equal((await step(second.runtime,second.runId)).result.status,"STOPPED");
   const stopped=await phaseSnapshot(second.runtime,second.runId),exact={...expected,run_id:second.runId};
   const qa=buildRetainedPhasePlanReview(stopped,exact);
+  assert.deepEqual(buildPhasePlanForQAReview(stopped,exact),qa,"历史待审对象的身份保持原始绑定");
   assert.equal(qa.status,"BOUND_PHASE_DRAFT_AWAITING_QA");
   assert.deepEqual(qa.current_candidate_coverage,[]);
   assert.equal(qa.execution_authorized,false);assert.equal(qa.final_eligible,false);

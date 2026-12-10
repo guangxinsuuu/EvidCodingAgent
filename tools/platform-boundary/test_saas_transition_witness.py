@@ -2,7 +2,8 @@
 from copy import deepcopy
 import unittest
 
-from phase_evidence import EvidenceError
+from phase_approval_history import _ADAPTER_HISTORY, verify_phase_approval_binding
+from phase_evidence import EvidenceError, digest
 from saas_transition_witness import _READ_COMPATIBILITY, _verify_recorded_plan, transition_witness
 
 
@@ -59,3 +60,22 @@ class TransitionWitnessTest(unittest.TestCase):
                     _verify_recorded_plan(binding, handoff, "0" * 64)
                 with self.assertRaisesRegex(EvidenceError, "QA_PHASE_EXECUTION_BASIS_CHANGED"):
                     _verify_recorded_plan(binding, {"binding_digest": "different-plan"}, current)
+
+    def test_old_qa_adapter_only_revalidates_the_exact_stopped_history(self):
+        current, (old,) = next(iter(_ADAPTER_HISTORY.items()))
+        approval = {"binding_digest": "a" * 64, "handoff_scope": "HISTORICAL_OWNED_RESULTS_ONLY",
+                    "binding": {"draft": {"stop_operation_id": "original-stop"}}}
+        handoff = {"binding_digest": "b" * 64, "adapter_digest": current, "approval": approval}
+        expected = digest({"authority": approval["binding_digest"], "adapter": old})
+        historical = verify_phase_approval_binding(expected, handoff, historical=True)
+        self.assertEqual(historical["binding_digest"], expected)
+        self.assertEqual(historical["adapter_digest"], old)
+        with self.assertRaisesRegex(EvidenceError, "QA_PHASE_EXECUTION_BASIS_CHANGED"):
+            verify_phase_approval_binding(expected, handoff, historical=False)
+        changed = deepcopy(handoff)
+        changed["approval"]["binding_digest"] = "c" * 64
+        accepted = deepcopy(handoff)
+        accepted["approval"]["binding"]["draft"] = {"accepted_operation_id": "current-acceptance"}
+        for invalid in (changed, accepted, {**handoff, "adapter_digest": "d" * 64}):
+            with self.assertRaisesRegex(EvidenceError, "QA_PHASE_EXECUTION_BASIS_CHANGED"):
+                verify_phase_approval_binding(expected, invalid, historical=True)
