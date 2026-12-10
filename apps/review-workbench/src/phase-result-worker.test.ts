@@ -7,8 +7,8 @@ import {tmpdir} from "node:os";
 import path from "node:path";
 import {createServer} from "node:http";
 import type {AddressInfo} from "node:net";
-import {Runtime,type RuntimeConfig} from "@egap/verify-runtime";
-import {digest,type Json} from "@egap/verify-runtime/review-inputs";
+import {ProjectReviewAdmission,Runtime,type RuntimeConfig,type RegisteredReviewProject} from "@egap/verify-runtime";
+import {digest,installedBusinessPack,type Json} from "@egap/verify-runtime/review-inputs";
 import {PhaseResultLease,phaseLaunchCredential} from "./phase-result-launch-store.js";
 import {loadPhaseResultWorker} from "./phase-result-config.js";
 import {runPhaseResultWorker,phaseWorkerSummary,type PhaseResultWorkerInput} from "./phase-result-worker.js";
@@ -76,6 +76,92 @@ test("private config fixes model, bounded budget and all referenced bytes; rejec
     await writeFile(dsn,"postgresql://lab:changed@127.0.0.1:5432/lab");
     await assert.rejects(loaded.assertInstallation(),/INSTALLATION_CHANGED/);
   }finally{await rm(dir,{recursive:true,force:true});}
+});
+
+test("客服原生结果复用 QA 安装的项目身份并保留历史空登记",async t=>{
+  const dir=await privateTemp();
+  t.after(()=>rm(dir,{recursive:true,force:true}));
+  const file=(name:string)=>path.join(dir,name);
+  const save=(name:string,value:unknown)=>writeFile(file(name),JSON.stringify(value),{mode:0o600});
+  await writeFile(file("database.private"),"postgresql://lab:private@127.0.0.1:5432/lab",{mode:0o600});
+  const phase={schema_version:1,run_id:randomUUID(),baseline_sha:"a".repeat(40),candidate_sha:"b".repeat(40),
+    runtime_dsn_file:file("database.private"),source_reader_configs:[]};
+  const project={tenant_id:"lab:saas-owner",project_id:"registered-saas",product_id:"evid-support",
+    repository:{kind:"LOCAL_REGISTERED_GIT",repository_ref:"evid-support"},
+    comparison:{basis:"REGISTERED_BASELINE",baseline_commit:phase.baseline_sha},business_pack:installedBusinessPack("saas-support")};
+  const review={schema_version:1,run_id:phase.run_id,baseline_sha:phase.baseline_sha,candidate_sha:phase.candidate_sha,
+    tenant_id:project.tenant_id,reviewer_actor_id:"qa:test",source_reader_configs:[],
+    runtime_dsn_file:phase.runtime_dsn_file,registered_project_file:file("project.private.json")};
+  await save("phase.private.json",phase);
+  await save("project.private.json",project);
+  await save("review.private.json",review);
+  await save("approval.private.json",{schema_version:1,phase_config_file:file("phase.private.json"),
+    review_config_file:file("review.private.json"),workbench_dsn_file:file("database.private"),
+    review_id:"1".repeat(64),expected_draft_digest:"2".repeat(64)});
+  const protocol="saas-reevaluation-admission-v1";
+  await save("worker.private.json",{schema_version:7,phase_config_file:file("approval.private.json"),permit_id:randomUUID(),
+    native_result_protocol:protocol,intake_policy:"BOUND_ORIGINALS_AND_RULE_V1",
+    model:{endpoint:"http://127.0.0.1:11434",name:"registered",digest:"f".repeat(64),timeoutMs:5000,maxOutputTokens:1000},
+    limits:{model_calls:5,reads:5,no_progress:2,plan_repairs:0}});
+  const load=()=>loadPhaseResultWorker(file("worker.private.json"));
+  const registered=await load();
+  assert.deepEqual(registered.registeredProject,project);
+  assert.equal(registered.nativeResultProtocol,protocol);
+  await save("project.private.json",{...project,tenant_id:"lab:other"});
+  await assert.rejects(registered.assertInstallation(),/INSTALLATION_CHANGED/);
+  await assert.rejects(load(),/REGISTERED_SAAS_PROJECT_REQUIRED/);
+  await save("project.private.json",project);
+  await save("review.private.json",{...review,candidate_sha:"c".repeat(40)});
+  await assert.rejects(load(),/APPROVED_PROJECT_SCOPE_MISMATCH/);
+  await save("review.private.json",{...review,registered_project_file:null});
+  const history=await load();
+  assert.equal(history.registeredProject,undefined);
+  assert.equal(history.nativeResultProtocol,protocol);
+});
+
+test("PG 客服结果回流先核对父 Run 的项目身份，再打开原件端口",{skip:!databaseUrl,timeout:12000},async t=>{
+  const original=parentBundle(),source=original.review_request!,repo="https://github.com/guangxinsuuu/EvidSupportSUT.git";
+  const prefix="services/genai-support-sut/",pack=installedBusinessPack("saas-support"),parentId=randomUUID();
+  const repository={kind:"LOCAL_REGISTERED_GIT",repository_ref:"evid-support"} as const;
+  const project:RegisteredReviewProject={tenant_id:"lab:saas-result",project_id:"support",product_id:"evid-support",repository,
+    comparison:{basis:"REGISTERED_BASELINE",baseline_commit:original.baseline_sha},business_pack:pack};
+  const parent={...original,input_provenance:"REGISTERED_EXTERNAL_PRODUCT" as const,catalog_commit:pack.knowledge.revision,
+    product_binding:{schema_version:1,product_id:project.product_id,repository_url:repo,logical_prefix:prefix,
+      baseline:{commit:original.baseline_sha,tree:"3".repeat(40)},candidate:{commit:original.candidate_sha,tree:"4".repeat(40)},
+      egap_commit:"5".repeat(40),authority:"OPERATOR_REGISTERED_LOCAL_CHECKOUT",remote_attestation:false} as const,
+    review_request:{...source,request_id:"review:support-"+parentId,baseline:{...source.baseline,source_ref:repo},
+      candidate:{...source.candidate,source_ref:repo}},
+    changes:original.changes.map(change=>({...change,path:prefix+change.path})),
+    materials:original.materials.map(material=>material.kind==="UNTRUSTED_DIFF"?
+      {...material,repository_id:project.product_id,source_path:material.path,path:prefix+material.path}:material)};
+  const model={endpoint:"http://127.0.0.1:11434",name:"fixture",digest:"f".repeat(64),timeoutMs:5000,maxOutputTokens:1000};
+  const runtime=new Runtime({databaseUrl:databaseUrl!,registeredProject:project,model,plannerPrompt:"scope-fixture"});
+  t.after(async()=>{
+    try {
+      await runtime.store.pool.query("DELETE FROM verify_runtime.events WHERE run_id=$1",[parentId]);
+      await runtime.store.pool.query("DELETE FROM verify_runtime.runs WHERE id=$1",[parentId]);
+    } finally{await runtime.close();}
+  });
+  await runtime.store.migrate();
+  const task=new ProjectReviewAdmission(project).freezeTask(parent,repository);
+  await runtime.acceptRun(parent,"test-token-for-saas-registered-read",undefined,parentId,task);
+  // 固定已结算的父状态。实际 QA/原件服务在身份核对后由下方端口代替。
+  await runtime.store.pool.query("UPDATE verify_runtime.runs SET state=jsonb_set(state,'{status}',to_jsonb($2::text)) WHERE id=$1",
+    [parentId,"STOPPED"]);
+  const input:PhaseResultWorkerInput={databaseUrl:databaseUrl!,phaseConfigFile:"/private/phase-fixture.json",parentRunId:parentId,
+    permitId:randomUUID(),baselineSha:parent.baseline_sha,candidateSha:parent.candidate_sha,model,
+    nativeResultProtocol:"saas-qa-approved-v1",registeredProject:project,installationDigest:"1".repeat(64),
+    limits:{model_calls:5,reads:4,no_progress:2,plan_repairs:0},async assertInstallation(){}};
+  let opens=0;
+  const port:PhaseResultBootstrapPort={async bindCurrent(){opens++;throw new Error("FIXTURE_NATIVE_RESULT_PORT_REACHED");},
+    async readFresh(){throw new Error("UNEXPECTED_ORIGINAL_READ");}};
+  await assert.rejects(runPhaseResultWorker({...input,registeredProject:{...project,project_id:"other"}}, "run", {port}),
+    /REVIEW_TASK_BINDING_MISMATCH/);
+  const {registeredProject:_registered,...legacyInput}=input;
+  await assert.rejects(runPhaseResultWorker(legacyInput,"run",{port}),/PARENT_PROJECT_MISMATCH/);
+  assert.equal(opens,0);
+  await assert.rejects(runPhaseResultWorker(input,"run",{port}),/FIXTURE_NATIVE_RESULT_PORT_REACHED/);
+  assert.equal(opens,1);
 });
 
 test("PG session lease rejects another owner and does not reconnect after exact backend termination",{skip:!databaseUrl,timeout:15000},async()=>{

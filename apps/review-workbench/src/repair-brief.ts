@@ -19,7 +19,7 @@ export async function readLocalRepairProject(filename:string):Promise<Registered
   return JSON.parse((await readPhasePrivateFile(filename,32768)).toString("utf8")) as RegisteredReviewProject;
 }
 
-/** 历史 SaaS 规划没有 Runtime 项目登记。以原 QA 的租户绑定核对新修复入口的登记，旧 QA 不充当修复批准。 */
+/** 以原 QA 决定约束 SaaS 修复范围。历史 Run 还依赖它确认租户。旧 QA 不充当修复批准。 */
 async function checkSaasRepairAuthority(input:PhaseResultWorkerInput,project:ProjectReviewAdmission) {
   const settings=JSON.parse((await readPhasePrivateFile(input.phaseConfigFile,65536)).toString("utf8")) as {
     schema_version:number;review_config_file:string;workbench_dsn_file:string;review_id:string;expected_draft_digest:string};
@@ -79,9 +79,10 @@ export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput,approv
   const protocol=input.nativeResultProtocol;
   const settlement=protocol==="ml-lease-settlement-v1",invalidImage=protocol==="ml-invalid-image-v1";
   const saas=protocol===saasAdmissionClosureProfile&&input.reviewProfile===saasAdmissionClosureProfile;
-  const profile=saas?saasRepairProject:input.registeredProject;
-  requireThat((protocol==="ml-lease-v1"||settlement||invalidImage||saas)&&profile&&Boolean(saasRepairProject)===saas,
+  const profile=input.registeredProject??(saas?saasRepairProject:undefined);
+  requireThat((protocol==="ml-lease-v1"||settlement||invalidImage||saas)&&profile&&(!saasRepairProject||saas),
     "REPAIR_BRIEF_REGISTERED_LOCAL_PROJECT_REQUIRED");
+  requireThat(!saasRepairProject||digest(profile)===digest(saasRepairProject),"REPAIR_BRIEF_REVIEW_SCOPE_CHANGED");
   await input.assertInstallation();
   const project=new ProjectReviewAdmission(profile);
   const {run,parent,operation}=await readRepairBasis(input);
@@ -89,17 +90,20 @@ export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput,approv
   const source=project.profile.repository;
   requireThat(source.kind==="LOCAL_REGISTERED_GIT"&&digest(parentBundle)===parent.bundle_digest&&
     digest(bundle)===run.bundle_digest&&bundle.phase_result_source?.parent_run_id===parent.id,"REPAIR_BRIEF_REVIEW_SCOPE_CHANGED");
+  const historicalSaas=saas&&!input.registeredProject;
   if(saas) {
-    requireThat(project.profile.product_id==="evid-support"&&parent.state.status==="STOPPED"&&
-      !parent.state.project_scope_sha256&&!run.state.project_scope_sha256,"REPAIR_BRIEF_REVIEW_SCOPE_CHANGED");
+    requireThat(project.profile.product_id==="evid-support"&&parent.state.status==="STOPPED","REPAIR_BRIEF_REVIEW_SCOPE_CHANGED");
     await checkSaasRepairAuthority(input,project);
-  } else requireThat(parent.state.project_scope_sha256===project.scopeDigest&&
-    run.state.project_scope_sha256===project.scopeDigest&&
-    parent.state.identities?.registered_review_profile_sha256===project.profileDigest&&
-    run.state.identities?.registered_review_profile_sha256===project.profileDigest&&parent.state.status==="PLANNED"&&
-    parent.state.stop_reason==="SCOPED_PLAN_ACCEPTED","REPAIR_BRIEF_REVIEW_SCOPE_CHANGED");
-  const prior=saas?project.freezeTask(parentBundle,source):project.admit(parentBundle,parent.state.review_task);
-  const followUp=saas?project.freezeTask(bundle,source):project.admit(bundle,run.state.review_task);
+  } else requireThat(parent.state.status==="PLANNED"&&parent.state.stop_reason==="SCOPED_PLAN_ACCEPTED",
+    "REPAIR_BRIEF_REVIEW_SCOPE_CHANGED");
+  // 旧归档经原 QA 绑定恢复；当前 Run 及结果各自已有项目身份时须验证两个原绑定。
+  for(const saved of [parent,run]) {
+    requireThat(historicalSaas?!saved.state.project_scope_sha256&&!saved.state.review_task:
+      saved.state.project_scope_sha256===project.scopeDigest&&
+      saved.state.identities?.registered_review_profile_sha256===project.profileDigest,"REPAIR_BRIEF_REVIEW_SCOPE_CHANGED");
+  }
+  const prior=historicalSaas?project.freezeTask(parentBundle,source):project.admit(parentBundle,parent.state.review_task);
+  const followUp=historicalSaas?project.freezeTask(bundle,source):project.admit(bundle,run.state.review_task);
   requireThat(digest(prior.source)===digest(followUp.source),"REPAIR_BRIEF_REVIEW_SOURCE_CHANGED");
   const port=new LocalPhaseResultPort(input.nativeResultProtocol);
   const grant=await port.bindCurrent({review_run_id:run.id,parent_run_id:parent.id,permit_id:input.permitId,config_file:input.phaseConfigFile,

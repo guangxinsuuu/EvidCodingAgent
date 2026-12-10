@@ -86,15 +86,26 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     phase={...trial,registered_project_file:registered.registered_project_file,runtime_dsn_file:registered.runtime_dsn_file,
       permit_dsn_file:reader.permit_reader_dsn_file};
   }
+  let registeredProject:RegisteredReviewProject|undefined;
   if(approved) {
     requireThat(exact(phase,["schema_version","phase_config_file","review_config_file","workbench_dsn_file","review_id","expected_draft_digest"])&&
       (phase as Json).schema_version===1,"PHASE_WORKER_APPROVED_PHASE_CONFIG_INVALID");
     const installation=phase as Json;
-    // 继承旧 Run/版本所在的直连配置。实际原件必须由带 QA 审核的原生控制器重验。
-    await read(installation.review_config_file,16384);
+    // 与准入复用同一份 QA 安装记录。带项目登记的新 SaaS Run 必须以该身份返回 Runtime，
+    // 不能用结果配置自选租户。历史安装的 null 保留原身份。
+    const review=JSON.parse((await read(installation.review_config_file,16384)).bytes.toString("utf8")) as unknown;
     const workbench=await read(installation.workbench_dsn_file,16384);
     assertLocalDatabase(workbench.bytes.toString("utf8").trim());
     phase=JSON.parse((await read(installation.phase_config_file,65536)).bytes.toString("utf8"));
+    if(record(review)&&typeof review.registered_project_file==="string") {
+      requireThat(record(phase)&&review.run_id===phase.run_id&&review.baseline_sha===phase.baseline_sha&&
+        review.candidate_sha===phase.candidate_sha,
+        "PHASE_WORKER_APPROVED_PROJECT_SCOPE_MISMATCH");
+      const project=JSON.parse((await read(review.registered_project_file,32768)).bytes.toString("utf8")) as RegisteredReviewProject;
+      requireThat(project?.repository?.kind==="LOCAL_REGISTERED_GIT"&&project.business_pack?.pack_id==="saas-support"&&
+        project.tenant_id===review.tenant_id,"PHASE_WORKER_REGISTERED_SAAS_PROJECT_REQUIRED");
+      registeredProject=new ProjectReviewAdmission(project).profile;
+    }
   }
   requireThat(record(phase)&&phase.schema_version===1&&typeof phase.run_id==="string"&&typeof c.permit_id==="string"&&
     [phase.baseline_sha,phase.candidate_sha].every(v=>typeof v==="string"&&/^[a-f0-9]{40}$/.test(v))&&
@@ -104,7 +115,6 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
   phaseResultRunId(String(p.run_id),String(c.permit_id));
   const dsn=await read(p.runtime_dsn_file,16384),databaseUrl=dsn.bytes.toString("utf8").trim();assertLocalDatabase(databaseUrl);
   const sourcePaths:string[]=[];
-  let registeredProject:RegisteredReviewProject|undefined;
   if(ml) {
     const permitDsn=await read(p.permit_dsn_file,16384);assertLocalDatabase(permitDsn.bytes.toString("utf8").trim());
     const project=JSON.parse((await read(p.registered_project_file,32768)).bytes.toString("utf8")) as RegisteredReviewProject;
@@ -125,7 +135,8 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     ...(intake||settlementSource||scopedSaas||invalidImage||leaseClosure||capacity?{intakePolicy:c.intake_policy as RuntimeConfig["phaseResultIntake"]}:{}),
     ...(leaseClosure||capacity?{closurePolicy:capacity?"NATIVE_QUEUE_CAPACITY_PRESERVATION_V1" as const:"NATIVE_LEASE_PRESERVATION_V1" as const}:{}),
     ...(revisedMl?{reviewProfile:mlSettlementFindingReviewProfile}:scopedSaas?{reviewProfile:scopedSaas}:{}),
-    ...(registeredProject?{registeredProject,nativeResultProtocol:invalidImage?mlInvalidImageResultProfile:
+    ...(registeredProject?{registeredProject}:{}),
+    ...(ml?{nativeResultProtocol:invalidImage?mlInvalidImageResultProfile:
       capacity?mlQueueCapacityResultProfile:settlementSource?"ml-lease-settlement-v1" as const:"ml-lease-v1" as const}:{}),
     async assertInstallation(){
       for(const [name,meta] of frozen){

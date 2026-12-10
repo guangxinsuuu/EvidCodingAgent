@@ -10,4 +10,8 @@ Runtime 的动作目录在可读取的变化结构缺页时先开放该读取。
 
 新准备只使用合成客户域。本节没有产生新的客服业务对照结果。此前 R6 的旧 Finding 与已结算的修复审批保持各自的历史依据。
 
+## 已登记项目的结果回流
+
+客服结果 Worker 现在从原 QA 安装配置继承已登记项目，再按账本核验原 Run 的项目、规则包和请求身份。修复交接也会核验规划和结果两个 Run 的原项目绑定。历史任务中没有项目登记的记录继续从原 QA 审阅核对租户。39 项隔离 PostgreSQL、结果 Worker、MCP 和修复批准回归通过。含相同租户的另一项目在打开原件端口之前被拦截，正确项目可以进入原件核验。
+
 [动作目录](../../../packages/verify-runtime/src/review-profile.ts) · [结构读取](../../../packages/verify-runtime/src/investigation-reading.ts) · [原生预检](../../../tools/platform-boundary/native_platform_diagnosis.py)
