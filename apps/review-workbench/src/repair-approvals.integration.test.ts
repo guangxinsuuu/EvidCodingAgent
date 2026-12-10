@@ -5,7 +5,7 @@ import {mkdtemp,mkdir,readFile,readdir,realpath,rm,writeFile} from "node:fs/prom
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {execFileSync} from "node:child_process";
-import {digest,installedBusinessPack} from "@egap/verify-runtime/review-inputs";
+import {digest,installedBusinessPack,saasR6RecheckVerdict} from "@egap/verify-runtime/review-inputs";
 import {bindRepairReservation,localRepairReservation,RepairApprovalStore,type LocalRepairPolicy} from "./repair-approvals.js";
 import {createReviewServer} from "./server.js";
 import {ReviewStore} from "./store.js";
@@ -42,7 +42,7 @@ function briefFor(tenant:string):PhaseRepairBrief {
   return {...body,brief_ref:"repair-brief:"+fingerprint,brief_digest:fingerprint};
 }
 
-async function setup(t:TestContext,ttl=3600,source?:Pick<PhaseRepairBrief,"source"|"proposed_source_paths">&Partial<Pick<PhaseRepairBrief,"recheck">>,
+async function setup(t:TestContext,ttl=3600,source?:Pick<PhaseRepairBrief,"source"|"proposed_source_paths">&Partial<Pick<PhaseRepairBrief,"recheck"|"finding">>,
   maxRunSeconds=90,provider?:LocalRepairPolicy["provider"],followUp?:LocalRepairBrief["follow_up"]) {
   const webStore=new ReviewStore(databaseUrl!),store=new RepairApprovalStore(webStore.pool);
   const owner:Actor={id:"repair-source:"+randomUUID(),display_name:"协议测试负责人",role:"SOURCE",tenant_id:"repair-test:"+randomUUID()};
@@ -68,6 +68,68 @@ async function setup(t:TestContext,ttl=3600,source?:Pick<PhaseRepairBrief,"sourc
   return {webStore,store,owner,policy,brief,id,read,approval,evidenceUnavailable:()=>{available=false;},
     replaceOrigin:()=>{original=briefFor(owner.tenant_id);}};
 }
+
+pgTest("工作台只对原审批负责人展示同一派发的 R6 复验，缺项保持待核对",async t=>{
+  const seed=briefFor("fixture"),provider={adapter:"codex-local-stdio.v10",execution_mode:"live",identity_digest:"a".repeat(64)} as const;
+  const f=await setup(t,3600,{source:{...seed.source,product_id:"evid-support"},proposed_source_paths:seed.proposed_source_paths,
+    finding:{...seed.finding,requirement_ref:"R6",obligation_ref:"R6:NEW_FACTS_NEW_ASSESSMENT"},
+    recheck:{...seed.recheck,source_result_protocol:"saas-reevaluation-admission-v1"}},90,provider);
+  const other={...f.owner,id:"foreign-source",tenant_id:"foreign-tenant"};
+  const actors=[f.owner,other],codes=actors.map(()=>randomUUID()+randomUUID());
+  const host="127.0.0.1:4199",origin="http://"+host;
+  const candidate={commit:"c".repeat(40),tree:"c".repeat(40)},reviewRun=randomUUID(),permitId=randomUUID();
+  const verdict=saasR6RecheckVerdict.preserved,evidenceDigest="d".repeat(64);
+  const scope={schema_version:1,status:String(verdict),verdict,source_finding_ref:f.brief.finding.ref,requirement_ref:"R6",
+    obligation_ref:f.brief.finding.obligation_ref,baseline:f.brief.source.baseline,previous_repair_input:f.brief.source.candidate,
+    current_candidate:candidate,review_run_id:reviewRun,permit_id:permitId,evidence_digest:evidenceDigest,
+    read_status:"REPAIR_RECHECK_READ_COMPLETE",remaining_materials:0,full_coverage:false,final_eligible:false,release_authorized:false,
+    closure:{business_verdict:verdict,candidate_sha:candidate.commit,permit_id:permitId,evidence_digest:evidenceDigest,release_authorized:false}};
+  const audit={status:"HISTORICAL_REPAIR_RECHECK_AUDITED",run_status:"STOPPED",pending_reconciliation:false,scope,
+    repair_dispatch:{reviewed_object_digest:f.id,attempt_id:"",dispatch_id:""},model_decisions:["private coding dialogue"],
+    business_executed:false,final_eligible:false,release_authorized:false};
+  let reads=0,unavailable=false;
+  const app=createReviewServer(f.webStore,{origin,repairs:f.store,
+    repairResults:new Map([[f.id,async()=>{reads++;if(unavailable)throw new Error("private-role-config");return audit;}]]),
+    identities:actors.map((actor,i)=>({actor,code_hash:createHash("sha256").update(codes[i]!).digest("hex")}))});
+  t.after(()=>app.close());
+  const login=async(i:number)=>{
+    const response=await app.inject({method:"POST",url:"/api/v1/session",headers:{host,origin,"content-type":"application/json"},payload:{code:codes[i]}});
+    assert.equal(response.statusCode,200);
+    return {host,cookie:String(response.headers["set-cookie"]).split(";")[0]!};
+  };
+  const [owner,foreign]=await Promise.all([login(0),login(1)]),base="/api/v1/repair-approvals/"+f.id;
+  const read=(headers=owner)=>app.inject({method:"GET",url:base+"/recheck",headers});
+  assert.equal((await read(foreign)).statusCode,404);
+  assert.equal((await read()).statusCode,404);
+  assert.equal(reads,0);
+  await f.store.decide(f.id,f.owner,f.approval());
+  const reservation=localRepairReservation(f.store.executionObject(f.id));
+  await f.store.reserve(reservation);
+  const dispatch=await f.store.beginDispatch(reservation,provider);
+  assert.ok(dispatch.dispatch_id);
+  await f.store.settleDispatch(reservation,dispatch.dispatch_id,{provider,result:{status:"CANDIDATE_PROPOSED",
+    candidate_commit:candidate.commit,candidate_tree:candidate.tree,candidate_digest:"e".repeat(64)},
+    usage:{input_tokens:10,output_tokens:5},business_verified:false,release_authorized:false});
+  audit.repair_dispatch.attempt_id=reservation.attempt_id;
+  audit.repair_dispatch.dispatch_id=dispatch.dispatch_id;
+  const view=await app.inject({method:"GET",url:base,headers:owner});
+  assert.equal(view.json().recheck_view_available,true);
+  assert.equal(reads,0); // 审批详情不触发独立来源读取。
+  const confirmed=await read();
+  assert.equal(confirmed.statusCode,200);
+  assert.deepEqual(confirmed.json(),{status:verdict,candidate_sha:candidate.commit,requirement_ref:"R6",
+    obligation_ref:"R6:NEW_FACTS_NEW_ASSESSMENT",review_run_id:reviewRun,evidence_digest:evidenceDigest,
+    final_eligible:false,release_authorized:false});
+  audit.repair_dispatch.dispatch_id=randomUUID();
+  assert.equal((await read()).json().error_code,"REPAIR_RECHECK_CURRENT_CANDIDATE_MISMATCH");
+  audit.repair_dispatch.dispatch_id=dispatch.dispatch_id;
+  scope.remaining_materials=1;
+  assert.equal((await read()).json().status,"REPAIR_RECHECK_PENDING");
+  unavailable=true;
+  const blocked=await read();
+  assert.equal(blocked.statusCode,503);
+  assert.deepEqual(blocked.json(),{error_code:"REPAIR_RECHECK_ORIGINALS_UNAVAILABLE"});
+});
 
 pgTest("原范围请求结算后只有一份待审续单。旧授权不能派发新版通道",async t=>{
   const original={adapter:"codex-local-stdio.v5",execution_mode:"live",identity_digest:"5".repeat(64)} as const;

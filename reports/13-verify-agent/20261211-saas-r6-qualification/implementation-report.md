@@ -42,3 +42,11 @@ C1 增加原义务、实际 `B→C1` 与 `C0→C1` 差异、两侧独立 QA 及�
 新版输入把已交付的文件、规则、观察和 Git 变更块放在同一视图。缺项类型使用与收集器相同的引用格式。宿主按精确坐标恢复单行的原缩进和换行，并拒绝多行替换。各次模型原提案及消耗留在私有账本。44 项本机编码、PostgreSQL 批准与回流回归通过。上述样本只衡量编码交接。真实 R6 找到、修复、重跑与发布分别需要原实验、当前批准及后续独立证据。
 
 [只读许可入口](../../../tools/platform-boundary/phase_result_reader.py) · [C1 回流](../../../apps/review-workbench/src/repair-recheck-worker.ts) · [编码适配器](../../../apps/review-workbench/src/codex-local-provider.ts)
+
+## 工作台复验结果回读
+
+操作员可在对应修复审批的私有配置登记 C1 结果 Worker。源码负责人可以从原审批页主动读取复验结果。后端先核对本人的审批范围，再重验原派发、Git 候选、Finding、义务及结果摘要。错派发会拒绝读取，证据未结算时显示待核对。只公开限定结论和追溯引用。
+
+44 项 PostgreSQL、MCP、Runtime 与前端回归通过。DOM 回归验证了点击后才读取，后续读取失权时撤下原显示结论。本机浏览器连接不可用，实际浏览器点击仍待验收。浏览器夹具及专属数据库已经关闭。
+
+[工作台读取路由](../../../apps/review-workbench/src/repair-review-routes.ts) · [复验面板](../../../apps/review-workbench/public/app.js)

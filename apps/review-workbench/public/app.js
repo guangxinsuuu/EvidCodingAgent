@@ -448,6 +448,28 @@ function renderWordingReview(main, view) {
         receiptId: 'review_id', decisions: controls, maxLength: 1200})]));
 }
 
+/** 只有该审批登记过的独立 C1 读取入口才出现。点击后由后端复核原件权限及派发。 */
+function repairResultPanel(view) {
+  const output = el('div', {'aria-live': 'polite'});
+  const read = button('读取复验结果', async () => {
+    read.disabled = true;
+    output.replaceChildren(el('p', {}, '正在核对独立 QA 回执。'));
+    try {
+      const result = await api(`/repair-approvals/${encodeURIComponent(view.approval_id)}/recheck`);
+      const labels = {SCOPED_REEVALUATION_ADMISSION_PRESERVED: '本次重评受理检查通过',
+        SCOPED_R6_RECHECK_REQUIRES_REVIEW: '本次重评受理检查需复核', REPAIR_RECHECK_PENDING: '证据尚未结算'};
+      output.replaceChildren(factList([
+        ['限定结果', labels[result.status] || '证据尚未结算'], ['义务', result.obligation_ref],
+        ['复验候选', el('code', {}, result.candidate_sha)], ['复验 Run', el('code', {}, result.review_run_id)],
+        ['原件摘要', el('code', {}, result.evidence_digest)],
+      ]));
+    } catch {
+      output.replaceChildren(notice('当前无法核对复验原件，可以稍后重试。', 'warn'));
+    } finally { read.disabled = false; }
+  });
+  return panel('独立复验', '', [read, output]);
+}
+
 function renderRepairReview(main, view) {
   const reviewed = view.reviewed_object, brief = reviewed.brief;
   const followUp = brief.follow_up;
@@ -458,7 +480,7 @@ function renderRepairReview(main, view) {
   // 同一页面审阅首次修复和后续修复。新的候选还需要自己的独立复验。
   const result = view.outcome?.result;
   const resultLabel = {
-    CANDIDATE_PROPOSED: `已封存 ${outputLabel}，待独立复验`, NO_CHANGE_PROPOSED: '收到无修改提案',
+    CANDIDATE_PROPOSED: `已封存 ${outputLabel}${view.recheck_view_available ? '' : '，待独立复验'}`, NO_CHANGE_PROPOSED: '收到无修改提案',
     SCOPE_CHANGE_REQUEST: '收到范围变更请求', PROPOSAL_REJECTED: '提案未通过收集校验', UNKNOWN: '结果未知，待对账',
   }[result?.status];
   const effect = resultLabel || (view.possibly_dispatched ? '可能在途，待确认' : view.attempt?.state === 'BLOCKED_BEFORE_DISPATCH'
@@ -483,6 +505,7 @@ function renderRepairReview(main, view) {
     technicalDetails('C1 独立观察与原件引用', followUp.recurrence)])] : []),
   panel('失败依据与复验要求', '', [technicalDetails('原 Finding 与观察', brief.finding),
     technicalDetails('独立复验绑定', brief.recheck)]),
+  ...(view.recheck_view_available ? [repairResultPanel(view)] : []),
   panel('人员决定', '', [factList([['历史决定', decision], ['撤销', revoked ? date(revoked.recorded_at) : '未撤销'],
     ...(reviewed.continuation_of ? [['原修复审查', el('code', {}, reviewed.continuation_of)]] : []),
     ['执行', effect], ...(result?.candidate_commit ? [[`新候选 ${outputLabel}`, el('code', {}, result.candidate_commit)]] : []),

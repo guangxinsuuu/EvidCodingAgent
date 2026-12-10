@@ -8,6 +8,7 @@ import { WorkflowStore } from "./workflow-store.js";
 import { loadEvidenceArchive } from "./evidence-archive.js";
 import {RepairApprovalStore} from "./repair-approvals.js";
 import {installLocalRepairReviews} from "./repair-review-installation.js";
+import type {RepairResultReader} from "./repair-review-routes.js";
 import {PhasePlanReviewStore} from "./phase-plan-reviews.js";
 import {loadLocalPhasePlanReviewSource} from "./phase-plan-source.js";
 import {WordingReviewStore} from "./wording-reviews.js";
@@ -22,10 +23,11 @@ export async function main(): Promise<void> {
   const store = new ReviewStore(config.database_url);
   const workflow = new WorkflowStore(store.pool);
   const repairs = config.repair_reviews === undefined ? undefined : new RepairApprovalStore(store.pool);
+  const repairResults = new Map<string,RepairResultReader>();
   const phasePlans = config.phase_plan_review_files?.length ? new PhasePlanReviewStore(store.pool) : undefined;
   const wordingReviews = config.wording_review_files?.length ? new WordingReviewStore(store.pool) : undefined;
   const origin = `http://127.0.0.1:${config.port}`;
-  const app = createReviewServer(store,{origin,identities:config.identities,workflow,...(repairs?{repairs}:{}),
+  const app = createReviewServer(store,{origin,identities:config.identities,workflow,...(repairs?{repairs,repairResults}:{}),
     ...(phasePlans?{phasePlans}:{}),...(wordingReviews?{wordingReviews}:{})});
   try {
     await store.migrate();
@@ -37,7 +39,7 @@ export async function main(): Promise<void> {
       owner_id: actors.find(a => a.role === "BUSINESS")!.id, qa_assignee_id: actors.find(a => a.role === "QA")!.id });
     if(repairs) {
       await repairs.migrate();
-      await installLocalRepairReviews(repairs,config.repair_reviews,config.identities);
+      await installLocalRepairReviews(repairs,config.repair_reviews,config.identities,repairResults);
     }
     if(phasePlans) {
       await phasePlans.migrate();

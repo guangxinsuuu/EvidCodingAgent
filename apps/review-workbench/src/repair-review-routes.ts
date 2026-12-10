@@ -1,6 +1,46 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from "fastify";
+import {digest,saasR6RecheckVerdict,type Json} from "@egap/verify-runtime/review-inputs";
 import {repairApprovalId,type RepairApprovalStore} from "./repair-approvals.js";
 import {ReviewError,type Actor} from "./types.js";
+
+export type RepairResultReader=(signal:AbortSignal)=>Promise<Json>;
+type RepairView=Awaited<ReturnType<RepairApprovalStore["view"]>>;
+const runId=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+
+function fields(value:unknown):Json {
+  return value!==null&&typeof value==="object"&&!Array.isArray(value)?value as Json:{};
+}
+
+/**
+ * Workbench 只公开已核对的范围和摘要。版本相同的 C1 也必须来自本批准的确切派发，
+ * 否则另一回合的合成结果可能被错误地带到当前人员面前。
+ */
+function c1Readback(view:RepairView,audit:Json) {
+  const result=view.outcome?.result,attempt=view.attempt,brief=view.reviewed_object.brief;
+  const scope=fields(audit.scope),dispatch=fields(audit.repair_dispatch),closure=fields(scope.closure);
+  if(result?.status!=="CANDIDATE_PROPOSED"||attempt?.state!=="DISPATCH_ADMITTED"||
+    brief.recheck.source_result_protocol!=="saas-reevaluation-admission-v1"||audit.status!=="HISTORICAL_REPAIR_RECHECK_AUDITED"||
+    audit.business_executed!==false||audit.final_eligible!==false||audit.release_authorized!==false||
+    dispatch.reviewed_object_digest!==view.reviewed_object_digest||dispatch.attempt_id!==attempt.id||dispatch.dispatch_id!==attempt.dispatch_id||
+    scope.source_finding_ref!==brief.finding.ref||scope.requirement_ref!==brief.finding.requirement_ref||
+    scope.obligation_ref!==brief.finding.obligation_ref||digest(scope.baseline??null)!==digest(brief.source.baseline)||
+    digest(scope.previous_repair_input??null)!==digest(brief.source.candidate)||
+    digest(scope.current_candidate??null)!==digest({commit:result.candidate_commit,tree:result.candidate_tree})||
+    typeof scope.review_run_id!=="string"||!runId.test(scope.review_run_id)||
+    typeof scope.evidence_digest!=="string"||!repairApprovalId.test(scope.evidence_digest)||
+    scope.full_coverage!==false||scope.final_eligible!==false||scope.release_authorized!==false)
+    throw new ReviewError("REPAIR_RECHECK_CURRENT_CANDIDATE_MISMATCH",409);
+  const complete=audit.run_status==="STOPPED"&&audit.pending_reconciliation===false&&
+    scope.read_status==="REPAIR_RECHECK_READ_COMPLETE"&&scope.remaining_materials===0;
+  const recorded=complete&&scope.status===saasR6RecheckVerdict.preserved&&scope.verdict===saasR6RecheckVerdict.preserved&&
+    closure.business_verdict===saasR6RecheckVerdict.preserved&&
+    closure.candidate_sha===result.candidate_commit&&closure.permit_id===scope.permit_id&&closure.evidence_digest===scope.evidence_digest&&
+    closure.release_authorized===false;
+  const followUp=complete&&scope.status===saasR6RecheckVerdict.needsReview&&scope.verdict===saasR6RecheckVerdict.needsReview;
+  return {status:recorded?saasR6RecheckVerdict.preserved:followUp?saasR6RecheckVerdict.needsReview:"REPAIR_RECHECK_PENDING",
+    candidate_sha:result.candidate_commit,requirement_ref:brief.finding.requirement_ref,obligation_ref:brief.finding.obligation_ref,
+    review_run_id:scope.review_run_id,evidence_digest:scope.evidence_digest,final_eligible:false,release_authorized:false};
+}
 
 function actor(request:FastifyRequest):Actor {
   if(!request.reviewActor)throw new ReviewError("UNAUTHENTICATED",401);
@@ -20,9 +60,20 @@ function safe(handler:(request:FastifyRequest)=>Promise<unknown>) {
   };
 }
 /** 复用会话、访问范围和 CSRF 钩子。保留/派发路径只在受信执行器一侧可用。 */
-export function registerRepairReviewRoutes(app:FastifyInstance,store:RepairApprovalStore):void {
+export function registerRepairReviewRoutes(app:FastifyInstance,store:RepairApprovalStore,
+  resultReaders?:ReadonlyMap<string,RepairResultReader>):void {
   app.get("/api/v1/repair-approvals",safe(async request=>({items:await store.list(actor(request))})));
-  app.get("/api/v1/repair-approvals/:id",safe(request=>store.view(id(request),actor(request))));
+  app.get("/api/v1/repair-approvals/:id",safe(async request=>{
+    const view=await store.view(id(request),actor(request));
+    return {...view,...(resultReaders?.has(view.approval_id)&&view.outcome?.result.status==="CANDIDATE_PROPOSED"?{recheck_view_available:true}:{})};
+  }));
+  app.get("/api/v1/repair-approvals/:id/recheck",{exposeHeadRoute:false},safe(async request=>{
+    // 先检查人员的项目和审查范围，之后才打开独立 QA 原件读取端口。
+    const view=await store.view(id(request),actor(request)),read=resultReaders?.get(view.approval_id);
+    if(!read||view.outcome?.result.status!=="CANDIDATE_PROPOSED")throw new ReviewError("REPAIR_RECHECK_NOT_REGISTERED",404);
+    const audit=await read(AbortSignal.timeout(25_000)).catch(()=>{throw new ReviewError("REPAIR_RECHECK_ORIGINALS_UNAVAILABLE",503);});
+    return c1Readback(view,audit);
+  }));
   app.post("/api/v1/repair-approvals/:id/decision",safe(request=>store.decide(id(request),actor(request),request.body)));
   app.post("/api/v1/repair-approvals/:id/revoke",safe(request=>store.revoke(id(request),actor(request),request.body)));
 }

@@ -6,7 +6,7 @@ import type { ReviewStore } from "./store.js";
 import type { WorkflowStore } from "./workflow-store.js";
 import { registerWorkflowRoutes } from "./workflow-routes.js";
 import type {RepairApprovalStore} from "./repair-approvals.js";
-import {registerRepairReviewRoutes} from "./repair-review-routes.js";
+import {registerRepairReviewRoutes,type RepairResultReader} from "./repair-review-routes.js";
 import type {PhasePlanReviewStore} from "./phase-plan-reviews.js";
 import {registerPhasePlanReviewRoutes} from "./phase-plan-review-routes.js";
 import type {WordingReviewStore} from "./wording-reviews.js";
@@ -15,6 +15,7 @@ import {registerWordingReviewRoutes} from "./wording-review-routes.js";
 export interface WebOptions {
   origin:string;identities:LocalIdentity[];assets?:URL;workflow?:WorkflowStore;repairs?:RepairApprovalStore;phasePlans?:PhasePlanReviewStore;
   wordingReviews?:WordingReviewStore;
+  repairResults?:ReadonlyMap<string,RepairResultReader>;
 }
 
 /**
@@ -86,7 +87,7 @@ export function createReviewServer(store: ReviewStore, options: WebOptions): Fas
   }
   registerReviewRoutes(app, store);
   if (options.workflow) registerWorkflowRoutes(app, options.workflow);
-  if (options.repairs) registerRepairReviewRoutes(app,options.repairs);
+  if (options.repairs) registerRepairReviewRoutes(app,options.repairs,options.repairResults);
   if (options.phasePlans) registerPhasePlanReviewRoutes(app,options.phasePlans);
   if (options.wordingReviews) registerWordingReviewRoutes(app,options.wordingReviews);
   app.setErrorHandler((error, _request, reply) => {

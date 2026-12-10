@@ -72,6 +72,28 @@ test("workflow list and detail omit an absent flash instead of passing null to n
   assert.equal(run("walk(main).some(node=>node===null||node===undefined||node===false)"), false);
 });
 
+test("C1 复验面板只在显式点击后读取当前批准的原件，失权时替换旧结论", async () => {
+  const { run } = browserHarness();
+  run(`globalThis.paths=[]; globalThis.failed=false;
+    api=async path=>{paths.push(path);if(failed)throw new Error('REPAIR_RECHECK_ORIGINALS_UNAVAILABLE');
+      return {status:'SCOPED_REEVALUATION_ADMISSION_PRESERVED',obligation_ref:'R6:NEW_FACTS_NEW_ASSESSMENT',
+        candidate_sha:'c'.repeat(40),review_run_id:'fixture-review',evidence_digest:'d'.repeat(64)};};
+    globalThis.walk=node=>[node,...(node.children||[]).flatMap(walk)];
+    globalThis.recheckPanel=repairResultPanel({approval_id:'a'.repeat(64)});
+    globalThis.readResult=walk(recheckPanel).find(node=>node.tag==='button');`);
+  assert.equal(run("paths.length"),0);
+  run("readResult.events.click()");
+  assert.equal(run("readResult.disabled"),true);
+  await settle();
+  assert.equal(run("paths[0]"),`/repair-approvals/${"a".repeat(64)}/recheck`);
+  assert.equal(run("walk(recheckPanel).some(node=>node.text==='本次重评受理检查通过')"),true);
+  assert.equal(run("readResult.disabled"),false);
+  run("failed=true;readResult.events.click()");
+  await settle();
+  assert.equal(run("walk(recheckPanel).some(node=>node.text==='本次重评受理检查通过')"),false);
+  assert.equal(run("walk(recheckPanel).some(node=>node.text==='当前无法核对复验原件，可以稍后重试。')"),true);
+});
+
 /** 用真正的服务端模板绘制表单，防止测试与前端一起沿用已经失效的旧枚举。 */
 function requestFormHarness(templates = ITEM_TEMPLATES) {
   const harness = browserHarness();

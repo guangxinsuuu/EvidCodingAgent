@@ -38,16 +38,19 @@ async function loadSaasResultConfig(filename:string,ticketFile:string,ticket:Buf
   requireThat(result.schema_version===1&&Object.keys(result).length===4&&
     absoluteName(config)&&absoluteName(currentReader)&&absoluteName(originalReader),"REPAIR_RECHECK_WORKER_SAAS_RESULT_CONFIG_INVALID");
   const recheck=JSON.parse((await read(config,65536)).toString("utf8")) as Json;
-  const reviewed=JSON.parse(ticket.toString("utf8")) as Json;
+  const reviewed=JSON.parse(ticket.toString("utf8")) as Json,subject=reviewed.subject;
   requireThat(recheck.schema_version===1&&Object.keys(recheck).length===3&&recheck.repair_ticket_file===ticketFile&&
     absoluteName(recheck.phase_config_file)&&reviewed.original_phase_file===prior.phaseConfigFile&&
-    reviewed.original_permit_id===prior.permitId&&absoluteName(reviewed.workbench_dsn_file),
+    reviewed.original_permit_id===prior.permitId&&absoluteName(reviewed.workbench_dsn_file)&&object(subject)&&
+    typeof subject.reviewed_object_digest==="string"&&hash.test(subject.reviewed_object_digest)&&
+    typeof subject.attempt_id==="string"&&uuid.test(subject.attempt_id)&&typeof subject.dispatch_id==="string"&&uuid.test(subject.dispatch_id),
     "REPAIR_RECHECK_WORKER_SAAS_SOURCE_CHANGED");
   await read(recheck.phase_config_file,65536);
   for(const file of new Set([currentReader,originalReader,reviewed.workbench_dsn_file])) {
     assertLocalDatabase((await read(file,16384)).toString("utf8").trim());
   }
-  return resultPath;
+  return {filename:resultPath,dispatch:{reviewed_object_digest:subject.reviewed_object_digest,
+    attempt_id:subject.attempt_id,dispatch_id:subject.dispatch_id}};
 }
 
 /** 可信操作员的配置只引用旧审查、真实 C1 许可和实验原件位置。冻结后每次派发都重查。 */
@@ -81,8 +84,8 @@ async function loadInstallation(filename:string) {
   const saasConfig=protocol===5?await loadSaasResultConfig(String(c.saas_result_config_file),ticketFile,ticket,prior,read):undefined;
   const installationDigest=digest({prior:prior.installationDigest,config_sha256:sha(config),ticket_sha256:sha(ticket),
     ...(saasConfig?{read_scope:Object.fromEntries(frozen)}:{})});
-  return {prior,permitId:c.permit_id,ticketFile,installationDigest,protocol,
-    port:new LocalRepairRecheckOriginalPort(ticketFile,protocol,protocol===1?c.runner_sha256 as string:undefined,saasConfig),
+  return {prior,permitId:c.permit_id,ticketFile,installationDigest,protocol,saasDispatch:saasConfig?.dispatch,
+    port:new LocalRepairRecheckOriginalPort(ticketFile,protocol,protocol===1?c.runner_sha256 as string:undefined,saasConfig?.filename),
     async assertCurrent() {
       await prior.assertInstallation();
       for(const [name,meta] of frozen) {
@@ -221,6 +224,7 @@ export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMod
       const unsettled=[...snapshot.calls,...snapshot.operations].some(row=>["DISPATCHED","QUEUED","RESERVED","UNKNOWN"].includes(row.status));
       return {status:"HISTORICAL_REPAIR_RECHECK_AUDITED",run_status:state.status,
         pending_reconciliation:unsettled,model_decisions:snapshot.modelDecisions,
+        ...(installation.saasDispatch?{repair_dispatch:installation.saasDispatch}:{}),
         scope:summarizeRepairRecheckAudit(task,state,unsettled),business_executed:false,final_eligible:false,release_authorized:false};
     }
     const mcpToken=randomBytes(32).toString("hex");
