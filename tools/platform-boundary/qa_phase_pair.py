@@ -14,6 +14,7 @@ from native_platform_diagnosis import diagnose_native_platform
 from phase_review import SIDES
 from qa_approved_phase import ApprovedPhaseInstallation
 from saas_r6_repair_recheck import SaasAdmissionRepairRecheck
+from saas_transition_witness import read_paired_originals
 
 
 def output(stage, permit_id, side=None):
@@ -32,7 +33,7 @@ def assert_native_targets(controller, sides):
         require(observed["status"] == "PLATFORM_BINDING_OBSERVED", "PAIR_NATIVE_PLATFORM_NOT_QUALIFIED")
 
 
-def run_approved_pair(controller, permit_id=None, *, preflight=assert_native_targets, progress=output):
+def run_approved_pair(controller, permit_id=None, *, preflight=assert_native_targets, progress=output, readback=None):
     """准入 → 每侧运行与独立 QA → 重建原件 → 关闭本次实验许可。
 
     调用者只传控制器和原许可。Controller 在每个真实请求前复核来源和权限。已有 QA
@@ -68,7 +69,7 @@ def run_approved_pair(controller, permit_id=None, *, preflight=assert_native_tar
         controller.check(permit_id, side)
 
     progress("REVALIDATE_PAIRED_ORIGINALS", permit_id)
-    receipt = controller.results(permit_id)
+    receipt = (readback or controller.results)(permit_id)
     # 捕获原件后关闭新派发。若客户端未收到本次答复，重放只读取已完成的独立结果。
     if controller.permit(permit_id)["status"] != "REVOKED":
         progress("CLOSE_EXECUTION_PERMISSION", permit_id)
@@ -91,10 +92,20 @@ def main():
             bool(args.original_permit_reader_dsn_file) == (reading and recheck), "PAIR_COMMAND_SCOPE_INVALID")
     settings = {"check_resources": not reading and args.permit_id is None,
                 "permit_reader_dsn_file": args.permit_reader_dsn_file}
-    controller = (SaasAdmissionRepairRecheck(args.config.absolute(), **settings,
-                    original_permit_reader_dsn_file=args.original_permit_reader_dsn_file) if recheck else
-                  ApprovedPhaseInstallation(args.config.absolute(), **settings))
-    result = controller.results(args.permit_id) if reading else run_approved_pair(controller, args.permit_id)
+    if recheck:
+        controller = SaasAdmissionRepairRecheck(args.config.absolute(), **settings,
+                                                 original_permit_reader_dsn_file=args.original_permit_reader_dsn_file)
+        result = controller.results(args.permit_id) if reading else run_approved_pair(controller, args.permit_id)
+    else:
+        def readback(permit_id):
+            # 已结算原件可读已登记的历史构建。run/check 仍使用当前执行器的严格前置检查。
+            return read_paired_originals(args.config, permit_id, permit_reader_dsn_file=args.permit_reader_dsn_file)[0]
+
+        if reading:
+            result = readback(args.permit_id)
+        else:
+            controller = ApprovedPhaseInstallation(args.config.absolute(), **settings)
+            result = run_approved_pair(controller, args.permit_id, readback=readback)
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))
 
 

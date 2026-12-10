@@ -110,3 +110,13 @@ class PairTests(unittest.TestCase):
         with self.assertRaisesRegex(PermitError, "PAIR_EXECUTION_REVOKED_WITH_INCOMPLETE_SIDE"):
             self.pair(self.fixture.permit_id)
         self.assertEqual(self.fixture.calls, [])
+
+    def test_terminal_pair_can_use_the_historical_reader_without_reentering_execution(self):
+        self.pair()
+        self.fixture.calls.clear()
+        recorded = {"candidate": "FAIL", "recorded_executor": "approved earlier build"}
+        result = run_approved_pair(self.fixture, self.fixture.permit_id,
+                                   preflight=lambda *_: self.fail("settled pair rechecked the live platform"),
+                                   progress=lambda *_: None, readback=lambda _: recorded)
+        self.assertEqual(result["result"], recorded)
+        self.assertEqual(self.fixture.calls, [])
