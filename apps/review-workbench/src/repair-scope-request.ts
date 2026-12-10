@@ -6,11 +6,16 @@ export const referenceScopeRepairAdapter="codex-local-stdio.v8";
 export const referenceScopeRepairContext="VERSIONED_OBSERVED_CONTRACT_V4";
 export const coordinateScopeRepairAdapter="codex-local-stdio.v9";
 export const coordinateScopeRepairContext="VERSIONED_OBSERVED_CONTRACT_V5";
+export const comparisonScopeRepairAdapter="codex-local-stdio.v10";
+export const comparisonScopeRepairContext="VERSIONED_OBSERVED_CONTRACT_V6";
 export const usesCheckedScopeAdapter=(adapter?:string)=>adapter===checkedScopeRepairAdapter||adapter===anchoredScopeRepairAdapter||
-  adapter===referenceScopeRepairAdapter||adapter===coordinateScopeRepairAdapter;
+  adapter===referenceScopeRepairAdapter||adapter===coordinateScopeRepairAdapter||adapter===comparisonScopeRepairAdapter;
 export const usesCheckedScopeContext=(context?:string)=>context===checkedScopeRepairContext||context===anchoredScopeRepairContext||
-  context===referenceScopeRepairContext||context===coordinateScopeRepairContext;
+  context===referenceScopeRepairContext||context===coordinateScopeRepairContext||context===comparisonScopeRepairContext;
 export const repairScopeKinds=["READ_SOURCE","WRITE_SOURCE","BUSINESS_EVIDENCE"] as const;
+export const repairEvidenceRefPattern="^(rule|observation|contract):[A-Za-z0-9_.:-]{1,160}$";
+export const repairSourceRefPattern="^[A-Za-z0-9_-][A-Za-z0-9_.-]*(/[A-Za-z0-9_-][A-Za-z0-9_.-]*)*$";
+const evidenceRef=new RegExp(repairEvidenceRefPattern),sourceRef=new RegExp(repairSourceRefPattern);
 
 export interface RepairScopeRequest {kind:typeof repairScopeKinds[number];ref:string}
 
@@ -20,7 +25,6 @@ export function isRepairScopeRequest(value:unknown):value is RepairScopeRequest 
     !Object.hasOwn(value,"kind")||!Object.hasOwn(value,"ref"))return false;
   const {kind,ref}=value as Record<string,unknown>;
   if(typeof ref!=="string"||ref.length>240)return false;
-  if(kind==="BUSINESS_EVIDENCE")return /^(rule|observation|contract):[A-Za-z0-9_.:-]{1,160}$/.test(ref);
-  return (kind==="READ_SOURCE"||kind==="WRITE_SOURCE")&&/^[A-Za-z0-9_./-]+$/.test(ref)&&
-    ref.split("/").every(part=>part&&!part.startsWith("."));
+  if(kind==="BUSINESS_EVIDENCE")return evidenceRef.test(ref);
+  return (kind==="READ_SOURCE"||kind==="WRITE_SOURCE")&&sourceRef.test(ref);
 }

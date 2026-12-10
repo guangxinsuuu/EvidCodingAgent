@@ -57,9 +57,17 @@ test("重复源码按已批准 Git 位置替换，只修改选中的一处并拒
   assert.deepEqual(projectRepairEditReferences(input),[]);
   const [anchor]=projectRepairEditCoordinates(input);
   assert.equal(anchor?.line,3);
+  const [comparison]=projectRepairEditCoordinates(input,true);
+  assert.deepEqual(comparison,{...anchor,baseline_lines_in_change:["    return limit"]});
   const body={outcome:"PROPOSE_CHANGES",reason:"修复主路径的边界，保留对照",edits:[{anchor_ref:anchor?.anchor_ref,after:"    return limit"}]};
   assert.deepEqual(expandCoordinateEditProposal(body,input),{...body,edits:[{path:file.path,
     content:`# 保留注释\ndef primary():\n    return limit\n\ndef control():\n${exact}\n`}]});
+  assert.deepEqual(expandCoordinateEditProposal({...body,edits:[{anchor_ref:anchor?.anchor_ref,after:"return limit"}]},input,true),
+    expandCoordinateEditProposal(body,input));
+  for(const after of ["    ","return limit\nreturn 0"]) {
+    assert.throws(()=>expandCoordinateEditProposal({...body,edits:[{anchor_ref:anchor?.anchor_ref,after}]},input,true),
+      /REPAIR_CODEX_EDIT_SINGLE_LINE_REQUIRED/);
+  }
   assert.throws(()=>expandCoordinateEditProposal(body,{...input,comparison:{...input.comparison!,repair_input_commit:"d".repeat(40)}}),
     /REPAIR_CODEX_EDIT_REFERENCE_INVALID/);
   assert.throws(()=>expandCoordinateEditProposal({...body,edits:[{...body.edits[0],after:exact}]},input),/REPAIR_CODEX_EDIT_INVALID/);
@@ -77,6 +85,7 @@ test("基线对照和前次复验分别绑定编码通道，历史批准仍绑�
   const anchored=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V3"});
   const referenced=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V4"});
   const coordinate=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V5"});
+  const comparison=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V6"});
   assert.equal(old.identity.adapter,"codex-local-stdio.v1");
   assert.equal(versioned.identity.adapter,"codex-local-stdio.v2");
   assert.equal(followUp.identity.adapter,"codex-local-stdio.v3");
@@ -86,8 +95,9 @@ test("基线对照和前次复验分别绑定编码通道，历史批准仍绑�
   assert.equal(anchored.identity.adapter,"codex-local-stdio.v7");
   assert.equal(referenced.identity.adapter,"codex-local-stdio.v8");
   assert.equal(coordinate.identity.adapter,"codex-local-stdio.v9");
-  assert.equal(new Set([old,versioned,followUp,strictFollowUp,verifiedBehavior,checkedScope,anchored,referenced,coordinate]
-    .map(port=>port.identity.identity_digest)).size,9);
+  assert.equal(comparison.identity.adapter,"codex-local-stdio.v10");
+  assert.equal(new Set([old,versioned,followUp,strictFollowUp,verifiedBehavior,checkedScope,anchored,referenced,coordinate,comparison]
+    .map(port=>port.identity.identity_digest)).size,10);
 });
 
 test("编辑锚点要求真实候选行、白名单文件与唯一原文",()=>{
@@ -113,7 +123,7 @@ test("新版范围请求须指出具体缺项。已提供文件、已观察字�
   assert.throws(()=>expandCheckedScopeProposal(proposal,input),/REPAIR_CODEX_SCOPE_REQUEST_UNSUBSTANTIATED/);
   for(const scope_request of [{kind:"READ_SOURCE",ref:file.path},{kind:"BUSINESS_EVIDENCE",ref:"observation:terminal"}])
     assert.throws(()=>expandCheckedScopeProposal({...proposal,scope_request},input),/REPAIR_CODEX_SCOPE_REQUEST_ALREADY_COVERED/);
-  for(const ref of ["../private.key","/tmp/contract.md","https://example.org/rule"])
+  for(const ref of ["../private.key","/tmp/contract.md","https://example.org/rule","rule:CALIBRATION.FRESHNESS"])
     assert.throws(()=>expandCheckedScopeProposal({...proposal,scope_request:{kind:"READ_SOURCE",ref}},input),
       /REPAIR_CODEX_SCOPE_REQUEST_UNSUBSTANTIATED/);
   const scope_request={kind:"READ_SOURCE",ref:"src/worker.py"};

@@ -23,3 +23,22 @@ Runtime 的动作目录在可读取的变化结构缺页时先开放该读取。
 客服结果 Worker 现在从原 QA 安装配置继承已登记项目，再按账本核验原 Run 的项目、规则包和请求身份。修复交接也会核验规划和结果两个 Run 的原项目绑定。历史任务中没有项目登记的记录继续从原 QA 审阅核对租户。39 项隔离 PostgreSQL、结果 Worker、MCP 和修复批准回归通过。含相同租户的另一项目在打开原件端口之前被拦截，正确项目可以进入原件核验。
 
 [动作目录](../../../packages/verify-runtime/src/review-profile.ts) · [结构读取](../../../packages/verify-runtime/src/investigation-reading.ts) · [原生预检](../../../tools/platform-boundary/native_platform_diagnosis.py)
+
+## R6 原许可与复验结果的只读回流
+
+本机 PostgreSQL 为旧 R6 实验登记临时的 SELECT 角色。观察路径使用独立的结果连接。实际 `phase-result-cli audit` 复核 Run `f9baadcb-e916-5554-9d60-0e179231cb5c` 和 Finding `finding:f318357e-c563-4c97-806d-d0b8a3305a1d`。已撤销许可和其 50 条操作的前后快照相同，原见证摘要仍为 `d64beb70d8e3433758f9c2699573a143be9bb53db1337d0d48275453736db303`。当前写角色被观察端拒绝，临时身份已清理。B 的主组和对照均创建新 Job，C0 只有对照组创建新 Job。
+
+C1 增加原义务、实际 `B→C1` 与 `C0→C1` 差异、两侧独立 QA 及限定结论四份 MCP 材料。Graph 按当前复验 Run 逐份读取。Runtime 只有在匹配 C1 Git、原许可、材料摘要和两侧确定性 QA 后才登记该义务的限定结果。PostgreSQL 与 MCP 夹具验证了错候选、读取中撤权、QA 缺项、写角色以及重复关闭的处理。真实客服 C1 仍待新实验。原 Finding 来自首次审查或有界补评时，修复入口都核对对应原 Run 的完整登记。
+
+## 真实编码适配器的独立合成校准
+
+| 尝试 | 实际模型输入 / 输出 token | 独立结果 |
+| --- | --- | --- |
+| v9 重复行样本 | 1,032 / 85 | 正确定位唯一坐标，模型将已有规则误报为缺失源码。收集器拒绝了提案 |
+| v10 重复行回归 | 1,086 / 124 | 保存新 Git 候选 `7fdf23b3dab15d0480ea7a42d4af56b47580afe7`，5 组隔离断言通过 |
+| v10 账期覆盖留出 | 1,096 / 152 | 候选选择了正确的比较边界，但缺少 Python 缩进。该原提案未通过独立执行。宿主按原行恢复缩进后，重放原提案，5 组断言通过，重放没有重新调用模型 |
+| v10 可用余额新留出 | 1,115 / 132 | 使用最终构建保存新候选 `43cbabd40d365bfc569a12fd22694e62634de9b4`，5 组隔离断言通过 |
+
+新版输入把已交付的文件、规则、观察和 Git 变更块放在同一视图。缺项类型使用与收集器相同的引用格式。宿主按精确坐标恢复单行的原缩进和换行，并拒绝多行替换。各次模型原提案及消耗留在私有账本。44 项本机编码、PostgreSQL 批准与回流回归通过。上述样本只衡量编码交接。真实 R6 找到、修复、重跑与发布分别需要原实验、当前批准及后续独立证据。
+
+[只读许可入口](../../../tools/platform-boundary/phase_result_reader.py) · [C1 回流](../../../apps/review-workbench/src/repair-recheck-worker.ts) · [编码适配器](../../../apps/review-workbench/src/codex-local-provider.ts)

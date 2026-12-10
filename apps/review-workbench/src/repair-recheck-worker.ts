@@ -4,7 +4,7 @@ import path from "node:path";
 import {pathToFileURL} from "node:url";
 import {ProjectReviewAdmission,Runtime} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
-import {digest,mlInvalidImageRecheckVerdict,saasAdmissionClosureProfile,saasR6RecheckVerdict,repairRecheckReadStatus,validateBundle,type Json,type RepairRecheckReviewBundle,
+import {digest,isSaasAdmissionProfile,mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,repairRecheckReadStatus,validateBundle,type Json,type RepairRecheckReviewBundle,
   type RepairRecheckSourcePort,type RunState} from "@egap/verify-runtime/review-inputs";
 import {assertLocalDatabase} from "./config.js";
 import {launchGraph} from "./evidence-worker.js";
@@ -64,7 +64,7 @@ async function loadInstallation(filename:string) {
     (protocol!==5||typeof c.saas_result_config_file==="string"&&c.saas_result_config_file.length>0)&&
     (protocol!==1||typeof c.runner_sha256==="string"&&hash.test(c.runner_sha256)),"REPAIR_RECHECK_WORKER_CONFIG_INVALID");
   const prior=await loadPhaseResultWorker(c.phase_result_config_file);
-  const matchingProtocol=protocol===5?prior.nativeResultProtocol===saasAdmissionClosureProfile&&
+  const matchingProtocol=protocol===5?isSaasAdmissionProfile(prior.nativeResultProtocol)&&prior.reviewProfile===prior.nativeResultProtocol&&
     prior.registeredProject?.business_pack.pack_id==="saas-support"&&prior.limits.reads>=4:
     protocol===4?prior.nativeResultProtocol==="ml-invalid-image-v1":
     prior.nativeResultProtocol==="ml-lease-v1"||prior.nativeResultProtocol==="ml-lease-settlement-v1";

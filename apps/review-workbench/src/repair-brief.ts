@@ -1,5 +1,5 @@
 import pg from "pg";
-import {assessPhaseFinding,digest,ProjectReviewAdmission,saasAdmissionClosureProfile,validateBundle,
+import {assessPhaseFinding,digest,isSaasAdmissionProfile,ProjectReviewAdmission,validateBundle,
   type Json,type PhaseResultReviewBundle,type RegisteredReviewProject,type RunState} from "@egap/verify-runtime/review-inputs";
 import {assertLocalDatabase} from "./config.js";
 import type {PhaseResultWorkerInput} from "./phase-result-worker.js";
@@ -78,7 +78,8 @@ async function readRepairBasis(input:PhaseResultWorkerInput) {
 export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput,approvedAdapter?:string,saasRepairProject?:RegisteredReviewProject) {
   const protocol=input.nativeResultProtocol;
   const settlement=protocol==="ml-lease-settlement-v1",invalidImage=protocol==="ml-invalid-image-v1";
-  const saas=protocol===saasAdmissionClosureProfile&&input.reviewProfile===saasAdmissionClosureProfile;
+  // 首次审查和有界补评都能登记同一类型的独立 R6 Finding。修复读取实际登记的那一个 Run。
+  const saas=isSaasAdmissionProfile(protocol)&&input.reviewProfile===protocol;
   const profile=input.registeredProject??(saas?saasRepairProject:undefined);
   requireThat((protocol==="ml-lease-v1"||settlement||invalidImage||saas)&&profile&&(!saasRepairProject||saas),
     "REPAIR_BRIEF_REGISTERED_LOCAL_PROJECT_REQUIRED");
