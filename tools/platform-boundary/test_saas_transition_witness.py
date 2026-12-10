@@ -79,3 +79,17 @@ class TransitionWitnessTest(unittest.TestCase):
         for invalid in (changed, accepted, {**handoff, "adapter_digest": "d" * 64}):
             with self.assertRaisesRegex(EvidenceError, "QA_PHASE_EXECUTION_BASIS_CHANGED"):
                 verify_phase_approval_binding(expected, invalid, historical=True)
+
+    def test_accepted_draft_history_requires_adapter_that_supported_accepted_plans(self):
+        current = "1e270890e2aa5ca57a088b07e141466d2a76b408a21d01b076d4f8d42aa877f5"
+        accepted_adapter, stop_only_adapter = _ADAPTER_HISTORY[current]
+        approval = {"binding_digest": "a" * 64, "handoff_scope": "HISTORICAL_OWNED_RESULTS_ONLY",
+                    "binding": {"draft": {"accepted_operation_id": "recorded-acceptance"}}}
+        handoff = {"binding_digest": "b" * 64, "adapter_digest": current, "approval": approval}
+        expected = lambda adapter: digest({"authority": approval["binding_digest"], "adapter": adapter})
+        receipt = verify_phase_approval_binding(expected(accepted_adapter), handoff, historical=True)
+        self.assertEqual(receipt["adapter_digest"], accepted_adapter)
+        with self.assertRaisesRegex(EvidenceError, "QA_PHASE_EXECUTION_BASIS_CHANGED"):
+            verify_phase_approval_binding(expected(stop_only_adapter), handoff, historical=True)
+        with self.assertRaisesRegex(EvidenceError, "QA_PHASE_EXECUTION_BASIS_CHANGED"):
+            verify_phase_approval_binding(expected(accepted_adapter), handoff, historical=False)

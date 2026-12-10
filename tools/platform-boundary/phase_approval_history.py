@@ -13,6 +13,8 @@ _ADAPTER_HISTORY = {
         "944c62dc6541cbcfaa31e6b4d78807c734f1779119502b1d6536c481c2491616",
     ),
 }
+# 这些历史构建的 QA 输入已显式支持 PLANNED 的接受回执。更早的构建只有 STOP 草案。
+_ACCEPTED_PLAN_ADAPTERS = {"4e56b78176fcfdfba6f0ef63f3c58d37e8c4fefb707391121a13b0cd5456e5bb"}
 
 
 def verify_phase_approval_binding(expected, handoff, *, historical):
@@ -22,11 +24,12 @@ def verify_phase_approval_binding(expected, handoff, *, historical):
     require(historical, "QA_PHASE_EXECUTION_BASIS_CHANGED")
     approval = handoff.get("approval", {})
     draft = approval.get("binding", {}).get("draft", {})
-    # 旧适配器只接收 STOP 的留存草案。不能用该版本身份解释新的接受回执。
+    stopped, accepted = bool(draft.get("stop_operation_id")), bool(draft.get("accepted_operation_id"))
     require(approval.get("handoff_scope") == "HISTORICAL_OWNED_RESULTS_ONLY" and
-            draft.get("stop_operation_id") and not draft.get("accepted_operation_id"),
+            stopped != accepted,
             "QA_PHASE_EXECUTION_BASIS_CHANGED")
     for adapter in _ADAPTER_HISTORY.get(handoff.get("adapter_digest"), ()):
-        if digest({"authority": approval.get("binding_digest"), "adapter": adapter}) == expected:
+        same_binding = digest({"authority": approval.get("binding_digest"), "adapter": adapter}) == expected
+        if same_binding and (stopped or adapter in _ACCEPTED_PLAN_ADAPTERS):
             return {**handoff, "adapter_digest": adapter, "binding_digest": expected}
     require(False, "QA_PHASE_EXECUTION_BASIS_CHANGED")
