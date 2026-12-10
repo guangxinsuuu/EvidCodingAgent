@@ -1,12 +1,91 @@
 """只在原 Job、已封存新事实、健康对照和准确的 QA 回执都匹配时登记受理反例。"""
 from copy import deepcopy
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from uuid import uuid4
 
 from phase_evidence import EvidenceError, digest
 from saas_claim_interval import project_claim_interval
 from saas_reevaluation_admission import POLICY, scope_admission_failure
+from saas_r6_recheck_diagnostic import execution_status
 from saas_r6_recheck_originals import project_originals
+from saas_r6_repair_recheck import ACTOR
+
+
+class SaasRecheckDiagnosticTest(unittest.TestCase):
+    def setUp(self):
+        self.permit_id = uuid4()
+        self.qa_identity = {"image_id": "sha256:" + "1" * 64}
+        self.binding = {"run_id": str(uuid4()), "execution_config_digest": "1" * 64,
+                        "qa_binding_digest": digest(self.qa_identity),
+                        **{side: {"candidate_sha": char * 40, "experiment_id": "fixture_" + side,
+                                  "deployment_binding_digest": char * 64}
+                           for side, char in (("baseline", "b"), ("candidate", "c"))}}
+        phase = {side + "_sha": self.binding[side]["candidate_sha"] for side in ("baseline", "candidate")}
+        phase.update({side: {"directory": "/abs/fixtures/" + self.binding[side]["experiment_id"]}
+                      for side in ("baseline", "candidate")})
+        self.snapshot = {"permit": {"id": self.permit_id, "actor_ref": ACTOR, "status": "REVOKED",
+                                   "binding": self.binding, "binding_digest": digest(self.binding)}, "actions": []}
+        self.trial = SimpleNamespace(run_id=self.binding["run_id"], subject_digest="2" * 64,
+                                     config_digest=self.binding["execution_config_digest"], phase=phase, result_phase=phase,
+                                     plan={"main_case": "post_claim_usage", "control_case": "late_usage"},
+                                     store=Mock(spec_set=["snapshot"]), verified_plan=Mock())
+        self.trial.store.snapshot.return_value = self.snapshot
+
+    def append_action(self, side, key, state, descriptor, pool, *, purpose="EXECUTE", target=None):
+        row = {"id": uuid4(), "permit_id": self.permit_id, "experiment_id": self.binding[side]["experiment_id"],
+               "operation_key": key, "descriptor": descriptor, "descriptor_digest": digest(descriptor),
+               "pool": pool, "units": 1, "purpose": purpose, "target_id": target, "status": state,
+               "unknown_receipt": {"source": "TIMEOUT"} if state == "UNKNOWN" else None}
+        self.snapshot["actions"].append(row)
+        return row
+
+    def test_keeps_original_action_and_attempt_order_without_running_qa(self):
+        descriptor = {"basis_digest": "c" * 64, "kind": "OBSERVE_AGGREGATE", "effect": "READ"}
+        older = self.append_action("candidate", "post_claim_usage.aggregate.2", "UNKNOWN", descriptor, "observations")
+        latest = self.append_action("candidate", "post_claim_usage.aggregate.10", "COMPLETED", descriptor, "observations")
+        self.append_action("candidate", "recover.original", "COMPLETED", {"method": "GET"}, "reconciliation",
+                           purpose="RECONCILE", target=older["id"])
+        before = deepcopy(self.snapshot)
+        with patch("saas_r6_recheck_diagnostic.qa_identity") as qa_identity:
+            status = execution_status(self.trial, self.permit_id)
+            qa_identity.assert_not_called()
+        self.assertEqual(self.snapshot, before)
+        self.trial.verified_plan.assert_called_once_with(self.binding, historical=True)
+        self.assertEqual(status["unsettled_actions"], [str(older["id"])])
+        self.assertEqual(status["business_verdict"], "NOT_EVALUATED_IN_STATUS")
+        self.assertEqual(status["current_candidate_coverage"], [])
+        candidate = status["sides"]["candidate"]
+        aggregate = next(row for row in candidate["scenarios"]["post_claim_usage"] if row["stage"] == "aggregate")
+        self.assertEqual(aggregate["attempts"], 2)
+        self.assertEqual(aggregate["action_id"], str(latest["id"]))
+        self.assertEqual(candidate["unsettled"][0]["action_id"], str(older["id"]))
+        self.assertEqual(candidate["reconciliations"][0]["target_action_id"], str(older["id"]))
+        self.assertEqual(candidate["qa"]["status"], "NOT_STARTED")
+
+    def test_rejects_cross_side_action_and_uses_completed_qa_only_as_original(self):
+        descriptor = {"basis_digest": "c" * 64, "kind": "PRODUCT_REQUEST", "effect": "WRITE"}
+        action = self.append_action("candidate", "post_claim_usage.reevaluate", "UNKNOWN", descriptor, "product_requests")
+        self.append_action("baseline", "wrong-target", "COMPLETED", {"method": "GET"}, "reconciliation",
+                           purpose="RECONCILE", target=action["id"])
+        with self.assertRaisesRegex(EvidenceError, "RECONCILIATION_MISMATCH"):
+            execution_status(self.trial, self.permit_id)
+        self.snapshot["actions"].pop()
+        descriptor = {"kind": "INDEPENDENT_PHASE_QA", "method": "READ_ONLY_CHECKER",
+                      "qa_binding_digest": self.binding["qa_binding_digest"]}
+        self.append_action("baseline", "verify.qa", "COMPLETED", descriptor, "qa_checks", purpose="VERIFY")
+        with patch("saas_r6_recheck_diagnostic.qa_identity", return_value=self.qa_identity), \
+                patch("saas_r6_recheck_diagnostic.completed_side",
+                      return_value=({"scoped_result": "PASS_SCOPED_DETERMINISTIC_CHECKS"},
+                                    {"original_ref": "qa:" + "a" * 32, "output_sha256": "a" * 64})):
+            status = execution_status(self.trial, self.permit_id)
+            self.assertEqual(status["sides"]["baseline"]["qa"]["original"], "REVALIDATED")
+            self.assertFalse(status["independent_pair_qa_available"])
+            self.assertFalse(status["release_authorized"])
+            self.append_action("candidate", "verify.qa", "COMPLETED", descriptor, "qa_checks", purpose="VERIFY")
+            with self.assertRaisesRegex(EvidenceError, "REQUIRES_OPEN_EVIDENCE"):
+                execution_status(self.trial, self.permit_id)
 
 
 class ReevaluationAdmissionTest(unittest.TestCase):

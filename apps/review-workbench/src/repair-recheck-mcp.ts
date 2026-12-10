@@ -4,7 +4,8 @@ import {realpath} from "node:fs/promises";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
-import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict} from "@egap/verify-runtime/review-inputs";
+import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,isRepairRecheckDiagnostic,isSaasRepairRecheck,
+  type RepairRecheckProtocol} from "@egap/verify-runtime/review-inputs";
 import {createBoundedReadMcpServer,McpArchiveReader,type ArchiveRead,type ArchiveReadResult,type BoundedReadRegistry} from "./evidence-mcp.js";
 import {readPhasePrivateFile} from "./phase-result-mcp.js";
 
@@ -20,7 +21,6 @@ function record(value:unknown):value is Json {return value!==null&&typeof value=
 function requireThat(ok:unknown,code:string):asserts ok {if(!ok)throw new Error(code);}
 
 interface CommitIdentity {readonly commit:string;readonly tree:string}
-export type RepairRecheckProtocol=1|2|3|4|5;
 /** 受信启动器按已核验的 C1、实验许可和独立 QA 原件登记一个读取对象。 */
 export interface RepairRecheckEvidenceBinding {
   review_run_id:string;
@@ -28,7 +28,7 @@ export interface RepairRecheckEvidenceBinding {
   permit_id:string;
   subject_digest:string;
   evidence_digest:string;
-  /** v1 脚本校准，v2 复验状态，v3 租约，v4 坏图，v5 客服 R6。 */
+  /** v1 脚本校准，v2 租约诊断，v3 租约 QA，v4 坏图 QA，v5 客服 QA，v6 客服诊断。 */
   protocol:RepairRecheckProtocol;
   baseline:CommitIdentity;
   repair_input:CommitIdentity;
@@ -45,9 +45,9 @@ export interface RepairRecheckOriginalPort {
 export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort {
   constructor(private readonly ticketFile:string,private readonly protocol:RepairRecheckProtocol,private readonly runnerDigest?:string,
     private readonly saasResultConfig?:string) {
-    requireThat(path.isAbsolute(ticketFile)&&[1,2,3,4,5].includes(protocol)&&
+    requireThat(path.isAbsolute(ticketFile)&&[1,2,3,4,5,6].includes(protocol)&&
       (protocol===1?typeof runnerDigest==="string"&&hash.test(runnerDigest):runnerDigest===undefined)&&
-      (protocol===5?typeof saasResultConfig==="string"&&path.isAbsolute(saasResultConfig):saasResultConfig===undefined),
+      (isSaasRepairRecheck(protocol)?typeof saasResultConfig==="string"&&path.isAbsolute(saasResultConfig):saasResultConfig===undefined),
       "REPAIR_RECHECK_INSTALLATION_INVALID");
   }
   /** 供可信操作员导出后续草案；原件与业务执行的调用端口保持分离。 */
@@ -58,7 +58,7 @@ export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort
   /** 启动时从独立 QA 账本发现确切范围。HTTP/MCP 调用者没有这个入口。 */
   async loadOriginal(permitId:string):Promise<unknown> {
     requireThat(uuid.test(permitId),"REPAIR_RECHECK_PERMIT_INVALID");
-    const command=this.protocol===5?["saas_r6_recheck_originals.py"]:
+    const command=isSaasRepairRecheck(this.protocol)?["saas_r6_recheck_originals.py",...(this.protocol===6?["--diagnostic"]:[])]:
       this.protocol===1 ? ["lease_recheck_result.py","--runner-sha256",this.runnerDigest!] :
       this.protocol===4?["invalid_image_recheck_handoff.py"]:
       ["lease_codex_recheck_status.py",this.protocol===2?"--review-originals":"--completed-originals"];
@@ -68,16 +68,18 @@ export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort
     const root=await realpath(rootPath);
     await readPhasePrivateFile(this.ticketFile,65_536);
     const source=this.saasResultConfig?["--config",this.saasResultConfig]:["--ticket",this.ticketFile];
+    const saas=isSaasRepairRecheck(this.protocol);
     try {
       const {stdout}=await runNative(path.join(root,"tools/product-boundary/.venv/bin/python"),
-        [path.join(root,this.protocol===5?"tools/platform-boundary":"tools/ml-inference",command[0]!),
+        [path.join(root,saas?"tools/platform-boundary":"tools/ml-inference",command[0]!),
           ...command.slice(1),...source,"--permit-id",permitId],
-        {cwd:root,encoding:"utf8",timeout:this.protocol===5?22_000:18_000,maxBuffer:256*1024,env:{PATH:process.env.PATH,
+        {cwd:root,encoding:"utf8",timeout:saas?22_000:18_000,maxBuffer:256*1024,env:{PATH:process.env.PATH,
           LANG:"en_US.UTF-8",PYTHONNOUSERSITE:"1",PYTHONDONTWRITEBYTECODE:"1"}});
       const original:unknown=JSON.parse(stdout);
-      if(this.protocol!==5)return original;
+      if(!saas)return original;
       // Python 已绑定 PostgreSQL 中的原件。按收到的规范字节核对摘要，避免跨语言重算差异。
-      requireThat(record(original)&&original.status==="LOCAL_RECHECK_RESULT_ORIGINALS_READY"&&
+      requireThat(record(original)&&original.status===(isRepairRecheckDiagnostic(this.protocol)?
+        "LOCAL_RECHECK_DIAGNOSTIC_ORIGINALS_READY":"LOCAL_RECHECK_RESULT_ORIGINALS_READY")&&
         typeof original.evidence_json==="string"&&typeof original.evidence_digest==="string"&&
         sha(original.evidence_json)===original.evidence_digest,"REPAIR_RECHECK_ORIGINAL_DIGEST_MISMATCH");
       return {status:original.status,evidence_digest:original.evidence_digest,evidence:JSON.parse(original.evidence_json)};
@@ -104,7 +106,7 @@ type MaterialPart=[key:string,title:string,value:unknown];
 /** 真实 C1 即使与 B 树一致，也必须保留修复输入到 C1 的原始差异。 */
 function diffScope(evidence:Json,binding:Readonly<RepairRecheckEvidenceBinding>) {
   const deltas=evidence.deltas;
-  const filename=binding.protocol===5?"src/genai_support/integrations/persistence.py":
+  const filename=isSaasRepairRecheck(binding.protocol)?"src/genai_support/integrations/persistence.py":
     binding.protocol===4?"src/inference_service/worker/main.py":"src/inference_service/worker/queue.py";
   requireThat(evidence.file===filename&&record(deltas)&&Object.keys(deltas).length===2&&
     typeof deltas.baseline==="string"&&Boolean(deltas.baseline)===(binding.baseline.tree!==binding.candidate.tree)&&
@@ -116,8 +118,9 @@ function diffScope(evidence:Json,binding:Readonly<RepairRecheckEvidenceBinding>)
 /** QA 缺失或动作未知时，只出执行状态。原 QA 的格式与此诊断输出分别验证。 */
 function diagnosticParts(evidence:Json,binding:Readonly<RepairRecheckEvidenceBinding>):MaterialPart[] {
   const execution=evidence.execution;
-  requireThat(evidence.kind==="ML_LOCAL_REPAIR_RECHECK_DIAGNOSTIC"&&
-    evidence.authority==="ORIGINAL_EXECUTION_LEDGER_FROM_LOCAL_CODEX_RECHECK"&&
+  const saas=binding.protocol===6;
+  requireThat(evidence.kind===(saas?"SAAS_R6_RECHECK_DIAGNOSTIC":"ML_LOCAL_REPAIR_RECHECK_DIAGNOSTIC")&&
+    evidence.authority===(saas?"ORIGINAL_EXECUTION_LEDGER_FROM_LOCAL_CODEX_SAAS_R6_RECHECK":"ORIGINAL_EXECUTION_LEDGER_FROM_LOCAL_CODEX_RECHECK")&&
     record(execution)&&execution.status==="RECHECK_EXECUTION_SNAPSHOT"&&
     execution.recheck_subject_digest===binding.subject_digest&&execution.run_id===binding.experiment_run_id&&
     execution.permit_id===binding.permit_id&&execution.business_verdict==="NOT_EVALUATED_IN_STATUS"&&
@@ -128,6 +131,17 @@ function diagnosticParts(evidence:Json,binding:Readonly<RepairRecheckEvidenceBin
   const baseline=execution.sides.baseline,candidate=execution.sides.candidate;
   requireThat(record(baseline)&&baseline.candidate_sha===binding.baseline.commit&&record(candidate)&&
     candidate.candidate_sha===binding.candidate.commit,"REPAIR_RECHECK_DIAGNOSTIC_SIDE_MISMATCH");
+  if(saas){
+    requireThat(record(evidence.original_obligation)&&evidence.original_obligation.requirement_ref==="R6"&&
+      evidence.original_obligation.obligation_ref==="R6:NEW_FACTS_NEW_ASSESSMENT"&&[baseline,candidate].every(side=>
+        record(side.scenarios)&&Object.keys(side.scenarios).length===2&&Array.isArray(side.scenarios.late_usage)&&
+        Array.isArray(side.scenarios.post_claim_usage)&&record(side.qa)&&Array.isArray(side.unsettled)),
+      "REPAIR_RECHECK_DIAGNOSTIC_SAAS_SCOPE_MISMATCH");
+    const unsettled=[...(baseline.unsettled as unknown[]),...(candidate.unsettled as unknown[])];
+    requireThat(unsettled.every(row=>record(row)&&["DISPATCHED","UNKNOWN"].includes(String(row.status)))&&
+      JSON.stringify(unsettled.map(row=>(row as Json).action_id))===JSON.stringify(execution.unsettled_actions),
+      "REPAIR_RECHECK_DIAGNOSTIC_ACTIONS_CHANGED");
+  }
   return [
     ["scope","当前 C1 复验诊断范围及实际差异",{baseline:binding.baseline,repair_input:binding.repair_input,candidate:binding.candidate,
       subject_digest:binding.subject_digest,obligation:evidence.original_obligation,...diffScope(evidence,binding),
@@ -147,7 +161,7 @@ export class RegisteredRepairRecheckEvidence implements BoundedReadRegistry {
   constructor(binding:RepairRecheckEvidenceBinding,private readonly port:RepairRecheckOriginalPort,
     private readonly assertReadAllowed:(binding:Readonly<RepairRecheckEvidenceBinding>)=>Promise<void>) {
     requireThat([binding.review_run_id,binding.experiment_run_id,binding.permit_id].every(id=>uuid.test(id))&&
-      [1,2,3,4,5].includes(binding.protocol)&&
+      [1,2,3,4,5,6].includes(binding.protocol)&&
       binding.review_run_id!==binding.experiment_run_id&&[binding.subject_digest,binding.evidence_digest].every(value=>hash.test(value))&&
       [binding.baseline,binding.repair_input,binding.candidate].every(commit=>gitId.test(commit.commit)&&gitId.test(commit.tree))&&
       new Set([binding.baseline.commit,binding.repair_input.commit,binding.candidate.commit]).size===3,"REPAIR_RECHECK_BINDING_INVALID");
@@ -161,7 +175,8 @@ export class RegisteredRepairRecheckEvidence implements BoundedReadRegistry {
     const original=await this.port.readFresh(binding);
     // 原生重验可能耗时。期间撤权也必须有效，不能把刚读完的回执交给失权会话。
     await this.assertReadAllowed(binding);
-    const expectedStatus=binding.protocol===2?"LOCAL_RECHECK_DIAGNOSTIC_ORIGINALS_READY":"LOCAL_RECHECK_RESULT_ORIGINALS_READY";
+    const diagnostic=isRepairRecheckDiagnostic(binding.protocol);
+    const expectedStatus=diagnostic?"LOCAL_RECHECK_DIAGNOSTIC_ORIGINALS_READY":"LOCAL_RECHECK_RESULT_ORIGINALS_READY";
     requireThat(record(original)&&original.status===expectedStatus&&
       original.evidence_digest===binding.evidence_digest&&record(original.evidence),"REPAIR_RECHECK_ORIGINAL_REQUIRED");
     const evidence=original.evidence;
@@ -175,7 +190,7 @@ export class RegisteredRepairRecheckEvidence implements BoundedReadRegistry {
       "REPAIR_RECHECK_ORIGINAL_SCOPE_MISMATCH");
     const provenance={candidate_sha:binding.candidate.commit,experiment_run_id:binding.experiment_run_id,
       permit_id:binding.permit_id,evidence_digest:binding.evidence_digest};
-    const parts=binding.protocol===2?diagnosticParts(evidence,binding):completedQaParts(evidence,binding);
+    const parts=diagnostic?diagnosticParts(evidence,binding):completedQaParts(evidence,binding);
     return parts.map(([key,title,value])=>{
       const content=JSON.stringify(value,null,2);
       requireThat(Buffer.byteLength(content)<=131_072,"REPAIR_RECHECK_MATERIAL_LIMIT");

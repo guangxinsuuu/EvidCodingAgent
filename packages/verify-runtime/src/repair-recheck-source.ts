@@ -2,8 +2,11 @@ import {digest,requireThat,type EvidenceReadPort,type Json,type ReleaseBundle,ty
 import {verifiedReadReceipt} from "./working-evidence.js";
 
 interface CommitIdentity {commit:string;tree:string}
+export type RepairRecheckProtocol=1|2|3|4|5|6;
+export const isRepairRecheckDiagnostic=(protocol:unknown):protocol is 2|6=>protocol===2||protocol===6;
+export const isSaasRepairRecheck=(protocol:unknown):protocol is 5|6=>protocol===5||protocol===6;
 export interface RepairRecheckSourceBinding {
-  schema_version:1|2|3|4|5;kind:"LOCAL_CURRENT_REPAIR_RECHECK"|"LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC";
+  schema_version:RepairRecheckProtocol;kind:"LOCAL_CURRENT_REPAIR_RECHECK"|"LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC";
   review_run_id:string;original_finding_run_id:string;original_bundle_digest:string;finding_ref:string;
   experiment_run_id:string;permit_id:string;subject_digest:string;evidence_digest:string;
   baseline:CommitIdentity;repair_input:CommitIdentity;candidate:CommitIdentity;
@@ -54,12 +57,13 @@ export function validateRepairRecheckSource(bundle:ReleaseBundle):void {
   const fields=["schema_version","kind","review_run_id","original_finding_run_id","original_bundle_digest","finding_ref",
     "experiment_run_id","permit_id","subject_digest","evidence_digest","baseline","repair_input","candidate",
     "requirement_ref","obligation_ref","materials","business_execution_authorized","release_authorized"];
-  const diagnostic=source?.schema_version===2&&source.kind==="LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC";
+  const diagnostic=isRepairRecheckDiagnostic(source?.schema_version);
   const suffixes=diagnostic?["scope","baseline-status","candidate-status"]:["scope","verdict","baseline-qa","candidate-qa"];
   requireThat(record(source)&&Object.keys(source).length===fields.length&&fields.every(field=>Object.hasOwn(source,field))&&
-    (diagnostic||[1,3,4,5].includes(source.schema_version)&&source.kind==="LOCAL_CURRENT_REPAIR_RECHECK")&&
+    (diagnostic?source.kind==="LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC":
+      [1,3,4,5].includes(source.schema_version)&&source.kind==="LOCAL_CURRENT_REPAIR_RECHECK")&&
     (source.schema_version!==4||source.requirement_ref==="ML.INVALID_IMAGE")&&
-    (source.schema_version!==5||source.requirement_ref==="R6"&&source.obligation_ref==="R6:NEW_FACTS_NEW_ASSESSMENT"&&
+    (!isSaasRepairRecheck(source.schema_version)||source.requirement_ref==="R6"&&source.obligation_ref==="R6:NEW_FACTS_NEW_ASSESSMENT"&&
       bundle.product_binding?.product_id==="evid-support")&&
     bundle.schema_version===2&&!bundle.phase_result_source&&
     !bundle.external_sources&&
@@ -104,9 +108,10 @@ export function repairRecheckReadStatus(bundle:ReleaseBundle,state:RunState):Jso
     }
     return !material||end<material.content.split("\n").length;
   }).map(entry=>entry.material_ref);
+  const diagnostic=isRepairRecheckDiagnostic(source.schema_version);
   return {status:unread.length?"REPAIR_RECHECK_READ_REQUIRED":"REPAIR_RECHECK_READ_COMPLETE",unread_material_refs:unread,
-    ...(source.schema_version===2?{purpose:"EXECUTION_DIAGNOSTIC",business_verdict:"NOT_EVALUATED"}:{}),
-    ...(source.schema_version>=3?{purpose:"CURRENT_CANDIDATE_RECHECK",
+    ...(diagnostic?{purpose:"EXECUTION_DIAGNOSTIC",business_verdict:"NOT_EVALUATED"}:{}),
+    ...(!diagnostic&&source.schema_version>=3?{purpose:"CURRENT_CANDIDATE_RECHECK",
       ...(!unread.length?liveRepairQaVerdict(bundle,source):{business_verdict:"NOT_EVALUATED"})}:{}),
     current_candidate_coverage:[],final_eligible:false};
 }

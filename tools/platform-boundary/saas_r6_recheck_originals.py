@@ -11,11 +11,13 @@ import subprocess
 from uuid import UUID
 
 from phase_evidence import canonical, digest, read_private, require
+from saas_r6_recheck_diagnostic import execution_status
 from saas_r6_repair_recheck import SCOPE_PATH, SIDES, SaasAdmissionRepairRecheck
 
 
 FIELDS = {"schema_version", "recheck_config_file", "permit_reader_dsn_file", "original_permit_reader_dsn_file"}
 AUTHORITY = "ORIGINAL_COMPLETIONS_FROM_LOCAL_CODEX_SAAS_R6_RECHECK"
+DIAGNOSTIC_AUTHORITY = "ORIGINAL_EXECUTION_LEDGER_FROM_LOCAL_CODEX_SAAS_R6_RECHECK"
 
 
 def bounded_diff(repo, before, candidate):
@@ -29,10 +31,22 @@ def bounded_diff(repo, before, candidate):
     return proc.stdout.decode("utf-8")
 
 
-def project_originals(result, subject, repo):
-    """把正式原件压成复验所需字段。工作台可据 QA 摘要追到原检查回执。"""
+def review_subject(subject, repo):
+    """两个只读出口共享三版本身份及实际 Git 差异，输出无执行权限的审查范围。"""
     origin = subject["source"]
     baseline, prior, current = (origin[key] for key in ("comparison_baseline", "repair_input", "candidate"))
+    deltas = {label: bounded_diff(repo, chosen["commit"], current["commit"])
+              for label, chosen in (("baseline", baseline), ("repair_input", prior))}
+    require(deltas["repair_input"], "SAAS_R6_RECHECK_REPAIR_DIFF_REQUIRED")
+    return {"recheck_subject_digest": digest(subject), "comparison_baseline": baseline,
+            "repair_input": prior, "candidate": current, "original_obligation": subject["retained_obligation"],
+            "file": SCOPE_PATH, "deltas": deltas, "current_candidate_coverage": [],
+            "business_execution_authorized": False, "final_eligible": False, "release_authorized": False}
+
+
+def project_originals(result, subject, repo):
+    """把正式原件压成复验所需字段。工作台可据 QA 摘要追到原检查回执。"""
+    baseline, current = (subject["source"][key] for key in ("comparison_baseline", "candidate"))
     require(result["candidate_sha"] == current["commit"] and result["subject_digest"] == digest(subject) and
             result["requirement_ref"] == "R6" and result["release_authorized"] is False and result["final_eligible"] is False,
             "SAAS_R6_RECHECK_ORIGINAL_SCOPE_MISMATCH")
@@ -49,18 +63,11 @@ def project_originals(result, subject, repo):
                     "output_sha256": receipt["output_sha256"], "candidate_sha": expected["commit"],
                     "scoped_result": row["scoped_result"], "observation": row["plan_observations"],
                     "failed_checks": follow_up["failed_checks"], "incomplete_cases": follow_up["incomplete_cases"]}
-    deltas = {label: bounded_diff(repo, chosen["commit"], current["commit"])
-              for label, chosen in (("baseline", baseline), ("repair_input", prior))}
-    require(deltas["repair_input"], "SAAS_R6_RECHECK_REPAIR_DIFF_REQUIRED")
-    return {"schema_version": 2, "kind": "SAAS_R6_RECHECK_OBSERVATIONS", "authority": AUTHORITY,
-            "recheck_subject_digest": result["subject_digest"], "run_id": result["run_id"], "permit_id": result["permit_id"],
-            "comparison_baseline": baseline, "repair_input": prior, "candidate": current,
-            "original_obligation": subject["retained_obligation"], "file": SCOPE_PATH, "deltas": deltas,
-            "verdict": result["verdict"], "independent_qa": qa, "current_candidate_coverage": [],
-            "business_execution_authorized": False, "final_eligible": False, "release_authorized": False}
+    return {**review_subject(subject, repo), "schema_version": 2, "kind": "SAAS_R6_RECHECK_OBSERVATIONS", "authority": AUTHORITY,
+            "run_id": result["run_id"], "permit_id": result["permit_id"], "verdict": result["verdict"], "independent_qa": qa}
 
 
-def read_originals(filename, permit_id):
+def read_originals(filename, permit_id, *, diagnostic=False):
     """受信配置指定原反例和本次复验的读取身份，分别重验两个许可。"""
     config = json.loads(read_private(filename, limit=16384))
     require(isinstance(config, dict) and set(config) == FIELDS and config["schema_version"] == 1 and
@@ -69,11 +76,17 @@ def read_originals(filename, permit_id):
     trial = SaasAdmissionRepairRecheck(Path(config["recheck_config_file"]), check_resources=False,
                                       permit_reader_dsn_file=Path(config["permit_reader_dsn_file"]),
                                       original_permit_reader_dsn_file=Path(config["original_permit_reader_dsn_file"]))
-    evidence = project_originals(trial.read_original_results(permit_id), trial.subject,
-                                 json.loads(trial.ticket_bytes)["verified_git_repository"])
+    repo = json.loads(trial.ticket_bytes)["verified_git_repository"]
+    if diagnostic:
+        execution = execution_status(trial, permit_id)
+        evidence = {**review_subject(trial.subject, repo), "schema_version": 2, "kind": "SAAS_R6_RECHECK_DIAGNOSTIC",
+                    "authority": DIAGNOSTIC_AUTHORITY, "run_id": trial.run_id, "permit_id": str(permit_id), "execution": execution}
+    else:
+        evidence = project_originals(trial.read_original_results(permit_id), trial.subject, repo)
     # TS 对本次返回的原始规范字节校验 SHA。两种语言不各自重排键或格式化数字。
     encoded = canonical(evidence)
-    return {"status": "LOCAL_RECHECK_RESULT_ORIGINALS_READY", "evidence_json": encoded.decode(),
+    return {"status": "LOCAL_RECHECK_DIAGNOSTIC_ORIGINALS_READY" if diagnostic else "LOCAL_RECHECK_RESULT_ORIGINALS_READY",
+            "evidence_json": encoded.decode(),
             "evidence_digest": sha256(encoded).hexdigest()}
 
 
@@ -81,9 +94,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--permit-id", type=UUID, required=True)
+    parser.add_argument("--diagnostic", action="store_true")
     args = parser.parse_args()
     try:
-        print(json.dumps(read_originals(args.config, args.permit_id), allow_nan=False))
+        print(json.dumps(read_originals(args.config, args.permit_id, diagnostic=args.diagnostic), allow_nan=False))
     except Exception as error:
         print(json.dumps({"status": "SAAS_R6_RECHECK_ORIGINALS_UNAVAILABLE",
                           "code": getattr(error, "code", type(error).__name__)}))

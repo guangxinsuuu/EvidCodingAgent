@@ -5,11 +5,12 @@ import {test} from "node:test";
 import {projectRepairRecheckContext,repairRecheckContextVersion} from "./decision-prompt.js";
 import {installedBusinessPack,ProjectReviewAdmission} from "./registered-review.js";
 import {allowedReviewActions} from "./review-profile.js";
-import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,repairRecheckReadStatus,type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
+import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,repairRecheckDiagnosticRequestId,repairRecheckReadStatus,
+  type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
 import {Runtime} from "./runtime.js";
 import {digest,sha,validateBundle,type Json,type Material,type ReleaseBundle,type RunState} from "./types.js";
 
-function scope(requirement="ML.JOB_RECOVERY") {
+function scope(requirement="ML.JOB_RECOVERY",diagnostic=false) {
   const products=JSON.parse(readFileSync(new URL("../../../config/external-products.v1.json",import.meta.url),"utf8")).products;
   const saas=requirement==="R6";
   const product=products.find((entry:Json)=>entry.id===(saas?"evid-support":"ml-inference"));
@@ -17,7 +18,8 @@ function scope(requirement="ML.JOB_RECOVERY") {
   const baseline=commit("a","1"),repairInput=commit("b","2"),candidate=commit("c","1");
   const originalRun=randomUUID(),run=randomUUID(),experiment=randomUUID(),permit=randomUUID();
   const evidence=sha("native C1 receipt");
-  const refs=["scope","verdict","baseline-qa","candidate-qa"].map(suffix=>`repair-recheck:${evidence}:${suffix}`);
+  const suffixes=diagnostic?["scope","baseline-status","candidate-status"]:["scope","verdict","baseline-qa","candidate-qa"];
+  const refs=suffixes.map(suffix=>`repair-recheck:${evidence}:${suffix}`);
   const materials:Material[]=refs.map((ref,i)=>{
     const content=`material ${i}\nobservation\nlast line`;
     return {material_ref:ref,kind:"CURRENT_REPAIR_RECHECK",title:ref,git_commit:candidate.commit,
@@ -39,7 +41,8 @@ function scope(requirement="ML.JOB_RECOVERY") {
       candidate:{commit:candidate.commit,source_ref:product.repository_url},
       requirements:[{id:requirement,kind:"PRESERVE",statement:saas?"新事实可创建新的评估 Job":"回收租约后继续原 Job",
         material_ref:"rule:"+requirement,authority:"LOCAL_CALIBRATION",status:"CONFIRMED_LOCAL",owner_ref:"owner:test"}]},
-    repair_recheck_source:{schema_version:1,kind:"LOCAL_CURRENT_REPAIR_RECHECK",review_run_id:run,
+    repair_recheck_source:{schema_version:diagnostic?6:1,
+      kind:diagnostic?"LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC":"LOCAL_CURRENT_REPAIR_RECHECK",review_run_id:run,
       original_finding_run_id:originalRun,original_bundle_digest:sha("prior finding bundle"),finding_ref:"finding:"+randomUUID(),
       experiment_run_id:experiment,permit_id:permit,subject_digest:sha("frozen subject"),evidence_digest:evidence,
       baseline,repair_input:repairInput,candidate,requirement_ref:requirement,
@@ -158,10 +161,11 @@ test("C1 结算上下文保留完整原件、差异和失败回执，仍有调�
 });
 
 const databaseUrl=process.env.EGAP_VERIFY_TEST_DATABASE_URL;
-for(const scenario of ["complete","unknown","budget","native-closure","saas-r6-closure"] as const)test("PG 原件入库先于 C1 审查: "+scenario,
+for(const scenario of ["complete","unknown","budget","native-closure","saas-r6-closure","saas-r6-diagnostic"] as const)test("PG 原件入库先于 C1 审查: "+scenario,
   {skip:!databaseUrl,timeout:15_000},async t=>{
-    const saas=scenario==="saas-r6-closure",native=saas||scenario==="native-closure";
-    const {bundle}=scope(saas?"R6":native?"ML.INVALID_IMAGE":"ML.JOB_RECOVERY"),source=bundle.repair_recheck_source;
+    const diagnostic=scenario==="saas-r6-diagnostic",saas=diagnostic||scenario==="saas-r6-closure";
+    const native=scenario==="saas-r6-closure"||scenario==="native-closure";
+    const {bundle}=scope(saas?"R6":native?"ML.INVALID_IMAGE":"ML.JOB_RECOVERY",diagnostic),source=bundle.repair_recheck_source;
     const pack=installedBusinessPack(saas?"saas-support":"ml-inference",native&&!saas?"local-advisory.v2":undefined);
     const nativeVerdict=saas?saasR6RecheckVerdict.preserved:"SCOPED_INVALID_IMAGE_BEHAVIOR_PRESERVED";
     if(native){
@@ -188,6 +192,8 @@ for(const scenario of ["complete","unknown","budget","native-closure","saas-r6-c
       changes:[{path:diff.path,source_path:path,status:"M",diff_material_ref:diff.material_ref}],
       product_binding:{...bundle.product_binding!,candidate:source.repair_input},review_request:{...bundle.review_request!,revision:2,
         predecessor_run_id:null,candidate:{...bundle.review_request!.candidate,commit:source.repair_input.commit}}};
+    if(diagnostic)bundle.review_request={...bundle.review_request!,
+      request_id:repairRecheckDiagnosticRequestId(parent.review_request!.request_id,source.permit_id)};
     source.original_bundle_digest=digest(parent);
     const calls:string[]=[];
     const runtime=new Runtime({databaseUrl:databaseUrl!,registeredProject:project.profile,plannerPrompt:"fixture",
@@ -219,22 +225,28 @@ for(const scenario of ["complete","unknown","budget","native-closure","saas-r6-c
       {action_kind:"REPORT_FINDING"},{status:"SCOPED_FINDING_REGISTERED_FOR_REVIEW",finding:originalFinding}]);
     await runtime.acceptRun(bundle,token,{model_calls:2,reads:scenario==="budget"?3:4,no_progress:2,plan_repairs:0},ids[1],
       project.freezeTask(bundle,repository));
-    const complete=scenario==="complete"||native;
+    const complete=scenario==="complete"||native||diagnostic;
     const expected=complete?"INTAKE_ORIGINALS_COMPLETE":scenario==="unknown"?
       "INTAKE_ORIGINAL_NOT_CONFIRMED":"INTAKE_SCOPE_REQUIRES_TARGETED_READ";
     assert.equal((await runtime.intakeRepairRecheckOriginals(ids[1]!)).status,expected);
     assert.equal((await runtime.intakeRepairRecheckOriginals(ids[1]!)).status,scenario==="unknown"?"INTAKE_NOT_ADMITTED":expected);
     const state=await runtime.reconcileProjection(ids[1]!);
-    const count=complete?4:scenario==="unknown"?1:0;
+    const count=complete?source.materials.length:scenario==="unknown"?1:0;
     assert.equal(calls.length,count);
     assert.equal(new Set(calls).size,count);
     assert.equal(state.model_calls_used,0);
     assert.equal(state.reads_used,count);
     assert.equal(state.stop_reason,scenario==="unknown"?"MCP_READ_UNCERTAIN":null);
     assert.equal((state.repair_recheck_read_status as Json).status,complete?"REPAIR_RECHECK_READ_COMPLETE":"REPAIR_RECHECK_READ_REQUIRED");
-    assert.deepEqual((state.read_receipts as Json[]).map(row=>row.read_origin),complete?Array(4).fill("REPAIR_RECHECK_INTAKE"):[]);
+    assert.deepEqual((state.read_receipts as Json[]).map(row=>row.read_origin),complete?Array(count).fill("REPAIR_RECHECK_INTAKE"):[]);
     assert.deepEqual(state.current_candidate_coverage,[]);
     assert.equal((state.final_eligibility as Json).eligible,false);
+    if(diagnostic){
+      assert.equal((state.repair_recheck_read_status as Json).purpose,"EXECUTION_DIAGNOSTIC");
+      assert.equal((state.repair_recheck_read_status as Json).business_verdict,"NOT_EVALUATED");
+      assert.equal(state.scoped_recheck_closure,undefined);
+      assert.deepEqual(allowedReviewActions(bundle,state as unknown as RunState),["STOP"]);
+    }
     if(native){
       const command={command_id:String(state.next_command_id),based_on_decision_revision:Number(state.decision_basis_revision)};
       const [result,replayed]=await Promise.all([runtime.decide(ids[1]!,command),runtime.decide(ids[1]!,command)]);

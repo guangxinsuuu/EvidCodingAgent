@@ -10,7 +10,8 @@ import {saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reeva
 import {isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,phaseResultRequestId,saasAdmissionClosureProfile,saasAdmissionReviewProfile,
   validatePhaseResultParent,validateSaasAdmissionClosurePredecessor,
   type PhaseResultReviewBundle} from "./phase-result-source.js";
-import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,repairRecheckPrompt,repairRecheckDiagnosticPrompt,repairRecheckReadStatus,repairRecheckDiagnosticRequestId,
+import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,repairRecheckPrompt,repairRecheckDiagnosticPrompt,repairRecheckReadStatus,
+  repairRecheckDiagnosticRequestId,isRepairRecheckDiagnostic,
   type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { buildEvidenceResponse, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint } from "./evidence-profile.js";
@@ -247,7 +248,7 @@ export class Runtime {
              FROM verify_runtime.runs WHERE id=$1 AND (state->>'project_scope_sha256') IS NOT DISTINCT FROM $2::text`,
             [request.predecessor_run_id, scope]);
           const original = parent.rows[0],old = original?.request;
-          const diagnostic=bundle.repair_recheck_source?.schema_version===2?bundle.repair_recheck_source:undefined;
+          const diagnostic=isRepairRecheckDiagnostic(bundle.repair_recheck_source?.schema_version)?bundle.repair_recheck_source:undefined;
           const phase=bundle.phase_result_source;
           const predecessorRequestId=old&&diagnostic?repairRecheckDiagnosticRequestId(old.request_id,diagnostic.permit_id):
             old&&phase?phaseResultRequestId(old.request_id,phase.permit_id,phase.review_profile):old?.request_id;
@@ -674,7 +675,7 @@ export class Runtime {
       const request = { model: this.config.model.name, stream: false, format: modelBodySchema(row.bundle, s),
         options: { temperature: 0, seed: this.config.model.seed ?? 19, num_ctx: 16384, num_predict: this.config.model.maxOutputTokens },
         keep_alive: "5m", messages: [
-          { role: "system", content: recheck ? (recheck.schema_version===2 ? repairRecheckDiagnosticPrompt : repairRecheckPrompt) :
+          { role: "system", content: recheck ? (isRepairRecheckDiagnostic(recheck.schema_version) ? repairRecheckDiagnosticPrompt : repairRecheckPrompt) :
             (row.bundle.task_mode === "EVIDENCE_REVIEW" ? evidenceProfilePrompt + "\n" + evidenceShapeHint() :
               row.bundle.schema_version === 2 ? (promptProjection?.text??reviewPrompt) : this.config.plannerPrompt + "\n" + modelShapeHint()) },
           { role: "user", content: JSON.stringify({ context_view: modelView,

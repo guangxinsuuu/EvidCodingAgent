@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import {digest,validateBundle,repairRecheckDiagnosticRequestId,
+import {digest,validateBundle,repairRecheckDiagnosticRequestId,isRepairRecheckDiagnostic,
   type RepairRecheckReviewBundle,type RepairRecheckSourcePort} from "@egap/verify-runtime/review-inputs";
 import type {ArchiveRead} from "./evidence-mcp.js";
 import type {PhaseRepairBrief} from "./repair-brief.js";
@@ -25,7 +25,7 @@ export async function assembleRepairRecheckReview(parentOriginal:unknown,brief:P
   binding:RepairRecheckEvidenceBinding,registry:RegisteredRepairRecheckEvidence):Promise<RepairRecheckReviewBundle> {
   const original=validateBundle(parentOriginal);
   const parent=original.review_request,product=original.product_binding;
-  const diagnostic=binding.protocol===2,hasNativeDiff=binding.protocol!==1;
+  const diagnostic=isRepairRecheckDiagnostic(binding.protocol),hasNativeDiff=binding.protocol!==1;
   requireThat(parent&&product&&original.phase_result_source&&!original.external_sources&&
     digest(original)===brief.review_bundle_digest&&original.phase_result_source.review_run_id===brief.review_run_id&&
     binding.review_run_id===repairRecheckReviewRunId(brief.review_run_id,binding.permit_id,diagnostic)&&

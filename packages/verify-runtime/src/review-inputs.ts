@@ -19,5 +19,6 @@ export type {RegisteredReviewProject} from "./registered-review.js";
 /** 只读反例评估供可信装配/测试复核；实际登记仍须 Runtime 鉴权和事务。 */
 export {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} from "./phase-finding.js";
 export {repairRecheckReadStatus,validateRepairRecheckSource,repairRecheckDiagnosticRequestId,mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,
-  type RepairRecheckReviewBundle,type RepairRecheckSourceBinding,type RepairRecheckSourcePort} from "./repair-recheck-source.js";
+  isRepairRecheckDiagnostic,isSaasRepairRecheck,type RepairRecheckProtocol,type RepairRecheckReviewBundle,
+  type RepairRecheckSourceBinding,type RepairRecheckSourcePort} from "./repair-recheck-source.js";
 export {buildRetainedPhasePlanReview,buildPhasePlanForQAReview,type PhaseReviewSnapshot} from "./phase-handoff.js";

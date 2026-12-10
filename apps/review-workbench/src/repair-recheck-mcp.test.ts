@@ -107,23 +107,30 @@ test("R6 两侧原件保留独立 QA 摘要。C0、缺项或不同结论不能�
   assert.equal(verdict.release_authorized,false);
 });
 
-test("C1 状态诊断通过 MCP 返回原 UNKNOWN 动作引用，拒绝把缺失 QA 转成裁决",async t=>{
+for(const protocol of [2,6] as const)test(`C1 状态诊断 v${protocol} 保留原 UNKNOWN 动作和 QA 缺项`,async t=>{
+  const saas=protocol===6;
   const binding:RepairRecheckEvidenceBinding={review_run_id:randomUUID(),experiment_run_id:randomUUID(),permit_id:randomUUID(),
-    protocol:2,subject_digest:"d".repeat(64),evidence_digest:"e".repeat(64),
+    protocol,subject_digest:"d".repeat(64),evidence_digest:"e".repeat(64),
     baseline:{commit:"a".repeat(40),tree:"1".repeat(40)},repair_input:{commit:"b".repeat(40),tree:"2".repeat(40)},
     candidate:{commit:"c".repeat(40),tree:"3".repeat(40)}};
-  const actionId=randomUUID(),candidateStatus={candidate_sha:binding.candidate.commit,
-    stages:[{operation:"ml.abandon",action_id:actionId,status:"UNKNOWN",original:"UNAVAILABLE"}],qa:{status:"NOT_STARTED"}};
+  const actionId=randomUUID(),action={operation:saas?"post_claim_usage.reevaluate":"ml.abandon",action_id:actionId,
+    status:"UNKNOWN",original:"UNAVAILABLE"};
+  const baselineStatus={candidate_sha:binding.baseline.commit,qa:{status:"NOT_STARTED"},
+    ...(saas?{scenarios:{post_claim_usage:[],late_usage:[]},unsettled:[]}:{})};
+  const candidateStatus={candidate_sha:binding.candidate.commit,qa:{status:"NOT_STARTED"},
+    ...(saas?{scenarios:{post_claim_usage:[action],late_usage:[]},unsettled:[action]}:{stages:[action]})};
   const original={status:"LOCAL_RECHECK_DIAGNOSTIC_ORIGINALS_READY",evidence_digest:binding.evidence_digest,evidence:{
-    schema_version:1,kind:"ML_LOCAL_REPAIR_RECHECK_DIAGNOSTIC",authority:"ORIGINAL_EXECUTION_LEDGER_FROM_LOCAL_CODEX_RECHECK",
+    schema_version:saas?2:1,kind:saas?"SAAS_R6_RECHECK_DIAGNOSTIC":"ML_LOCAL_REPAIR_RECHECK_DIAGNOSTIC",
+    authority:saas?"ORIGINAL_EXECUTION_LEDGER_FROM_LOCAL_CODEX_SAAS_R6_RECHECK":"ORIGINAL_EXECUTION_LEDGER_FROM_LOCAL_CODEX_RECHECK",
     run_id:binding.experiment_run_id,permit_id:binding.permit_id,recheck_subject_digest:binding.subject_digest,
     candidate:binding.candidate,repair_input:binding.repair_input,comparison_baseline:binding.baseline,
-    original_obligation:{requirement_ref:"ML.JOB_RECOVERY"},file:"src/inference_service/worker/queue.py",
+    original_obligation:saas?{requirement_ref:"R6",obligation_ref:"R6:NEW_FACTS_NEW_ASSESSMENT"}:{requirement_ref:"ML.JOB_RECOVERY"},
+    file:saas?"src/genai_support/integrations/persistence.py":"src/inference_service/worker/queue.py",
     deltas:{baseline:"-original\n+candidate\n",repair_input:"-previous\n+candidate\n"},
     execution:{status:"RECHECK_EXECUTION_SNAPSHOT",recheck_subject_digest:binding.subject_digest,run_id:binding.experiment_run_id,
       permit_id:binding.permit_id,permit_state:"REVOKED",unsettled_actions:[actionId],business_verdict:"NOT_EVALUATED_IN_STATUS",
       independent_pair_qa_available:false,final_eligible:false,release_authorized:false,
-      sides:{baseline:{candidate_sha:binding.baseline.commit,qa:{status:"NOT_STARTED"}},candidate:candidateStatus}},
+      sides:{baseline:baselineStatus,candidate:candidateStatus}},
     current_candidate_coverage:[],business_execution_authorized:false,final_eligible:false,release_authorized:false}};
   const registry=new RegisteredRepairRecheckEvidence(binding,{async readFresh(){return original;}},async()=>{});
   const token=randomUUID()+randomUUID(),app=createRepairRecheckMcpServer(registry,token);
@@ -137,6 +144,11 @@ test("C1 状态诊断通过 MCP 返回原 UNKNOWN 动作引用，拒绝把缺失
   const selected=items[2]!,request={run_id:binding.review_run_id,operation_id:randomUUID(),
     material_ref:selected.material_ref,sha256:selected.sha256,start_line:1,end_line:selected.line_count};
   assert.deepEqual(JSON.parse((await reader.read(request)).content),candidateStatus);
+  if(saas){
+    original.evidence.execution.unsettled_actions=[randomUUID()];
+    await assert.rejects(registry.list(binding.review_run_id),/REPAIR_RECHECK_DIAGNOSTIC_ACTIONS_CHANGED/);
+    original.evidence.execution.unsettled_actions=[actionId];
+  }
   original.evidence.execution.independent_pair_qa_available=true;
   await assert.rejects(reader.read(request),/MCP_READ_REJECTED/);
 });
