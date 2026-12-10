@@ -130,8 +130,8 @@ def load_transition_originals(config_path, permit_id, *, refine_case=transition_
     return handed, sides
 
 
-def load_transition_witnesses(config_path, permit_id):
-    handed, sides = load_transition_originals(config_path, permit_id)
+def load_transition_witnesses(config_path, permit_id, *, permit_reader_dsn_file=None):
+    handed, sides = load_transition_originals(config_path, permit_id, permit_reader_dsn_file=permit_reader_dsn_file)
     evidence = handed["evidence"]
     witness = {"schema_version": 1, "status": "PAIRED_TRANSITION_EVIDENCE_REVALIDATED", "run_id": evidence["run_id"],
                "permit_id": str(permit_id), "paired_evidence_digest": handed["evidence_digest"],
@@ -144,12 +144,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--permit-id", type=UUID, required=True)
+    parser.add_argument("--permit-reader-dsn-file", type=Path)
     parser.add_argument("--paired-originals", action="store_true", help="读取原 QA 审查交接，保持原材料身份")
     args = parser.parse_args()
     if args.paired_originals:
-        result, _ = read_paired_originals(args.config, args.permit_id)
+        result, _ = read_paired_originals(args.config, args.permit_id, permit_reader_dsn_file=args.permit_reader_dsn_file)
     else:
-        result = load_transition_witnesses(args.config, args.permit_id)
+        result = load_transition_witnesses(args.config, args.permit_id, permit_reader_dsn_file=args.permit_reader_dsn_file)
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))
 
 

@@ -85,7 +85,7 @@ test("客服原生结果复用 QA 安装的项目身份并保留历史空登记"
   const save=(name:string,value:unknown)=>writeFile(file(name),JSON.stringify(value),{mode:0o600});
   await writeFile(file("database.private"),"postgresql://lab:private@127.0.0.1:5432/lab",{mode:0o600});
   const phase={schema_version:1,run_id:randomUUID(),baseline_sha:"a".repeat(40),candidate_sha:"b".repeat(40),
-    runtime_dsn_file:file("database.private"),source_reader_configs:[]};
+    runtime_dsn_file:file("database.private"),experiment_dsn_file:file("retired-writer.private"),source_reader_configs:[]};
   const project={tenant_id:"lab:saas-owner",project_id:"registered-saas",product_id:"evid-support",
     repository:{kind:"LOCAL_REGISTERED_GIT",repository_ref:"evid-support"},
     comparison:{basis:"REGISTERED_BASELINE",baseline_commit:phase.baseline_sha},business_pack:installedBusinessPack("saas-support")};
@@ -99,10 +99,11 @@ test("客服原生结果复用 QA 安装的项目身份并保留历史空登记"
     review_config_file:file("review.private.json"),workbench_dsn_file:file("database.private"),
     review_id:"1".repeat(64),expected_draft_digest:"2".repeat(64)});
   const protocol="saas-reevaluation-admission-v1";
-  await save("worker.private.json",{schema_version:7,phase_config_file:file("approval.private.json"),permit_id:randomUUID(),
+  const worker={schema_version:7,phase_config_file:file("approval.private.json"),permit_id:randomUUID(),
     native_result_protocol:protocol,intake_policy:"BOUND_ORIGINALS_AND_RULE_V1",
     model:{endpoint:"http://127.0.0.1:11434",name:"registered",digest:"f".repeat(64),timeoutMs:5000,maxOutputTokens:1000},
-    limits:{model_calls:5,reads:5,no_progress:2,plan_repairs:0}});
+    limits:{model_calls:5,reads:5,no_progress:2,plan_repairs:0}};
+  await save("worker.private.json",worker);
   const load=()=>loadPhaseResultWorker(file("worker.private.json"));
   const registered=await load();
   assert.deepEqual(registered.registeredProject,project);
@@ -117,6 +118,20 @@ test("客服原生结果复用 QA 安装的项目身份并保留历史空登记"
   const history=await load();
   assert.equal(history.registeredProject,undefined);
   assert.equal(history.nativeResultProtocol,protocol);
+  assert.equal(history.permitReaderDsnFile,undefined);
+  for(const dsn of [phase.experiment_dsn_file,phase.runtime_dsn_file]){
+    await save("worker.private.json",{...worker,permit_reader_dsn_file:dsn});
+    await assert.rejects(load(),/SAAS_DISTINCT_READER_REQUIRED/);
+  }
+  const observer=file("read-only.private");
+  await writeFile(observer,"postgresql://observer:private@127.0.0.1:5432/lab",{mode:0o600});
+  await save("worker.private.json",{...worker,permit_reader_dsn_file:observer});
+  const scoped=await load();
+  assert.equal(scoped.permitReaderDsnFile,observer);
+  await scoped.assertInstallation();
+  await assert.rejects(readFile(phase.experiment_dsn_file),{code:"ENOENT"});
+  await writeFile(observer,"postgresql://observer:rotated@127.0.0.1:5432/lab");
+  await assert.rejects(scoped.assertInstallation(),/INSTALLATION_CHANGED/);
 });
 
 test("PG 客服结果回流先核对父 Run 的项目身份，再打开原件端口",{skip:!databaseUrl,timeout:12000},async t=>{

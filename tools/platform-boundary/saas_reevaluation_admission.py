@@ -111,9 +111,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--permit-id", required=True, type=UUID)
+    parser.add_argument("--permit-reader-dsn-file", type=Path)
     parser.add_argument("--phase-source", action="store_true")
     args = parser.parse_args()
-    result = phase_source(args.config, args.permit_id)
+    result = phase_source(args.config, args.permit_id, permit_reader_dsn_file=args.permit_reader_dsn_file)
     print(json.dumps(result if args.phase_source else result["evidence"]["transition_review"], ensure_ascii=False))
 
 

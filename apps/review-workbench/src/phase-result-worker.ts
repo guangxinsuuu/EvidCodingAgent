@@ -21,6 +21,7 @@ export const PHASE_WORKER_ROOT=fileURLToPath(new URL("../../../",import.meta.url
 export interface PhaseResultWorkerInput {
   databaseUrl:string;phaseConfigFile:string;parentRunId:string;permitId:string;baselineSha:string;candidateSha:string;
   installationDigest:string;assertInstallation:()=>Promise<void>;
+  permitReaderDsnFile?:string;
   nativeResultProtocol?:NativePhaseResultProtocol;registeredProject?:RegisteredReviewProject;
   reviewProfile?:PhaseResultReviewProfile;
   intakePolicy?:RuntimeConfig["phaseResultIntake"];
@@ -46,6 +47,7 @@ function workerBuild(protocol:NativePhaseResultProtocol):string {
     "../../../protocols/verify-agent/assertions/ml-queue-capacity.v1.json");
   if(protocol==="saas-qa-approved-v1"||isSaasPhaseResultReviewProfile(protocol))paths.push("../../../tools/platform-boundary/qa_approved_phase.py",
     "../../../tools/platform-boundary/saas_transition_witness.py","../../../tools/platform-boundary/phase_approval_history.py",
+    "../../../tools/platform-boundary/phase_result_reader.py",
     "phase-plan-admission-cli.js","phase-plan-source.js","phase-plan-reviews.js");
   if(isSaasAdmissionProfile(protocol))paths.push("../../../tools/platform-boundary/saas_reevaluation_admission.py",
     "../../../protocols/verify-agent/assertions/saas-reevaluation-admission.v1.json");
@@ -166,7 +168,7 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     requireThat(Boolean(originalTask)===Boolean(saved.state.review_task)&&
       (!project||originalTask?.source.kind==="LOCAL_REGISTERED_GIT"&&saved.state.project_scope_sha256===project.scopeDigest),
       "PHASE_WORKER_PARENT_PROJECT_MISMATCH");
-    const port=options.port??new LocalPhaseResultPort(protocol);
+    const port=options.port??new LocalPhaseResultPort(protocol,input.permitReaderDsnFile);
     const grant=await port.bindCurrent({review_run_id:runId,parent_run_id:input.parentRunId,permit_id:input.permitId,
       config_file:input.phaseConfigFile,baseline_sha:input.baselineSha,candidate_sha:input.candidateSha,parent_bundle_digest:saved.bundle_digest,
       ...(reviewProfile?{review_profile:reviewProfile}:{})});

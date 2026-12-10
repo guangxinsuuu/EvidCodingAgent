@@ -106,7 +106,7 @@ export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput,approv
   const prior=historicalSaas?project.freezeTask(parentBundle,source):project.admit(parentBundle,parent.state.review_task);
   const followUp=historicalSaas?project.freezeTask(bundle,source):project.admit(bundle,run.state.review_task);
   requireThat(digest(prior.source)===digest(followUp.source),"REPAIR_BRIEF_REVIEW_SOURCE_CHANGED");
-  const port=new LocalPhaseResultPort(input.nativeResultProtocol);
+  const port=new LocalPhaseResultPort(input.nativeResultProtocol,input.permitReaderDsnFile);
   const grant=await port.bindCurrent({review_run_id:run.id,parent_run_id:parent.id,permit_id:input.permitId,config_file:input.phaseConfigFile,
     baseline_sha:input.baselineSha,candidate_sha:input.candidateSha,parent_bundle_digest:parent.bundle_digest,
     ...(input.reviewProfile?{review_profile:input.reviewProfile}:{})});

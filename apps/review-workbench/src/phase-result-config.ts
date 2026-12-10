@@ -27,7 +27,12 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     frozen.set(absolute,{limit,sha256:createHash("sha256").update(bytes).digest("hex")});return {absolute,bytes};
   };
   const file=await read(filename,16384),config:unknown=JSON.parse(file.bytes.toString("utf8"));
-  const common=["schema_version","phase_config_file","permit_id","model","limits"];
+  const hasSaasReader=record(config)&&Object.hasOwn(config,"permit_reader_dsn_file");
+  if(hasSaasReader)requireThat(
+    ["saas-qa-approved-v1",saasAdmissionReviewProfile,saasAdmissionClosureProfile,saasWordingReviewProfile]
+      .some(profile=>profile===config.native_result_protocol)&&typeof config.permit_reader_dsn_file==="string"&&
+    path.isAbsolute(config.permit_reader_dsn_file),"PHASE_WORKER_SAAS_READER_CONFIG_INVALID");
+  const common=["schema_version","phase_config_file","permit_id","model","limits",...(hasSaasReader?["permit_reader_dsn_file"]:[])];
   // v4 核对完整配对结果。v5 再核对已绑定的规则，二者独立冻结以保证旧 Run 的读预算可追查。
   const intake=record(config)&&(config.native_result_protocol==="ml-lease-v1"||config.native_result_protocol==="saas-qa-approved-v1")&&
     exact(config,[...common,"native_result_protocol","intake_policy"])&&
@@ -114,6 +119,16 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
   const p=phase as Json;
   phaseResultRunId(String(p.run_id),String(c.permit_id));
   const dsn=await read(p.runtime_dsn_file,16384),databaseUrl=dsn.bytes.toString("utf8").trim();assertLocalDatabase(databaseUrl);
+  let permitReaderDsnFile:string|undefined;
+  if(hasSaasReader) {
+    // 原许可仍按原配置核对。取证角色不读取实验写连接，也不能借用 Runtime 的写连接。
+    const reader=String(c.permit_reader_dsn_file);
+    requireThat(typeof p.experiment_dsn_file==="string"&&reader!==path.resolve(p.experiment_dsn_file)&&reader!==dsn.absolute,
+      "PHASE_WORKER_SAAS_DISTINCT_READER_REQUIRED");
+    const file=await read(reader,16384);
+    assertLocalDatabase(file.bytes.toString("utf8").trim());
+    permitReaderDsnFile=file.absolute;
+  }
   const sourcePaths:string[]=[];
   if(ml) {
     const permitDsn=await read(p.permit_dsn_file,16384);assertLocalDatabase(permitDsn.bytes.toString("utf8").trim());
@@ -130,6 +145,7 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
   const installationDigest=digest([...frozen].map(([filename,meta])=>({filename,...meta})).sort((a,b)=>a.filename.localeCompare(b.filename)));
   return {databaseUrl,phaseConfigFile:phaseFile.absolute,parentRunId:String(p.run_id),permitId:String(c.permit_id),
     baselineSha:String(p.baseline_sha),candidateSha:String(p.candidate_sha),model,limits,installationDigest,
+    ...(permitReaderDsnFile?{permitReaderDsnFile}:{}),
     ...(sourcePaths.length?{sourceReader:SourceReaderSet.fromFiles(sourcePaths)}:{}),
     ...(approved?{nativeResultProtocol:scopedSaas??"saas-qa-approved-v1" as const}:{}),
     ...(intake||settlementSource||scopedSaas||invalidImage||leaseClosure||capacity?{intakePolicy:c.intake_policy as RuntimeConfig["phaseResultIntake"]}:{}),

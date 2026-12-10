@@ -84,7 +84,10 @@ export interface PhaseResultMaterial {material_ref:string;kind:"CURRENT_PHASE_RE
  */
 export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
   private readonly root=fileURLToPath(new URL("../../../",import.meta.url));
-  constructor(private readonly protocol:NativePhaseResultProtocol="saas-phase-v1") {}
+  constructor(private readonly protocol:NativePhaseResultProtocol="saas-phase-v1",private readonly permitReaderDsnFile?:string) {
+    requireThat(!permitReaderDsnFile||path.isAbsolute(permitReaderDsnFile)&&
+      (protocol==="saas-qa-approved-v1"||isSaasPhaseResultReviewProfile(protocol)),"PHASE_RESULT_SAAS_READER_SCOPE_MISMATCH");
+  }
   async bindCurrent(parent:PhaseResultParent):Promise<PhaseResultGrant> {
     const original=await this.readOriginal(parent),evidence=original.evidence;
     requireThat(record(evidence) && evidence.run_id===parent.parent_run_id && evidence.permit_id===parent.permit_id &&
@@ -113,7 +116,8 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
       "PHASE_RESULT_REVIEW_PROFILE_MISMATCH");
     requireThat(grant.review_profile!==mlSettlementFindingReviewProfile||settlement,"PHASE_RESULT_REVIEW_PROFILE_MISMATCH");
     const qaApproved=this.protocol==="saas-qa-approved-v1";
-    const command=path.join(root,ml?"tools/product-boundary/.venv/bin/python":"services/genai-support-sut/.venv/bin/python");
+    const command=path.join(root,ml||this.permitReaderDsnFile?
+      "tools/product-boundary/.venv/bin/python":"services/genai-support-sut/.venv/bin/python");
     const args=ml ? [path.join(root,"tools/ml-inference",invalidImage?"invalid_image_result_handoff.py":
       capacity?"queue_capacity_result_handoff.py":settlement?"lease_settlement_witness.py":"lease_result_handoff.py"),
       "--config",config,"--permit-id",grant.permit_id,...(settlement?["--phase-source"]:[])] :
@@ -121,6 +125,7 @@ export class LocalPhaseResultPort implements PhaseResultBootstrapPort {
         "--config",config,"--permit-id",grant.permit_id,"--phase-source"] :
         [path.join(root,"tools/platform-boundary",qaApproved?"saas_transition_witness.py":"phase_review.py"),
           qaApproved?"--paired-originals":"results","--config",config,"--permit-id",grant.permit_id];
+    if(this.permitReaderDsnFile)args.push("--permit-reader-dsn-file",this.permitReaderDsnFile);
     const limit=ml||scopedSaas?512_000:16_384;
     const raw=await new Promise<string>((resolve,reject)=>{
       const child=spawn(command,args,{cwd:root,detached:true,stdio:["ignore","pipe","ignore"],env:{

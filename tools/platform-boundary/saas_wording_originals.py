@@ -100,9 +100,10 @@ def trace_case(case, _operations, qa, candidate_sha):
             "reevaluation_reused_initial_snapshot": before["snapshot_sha256"] == after["snapshot_sha256"]}
 
 
-def load_wording_originals(config, permit_id, *, phase_source=False):
+def load_wording_originals(config, permit_id, *, phase_source=False, permit_reader_dsn_file=None):
     """复用只读登记源。输出为脱敏诊断材料，原始文案保存在已有权限域。"""
-    handoff, sides = load_transition_originals(config, permit_id, refine_case=trace_case)
+    handoff, sides = load_transition_originals(config, permit_id, refine_case=trace_case,
+                                               permit_reader_dsn_file=permit_reader_dsn_file)
     source = handoff["evidence"]
     body = {"schema_version": 1, "status": "SAAS_WORDING_ORIGINALS_AUDITED", "run_id": source["run_id"],
             "permit_id": str(permit_id), "paired_evidence_digest": handoff["evidence_digest"],
@@ -121,8 +122,10 @@ def main():
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--permit-id", type=UUID, required=True)
     parser.add_argument("--phase-source", action="store_true")
+    parser.add_argument("--permit-reader-dsn-file", type=Path)
     args = parser.parse_args()
-    print(json.dumps(load_wording_originals(args.config, args.permit_id, phase_source=args.phase_source),
+    print(json.dumps(load_wording_originals(args.config, args.permit_id, phase_source=args.phase_source,
+                                           permit_reader_dsn_file=args.permit_reader_dsn_file),
                      ensure_ascii=False, allow_nan=False))
 
 
