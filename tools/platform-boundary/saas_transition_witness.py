@@ -35,7 +35,7 @@ def _verify_recorded_plan(binding, handoff, current):
     return verify_phase_approval_binding(binding["plan_binding_digest"], handoff, historical=True)
 
 
-def read_paired_originals(config_path, permit_id):
+def read_paired_originals(config_path, permit_id, *, permit_reader_dsn_file=None):
     """只读已结算结果，并给可信调查方返回对应的私有安装参数。"""
     from guarded_phase import executor_digest
     from qa_approved_phase import ApprovedPhaseInstallation
@@ -45,8 +45,9 @@ def read_paired_originals(config_path, permit_id):
             require(historical is True, "TRANSITION_WITNESS_HISTORICAL_READ_ONLY")
             return _verify_recorded_plan(binding, self.current_plan(historical=True), executor_digest())
 
-    installation = RecordedPhaseOriginals(config_path.absolute(), check_resources=False)
-    return installation.results(permit_id), installation.phase
+    installation = RecordedPhaseOriginals(config_path.absolute(), check_resources=False,
+                                          permit_reader_dsn_file=permit_reader_dsn_file)
+    return installation.results(permit_id), installation.result_phase
 
 
 def transition_witness(case, operations, qa, candidate_sha):
@@ -101,9 +102,9 @@ def transition_witness(case, operations, qa, candidate_sha):
                                  for check in qa["failed_checks"] if check["label"] == label]}
 
 
-def load_transition_originals(config_path, permit_id, *, refine_case=transition_witness):
+def load_transition_originals(config_path, permit_id, *, refine_case=transition_witness, permit_reader_dsn_file=None):
     """重授权原许可及 QA → 读取当前原操作 → 复核 QA 使用过同一份输入 → 有界调查事实。"""
-    descriptor, phase = read_paired_originals(config_path, permit_id)
+    descriptor, phase = read_paired_originals(config_path, permit_id, permit_reader_dsn_file=permit_reader_dsn_file)
     raw = read_private(ROOT / descriptor["output"], limit=2 * 1024 * 1024)
     handed = json.loads(raw)
     evidence = handed["evidence"]

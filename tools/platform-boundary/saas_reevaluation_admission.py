@@ -98,8 +98,9 @@ def scope_admission_failure(handed, sides):
     return {**scoped, "witness_digest": digest(scoped)}
 
 
-def phase_source(config, permit):
-    handed, sides = load_transition_originals(config, permit, refine_case=observe_admission)
+def phase_source(config, permit, *, permit_reader_dsn_file=None):
+    handed, sides = load_transition_originals(config, permit, refine_case=observe_admission,
+                                             permit_reader_dsn_file=permit_reader_dsn_file)
     witness = scope_admission_failure(handed, sides)
     # 原始摘要和两份 QA 保留。新增交接独立绑定原件与判断，并不改写任何源账本。
     evidence = {**handed["evidence"], "transition_review": witness}

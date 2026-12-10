@@ -10,7 +10,7 @@ import {saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reeva
 import {isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,phaseResultRequestId,saasAdmissionClosureProfile,saasAdmissionReviewProfile,
   validatePhaseResultParent,validateSaasAdmissionClosurePredecessor,
   type PhaseResultReviewBundle} from "./phase-result-source.js";
-import {mlInvalidImageRecheckVerdict,repairRecheckPrompt,repairRecheckDiagnosticPrompt,repairRecheckReadStatus,repairRecheckDiagnosticRequestId,
+import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,repairRecheckPrompt,repairRecheckDiagnosticPrompt,repairRecheckReadStatus,repairRecheckDiagnosticRequestId,
   type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { buildEvidenceResponse, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint } from "./evidence-profile.js";
@@ -541,10 +541,11 @@ export class Runtime {
     command:{command_id:string;based_on_decision_revision:number}){
     if(this.config.repairRecheckClosure!=="SCOPED_NATIVE_QA_V1"||row.bundle.task_mode!=="RELEASE_VERIFICATION")return;
     const bundle=row.bundle,source=bundle.repair_recheck_source,state=row.state;
-    if(source?.schema_version!==4)return;
+    if(source?.schema_version!==4&&source?.schema_version!==5)return;
     const proof=repairRecheckReadStatus(bundle,state);
+    const outcomes=source.schema_version===5?[saasR6RecheckVerdict.preserved]:mlInvalidImageRecheckVerdict.outcomes;
     if(proof.status!=="REPAIR_RECHECK_READ_COMPLETE"||typeof proof.verdict_material_ref!=="string"||
-      !mlInvalidImageRecheckVerdict.outcomes.some(verdict=>verdict===proof.business_verdict))return;
+      !outcomes.some(verdict=>verdict===proof.business_verdict))return;
     const receipt={command_id:command.command_id,based_on_decision_revision:command.based_on_decision_revision,
       candidate_sha:source.candidate.commit,permit_id:source.permit_id,
       evidence_digest:source.evidence_digest,verdict_material_ref:proof.verdict_material_ref,

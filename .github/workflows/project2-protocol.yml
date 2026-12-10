@@ -75,7 +75,7 @@ jobs:
           pnpm test:registry
           PYTHONPATH=tools/ml-inference:tools/platform-boundary tools/product-boundary/.venv/bin/python \
             -m unittest -q test_lease_oracle test_lease_settlement_witness test_invalid_image_oracle test_queue_capacity_trial
-          PYTHONPATH=tools/platform-boundary services/verify-agent/.venv/bin/python \
+          PYTHONPATH=tools/platform-boundary tools/product-boundary/.venv/bin/python \
             -m unittest -q test_saas_transition_witness test_saas_reevaluation_admission test_saas_wording_originals
       - name: Test persisted Runtime and GitHub protocol
         env:
@@ -90,6 +90,7 @@ jobs:
           export EGAP_GITHUB_TEST_GRAPH_PYTHON="$GITHUB_WORKSPACE/services/verify-agent/.venv/bin/python"
           export EGAP_STATUS_TEST_DATABASE_FILE="$RUNNER_TEMP/egap-test-database.private"
           (umask 077 && printf '%s\n' "$EGAP_VERIFY_TEST_DATABASE_URL" > "$EGAP_STATUS_TEST_DATABASE_FILE")
+          PYTHONPATH=tools/platform-boundary tools/product-boundary/.venv/bin/python -m unittest -q test_phase_result_reader
           node --test --test-concurrency=2 \
             packages/contracts/dist/verify.test.js packages/contracts/dist/review-*.test.js \
             packages/verify-runtime/dist/*.test.js apps/review-workbench/dist/*.test.js \

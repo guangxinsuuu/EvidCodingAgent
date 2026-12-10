@@ -1,10 +1,12 @@
 """只在原 Job、已封存新事实、健康对照和准确的 QA 回执都匹配时登记受理反例。"""
 from copy import deepcopy
 import unittest
+from unittest.mock import patch
 
-from phase_evidence import EvidenceError
+from phase_evidence import EvidenceError, digest
 from saas_claim_interval import project_claim_interval
 from saas_reevaluation_admission import POLICY, scope_admission_failure
+from saas_r6_recheck_originals import project_originals
 
 
 class ReevaluationAdmissionTest(unittest.TestCase):
@@ -51,6 +53,32 @@ class ReevaluationAdmissionTest(unittest.TestCase):
                          self.sides["candidate"]["cases"][0]["qa_failed_checks"])
         self.assertFalse(witness["full_requirement_verified"])
         self.assertFalse(witness["final_eligible"])
+
+    def test_c1_original_projection_binds_both_qa_receipts_and_excludes_text_findings(self):
+        source = {name: {"commit": index * 40, "tree": "f" * 40}
+                  for name, index in (("comparison_baseline", "1"), ("repair_input", "2"), ("candidate", "3"))}
+        subject = {"source": source, "retained_obligation": {"requirement_ref": "R6", "obligation_ref": POLICY["obligation_ref"]}}
+        result = {"run_id": "recheck", "permit_id": "permit", "candidate_sha": source["candidate"]["commit"],
+                  "subject_digest": digest(subject), "requirement_ref": "R6", "release_authorized": False,
+                  "final_eligible": False, "verdict": "SCOPED_REEVALUATION_ADMISSION_PRESERVED", "sides": {}, "independent_qa": {}}
+        for side, key in (("baseline", "comparison_baseline"), ("candidate", "candidate")):
+            result["sides"][side] = {"run_id": "recheck", "permit_id": "permit", "side": side,
+                                     "candidate_sha": source[key]["commit"], "qa_action_id": side,
+                                     "qa_receipt": {"attempt_id": side, "output_sha256": "a" * 64},
+                                     "scoped_result": "PASS_SCOPED_DETERMINISTIC_CHECKS",
+                                     "plan_observations": {"actual": {"main": True, "control": True}}}
+            result["independent_qa"][side] = {"original_ref": "qa:" + side, "output_sha256": "a" * 64,
+                                              "failed_checks": [], "incomplete_cases": [],
+                                              "findings": ["unrelated private wording"]}
+        with patch("saas_r6_recheck_originals.bounded_diff", side_effect=("", "scoped repair")):
+            evidence = project_originals(result, subject, "fixture.git")
+        self.assertEqual(evidence["deltas"]["repair_input"], "scoped repair")
+        self.assertEqual(evidence["independent_qa"]["candidate"]["original_ref"], "qa:candidate")
+        self.assertNotIn("findings", evidence["independent_qa"]["candidate"])
+        self.assertFalse(evidence["final_eligible"])
+        result["independent_qa"]["baseline"]["output_sha256"] = "b" * 64
+        with self.assertRaisesRegex(EvidenceError, "SAAS_R6_RECHECK_ORIGINAL_QA_CHANGED"):
+            project_originals(result, subject, "fixture.git")
 
     def test_incomplete_or_unrelated_fault_cannot_be_reclassified(self):
         untouched = deepcopy(self.sides)

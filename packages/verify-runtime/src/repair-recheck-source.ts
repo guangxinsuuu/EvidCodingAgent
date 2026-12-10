@@ -3,7 +3,7 @@ import {verifiedReadReceipt} from "./working-evidence.js";
 
 interface CommitIdentity {commit:string;tree:string}
 export interface RepairRecheckSourceBinding {
-  schema_version:1|2|3|4;kind:"LOCAL_CURRENT_REPAIR_RECHECK"|"LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC";
+  schema_version:1|2|3|4|5;kind:"LOCAL_CURRENT_REPAIR_RECHECK"|"LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC";
   review_run_id:string;original_finding_run_id:string;original_bundle_digest:string;finding_ref:string;
   experiment_run_id:string;permit_id:string;subject_digest:string;evidence_digest:string;
   baseline:CommitIdentity;repair_input:CommitIdentity;candidate:CommitIdentity;
@@ -25,6 +25,8 @@ const stringsMatch=(regex:RegExp,values:unknown[])=>values.every(v=>typeof v==="
 const commit=(v:unknown):v is CommitIdentity=>record(v)&&Object.keys(v).length===2&&stringsMatch(git,[v.commit,v.tree]);
 export const mlInvalidImageRecheckVerdict={authority:"ORIGINAL_COMPLETIONS_FROM_LOCAL_CODEX_INVALID_IMAGE_RECHECK",
   outcomes:["SCOPED_INVALID_IMAGE_BEHAVIOR_PRESERVED","SCOPED_INVALID_IMAGE_BEHAVIOR_REGRESSION"]} as const;
+export const saasR6RecheckVerdict={authority:"ORIGINAL_COMPLETIONS_FROM_LOCAL_CODEX_SAAS_R6_RECHECK",
+  preserved:"SCOPED_REEVALUATION_ADMISSION_PRESERVED",needsReview:"SCOPED_R6_RECHECK_REQUIRES_REVIEW"} as const;
 
 export const repairRecheckPrompt=`You are reviewing an independently executed repair recheck for current candidate C1.
 Inspect the current receipts first. If a needed original is unread and READ is offered, select its exact window_ref. Cite each evidence reference at most once per list.
@@ -55,8 +57,10 @@ export function validateRepairRecheckSource(bundle:ReleaseBundle):void {
   const diagnostic=source?.schema_version===2&&source.kind==="LOCAL_CURRENT_REPAIR_RECHECK_DIAGNOSTIC";
   const suffixes=diagnostic?["scope","baseline-status","candidate-status"]:["scope","verdict","baseline-qa","candidate-qa"];
   requireThat(record(source)&&Object.keys(source).length===fields.length&&fields.every(field=>Object.hasOwn(source,field))&&
-    (diagnostic||[1,3,4].includes(source.schema_version)&&source.kind==="LOCAL_CURRENT_REPAIR_RECHECK")&&
+    (diagnostic||[1,3,4,5].includes(source.schema_version)&&source.kind==="LOCAL_CURRENT_REPAIR_RECHECK")&&
     (source.schema_version!==4||source.requirement_ref==="ML.INVALID_IMAGE")&&
+    (source.schema_version!==5||source.requirement_ref==="R6"&&source.obligation_ref==="R6:NEW_FACTS_NEW_ASSESSMENT"&&
+      bundle.product_binding?.product_id==="evid-support")&&
     bundle.schema_version===2&&!bundle.phase_result_source&&
     !bundle.external_sources&&
     stringsMatch(uuid,[source.review_run_id,source.original_finding_run_id,source.experiment_run_id,source.permit_id])&&
@@ -113,9 +117,10 @@ function liveRepairQaVerdict(bundle:ReleaseBundle,source:RepairRecheckSourceBind
   const material=reference&&bundle.materials.find(row=>row.material_ref===reference.material_ref&&row.sha256===reference.sha256);
   if(!material)return {business_verdict:"NOT_EVALUATED"};
   const badImage=source.schema_version===4;
-  const authority=badImage?mlInvalidImageRecheckVerdict.authority:
+  const saas=source.schema_version===5;
+  const authority=saas?saasR6RecheckVerdict.authority:badImage?mlInvalidImageRecheckVerdict.authority:
     "ORIGINAL_COMPLETIONS_FROM_LOCAL_CODEX_REPAIR_CALIBRATION";
-  const outcomes=badImage?mlInvalidImageRecheckVerdict.outcomes:
+  const outcomes=saas?[saasR6RecheckVerdict.preserved,saasR6RecheckVerdict.needsReview]:badImage?mlInvalidImageRecheckVerdict.outcomes:
     ["SCOPED_RECOVERY_PRESERVED","SCOPED_RECOVERY_REGRESSION"];
   try {
     const value:unknown=JSON.parse(material.content);

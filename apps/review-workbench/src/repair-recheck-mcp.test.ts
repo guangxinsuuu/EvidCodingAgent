@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import test from "node:test";
+import {saasR6RecheckVerdict} from "@egap/verify-runtime/review-inputs";
 import {createRepairRecheckMcpServer,McpRepairRecheckReader,RegisteredRepairRecheckEvidence,type RepairRecheckEvidenceBinding} from "./repair-recheck-mcp.js";
 
 /** 这里只校准工具授权和精确引用。ML 行为另由原生 Runner、独立 QA 和实际工具链验证。 */
@@ -61,6 +62,49 @@ for(const protocol of [1,3] as const)test("C1 MCP 只读取绑定后的独立 QA
   revokesOnRead=false;allow=true;
   original.evidence.candidate={...binding.candidate,commit:binding.repair_input.commit};
   await assert.rejects(reader.read(request),/MCP_READ_REJECTED/);
+});
+
+test("R6 两侧原件保留独立 QA 摘要。C0、缺项或不同结论不能冒充 C1 通过",async t=>{
+  const base={commit:"a".repeat(40),tree:"1".repeat(40)};
+  const binding:RepairRecheckEvidenceBinding={review_run_id:randomUUID(),experiment_run_id:randomUUID(),permit_id:randomUUID(),
+    protocol:5,subject_digest:"d".repeat(64),evidence_digest:"e".repeat(64),baseline:base,
+    repair_input:{commit:"b".repeat(40),tree:"2".repeat(40)},candidate:{commit:"c".repeat(40),tree:base.tree}};
+  const qa=(candidate_sha:string)=>({action_id:randomUUID(),original_ref:"qa:"+"f".repeat(32),output_sha256:"f".repeat(64),
+    candidate_sha,observation:{actual:{main:true,control:true}},scoped_result:"PASS_SCOPED_DETERMINISTIC_CHECKS",
+    failed_checks:[] as string[],incomplete_cases:[] as string[]});
+  const evidence={schema_version:2,kind:"SAAS_R6_RECHECK_OBSERVATIONS",authority:saasR6RecheckVerdict.authority,
+    run_id:binding.experiment_run_id,permit_id:binding.permit_id,recheck_subject_digest:binding.subject_digest,
+    comparison_baseline:binding.baseline,repair_input:binding.repair_input,candidate:binding.candidate,
+    file:"src/genai_support/integrations/persistence.py",deltas:{baseline:"",repair_input:"-C0\n+C1\n"},
+    original_obligation:{requirement_ref:"R6",obligation_ref:"R6:NEW_FACTS_NEW_ASSESSMENT"},
+    verdict:String(saasR6RecheckVerdict.preserved),independent_qa:{baseline:qa(base.commit),candidate:qa(binding.candidate.commit)},
+    current_candidate_coverage:[],business_execution_authorized:false,final_eligible:false,release_authorized:false};
+  const registry=new RegisteredRepairRecheckEvidence(binding,{async readFresh(){return {
+    status:"LOCAL_RECHECK_RESULT_ORIGINALS_READY",evidence_digest:binding.evidence_digest,evidence};}},async()=>{});
+  const token=randomUUID()+randomUUID(),server=createRepairRecheckMcpServer(registry,token);
+  t.after(()=>server.close());
+  await server.listen({host:"127.0.0.1",port:0});
+  const address=server.server.address();
+  assert.ok(address&&typeof address!=="string");
+  const reader=new McpRepairRecheckReader(`http://127.0.0.1:${address.port}/mcp`,token);
+  const listed=await registry.list(binding.review_run_id);
+  assert.equal(listed.length,4);
+  const material=listed.find(item=>item.material_ref.endsWith(":candidate-qa"))!;
+  const read={run_id:binding.review_run_id,operation_id:randomUUID(),material_ref:material.material_ref,
+    sha256:material.sha256,start_line:1,end_line:material.line_count};
+  assert.deepEqual(JSON.parse((await reader.read(read)).content),evidence.independent_qa.candidate);
+  const candidate=evidence.independent_qa.candidate;
+  candidate.candidate_sha=binding.repair_input.commit;
+  await assert.rejects(registry.list(binding.review_run_id),/REPAIR_RECHECK_QA_ORIGINAL_REQUIRED/);
+  candidate.candidate_sha=binding.candidate.commit;
+  candidate.observation.actual.main=false;
+  await assert.rejects(registry.list(binding.review_run_id),/REPAIR_RECHECK_QA_VERDICT_MISMATCH/);
+  evidence.verdict=saasR6RecheckVerdict.needsReview;
+  await assert.rejects(reader.read(read),/MCP_READ_REJECTED/); // 原材料摘要不能在失败结果上重放。
+  const verdict=JSON.parse((await registry.snapshot(binding.review_run_id))[1]!.content);
+  assert.equal(verdict.verdict,saasR6RecheckVerdict.needsReview);
+  assert.deepEqual(verdict.coverage,[]);
+  assert.equal(verdict.release_authorized,false);
 });
 
 test("C1 状态诊断通过 MCP 返回原 UNKNOWN 动作引用，拒绝把缺失 QA 转成裁决",async t=>{

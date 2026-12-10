@@ -41,7 +41,8 @@ export async function assembleRepairRecheckReview(parentOriginal:unknown,brief:P
     scope.obligation?.original_plan_binding_digest===brief.recheck.original_plan_binding_digest&&
     scope.obligation?.original_evidence_digest===brief.recheck.evidence_digest&&
     scope.obligation?.source_result_protocol===brief.recheck.source_result_protocol&&
-    scope.obligation?.settlement_witness_digest===brief.recheck.settlement_witness_digest,
+    scope.obligation?.settlement_witness_digest===brief.recheck.settlement_witness_digest&&
+    scope.obligation?.admission_witness_digest===brief.recheck.admission_witness_digest,
     "REPAIR_RECHECK_ASSEMBLY_OBLIGATION_CONFLICT");
   const {phase_result_source:_parentSource,...retained}=original;
   const goal=diagnostic?"定位当前 C1 复验待对账的动作及原件缺口。":

@@ -15,6 +15,7 @@ import native_platform_diagnosis
 import phase_approval_history
 from phase_evidence import digest, read_private
 from phase_result_handoff import completed_side
+from phase_result_reader import PhasePermitReader, load_result_phase
 from phase_review import SIDES, attempt_directory, experiment_locks, load_config, qa_identity
 from qa_approved_phase import ApprovedPhaseInstallation, compare_phase_axes
 from review_handoff import ROOT
@@ -30,7 +31,8 @@ SHA = re.compile(r"[a-f0-9]{40}")
 class SaasAdmissionRepairRecheck(ApprovedPhaseInstallation):
     """复用原真业务 Runner 和 Checker，旧 R6 材料只决定复验义务。"""
 
-    def __init__(self, filename: Path, *, check_resources: bool):
+    def __init__(self, filename: Path, *, check_resources: bool,
+                 permit_reader_dsn_file: Path | None = None, original_permit_reader_dsn_file: Path | None = None):
         settings = json.loads(read_private(filename, limit=65536))
         require(isinstance(settings, dict) and set(settings) ==
                 {"schema_version", "phase_config_file", "repair_ticket_file"} and settings["schema_version"] == 1 and
@@ -38,7 +40,13 @@ class SaasAdmissionRepairRecheck(ApprovedPhaseInstallation):
                     for key in ("phase_config_file", "repair_ticket_file")), "SAAS_R6_RECHECK_CONFIG_INVALID")
         self.filename, self.settings = filename, settings
         self.phase_file, self.ticket_file = map(Path, (settings["phase_config_file"], settings["repair_ticket_file"]))
-        self.phase = load_config(self.phase_file, check_resources=check_resources)
+        require((permit_reader_dsn_file is None) == (original_permit_reader_dsn_file is None),
+                "SAAS_R6_RECHECK_READER_PAIR_REQUIRED")
+        if permit_reader_dsn_file is not None:
+            require(not check_resources, "SAAS_R6_RECHECK_READER_IS_HISTORICAL")
+            self.phase, self.result_phase = load_result_phase(self.phase_file, permit_reader_dsn_file)
+        else:
+            self.phase = self.result_phase = load_config(self.phase_file, check_resources=check_resources)
         self.ticket_bytes = read_private(self.ticket_file, limit=65536)
         ticket = json.loads(self.ticket_bytes)
         require(set(ticket) == {"classification", "subject", "subject_digest", "verified_git_repository",
@@ -53,8 +61,10 @@ class SaasAdmissionRepairRecheck(ApprovedPhaseInstallation):
         self.check_custody()
         self.original_file = Path(ticket["original_phase_file"])
         self.original_permit = UUID(ticket["original_permit_id"])
-        self.original = ApprovedPhaseInstallation(self.original_file, check_resources=False)
-        original = phase_source(self.original_file, self.original_permit)
+        self.original = ApprovedPhaseInstallation(self.original_file, check_resources=False,
+                                                  permit_reader_dsn_file=original_permit_reader_dsn_file)
+        original = phase_source(self.original_file, self.original_permit,
+                                permit_reader_dsn_file=original_permit_reader_dsn_file)
         evidence, retained = original["evidence"], subject["retained_obligation"]
         witness, plan = evidence["transition_review"], evidence["plan"]
         identities = [subject["source"][key] for key in ("comparison_baseline", "repair_input", "candidate")]
@@ -89,7 +99,8 @@ class SaasAdmissionRepairRecheck(ApprovedPhaseInstallation):
                                      "platform_diagnosis": sha256(Path(native_platform_diagnosis.__file__).read_bytes()).hexdigest(),
                                      "approval_history": sha256(Path(phase_approval_history.__file__).read_bytes()).hexdigest(),
                                      "custody": sha256(CUSTODY.read_bytes()).hexdigest()})
-        self.store = ExecutionPermits(read_private(Path(self.phase["experiment_dsn_file"]), limit=16384).decode().strip())
+        self.store = (PhasePermitReader(permit_reader_dsn_file) if permit_reader_dsn_file is not None else
+                      ExecutionPermits(read_private(Path(self.phase["experiment_dsn_file"]), limit=16384).decode().strip()))
 
     def check_custody(self):
         """只读核对真正派发的批准和 Git 封存，不能仅重算提交者自己的 ticket 摘要。"""
@@ -113,36 +124,43 @@ class SaasAdmissionRepairRecheck(ApprovedPhaseInstallation):
         return {"status": "ACCEPTED_PHASE_PLAN_REVALIDATED", "binding": binding,
                 "binding_digest": digest(binding), "execution_authorized": False}
 
-    def results(self, permit_id):
-        """重验新 B/C1 的原检查器产物，只对本次固定义务给出结论。"""
+    def read_original_results(self, permit_id):
+        """只用同一许可快照及两侧原 QA 回执重建当前 C1 的限定结论。"""
         with experiment_locks(self.phase):
             self.check_custody()
             snapshot = self.store.snapshot(permit_id)
             permit = snapshot["permit"]
-            binding = self.permit(permit_id)["binding"]
+            binding = permit["binding"]
+            require(permit["id"] == permit_id and permit["actor_ref"] == ACTOR and
+                    binding["execution_config_digest"] == self.config_digest and
+                    permit["binding_digest"] == digest(binding), "QA_PHASE_PERMIT_SCOPE_MISMATCH")
             self.verified_plan(binding, historical=True)
             directory = attempt_directory()
             qa = qa_identity(self.phase, directory)
             require(digest(qa) == binding["qa_binding_digest"], "SAAS_R6_RECHECK_QA_CHANGED")
-            originals = {side: completed_side(self.phase, snapshot, permit_id, side, self.plan, qa) for side in SIDES}
+            originals = {side: completed_side(self.result_phase, snapshot, permit_id, side, self.plan, qa) for side in SIDES}
             sides = {side: originals[side][0] for side in SIDES}
             comparison = compare_phase_axes(self.plan, sides)
             actual = comparison.get("actual")
             passed = actual == {side: {"main": True, "control": True} for side in SIDES} and all(
                 sides[side]["scoped_result"] == "PASS_SCOPED_DETERMINISTIC_CHECKS" for side in SIDES)
-            evidence = {"run_id": self.run_id, "permit_id": str(permit_id), "permit_binding_digest": permit["binding_digest"],
-                        "subject_digest": self.subject_digest, "candidate_sha": self.phase["candidate_sha"],
-                        "requirement_ref": "R6", "plan": self.plan, "comparison": comparison,
-                        "independent_qa": {side: originals[side][1] for side in SIDES}, "sides": sides,
-                        "verdict": "SCOPED_REEVALUATION_ADMISSION_PRESERVED" if passed else "SCOPED_R6_RECHECK_REQUIRES_REVIEW",
-                        "full_requirement_verified": False, "current_candidate_coverage_updated": False,
-                        "final_eligible": False, "release_authorized": False}
-            output = directory / "saas-r6-recheck.private.json"
-            save_private(output, evidence)
+            return {"run_id": self.run_id, "permit_id": str(permit_id), "permit_binding_digest": permit["binding_digest"],
+                    "subject_digest": self.subject_digest, "candidate_sha": self.phase["candidate_sha"],
+                    "requirement_ref": "R6", "plan": self.plan, "comparison": comparison,
+                    "independent_qa": {side: originals[side][1] for side in SIDES}, "sides": sides,
+                    "verdict": "SCOPED_REEVALUATION_ADMISSION_PRESERVED" if passed else "SCOPED_R6_RECHECK_REQUIRES_REVIEW",
+                    "full_requirement_verified": False, "current_candidate_coverage_updated": False,
+                    "final_eligible": False, "release_authorized": False}
+
+    def results(self, permit_id):
+        """操作员结果命令复用原件复核，并单独保存结果文件。"""
+        evidence = self.read_original_results(permit_id)
+        output = attempt_directory() / "saas-r6-recheck.private.json"
+        save_private(output, evidence)
         return {key: evidence[key] for key in ("run_id", "permit_id", "candidate_sha", "verdict",
                                                "final_eligible", "release_authorized")} | {
             "output": str(output.relative_to(ROOT)), "evidence_digest": digest(evidence),
-            "actual": actual, "new_business_executed_during_results_read": False}
+            "actual": evidence["comparison"].get("actual"), "new_business_executed_during_results_read": False}
 
 
 def main():

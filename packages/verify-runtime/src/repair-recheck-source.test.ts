@@ -5,13 +5,14 @@ import {test} from "node:test";
 import {projectRepairRecheckContext,repairRecheckContextVersion} from "./decision-prompt.js";
 import {installedBusinessPack,ProjectReviewAdmission} from "./registered-review.js";
 import {allowedReviewActions} from "./review-profile.js";
-import {mlInvalidImageRecheckVerdict,repairRecheckReadStatus,type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
+import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,repairRecheckReadStatus,type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
 import {Runtime} from "./runtime.js";
 import {digest,sha,validateBundle,type Json,type Material,type ReleaseBundle,type RunState} from "./types.js";
 
 function scope(requirement="ML.JOB_RECOVERY") {
   const products=JSON.parse(readFileSync(new URL("../../../config/external-products.v1.json",import.meta.url),"utf8")).products;
-  const ml=products.find((product:Json)=>product.id==="ml-inference");
+  const saas=requirement==="R6";
+  const product=products.find((entry:Json)=>entry.id===(saas?"evid-support":"ml-inference"));
   const commit=(letter:string,tree:string)=>({commit:letter.repeat(40),tree:tree.repeat(40)});
   const baseline=commit("a","1"),repairInput=commit("b","2"),candidate=commit("c","1");
   const originalRun=randomUUID(),run=randomUUID(),experiment=randomUUID(),permit=randomUUID();
@@ -23,25 +24,26 @@ function scope(requirement="ML.JOB_RECOVERY") {
       path:`repair-evidence/${i}.json`,sha256:sha(content),content,
       provenance:{candidate_sha:candidate.commit,experiment_run_id:experiment,permit_id:permit,evidence_digest:evidence}};
   });
-  const goal="复验当前候选的同一推理 Job 恢复";
+  const goal=saas?"复验客服新事实允许重新评估":"复验当前候选的同一推理 Job 恢复";
   const bundle:RepairRecheckReviewBundle={
     schema_version:2,task_mode:"RELEASE_VERIFICATION",scope:"LOCAL_SYNTHETIC_PLANNING",
     input_provenance:"REGISTERED_EXTERNAL_PRODUCT",goal,baseline_sha:baseline.commit,candidate_sha:candidate.commit,
     catalog_commit:"e".repeat(40),catalog_basis_commit:"e".repeat(40),requirement_refs:[requirement],
     changes:[],materials,catalog:{status:"DRAFT",dispatch_authorized:false},gaps:[],
     current_candidate_coverage:[],evaluation_status:"NOT_RUN",
-    product_binding:{schema_version:1,product_id:ml.id,repository_url:ml.repository_url,logical_prefix:ml.logical_prefix,
+    product_binding:{schema_version:1,product_id:product.id,repository_url:product.repository_url,logical_prefix:product.logical_prefix,
       baseline,candidate,egap_commit:"e".repeat(40),authority:"OPERATOR_REGISTERED_LOCAL_CHECKOUT",remote_attestation:false},
     review_request:{schema_version:1,request_id:"review:"+randomUUID(),revision:3,requester_ref:"operator:test",
       owner_ref:"owner:test",goal,non_goals:[],known_gaps:[],predecessor_run_id:originalRun,
-      baseline:{commit:baseline.commit,source_ref:ml.repository_url,reason:"固定比较基线"},
-      candidate:{commit:candidate.commit,source_ref:ml.repository_url},
-      requirements:[{id:requirement,kind:"PRESERVE",statement:"回收租约后继续原 Job",
+      baseline:{commit:baseline.commit,source_ref:product.repository_url,reason:"固定比较基线"},
+      candidate:{commit:candidate.commit,source_ref:product.repository_url},
+      requirements:[{id:requirement,kind:"PRESERVE",statement:saas?"新事实可创建新的评估 Job":"回收租约后继续原 Job",
         material_ref:"rule:"+requirement,authority:"LOCAL_CALIBRATION",status:"CONFIRMED_LOCAL",owner_ref:"owner:test"}]},
     repair_recheck_source:{schema_version:1,kind:"LOCAL_CURRENT_REPAIR_RECHECK",review_run_id:run,
       original_finding_run_id:originalRun,original_bundle_digest:sha("prior finding bundle"),finding_ref:"finding:"+randomUUID(),
       experiment_run_id:experiment,permit_id:permit,subject_digest:sha("frozen subject"),evidence_digest:evidence,
-      baseline,repair_input:repairInput,candidate,requirement_ref:requirement,obligation_ref:"ml.recovery.same_job",
+      baseline,repair_input:repairInput,candidate,requirement_ref:requirement,
+      obligation_ref:saas?"R6:NEW_FACTS_NEW_ASSESSMENT":"ml.recovery.same_job",
       materials:materials.map(({material_ref,sha256})=>({material_ref,sha256})),
       business_execution_authorized:false,release_authorized:false},
   };
@@ -156,28 +158,31 @@ test("C1 结算上下文保留完整原件、差异和失败回执，仍有调�
 });
 
 const databaseUrl=process.env.EGAP_VERIFY_TEST_DATABASE_URL;
-for(const scenario of ["complete","unknown","budget","native-closure"] as const)test("PG 原件入库先于 C1 审查: "+scenario,
+for(const scenario of ["complete","unknown","budget","native-closure","saas-r6-closure"] as const)test("PG 原件入库先于 C1 审查: "+scenario,
   {skip:!databaseUrl,timeout:15_000},async t=>{
-    const native=scenario==="native-closure";
-    const {bundle}=scope(native?"ML.INVALID_IMAGE":"ML.JOB_RECOVERY"),source=bundle.repair_recheck_source;
-    const pack=installedBusinessPack("ml-inference",native?"local-advisory.v2":undefined);
+    const saas=scenario==="saas-r6-closure",native=saas||scenario==="native-closure";
+    const {bundle}=scope(saas?"R6":native?"ML.INVALID_IMAGE":"ML.JOB_RECOVERY"),source=bundle.repair_recheck_source;
+    const pack=installedBusinessPack(saas?"saas-support":"ml-inference",native&&!saas?"local-advisory.v2":undefined);
+    const nativeVerdict=saas?saasR6RecheckVerdict.preserved:"SCOPED_INVALID_IMAGE_BEHAVIOR_PRESERVED";
     if(native){
-      source.schema_version=4;
+      source.schema_version=saas?5:4;
       const verdict=bundle.materials[1]!;
-      verdict.content=JSON.stringify({verdict:"SCOPED_INVALID_IMAGE_BEHAVIOR_PRESERVED",authority:mlInvalidImageRecheckVerdict.authority,
+      verdict.content=JSON.stringify({verdict:nativeVerdict,authority:saas?saasR6RecheckVerdict.authority:mlInvalidImageRecheckVerdict.authority,
         coverage:[],final_eligible:false,release_authorized:false});
       verdict.sha256=sha(verdict.content);
       source.materials[1]!.sha256=verdict.sha256;
     }
     bundle.catalog_commit=pack.knowledge.revision;
-    const repository={kind:"LOCAL_REGISTERED_GIT",repository_ref:"ml-inference"} as const;
-    const project=new ProjectReviewAdmission({tenant_id:"fixture:"+randomUUID(),project_id:"ml-recheck",product_id:"ml-inference",
+    const product=bundle.product_binding!.product_id;
+    const repository={kind:"LOCAL_REGISTERED_GIT",repository_ref:product} as const;
+    const project=new ProjectReviewAdmission({tenant_id:"fixture:"+randomUUID(),project_id:"product-recheck",product_id:product,
       repository,comparison:{basis:"REGISTERED_BASELINE",baseline_commit:source.baseline.commit},business_pack:pack});
     const originalFinding={ref:source.finding_ref,basis:{baseline_sha:source.baseline.commit,candidate_sha:source.repair_input.commit,
       requirement_ref:source.requirement_ref,obligation_ref:source.obligation_ref}};
-    const path="src/inference_service/worker/queue.py",content="-test baseline\n+test repair input\n";
+    const path=saas?"src/genai_support/integrations/persistence.py":"src/inference_service/worker/queue.py";
+    const content="-test baseline\n+test repair input\n";
     const diff={material_ref:"diff:fixture",kind:"UNTRUSTED_DIFF",title:"C0 protocol fixture",content,sha256:sha(content),
-      git_commit:source.repair_input.commit,path:bundle.product_binding!.logical_prefix+path,source_path:path,repository_id:"ml-inference"};
+      git_commit:source.repair_input.commit,path:bundle.product_binding!.logical_prefix+path,source_path:path,repository_id:product};
     const {repair_recheck_source:_removed,...retained}=bundle;
     const parent:ReleaseBundle={...retained,candidate_sha:source.repair_input.commit,materials:[diff],
       changes:[{path:diff.path,source_path:path,status:"M",diff_material_ref:diff.material_ref}],
@@ -237,7 +242,7 @@ for(const scenario of ["complete","unknown","budget","native-closure"] as const)
       assert.equal(result.status,"SCOPED_RECHECK_RECORDED");
       assert.equal((result.closure as Json).evidence_digest,source.evidence_digest);
       assert.equal((result.closure as Json).candidate_sha,source.candidate.commit);
-      assert.equal((result.closure as Json).business_verdict,"SCOPED_INVALID_IMAGE_BEHAVIOR_PRESERVED");
+      assert.equal((result.closure as Json).business_verdict,nativeVerdict);
       const stopped=await runtime.reconcileProjection(ids[1]!);
       assert.equal(stopped.status,"STOPPED");
       assert.equal(stopped.model_calls_used,0);

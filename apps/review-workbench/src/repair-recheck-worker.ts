@@ -4,8 +4,9 @@ import path from "node:path";
 import {pathToFileURL} from "node:url";
 import {ProjectReviewAdmission,Runtime} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
-import {digest,mlInvalidImageRecheckVerdict,repairRecheckReadStatus,validateBundle,type Json,type RepairRecheckReviewBundle,
+import {digest,mlInvalidImageRecheckVerdict,saasAdmissionClosureProfile,saasR6RecheckVerdict,repairRecheckReadStatus,validateBundle,type Json,type RepairRecheckReviewBundle,
   type RepairRecheckSourcePort,type RunState} from "@egap/verify-runtime/review-inputs";
+import {assertLocalDatabase} from "./config.js";
 import {launchGraph} from "./evidence-worker.js";
 import {loadPhaseResultWorker} from "./phase-result-config.js";
 import {PhaseResultLease,phaseLaunchCredential,publishPrivateOnce} from "./phase-result-launch-store.js";
@@ -22,6 +23,32 @@ const hash=/^[a-f0-9]{64}$/;
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 function requireThat(ok:unknown,code:string):asserts ok {if(!ok)throw new Error(code);}
 function object(value:unknown):value is Json {return value!==null&&typeof value==="object"&&!Array.isArray(value);}
+const absoluteName=(value:unknown):value is string=>typeof value==="string"&&path.isAbsolute(value);
+
+/**
+ * 固定 C1 和原 C0 的结果连接。启动器沿着配置核对原 Finding 与 ticket 的关系，
+ * 按原字节冻结读取身份，但无需打开原业务执行者的连接文件。
+ */
+async function loadSaasResultConfig(filename:string,ticketFile:string,ticket:Buffer,
+  prior:Awaited<ReturnType<typeof loadPhaseResultWorker>>,read:(name:string,limit:number)=>Promise<Buffer>) {
+  const resultPath=path.resolve(PHASE_WORKER_ROOT,filename);
+  const result=JSON.parse((await read(resultPath,16384)).toString("utf8")) as Json;
+  const {recheck_config_file:config,permit_reader_dsn_file:currentReader,
+    original_permit_reader_dsn_file:originalReader}=result;
+  requireThat(result.schema_version===1&&Object.keys(result).length===4&&
+    absoluteName(config)&&absoluteName(currentReader)&&absoluteName(originalReader),"REPAIR_RECHECK_WORKER_SAAS_RESULT_CONFIG_INVALID");
+  const recheck=JSON.parse((await read(config,65536)).toString("utf8")) as Json;
+  const reviewed=JSON.parse(ticket.toString("utf8")) as Json;
+  requireThat(recheck.schema_version===1&&Object.keys(recheck).length===3&&recheck.repair_ticket_file===ticketFile&&
+    absoluteName(recheck.phase_config_file)&&reviewed.original_phase_file===prior.phaseConfigFile&&
+    reviewed.original_permit_id===prior.permitId&&absoluteName(reviewed.workbench_dsn_file),
+    "REPAIR_RECHECK_WORKER_SAAS_SOURCE_CHANGED");
+  await read(recheck.phase_config_file,65536);
+  for(const file of new Set([currentReader,originalReader,reviewed.workbench_dsn_file])) {
+    assertLocalDatabase((await read(file,16384)).toString("utf8").trim());
+  }
+  return resultPath;
+}
 
 /** 可信操作员的配置只引用旧审查、真实 C1 许可和实验原件位置。冻结后每次派发都重查。 */
 async function loadInstallation(filename:string) {
@@ -29,24 +56,38 @@ async function loadInstallation(filename:string) {
   const config=await readPhasePrivateFile(configPath,16384);
   const c:unknown=JSON.parse(config.toString("utf8"));
   const protocol=object(c)?c.schema_version:undefined;
-  const keys=["schema_version","phase_result_config_file","ticket_file","permit_id",...(protocol===1?["runner_sha256"]:[])];
+  const keys=["schema_version","phase_result_config_file","ticket_file","permit_id",...(protocol===1?["runner_sha256"]:[]),
+    ...(protocol===5?["saas_result_config_file"]:[])];
   requireThat(object(c)&&Object.keys(c).length===keys.length&&keys.every(key=>Object.hasOwn(c,key))&&
-    (protocol===1||protocol===2||protocol===3||protocol===4)&&typeof c.phase_result_config_file==="string"&&c.phase_result_config_file.length>0&&
+    (protocol===1||protocol===2||protocol===3||protocol===4||protocol===5)&&typeof c.phase_result_config_file==="string"&&c.phase_result_config_file.length>0&&
     typeof c.ticket_file==="string"&&c.ticket_file.length>0&&typeof c.permit_id==="string"&&uuid.test(c.permit_id)&&
+    (protocol!==5||typeof c.saas_result_config_file==="string"&&c.saas_result_config_file.length>0)&&
     (protocol!==1||typeof c.runner_sha256==="string"&&hash.test(c.runner_sha256)),"REPAIR_RECHECK_WORKER_CONFIG_INVALID");
   const prior=await loadPhaseResultWorker(c.phase_result_config_file);
-  const matchingProtocol=protocol===4?prior.nativeResultProtocol==="ml-invalid-image-v1":
+  const matchingProtocol=protocol===5?prior.nativeResultProtocol===saasAdmissionClosureProfile&&
+    prior.registeredProject?.business_pack.pack_id==="saas-support"&&prior.limits.reads>=4:
+    protocol===4?prior.nativeResultProtocol==="ml-invalid-image-v1":
     prior.nativeResultProtocol==="ml-lease-v1"||prior.nativeResultProtocol==="ml-lease-settlement-v1";
   requireThat(prior.registeredProject&&matchingProtocol&&prior.permitId!==c.permit_id,
     "REPAIR_RECHECK_WORKER_PRIOR_PHASE_INVALID");
   const ticketFile=path.resolve(PHASE_WORKER_ROOT,c.ticket_file),ticket=await readPhasePrivateFile(ticketFile,65536);
-  const installationDigest=digest({prior:prior.installationDigest,config_sha256:sha(config),ticket_sha256:sha(ticket)});
+  const frozen=new Map<string,{limit:number;sha256:string}>([
+    [configPath,{limit:16384,sha256:sha(config)}],[ticketFile,{limit:65536,sha256:sha(ticket)}]]);
+  const read=async(name:string,limit:number)=>{
+    const bytes=await readPhasePrivateFile(name,limit);
+    frozen.set(name,{limit,sha256:sha(bytes)});
+    return bytes;
+  };
+  const saasConfig=protocol===5?await loadSaasResultConfig(String(c.saas_result_config_file),ticketFile,ticket,prior,read):undefined;
+  const installationDigest=digest({prior:prior.installationDigest,config_sha256:sha(config),ticket_sha256:sha(ticket),
+    ...(saasConfig?{read_scope:Object.fromEntries(frozen)}:{})});
   return {prior,permitId:c.permit_id,ticketFile,installationDigest,protocol,
-    port:new LocalRepairRecheckOriginalPort(ticketFile,protocol,protocol===1?c.runner_sha256 as string:undefined),
+    port:new LocalRepairRecheckOriginalPort(ticketFile,protocol,protocol===1?c.runner_sha256 as string:undefined,saasConfig),
     async assertCurrent() {
       await prior.assertInstallation();
-      requireThat(sha(await readPhasePrivateFile(configPath,16384))===sha(config)&&
-        sha(await readPhasePrivateFile(ticketFile,65536))===sha(ticket),"REPAIR_RECHECK_WORKER_INSTALLATION_CHANGED");
+      for(const [name,meta] of frozen) {
+        requireThat(sha(await readPhasePrivateFile(name,meta.limit))===meta.sha256,"REPAIR_RECHECK_WORKER_INSTALLATION_CHANGED");
+      }
     }} as const;
 }
 
@@ -55,7 +96,11 @@ function sha(bytes:Buffer) {return createHash("sha256").update(bytes).digest("he
 function workerBuild(protocol:RepairRecheckProtocol) {
   const names=["repair-recheck-worker.js","repair-recheck-review.js","repair-recheck-mcp.js","repair-brief.js",
     "phase-result-config.js","phase-result-task.js","phase-result-mcp.js","phase-result-launch-store.js",
-    "evidence-mcp.js","evidence-worker.js",...(protocol===4?["repair-invalid-image-custody.js",
+    "evidence-mcp.js","evidence-worker.js",...(protocol===5?["repair-saas-custody.js",
+      "../../../tools/platform-boundary/saas_r6_recheck_originals.py","../../../tools/platform-boundary/phase_result_reader.py",
+      "../../../tools/platform-boundary/saas_r6_repair_recheck.py","../../../tools/platform-boundary/saas_reevaluation_admission.py",
+      "../../../tools/platform-boundary/saas_transition_witness.py","../../../tools/platform-boundary/phase_approval_history.py",
+      "../../../tools/platform-boundary/qa_approved_phase.py"]:protocol===4?["repair-invalid-image-custody.js",
       "../../../tools/ml-inference/invalid_image_recheck_handoff.py","../../../tools/ml-inference/invalid_image_codex_recheck.py"]:
       protocol!==1?["../../../tools/ml-inference/lease_codex_recheck_status.py",
       "../../../tools/ml-inference/lease_codex_recheck.py","../../../tools/ml-inference/lease_settlement_witness.py",
@@ -89,13 +134,15 @@ function summarizeRepairRecheckAudit(task:RepairRecheckReviewBundle,state:RunSta
   const remaining=(proof.unread_material_refs as string[]).length;
   const verdict=String(proof.business_verdict??"NOT_EVALUATED");
   const recorded=state.scoped_recheck_closure;
-  if(recorded)requireThat(source.schema_version===4&&state.status==="STOPPED"&&!unsettled&&remaining===0&&
+  if(recorded)requireThat((source.schema_version===4||source.schema_version===5)&&state.status==="STOPPED"&&!unsettled&&remaining===0&&
     recorded.candidate_sha===source.candidate.commit&&recorded.permit_id===source.permit_id&&
     recorded.evidence_digest===source.evidence_digest&&recorded.verdict_material_ref===proof.verdict_material_ref&&
     recorded.business_verdict===verdict&&recorded.release_authorized===false,"REPAIR_RECHECK_WORKER_CLOSURE_SCOPE_CHANGED");
   const imageVerdict=source.schema_version===4&&mlInvalidImageRecheckVerdict.outcomes.some(outcome=>outcome===verdict);
+  const saasVerdict=source.schema_version===5&&(verdict===saasR6RecheckVerdict.needsReview||
+    verdict===saasR6RecheckVerdict.preserved&&recorded!==undefined);
   const status=unsettled?"OPERATION_RECONCILIATION_REQUIRED":remaining?"ORIGINAL_READ_REQUIRED":
-    state.status!=="STOPPED"?"REVIEW_NOT_FINISHED":imageVerdict?verdict:verdict==="SCOPED_RECOVERY_REGRESSION"?
+    state.status!=="STOPPED"?"REVIEW_NOT_FINISHED":imageVerdict||saasVerdict?verdict:verdict==="SCOPED_RECOVERY_REGRESSION"?
       "RECURRENT_FAILURE_READY_FOR_REPAIR_REVIEW":verdict==="SCOPED_RECOVERY_PRESERVED"?verdict:"INDEPENDENT_VERDICT_INCOMPLETE";
   // 后续评审所需的义务与确切候选随摘要冻结。任何新派发仍依赖新的候选审查和独立批准。
   const scope={schema_version:1,status,review_run_id:source.review_run_id,experiment_run_id:source.experiment_run_id,
@@ -190,7 +237,7 @@ export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMod
       async read(request){await fence();const result=await source.read(request);await fence();return result;}};
     runtime=new Runtime({databaseUrl:prior.databaseUrl,model:prior.model,plannerPrompt:"REPAIR_RECHECK_REVIEW_V1",
       registeredProject:project.profile,repairRecheckSource:fenced,repairRecheckIntake:"BOUND_ORIGINALS_V1",
-      ...(protocol===4?{repairRecheckClosure:"SCOPED_NATIVE_QA_V1" as const}:{})});
+      ...(protocol===4||protocol===5?{repairRecheckClosure:"SCOPED_NATIVE_QA_V1" as const}:{})});
     const directory=path.join(PHASE_WORKER_ROOT,"artifacts/repair-recheck-review",runId);
     const spec={schema_version:1,run_id:runId,installation_digest:installation.installationDigest,task_digest:digest(task),
       limits:prior.limits,runtime_config_digest:runtime.configDigest,worker_build:build};

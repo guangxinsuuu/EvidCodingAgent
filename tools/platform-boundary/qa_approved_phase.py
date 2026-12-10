@@ -21,6 +21,7 @@ from phase_approval_history import verify_phase_approval_binding
 from phase_evidence import digest, load_live, read_private
 from phase_qa import run_checker
 from phase_result_handoff import compare_observations, completed_side
+from phase_result_reader import PhasePermitReader, load_result_phase
 from phase_review import (ROOT, SIDES, attempt_directory, experiment_locks, inspect_side,
                           load_config, pair_binding, qa_identity, side_args)
 from phase_verification import completed_checker, result_document
@@ -60,7 +61,7 @@ def compare_phase_axes(plan, originals):
 class ApprovedPhaseInstallation:
     """装配原预检、QA 决定和两侧固定版本。每次准入前重新读取实时决定和原草案。"""
 
-    def __init__(self, filename, *, check_resources):
+    def __init__(self, filename, *, check_resources, permit_reader_dsn_file=None):
         settings = json.loads(read_private(filename, limit=65536))
         require(isinstance(settings, dict) and set(settings) == INSTALLATION_FIELDS and
                 settings["schema_version"] == 1 and all(isinstance(settings[key], str) for key in INSTALLATION_FIELDS - {"schema_version"}) and
@@ -69,9 +70,14 @@ class ApprovedPhaseInstallation:
                 "QA_PHASE_PRIVATE_INSTALLATION_INVALID")
         self.filename, self.settings = filename, settings
         self.phase_file = Path(settings["phase_config_file"])
-        self.phase = load_config(self.phase_file, check_resources=check_resources)
+        if permit_reader_dsn_file is not None:
+            require(not check_resources, "QA_PHASE_RESULT_READER_IS_HISTORICAL")
+            self.phase, self.result_phase = load_result_phase(self.phase_file, permit_reader_dsn_file)
+            self.store = PhasePermitReader(permit_reader_dsn_file)
+        else:
+            self.phase = self.result_phase = load_config(self.phase_file, check_resources=check_resources)
+            self.store = ExecutionPermits(read_private(Path(self.phase["experiment_dsn_file"]), limit=16384).decode().strip())
         self.config_digest = digest({"protocol": "QA_APPROVED_PHASE_V1", "installation": settings, "phase": self.phase})
-        self.store = ExecutionPermits(read_private(Path(self.phase["experiment_dsn_file"]), limit=16384).decode().strip())
 
     def current_plan(self, *, historical=False):
         """真实 QA 决定 → 重新编译原模型草案 → 当前允许进入原预检的一份可控计划。"""
@@ -219,7 +225,7 @@ class ApprovedPhaseInstallation:
             directory = attempt_directory()
             qa = qa_identity(self.phase, directory)
             require(digest(qa) == binding["qa_binding_digest"], "QA_PHASE_CHECKER_CHANGED")
-            originals = {side: completed_side(self.phase, snapshot, permit_id, side, side_plan(plan, side), qa) for side in SIDES}
+            originals = {side: completed_side(self.result_phase, snapshot, permit_id, side, side_plan(plan, side), qa) for side in SIDES}
             sides = {side: originals[side][0] for side in SIDES}
             comparison = compare_phase_axes(plan, sides)
             approved = handoff["approval"]["binding"]
@@ -251,10 +257,13 @@ def main():
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--permit-id", type=UUID)
     parser.add_argument("--side", choices=SIDES)
+    parser.add_argument("--permit-reader-dsn-file", type=Path)
     args = parser.parse_args()
     require((args.action == "admit") == (args.permit_id is None) and
-            (args.action in {"run", "check"}) == (args.side is not None), "QA_PHASE_COMMAND_INVALID")
-    installation = ApprovedPhaseInstallation(args.config.absolute(), check_resources=args.action in {"admit", "run"})
+            (args.action in {"run", "check"}) == (args.side is not None) and
+            (args.permit_reader_dsn_file is None or args.action == "results"), "QA_PHASE_COMMAND_INVALID")
+    installation = ApprovedPhaseInstallation(args.config.absolute(), check_resources=args.action in {"admit", "run"},
+                                             permit_reader_dsn_file=args.permit_reader_dsn_file)
     if args.action == "admit":
         result = installation.admit()
     elif args.action == "run":
