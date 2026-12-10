@@ -11,6 +11,7 @@ from uuid import UUID
 
 from execution_permits import QA_READINESS, require
 from native_platform_diagnosis import diagnose_native_platform
+from phase_action_settlement import settle_action
 from phase_review import SIDES
 from qa_approved_phase import ApprovedPhaseInstallation
 from saas_r6_repair_recheck import SaasAdmissionRepairRecheck
@@ -80,19 +81,25 @@ def run_approved_pair(controller, permit_id=None, *, preflight=assert_native_tar
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("run", "read"))
+    parser.add_argument("action", choices=("run", "read", "settle-original"))
     parser.add_argument("--kind", choices=("qa-approved", "saas-r6-recheck"), required=True)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--permit-id", type=UUID)
+    parser.add_argument("--action-id", type=UUID)
     parser.add_argument("--permit-reader-dsn-file", type=Path)
     parser.add_argument("--original-permit-reader-dsn-file", type=Path)
     args = parser.parse_args()
-    reading, recheck = args.action == "read", args.kind == "saas-r6-recheck"
-    require(bool(args.permit_reader_dsn_file) == reading and (not reading or args.permit_id is not None) and
+    reading, settling, recheck = args.action == "read", args.action == "settle-original", args.kind == "saas-r6-recheck"
+    require(bool(args.action_id) == settling and (not (reading or settling) or args.permit_id is not None) and
+            bool(args.permit_reader_dsn_file) == reading and
             bool(args.original_permit_reader_dsn_file) == (reading and recheck), "PAIR_COMMAND_SCOPE_INVALID")
     settings = {"check_resources": not reading and args.permit_id is None,
                 "permit_reader_dsn_file": args.permit_reader_dsn_file}
-    if recheck:
+    if settling:
+        controller_type = SaasAdmissionRepairRecheck if recheck else ApprovedPhaseInstallation
+        controller = controller_type(args.config.absolute(), check_resources=False)
+        result = settle_action(controller, args.permit_id, args.action_id)
+    elif recheck:
         controller = SaasAdmissionRepairRecheck(args.config.absolute(), **settings,
                                                  original_permit_reader_dsn_file=args.original_permit_reader_dsn_file)
         result = controller.results(args.permit_id) if reading else run_approved_pair(controller, args.permit_id)
@@ -107,6 +114,8 @@ def main():
             controller = ApprovedPhaseInstallation(args.config.absolute(), **settings)
             result = run_approved_pair(controller, args.permit_id, readback=readback)
     print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+    if settling and result["status"] != "ORIGINAL_PHASE_ACTION_SETTLED":
+        raise SystemExit(2)
 
 
 if __name__ == "__main__":

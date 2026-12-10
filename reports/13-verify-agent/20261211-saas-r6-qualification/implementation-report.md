@@ -66,3 +66,11 @@ C1 增加原义务、实际 `B→C1` 与 `C0→C1` 差异、两侧独立 QA 及�
 诊断使用单独的 Run 和三个只读 MCP 材料。Graph 接收同一 C1、原失败义务、实际差异和两侧动作状态。许可快照发生变化时，不能继续沿用旧材料摘要。正式复验仍可用原许可建立自己的结果 Run。26 项 PostgreSQL、MCP、Worker 回归和 22 项 Python 回归通过。独立 PostgreSQL 夹具还用真实 SELECT 角色读取了人工制造的在途超时。两条原动作及许可事件保持相同，原未知 ID 可追踪，写角色被拒绝。
 
 [原生阶段投影](../../../tools/platform-boundary/saas_r6_recheck_diagnostic.py) · [诊断与结果 Worker](../../../apps/review-workbench/src/repair-recheck-worker.ts)
+
+## 原动作的崩溃恢复
+
+新增 `qa_phase_pair.py settle-original`，输入原配置、许可和动作 ID。它处理业务账本已经提交，许可尚未记录完成的崩溃窗口。校验同一已登记候选、原请求、业务返回及私有证据摘要后，把原回执补入许可账本。可以补登记已经撤销许可的迟到结果，原 UNKNOWN 回执保留。缺失原业务结果时返回待对账。该命令不启动业务容器、不重复发出请求、不执行 Checker。
+
+25 项 Python 回归通过，其中包含实际 PostgreSQL 两份账本与真实证据文件的恢复。通过人工制造两项未知动作验证，只有已存在完整原件的一项补记结算事件。篡改文件时无状态变化。重复恢复后仍只有一条完成事件，原业务账本事件数和许可预算相同。
+
+[原动作补记](../../../tools/platform-boundary/phase_action_settlement.py)
