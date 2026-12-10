@@ -128,9 +128,13 @@ test("读取前提与选择门禁一致：任一相关结构完整后恢复自�
   }
   f.bundle.changes.shift(); // 排除没有结构的 legacy 路径，避免它已经满足选择前提。
   f.state.read_receipts.forEach(receipt=>{receipt.end_line=f.bundle.materials.find(m=>m.material_ref===receipt.material_ref)!.content.split("\n").length;});
+  // 模拟刚读到规则后的新观察。此时有新的方向依据，但先取得完整的变化结构才能选测。
+  f.state.review_cycle!.directions[0]!.observation_basis_digest="before-rule-read";
   const refs=()=>investigationReadCatalog(f.bundle,f.state,f.grounded).map(window=>window.material_ref);
   assert.deepEqual(refs(),["structure:0","structure:1"]);
   assert.equal((contextView(f.bundle,f.state).investigation_focus as Json).status,"SOURCE_STRUCTURE_INVESTIGATION_REQUIRED");
+  assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("UPDATE_DIRECTION"));
+  assert.ok(!JSON.stringify(reviewModelSchema(f.bundle,f.state,f.grounded)).includes('"const":"UPDATE_DIRECTION"'));
   const raw=full(f,body("READ",{material_ref:"source:changed",start_line:1,end_line:2}));
   assert.equal(reviewProposalError(f.bundle,f.state,raw,new Set(["diff:changed","rule:R6"]),f.grounded),"SOURCE_STRUCTURE_INVESTIGATION_REQUIRED");
   const material=f.bundle.materials.find(m=>m.material_ref==="structure:0")!;
@@ -141,12 +145,14 @@ test("读取前提与选择门禁一致：任一相关结构完整后恢复自�
     assert.equal(investigationReadingFocus(f.bundle,f.state,f.grounded).status,"SOURCE_STRUCTURE_INVESTIGATION_REQUIRED");
     assert.ok(refs().includes("structure:0"),"未满足身份/完整度的回执不能移除必读原件");
     assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("SELECT_CAPABILITY"));
+    assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("UPDATE_DIRECTION"));
     f.state.read_receipts.pop();
   }
   f.state.read_receipts.push(receipt);
   assert.equal(investigationReadingFocus(f.bundle,f.state,f.grounded).status,"RULE_GROUNDED");
   assert.ok(refs().includes("source:changed"));assert.ok(refs().includes("structure:1"));
   assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("SELECT_CAPABILITY"));
+  assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("UPDATE_DIRECTION"));
 });
 
 test("只有未安装或不支持的能力时不伪造必读结构，历史无结构包仍保留调查出口",()=>{

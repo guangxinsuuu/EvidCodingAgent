@@ -44,7 +44,7 @@ export function investigationReadingFocus(bundle:ReleaseBundle,state:RunState,gr
     if(sources.length && sources.every(source=>source.status==="READ_REQUIRED"))return {
       status:"SOURCE_STRUCTURE_INVESTIGATION_REQUIRED",
       restricted_material_refs:[...new Set(sources.map(source=>String(source.material_ref)))],
-      next_question:"Read the changed-function structure for an eligible diff before selecting a capability. Choose the diff relevant to your unresolved hypothesis; not every file is required."};
+      next_question:"Read the remaining changed-function structure for an eligible diff before revising direction or selecting a capability. Choose a diff relevant to your unresolved hypothesis."};
     if (!selectionOptions(bundle, state, grounded).length) {
       // 读过相邻规则不能代替直接观察所需的规则。只定位同一 OPEN 假设关联的变化
       // 且已有充分的结构证据，避免优先阅读一个和当前调查无关的规则或应用通用猜测。

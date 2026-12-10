@@ -487,6 +487,7 @@ pgTest("窗口READ经真实HTTP和PG跨重启展开，持久化原始引用与�
   const before=contextView(input,await h.runtime.projection(h.runId) as unknown as RunState);
   assert.equal((before.investigation_focus as Json).status,"SOURCE_STRUCTURE_INVESTIGATION_REQUIRED");
   assert.ok(!(before.allowed_actions as string[]).includes("SELECT_CAPABILITY"));
+  assert.ok(!(before.allowed_actions as string[]).includes("UPDATE_DIRECTION"));
   await h.close(h.runtime);const resumed=await h.open();
   const source=await step(resumed,h.runId);assert.equal(source.result.status,"COMPLETED");
   assert.equal((await step(resumed,h.runId)).result.status,"CAPABILITY_SELECTED");

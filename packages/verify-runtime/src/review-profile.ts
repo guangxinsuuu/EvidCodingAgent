@@ -466,7 +466,11 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
       result.push("REOPEN_PLANNING");
     if (remaining > 2 || !maySelect && !selected) {
       result.push(...readActions);
-      if (cycle.directions.at(-1)?.observation_basis_digest !== reviewObservationBasis(bundle,state)) result.push("UPDATE_DIRECTION");
+      // 结构仍有可读缺页时，部分回执只推进取证。等同一变化的完整结构到达后，
+      // 再允许模型调整方向，给 SELECT_CAPABILITY 和 PLAN_DRAFT 留下探索额度。
+      if (cycle.directions.at(-1)?.observation_basis_digest !== reviewObservationBasis(bundle,state) &&
+          (!hasRead || investigationReadingFocus(bundle,state,grounded).status !== "SOURCE_STRUCTURE_INVESTIGATION_REQUIRED"))
+        result.push("UPDATE_DIRECTION");
     }
     return result;
   }
