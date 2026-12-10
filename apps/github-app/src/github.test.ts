@@ -101,8 +101,9 @@ test("仓库权限取证区分有效账户安装、仓库不可见和身份不�
   assert.equal((await client.inspectInstallationScope()).repository_installation,"GITHUB_PREFLIGHT_INSTALLATION_MISMATCH");
 });
 
-test("GitHub App 按准确仓库缩小读令牌与 Checks 令牌，回执绑定 App、候选和操作", async () => {
-  let minted = 0;
+test("GitHub App 按准确仓库拆分源码、Check 发布和对账令牌，回执绑定原操作", async () => {
+  const minted:string[]=[];
+  const readOnly="fixture-check-reconcile-read";
   let checkRequests = 0;
   const receipt = { id: 789, app: { id: 100 }, head_sha: candidate,
     name: advisoryCheckName, external_id: report.external_id, status: "completed", conclusion: "neutral",
@@ -114,16 +115,18 @@ test("GitHub App 按准确仓库缩小读令牌与 Checks 令牌，回执绑定 
     const headers = new Headers(init?.headers);
     const token = headers.get("authorization")!.slice(7);
     if (path.pathname === "/app/installations/123/access_tokens") {
-      minted++;
       const [header, claims, signature] = token.split(".");
       assert.equal(JSON.parse(Buffer.from(header!, "base64url").toString()).alg, "RS256");
       assert.equal(JSON.parse(Buffer.from(claims!, "base64url").toString()).iss, "100");
       assert(verify("RSA-SHA256", Buffer.from(header + "." + claims), publicKey, Buffer.from(signature!, "base64url")));
       const body = JSON.parse(String(init?.body));
       assert.deepEqual(body.repository_ids, [456]);
-      const checks = Object.hasOwn(body.permissions, "checks");
-      assert.deepEqual(body.permissions, checks ? { checks: "write" } : { contents: "read", pull_requests: "read" });
-      return Response.json({ token: checks ? tokenChecks : tokenSource, expires_at: new Date(Date.now() + 300_000).toISOString(),
+      const checks = body.permissions.checks;
+      assert.ok(checks===undefined||checks==="write"||checks==="read");
+      assert.deepEqual(body.permissions, checks ? { checks } : { contents: "read", pull_requests: "read" });
+      minted.push(checks??"source");
+      return Response.json({ token: checks==="read"?readOnly:checks==="write"?tokenChecks:tokenSource,
+        expires_at: new Date(Date.now() + 300_000).toISOString(),
         permissions: { ...body.permissions, metadata: "read" }, repositories: [{ id: 456 }] });
     }
     if (path.pathname === "/repos/example/support/pulls/7") {
@@ -132,8 +135,8 @@ test("GitHub App 按准确仓库缩小读令牌与 Checks 令牌，回执绑定 
         base: { sha: target, ref: "main", repo: { id: 456 } }, head: { sha: candidate, repo: { id: 456 } },
         title: "untrusted-private-input-excluded" });
     }
-    assert.equal(token, tokenChecks);
     if (path.pathname === "/repos/example/support/check-runs") {
+      assert.equal(token, tokenChecks);
       checkRequests++;
       const body = JSON.parse(String(init?.body));
       assert.equal(body.name, advisoryCheckName);
@@ -144,6 +147,7 @@ test("GitHub App 按准确仓库缩小读令牌与 Checks 令牌，回执绑定 
       if (checkRequests === 1) throw new Error("private-github-error");
       return Response.json({ ...receipt, head_sha: target }, { status: 201 });
     }
+    assert.equal(token,readOnly);
     assert.equal(path.pathname, `/repos/example/support/commits/${candidate}/check-runs`);
     assert.equal(path.searchParams.get("app_id"), "100");
     assert.equal(path.searchParams.get("filter"), "all");
@@ -158,7 +162,7 @@ test("GitHub App 按准确仓库缩小读令牌与 Checks 令牌，回执绑定 
   assert.equal(await client.findAdvisoryCheck(report), "789");
   assert.equal(checkRequests, 1);
   await assert.rejects(client.createAdvisoryCheck(report), /GITHUB_CHECK_RECEIPT_MISMATCH/);
-  assert.equal(minted, 2);
+  assert.deepEqual(minted,["source","write","read"]);
 });
 
 test("分页只读对账定位原 Check，重复、移动和过大列表保留未知",async()=>{
@@ -169,9 +173,11 @@ test("分页只读对账定位原 Check，重复、移动和过大列表保留�
   const pages:number[]=[];
   const stub:typeof fetch=async(url,init)=>{
     const path=new URL(String(url));
-    if(path.pathname==="/app/installations/123/access_tokens")
+    if(path.pathname==="/app/installations/123/access_tokens") {
+      assert.deepEqual(JSON.parse(String(init?.body)),{repository_ids:[456],permissions:{checks:"read"}});
       return Response.json({token:tokenChecks,expires_at:new Date(Date.now()+300_000).toISOString(),
-        permissions:{checks:"write",metadata:"read"},repositories:[{id:456}]});
+        permissions:{checks:"read",metadata:"read"},repositories:[{id:456}]});
+    }
     assert.equal(path.origin,"https://api.github.com");
     assert.equal(path.pathname,`/repos/example/support/commits/${candidate}/check-runs`);
     assert.equal(init?.method,"GET");

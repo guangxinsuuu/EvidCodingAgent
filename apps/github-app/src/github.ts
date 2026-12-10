@@ -514,9 +514,9 @@ export class GitHubClient implements ProductGitSource {
     return this.checkReceipt(value, check);
   }
 
-  /** UNKNOWN 只查原 App、提交、检查名与外部操作身份。 */
+  /** UNKNOWN 按原 App、提交、检查名与外部操作身份对账，使用独立的 Checks read 令牌。 */
   async findAdvisoryCheck(check: AdvisoryCheck): Promise<string | null> {
-    const rows=await this.commitCheckRows(check.candidate_sha,advisoryCheckName,"checks");
+    const rows=await this.commitCheckRows(check.candidate_sha,advisoryCheckName);
     const matches=rows.filter(row=>row.external_id===check.external_id);
     if(matches.length>1)throw new GitHubAppError("GITHUB_CHECK_LOOKUP_AMBIGUOUS",502);
     return matches.length?this.checkReceipt(matches[0],check):null;
@@ -525,7 +525,7 @@ export class GitHubClient implements ProductGitSource {
   /** 只用原安装的 Checks read 核对指定发布者在准确合并提交上的 Final 状态。 */
   async readProtectedFinalChecks(candidateSha:string,publisherAppId=this.#appId) {
     if(!/^[1-9][0-9]{0,19}$/.test(publisherAppId))throw new GitHubAppError("GITHUB_FINAL_CHECK_APP_ID_INVALID",400);
-    const rows=await this.commitCheckRows(candidateSha,protectedFinalCheckName,"check_read",publisherAppId);
+    const rows=await this.commitCheckRows(candidateSha,protectedFinalCheckName,publisherAppId);
     const allowed=new Set(["queued","in_progress","requested","waiting","pending","completed"]);
     const passes=new Set(["success","neutral","skipped"]);
     return rows.map(row=>{
@@ -542,7 +542,7 @@ export class GitHubClient implements ProductGitSource {
   async findProtectedFinalCheck(candidateSha:string,publisherAppId:string,operationRef:string):Promise<string|null> {
     if(!/^[1-9][0-9]{0,19}$/.test(publisherAppId)||publisherAppId===this.#appId||!/^final-check:[0-9a-f]{64}$/.test(operationRef))
       throw new GitHubAppError("GITHUB_FINAL_CHECK_LOOKUP_SCOPE_INVALID",400);
-    const rows=await this.commitCheckRows(candidateSha,protectedFinalCheckName,"check_read",publisherAppId);
+    const rows=await this.commitCheckRows(candidateSha,protectedFinalCheckName,publisherAppId);
     const matches=rows.filter(row=>row.external_id===operationRef);
     if(matches.length>1)throw new GitHubAppError("GITHUB_FINAL_CHECK_LOOKUP_AMBIGUOUS",502);
     const row=matches[0];
@@ -576,9 +576,9 @@ export class GitHubClient implements ProductGitSource {
    * 检查查询共享稳定分页。数量不一致或页面间重复 Check ID 时保留未知。
    * 四页查询和取令牌的超时上界适配咨询 Check 的原发布租约。
    */
-  private async commitCheckRows(candidateSha:string,checkName:string,purpose:"checks"|"check_read",appId=this.#appId) {
+  private async commitCheckRows(candidateSha:string,checkName:string,appId=this.#appId) {
     checkedCommit(candidateSha);
-    const token=await this.token(purpose);
+    const token=await this.token("check_read");
     const query=new URLSearchParams({app_id:appId,check_name:checkName,filter:"all",per_page:String(checksPerPage)});
     const rows=new Map<string,Record<string,unknown>>();
     let total:number|undefined;
