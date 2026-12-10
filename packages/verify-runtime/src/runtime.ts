@@ -253,37 +253,42 @@ export class Runtime {
             old&&phase?phaseResultRequestId(old.request_id,phase.permit_id,phase.review_profile):old?.request_id;
           requireThat(predecessorRequestId === request.request_id && old?.requester_ref === request.requester_ref && old.revision < request.revision,
             "REVIEW_PREDECESSOR_MISMATCH");
-          if(bundle.phase_result_source) {
-            requireThat(original?.bundle_digest===bundle.phase_result_source.parent_bundle_digest&&request.revision===old.revision+1,
+          if(phase) {
+            requireThat(original?.bundle_digest===phase.parent_bundle_digest&&request.revision===old.revision+1,
               "PHASE_RESULT_PARENT_CHANGED");
+            const scopedSaas=isSaasPhaseResultReviewProfile(phase.review_profile);
+            const parentBundle=this.project||scopedSaas?validateBundle(original.bundle):undefined;
             if(this.project) {
-              // 本地登记的原计划必须已经被接受。检查与新 Run 插入共享原项目的修订锁。
+              // 在子 Run 的登记事务中，复查已接受计划、项目版本和原仓库来源。
               requireThat(original.profile===this.project.profileDigest&&original.status==="PLANNED"&&
                 original.stop_reason==="SCOPED_PLAN_ACCEPTED","REGISTERED_PHASE_RESULT_PARENT_NOT_ACCEPTED",409);
-              const parentBundle=validateBundle(original.bundle);
-              const parentTask=this.project.admit(parentBundle,original.review_task);
+              const parentTask=this.project.admit(parentBundle!,original.review_task);
               requireThat(digest(parentTask.source)===digest(task?.source),"REGISTERED_PHASE_RESULT_SOURCE_CHANGED",409);
-              validatePhaseResultParent(parentBundle,bundle as PhaseResultReviewBundle);
+            } else if(scopedSaas) {
+              // 旧本地校准以 STOPPED 保存草案。已登记项目只走上面的接受状态。
+              requireThat(original.status==="STOPPED","PHASE_RESULT_SCOPED_LOCAL_PARENT_REQUIRED",409);
             }
-            if(isSaasPhaseResultReviewProfile(phase?.review_profile)) {
-              // 补充验收有独立任务键，业务范围、旧规则、父包与原许可仍须逐字相符。
-              validatePhaseResultParent(validateBundle(original.bundle),bundle as PhaseResultReviewBundle);
-              requireThat(!this.project&&original.status==="STOPPED","PHASE_RESULT_SCOPED_LOCAL_PARENT_REQUIRED",409);
-            }
-            if(phase?.review_profile===saasAdmissionClosureProfile) {
+            if(parentBundle)validatePhaseResultParent(parentBundle,bundle as PhaseResultReviewBundle);
+            if(phase.review_profile===saasAdmissionClosureProfile) {
               requireThat(limits.model_calls===2&&(limits.plan_repairs??0)===0&&
                 this.config.phaseResultIntake==="BOUND_ORIGINALS_AND_RULE_V1","PHASE_WORKER_ADMISSION_CLOSURE_BUDGET_INVALID",400);
-              // 按同一父请求、许可与 v1 目的查原 Run。Runtime 自己复核历史停滞与独立见证，
-              // Worker 或模型不能利用新的 profile 换一套原件，或在已有 Finding 时再开循环。
+              // 按项目范围、父请求和许可查 v1 原 Run，历史本地校准仍使用空范围。
+              // Runtime 自己复核原件与停滞状态，补评不能换材料或在已有 Finding 后开新循环。
               const previous=(await c.query<{bundle:unknown;bundle_digest:string;state:RunState}>(`
                 SELECT bundle,bundle_digest,state FROM verify_runtime.runs
                 WHERE bundle->'review_request'->>'request_id'=$1
                   AND bundle->'review_request'->>'requester_ref'=$2
                   AND bundle->'phase_result_source'->>'parent_run_id'=$3
-                  AND state->>'project_scope_sha256' IS NULL LIMIT 2`,
-              [phaseResultRequestId(old.request_id,phase.permit_id,saasAdmissionReviewProfile),old.requester_ref,phase.parent_run_id])).rows;
+                  AND (state->>'project_scope_sha256') IS NOT DISTINCT FROM $4::text LIMIT 2`,
+              [phaseResultRequestId(old.request_id,phase.permit_id,saasAdmissionReviewProfile),
+                old.requester_ref,phase.parent_run_id,scope])).rows;
               requireThat(previous.length===1,"PHASE_WORKER_ADMISSION_CLOSURE_HISTORY_REQUIRED",409);
               const history=previous[0]!,prior=validateBundle(history.bundle);
+              if(this.project) {
+                requireThat(history.state.identities?.registered_review_profile_sha256===this.project.profileDigest&&
+                  digest(this.project.admit(prior,history.state.review_task).source)===digest(task?.source),
+                  "PHASE_WORKER_ADMISSION_CLOSURE_PROJECT_CHANGED",409);
+              }
               requireThat(digest(prior)===history.bundle_digest&&assessPhaseFinding(prior,history.state).basis?.independent_admission_witness,
                 "PHASE_WORKER_ADMISSION_CLOSURE_ORIGINALS_REQUIRED",409);
               validateSaasAdmissionClosurePredecessor(prior,history.state,bundle);

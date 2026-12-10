@@ -8,12 +8,13 @@ import path from "node:path";
 import {createServer} from "node:http";
 import type {AddressInfo} from "node:net";
 import {ProjectReviewAdmission,Runtime,type RuntimeConfig,type RegisteredReviewProject} from "@egap/verify-runtime";
-import {digest,installedBusinessPack,type Json} from "@egap/verify-runtime/review-inputs";
+import {digest,installedBusinessPack,saasAdmissionReviewProfile,saasAdmissionClosureProfile,type Json} from "@egap/verify-runtime/review-inputs";
 import {PhaseResultLease,phaseLaunchCredential} from "./phase-result-launch-store.js";
 import {loadPhaseResultWorker} from "./phase-result-config.js";
 import {runPhaseResultWorker,phaseWorkerSummary,type PhaseResultWorkerInput} from "./phase-result-worker.js";
 import {phaseResultRunId} from "./phase-result-task.js";
 import {fixture,parentBundle} from "./phase-result-test-fixtures.js";
+import {findingFixture,saasAdmissionOriginals} from "./phase-finding-test-fixtures.js";
 import type {PhaseResultBootstrapPort} from "./phase-result-mcp.js";
 import type {GraphLaunch} from "./evidence-worker.js";
 
@@ -134,9 +135,9 @@ test("客服原生结果复用 QA 安装的项目身份并保留历史空登记"
   await assert.rejects(scoped.assertInstallation(),/INSTALLATION_CHANGED/);
 });
 
-test("PG 客服结果回流先核对父 Run 的项目身份，再打开原件端口",{skip:!databaseUrl,timeout:12000},async t=>{
-  const original=parentBundle(),source=original.review_request!,repo="https://github.com/guangxinsuuu/EvidSupportSUT.git";
-  const prefix="services/genai-support-sut/",pack=installedBusinessPack("saas-support"),parentId=randomUUID();
+test("PG + Worker + MCP 客服原计划已接受后可按同一登记项目回流与补评",{skip:!databaseUrl,timeout:25000},async t=>{
+  const f=findingFixture(),original=f.parent,source=original.review_request!,repo="https://github.com/guangxinsuuu/EvidSupportSUT.git";
+  const prefix="services/genai-support-sut/",pack=installedBusinessPack("saas-support"),parentId=f.grant.parent_run_id;
   const repository={kind:"LOCAL_REGISTERED_GIT",repository_ref:"evid-support"} as const;
   const project:RegisteredReviewProject={tenant_id:"lab:saas-result",project_id:"support",product_id:"evid-support",repository,
     comparison:{basis:"REGISTERED_BASELINE",baseline_commit:original.baseline_sha},business_pack:pack};
@@ -149,34 +150,71 @@ test("PG 客服结果回流先核对父 Run 的项目身份，再打开原件端
     changes:original.changes.map(change=>({...change,path:prefix+change.path})),
     materials:original.materials.map(material=>material.kind==="UNTRUSTED_DIFF"?
       {...material,repository_id:project.product_id,source_path:material.path,path:prefix+material.path}:material)};
-  const model={endpoint:"http://127.0.0.1:11434",name:"fixture",digest:"f".repeat(64),timeoutMs:5000,maxOutputTokens:1000};
+  // 模拟模型身份，无任何模型派发。原件经过实际 MCP，SQL 只装配父接受状态和一次已停滞历史。
+  let modelRequests=0;
+  const modelServer=createServer((req,res)=>{
+    if(req.url!=="/api/tags"){modelRequests++;res.writeHead(500).end();return;}
+    res.setHeader("content-type","application/json");
+    res.end(JSON.stringify({models:[{name:"fixture",digest:"f".repeat(64)}]}));
+  });
+  await new Promise<void>(done=>modelServer.listen(0,"127.0.0.1",done));
+  t.after(async()=>{modelServer.closeAllConnections();await new Promise<void>(done=>modelServer.close(()=>done()));});
+  const model={endpoint:`http://127.0.0.1:${(modelServer.address() as AddressInfo).port}`,
+    name:"fixture",digest:"f".repeat(64),timeoutMs:5000,maxOutputTokens:1000};
   const runtime=new Runtime({databaseUrl:databaseUrl!,registeredProject:project,model,plannerPrompt:"scope-fixture"});
+  const permitId=f.grant.permit_id,priorId=phaseResultRunId(parentId,permitId,saasAdmissionReviewProfile),
+    closureId=phaseResultRunId(parentId,permitId,saasAdmissionClosureProfile);
+  const ids=[parentId,priorId,closureId],privateRoot=await privateTemp();
   t.after(async()=>{
     try {
-      await runtime.store.pool.query("DELETE FROM verify_runtime.events WHERE run_id=$1",[parentId]);
-      await runtime.store.pool.query("DELETE FROM verify_runtime.runs WHERE id=$1",[parentId]);
-    } finally{await runtime.close();}
+      for(const table of ["events","outbox","operations","calls"])
+        await runtime.store.pool.query(`DELETE FROM verify_runtime.${table} WHERE run_id=ANY($1::uuid[])`,[ids]);
+      await runtime.store.pool.query("DELETE FROM verify_runtime.runs WHERE id=ANY($1::uuid[])",[ids]);
+    } finally{await runtime.close();await rm(privateRoot,{recursive:true,force:true});}
   });
   await runtime.store.migrate();
-  const task=new ProjectReviewAdmission(project).freezeTask(parent,repository);
+  const admission=new ProjectReviewAdmission(project),task=admission.freezeTask(parent,repository);
   await runtime.acceptRun(parent,"test-token-for-saas-registered-read",undefined,parentId,task);
-  // 固定已结算的父状态。实际 QA/原件服务在身份核对后由下方端口代替。
-  await runtime.store.pool.query("UPDATE verify_runtime.runs SET state=jsonb_set(state,'{status}',to_jsonb($2::text)) WHERE id=$1",
-    [parentId,"STOPPED"]);
-  const input:PhaseResultWorkerInput={databaseUrl:databaseUrl!,phaseConfigFile:"/private/phase-fixture.json",parentRunId:parentId,
-    permitId:randomUUID(),baselineSha:parent.baseline_sha,candidateSha:parent.candidate_sha,model,
-    nativeResultProtocol:"saas-qa-approved-v1",registeredProject:project,installationDigest:"1".repeat(64),
-    limits:{model_calls:5,reads:4,no_progress:2,plan_repairs:0},async assertInstallation(){}};
-  let opens=0;
-  const port:PhaseResultBootstrapPort={async bindCurrent(){opens++;throw new Error("FIXTURE_NATIVE_RESULT_PORT_REACHED");},
-    async readFresh(){throw new Error("UNEXPECTED_ORIGINAL_READ");}};
-  await assert.rejects(runPhaseResultWorker({...input,registeredProject:{...project,project_id:"other"}}, "run", {port}),
+  const updateState=(id:string,fields:Json)=>runtime.store.pool.query(
+    "UPDATE verify_runtime.runs SET state=state||$2::jsonb WHERE id=$1",[id,fields]);
+  await updateState(parentId,{status:"STOPPED"});
+  const input:PhaseResultWorkerInput={databaseUrl:databaseUrl!,phaseConfigFile:f.grant.config_file,parentRunId:parentId,
+    permitId,baselineSha:parent.baseline_sha,candidateSha:parent.candidate_sha,model,
+    nativeResultProtocol:saasAdmissionReviewProfile,reviewProfile:saasAdmissionReviewProfile,
+    intakePolicy:"BOUND_ORIGINALS_AND_RULE_V1",registeredProject:project,installationDigest:"1".repeat(64),
+    limits:{model_calls:5,reads:8,no_progress:2,plan_repairs:0},async assertInstallation(){}};
+  const native=saasAdmissionOriginals(f,parent);
+  let opens=0,graphs=0;
+  const port:PhaseResultBootstrapPort={
+    async bindCurrent(expected){opens++;return {...f.grant,...expected};},
+    async readFresh(){return structuredClone(native);}
+  };
+  const options={port,privateRoot,graph:async()=>{graphs++;}};
+  await assert.rejects(runPhaseResultWorker({...input,registeredProject:{...project,project_id:"other"}},"run",options),
     /REVIEW_TASK_BINDING_MISMATCH/);
   const {registeredProject:_registered,...legacyInput}=input;
-  await assert.rejects(runPhaseResultWorker(legacyInput,"run",{port}),/PARENT_PROJECT_MISMATCH/);
+  await assert.rejects(runPhaseResultWorker(legacyInput,"run",options),/PARENT_PROJECT_MISMATCH/);
+  await assert.rejects(runPhaseResultWorker(input,"run",options),/REGISTERED_PHASE_RESULT_PARENT_NOT_ACCEPTED/);
   assert.equal(opens,0);
-  await assert.rejects(runPhaseResultWorker(input,"run",{port}),/FIXTURE_NATIVE_RESULT_PORT_REACHED/);
-  assert.equal(opens,1);
+  await updateState(parentId,{status:"PLANNED",stop_reason:"SCOPED_PLAN_ACCEPTED"});
+  const result=await runPhaseResultWorker(input,"run",options);
+  assert.equal(result.run_id,priorId);
+  assert.equal(result.original_intake_status,"INTAKE_ORIGINALS_COMPLETE");
+  assert.equal(result.independent_evidence_status,"SCOPED_FAILURE_SUPPORTED");
+
+  const closure={...input,nativeResultProtocol:saasAdmissionClosureProfile,reviewProfile:saasAdmissionClosureProfile,
+    limits:{...input.limits,model_calls:2}};
+  // 补评只接旧 Run 的真实读取。改变项目标识模拟错配记录；恢复原记录后才准入。
+  await updateState(priorId,{status:"STOPPED",stop_reason:"NO_PROGRESS_LIMIT",latest_feedback:{status:"CACHE_REUSED"},
+    no_progress:input.limits.no_progress,project_scope_sha256:"0".repeat(64)});
+  await assert.rejects(runPhaseResultWorker(closure,"run",options),/PHASE_WORKER_ADMISSION_CLOSURE_PROJECT_CHANGED/);
+  assert.equal(graphs,1);
+  await updateState(priorId,{project_scope_sha256:admission.scopeDigest});
+  const closed=await runPhaseResultWorker(closure,"run",options);
+  assert.equal(closed.run_id,closureId);assert.equal(closed.independent_evidence_status,"SCOPED_FAILURE_SUPPORTED");
+  assert.equal(closed.final_eligible,false);assert.equal(closed.release_authorized,false);
+  assert.equal(closed.current_candidate_coverage_updated,false);
+  assert.equal(graphs,2);assert.equal(modelRequests,0);
 });
 
 test("PG session lease rejects another owner and does not reconnect after exact backend termination",{skip:!databaseUrl,timeout:15000},async()=>{

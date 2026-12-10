@@ -22,6 +22,8 @@ Runtime 的动作目录在可读取的变化结构缺页时先开放该读取。
 
 客服结果 Worker 现在从原 QA 安装配置继承已登记项目，再按账本核验原 Run 的项目、规则包和请求身份。修复交接也会核验规划和结果两个 Run 的原项目绑定。历史任务中没有项目登记的记录继续从原 QA 审阅核对租户。39 项隔离 PostgreSQL、结果 Worker、MCP 和修复批准回归通过。含相同租户的另一项目在打开原件端口之前被拦截，正确项目可以进入原件核验。
 
+后续集成发现原 Runtime 同时要求已登记父计划处于 `PLANNED`、客服限定审查的父任务处于 `STOPPED`。现在分流按父任务实际登记状态，并在补评时按同一项目、规则包版本和来源检索首次结果审查。旧本地校准使用原停滞入口。55 项真实 PostgreSQL、MCP、Worker 和 Graph 协议回归通过。新增用例通过真实 Worker 和 MCP 将合成的 R6 原件登记到已接受计划下，再用同一原件准入补评，同时验证项目错配和未接受父计划的拒绝路径。此次测试没有调用模型或重跑客服业务。
+
 [动作目录](../../../packages/verify-runtime/src/review-profile.ts) · [结构读取](../../../packages/verify-runtime/src/investigation-reading.ts) · [原生预检](../../../tools/platform-boundary/native_platform_diagnosis.py)
 
 ## R6 原许可与复验结果的只读回流

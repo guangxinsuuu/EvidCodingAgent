@@ -45,6 +45,37 @@ export function findingFixture(field="new_job_created",baseline=true,candidate=f
   return {...f,grant,parent,assemble:()=>assemblePhaseResultTask(parent,grant,f.registry)};
 }
 
+/** 把 R6 夹具扩展为具备封存、重试和显式重评回执的合成受理反例。 */
+export function saasAdmissionOriginals(f:ReturnType<typeof findingFixture>,parent:ReleaseBundle) {
+  const original=structuredClone(f.original),evidence=original.evidence as Json,plan=evidence.plan as Json;
+  const policy=installed("assertions/saas-reevaluation-admission.v1.json");
+  const main="post_claim_usage",control="late_usage";
+  const actual=(evidence.comparison as Json).actual;
+  evidence.parent_bundle_digest=digest(parent);
+  plan.main_case=main;plan.control_case=control;
+  const sides:Json={};
+  for(const side of ["baseline","candidate"] as const) {
+    const follow=(evidence.qa_follow_up as Json)[side] as Json,failed=side==="candidate";
+    const failures=failed?(policy.required_transition_failures as string[]).map(name=>({stage:"transition",name})):[];
+    follow.failed_checks=failures.map(check=>({...check,label:main,status:"FAIL"}));
+    const observe=(label:string,reused:boolean,checks:typeof failures)=>({case:label,new_fact_sequence_observed:true,
+      old_snapshot_preserved:true,reevaluation_read_back_same_snapshot:reused,retry:{returned_original_job:true},
+      reevaluation:{returned_original_job:reused,reused_marked:reused,new_job_links_original:!reused},
+      source_barrier:{status:"SEALED_BEFORE_REQUEST",expected_events:1,sent_events:1,received_events:1,seal_precedes_request:true},
+      sequence_receipts:["observe.j1.1","dispatch","seal","retry","reevaluate"].map(step=>({operation_key:`${label}.${step}`,
+        operation_id:sha(`${side}.${label}.${step}`),evidence_refs_digest:sha(step)})),qa_failed_checks:checks});
+    sides[side]={candidate_sha:evidence[side+"_sha"],qa_original_ref:follow.original_ref,qa_output_sha256:follow.output_sha256,
+      main:observe(main,failed,failures),control:observe(control,false,[])};
+  }
+  const witness={schema_version:1,status:"SCOPED_REEVALUATION_ADMISSION_FAILURE_SUPPORTED",policy_ref:policy.id,
+    policy_digest:digest(policy),obligation_ref:plan.obligation_ref,observation_field:plan.observation_field,
+    run_id:evidence.run_id,permit_id:evidence.permit_id,baseline_sha:evidence.baseline_sha,candidate_sha:evidence.candidate_sha,
+    plan_binding_digest:evidence.plan_binding_digest,original_result_digest:sha("synthetic unscoped original"),sides,actual,
+    full_requirement_verified:false,failure_attribution:"NOT_ESTABLISHED",repair_authorized:false,final_eligible:false,release_authorized:false};
+  evidence.transition_review={...witness,witness_digest:digest(witness)};
+  return original;
+}
+
 /** 模拟已验证 READ 的纯门禁输入；PG 集成测试必须经真实 MCP 取得这些回执。 */
 export function readFindingState(bundle:ReleaseBundle):RunState {
   const state={run_id:bundle.phase_result_source!.review_run_id,status:"ACTIVE",candidate_epoch:1,decision_basis_revision:1,

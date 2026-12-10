@@ -168,6 +168,11 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     requireThat(Boolean(originalTask)===Boolean(saved.state.review_task)&&
       (!project||originalTask?.source.kind==="LOCAL_REGISTERED_GIT"&&saved.state.project_scope_sha256===project.scopeDigest),
       "PHASE_WORKER_PARENT_PROJECT_MISMATCH");
+    // 先核验已接受计划和登记版本，再向原件端口读取。Runtime 在登记子 Run 时复查。
+    const savedState=saved.state as unknown as RunState;
+    if(project)requireThat(savedState.identities?.registered_review_profile_sha256===project.profileDigest&&
+      savedState.status==="PLANNED"&&savedState.stop_reason==="SCOPED_PLAN_ACCEPTED",
+      "REGISTERED_PHASE_RESULT_PARENT_NOT_ACCEPTED");
     const port=options.port??new LocalPhaseResultPort(protocol,input.permitReaderDsnFile);
     const grant=await port.bindCurrent({review_run_id:runId,parent_run_id:input.parentRunId,permit_id:input.permitId,
       config_file:input.phaseConfigFile,baseline_sha:input.baselineSha,candidate_sha:input.candidateSha,parent_bundle_digest:saved.bundle_digest,
@@ -179,9 +184,13 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     if(reviewProfile===saasAdmissionClosureProfile) {
       // 初始化凭据前先核验旧任务的停滞和原件。Runtime 注册新 Run 时还会核验完整依据。
       const previous=await lease.parent(phaseResultRunId(input.parentRunId,input.permitId,saasAdmissionReviewProfile));
-      const original=validateBundle(previous.bundle);
+      const original=validateBundle(previous.bundle),state=previous.state as unknown as RunState;
       requireThat(digest(original)===previous.bundle_digest,"PHASE_WORKER_ADMISSION_CLOSURE_SOURCE_CHANGED");
-      validateSaasAdmissionClosurePredecessor(original,previous.state as unknown as RunState,task);
+      requireThat(state.project_scope_sha256===project?.scopeDigest&&(!project||
+        state.identities?.registered_review_profile_sha256===project.profileDigest&&
+        digest(project.admit(original,state.review_task).source)===digest(originalTask?.source)),
+        "PHASE_WORKER_ADMISSION_CLOSURE_PROJECT_CHANGED");
+      validateSaasAdmissionClosurePredecessor(original,state,task);
     }
     if(reviewProfile===mlSettlementFindingReviewProfile) {
       // 定向补评只针对旧模型已经选定准确依据、却遗漏外层原件引用的已停止任务。
