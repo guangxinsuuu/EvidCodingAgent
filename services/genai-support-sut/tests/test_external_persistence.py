@@ -282,10 +282,14 @@ class ExternalPersistenceTests(unittest.TestCase):
             context=context, parent_job=parent, reevaluation_reason="上游资料更新", expected_revision=expected_revision, **changes)
 
     def test_explicit_refresh_freezes_new_facts_and_old_request_keeps_old_job(self):
-        old = self.admit()["job_id"]
+        # J1 已经保存过 OPEN 的商业来源。只用无来源快照，会漏掉更新已有来源字段的回归。
+        initial = {**self.context, "commercial_source": {"source_revision": 11, "coverage": {"status": "OPEN"}}}
+        old = self.admit(context=initial)["job_id"]
+        operation = (self.tenant, self.command["key"], self.command["request_sha"])
+        self.assertEqual(self.store.operation(*operation)["job_id"], old)
         old_snapshot = deepcopy(self.rows("SELECT context FROM egap_support.external_inputs WHERE tenant_id=%s", (self.tenant,))[0]["context"])
         context = deepcopy(self.context)
-        context["commercial_source"] = {"source_revision": 12, "contracts": [{"contract_id": "newly-accepted"}]}
+        context["commercial_source"] = {"source_revision": 12, "coverage": {"status": "SEALED"}}
         new = self.refresh(old, context)
         self.assertEqual(new["assessment_status"], "REEVALUATED")
         self.assertNotEqual(old, new["job_id"])
@@ -293,8 +297,11 @@ class ExternalPersistenceTests(unittest.TestCase):
         row = self.store.delivery(self.tenant, new["job_id"])
         self.assertEqual((row["parent_job_id"], row["reevaluation_reason"]), (old, "上游资料更新"))
         snapshots = self.rows("SELECT context,assessment_source_revision FROM egap_support.external_inputs WHERE tenant_id=%s ORDER BY ticket_revision", (self.tenant,))
-        self.assertEqual(snapshots[0]["context"], old_snapshot)
+        self.assertEqual(snapshots[0]["context"], old_snapshot, "创建 J2 后必须保留 J1 的输入快照")
         self.assertEqual(snapshots[1]["assessment_source_revision"], 12)
+        # DisputeService._submit 先走 operation，命中便提前返回。仅重复 admit 会绕过
+        # 这条实际路径，也看不到 J2 创建后才发生的旧操作键错绑。
+        self.assertEqual(self.store.operation(*operation)["job_id"], old, "普通提交重放须继续指向 J1")
         self.assertEqual(self.admit()["job_id"], old, "原 key 重试必须回原 Job")
         self.assertEqual(self.refresh(old, {**context, "usage": {"units": 999}})["job_id"], new["job_id"], "原刷新 key 不重新读事实")
 
