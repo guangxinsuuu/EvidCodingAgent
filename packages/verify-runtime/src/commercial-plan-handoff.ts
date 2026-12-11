@@ -91,6 +91,7 @@ export function buildCommercialPlanHandoff(snapshot: PhaseReviewSnapshot, expect
   const binding = { ...expected, candidate_epoch: state.candidate_epoch, event_seq: state.event_seq,
     product_binding: bundle.product_binding ?? null, accepted_operation_id: accepted.op.id,
     draft_ref: draft.ref, draft_digest: draft.digest, selection_digest: selection.digest,
+    ...(captured.proposal.payload.draft.control_comparisons ? { control_comparisons: captured.proposal.payload.draft.control_comparisons } : {}),
     normative_assertion: sourceContrastAssertion(bundle, state, selection.diff_ref, selection.capability_ref,
       selection.requirement_ref, selection.observation_field) ?? null,
     origins: [selected.origin, captured.origin, accepted.origin], plan };

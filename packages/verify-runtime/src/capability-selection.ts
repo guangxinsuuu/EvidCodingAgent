@@ -100,6 +100,7 @@ interface RegisteredInputContrast {
   readonly stable_control_values: readonly string[];
   readonly observation_fields: readonly string[];
   readonly preserve_fixture_defaults?: true;
+  readonly observation_member_enums?: Readonly<Record<string, readonly string[]>>;
 }
 
 export function sourceInputContrast(bundle: ReleaseBundle, state: RunState, diffRef: string, capabilityRef: string) {
@@ -168,6 +169,18 @@ export function assessDraftSourceContrast(bundle: ReleaseBundle, state: RunState
     code: "PLAN_CONTRAST_NORMATIVE_ASSERTION_MISMATCH", path: "/payload/draft/expected_value",
     message: "当前主工况已有准确的规则断言。按登记算子和期望值保留验收规则，另行预测 B/C 实际结果。",
   });
+  const memberEnum = draft.observation_field && contrast.observation_member_enums?.[draft.observation_field];
+  if (memberEnum) for (const field of ["expected_baseline", "expected_candidate", "expected_value"] as const) {
+    const raw = draft[field];
+    if (raw === undefined || field === "expected_value" && ["PRESENT", "ABSENT"].includes(draft.operator ?? "")) continue;
+    let values: unknown;
+    try { values = field === "expected_value" && draft.operator === "CONTAINS" ? [raw] : JSON.parse(raw); }
+    catch { continue; } // 类型错误由原绑定器报告。这里核对已编译数组中实际使用的代码。
+    if (Array.isArray(values) && values.some(value => !memberEnum.includes(value))) issues.push({
+      code: "PLAN_OBSERVATION_MEMBER_OUTSIDE_REGISTERED_CODES", path: `/payload/draft/${field}`,
+      message: "此观察应使用已登记的缺项代码或空数组。差异引用、资格状态和解释文字属于各自的字段。",
+    });
+  }
   return issues;
 }
 

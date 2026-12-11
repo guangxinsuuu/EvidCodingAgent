@@ -131,7 +131,7 @@ def same_value(actual, expected) -> bool:
     return type(actual) is type(expected) and actual == expected
 
 
-def compare(plan: dict, outputs: dict, authority: dict | None) -> dict:
+def compare(plan: dict, outputs: dict, authority: dict | None, predictions: dict | None = None) -> dict:
     """独立从实际值计算断言和两类对照关系。复用已登记算子，不采用候选自报的 PASS。"""
     assertions = {}
     forecasts = {}
@@ -164,9 +164,13 @@ def compare(plan: dict, outputs: dict, authority: dict | None) -> dict:
         forecasts[side] = same_value(main, plan["change_relation"]["expected_" + side][assertion["observation_ref"]])
         case_relation[side] = "SAME" if same_value(main, control) else "DIFFERENT"
     stable_control = same_value(outputs["baseline"]["control"][field], outputs["candidate"]["control"][field])
+    comparisons = {"baseline_primary_to_control": case_relation["baseline"], "candidate_primary_to_control": case_relation["candidate"],
+                   "control_between_versions": "SAME" if stable_control else "DIFFERENT"}
     return {"field": assertion["field"], "expectation_source": authority["id"] if authority else "MODEL_DRAFT_ASSERTION",
             "assertions_met": assertions, "forecasts_matched": forecasts, "primary_to_control_relation": case_relation,
             "control_stable_between_versions": stable_control,
+            **({"control_forecasts_matched": {key: value == predictions[key] for key, value in comparisons.items()}}
+               if predictions else {}),
             "scoped_counterexample": bool(authority and assertions["baseline"] and not assertions["candidate"] and stable_control)}
 
 
@@ -194,7 +198,8 @@ def run(approval: dict, approved_digest: str, repository: Path, image: str, expe
                 require(digest(receipt["observed_output"]) == receipt["observation_sha256"]
                         == packet["evidence"]["observation_sha256"][side][condition], "COMMERCIAL_RUN_EVIDENCE_MISMATCH")
                 observed[side][condition] = receipt["observed_output"]
-        require(packet["evidence"]["assessment"] == compare(plan, observed, binding.get("normative_assertion")),
+        require(packet["evidence"]["assessment"] == compare(plan, observed, binding.get("normative_assertion"),
+                binding.get("control_comparisons")),
                 "COMMERCIAL_RUN_EVIDENCE_MISMATCH")
         return {**packet, "reused": True}
     host = verify_image(image, binding["baseline_sha"])
@@ -220,7 +225,8 @@ def run(approval: dict, approved_digest: str, repository: Path, image: str, expe
                               {"observed_output": output, "observation_sha256": digest(output)})
     observations = {"status": "COMMERCIAL_COMPONENT_OBSERVED", "observation_sha256": {
         side: {condition: digest(value) for condition, value in row.items()} for side, row in outputs.items()},
-        "assessment": compare(plan, outputs, binding.get("normative_assertion")), "scope": "ISOLATED_REGISTERED_COMPONENT",
+        "assessment": compare(plan, outputs, binding.get("normative_assertion"), binding.get("control_comparisons")),
+        "scope": "ISOLATED_REGISTERED_COMPONENT",
         "native_business_executed": False, "current_candidate_coverage_updated": False,
         "final_eligible": False, "release_authorized": False}
     packet = {"subject_sha256": digest(subject), "evidence_sha256": digest(observations), "evidence": observations}

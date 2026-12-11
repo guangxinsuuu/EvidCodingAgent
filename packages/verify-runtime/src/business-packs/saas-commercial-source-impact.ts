@@ -4,10 +4,22 @@ import { sha, type Json, type Material, type ReleaseBundle } from "../types.js";
 import { capabilityContract, commercialBaselineReview } from "./saas-support-contracts.js";
 
 const invoiceTypeInput = "commercial_source.invoice_link.native_invoice_kind";
-// 唯一允许变化的是常量集合。其余 guard 继续逐字核对，包括同一行的下一项条件。
-const membershipLine = /^(\s+if link\.get\("native_invoice_kind"\) not in )\{("[A-Z][A-Z0-9_]*"(?:,\s*"[A-Z][A-Z0-9_]*")*)\}( or .+)$/;
+// 仅识别排除式的枚举条件。同一操作数和其余 OR 条件必须逐字保持。
+const enumRejectionTerm = /^(\s+if [^\r\n]+?) (not in|!=) (\{"[A-Z][A-Z0-9_]*"(?:,\s*"[A-Z][A-Z0-9_]*")*\}|"[A-Z][A-Z0-9_]*")( or .+)$/;
 const mappingObservations = ["decision.missing_evidence", "decision.reason_codes", "decision.contract_terms_match",
   "decision.eligibility", "decision.proposed_action"];
+
+/**
+ * 已复核模块在两版间只改 guard 时，缺项代码的定义保持稳定。枚举来自原代码，
+ * 可防止把 diff/规则引用或资格状态当作缺项预测。这里只约束取值类型，不提供哪版会返回什么。
+ */
+function missingEvidenceVocabulary(originalLines: readonly string[]) {
+  const codes = originalLines.flatMap(line => {
+    const entry = /^\s+missing\.append\("([A-Z][A-Z0-9_]*)"\)$/.exec(line);
+    return entry ? [entry[1]!] : [];
+  });
+  return { "decision.missing_evidence": [...new Set(["COMMERCIAL_SOURCE", ...codes])].sort() };
+}
 
 function changedGuardLine(rows: Json[], marker: Json, scope: string): number | undefined {
   const lines = marker.changed_source_lines;
@@ -48,6 +60,19 @@ function singleCommercialGuardChange(structure: Material, bundle: ReleaseBundle,
     baselineStructure: structureSides.base };
 }
 
+/** `!= "X"` 和 `not in {"X"}` 具有相同的枚举拒绝语义。只找发生变化的取值和两版都允许的对照。 */
+function enumGuardContrast(change: NonNullable<ReturnType<typeof singleCommercialGuardChange>>, operand: string, input: string) {
+  const base = enumRejectionTerm.exec(change.baselineGuard), head = enumRejectionTerm.exec(change.candidateGuard);
+  if (!base || !head || base[1] !== head[1] || base[1]!.trim() !== "if " + operand || base[4] !== head[4] ||
+      [base, head].some(parts => (parts[2] === "not in") !== parts[3]!.startsWith("{"))) return;
+  const literals = (part: string) => [...part.matchAll(/"([A-Z][A-Z0-9_]*)"/g)].map(match => match[1]!);
+  const before = new Set(literals(base[3]!)), after = new Set(literals(head[3]!));
+  const domain = (capabilityContract.inputs as Json[]).find(row => row.name === input)?.enum as string[] | undefined;
+  const affected = [...new Set([...before, ...after])].filter(value => before.has(value) !== after.has(value));
+  if (domain && affected.length) return { before, after, affected, distinguishing: domain.filter(value => affected.includes(value)),
+    stable: domain.filter(value => before.has(value) && after.has(value)) };
+}
+
 /**
  * investigatedCapabilityImpacts → 原件对照 → 选择与 PLAN_DRAFT。发票类型集合改变时
  * 保留共享支持的主/对照输入，源分支仍是条件预测，实际资格由独立运行验证。
@@ -56,16 +81,9 @@ export function invoiceKindMembershipImpact(structure: Material, bundle: Release
   const change = singleCommercialGuardChange(structure, bundle);
   if (!change) return;
   const { line, originalLines } = change;
-  const base = membershipLine.exec(change.baselineGuard), head = membershipLine.exec(change.candidateGuard);
-  if (!base || !head || base[1] !== head[1] || base[3] !== head[3]) return;
-  const literals = (value: string) => [...value.matchAll(/"([A-Z][A-Z0-9_]*)"/g)].map(match => match[1]!);
-  const before = new Set(literals(base[2]!)), after = new Set(literals(head[2]!));
-  const domain = (capabilityContract.inputs as Json[]).find(row => row.name === invoiceTypeInput)?.enum as string[] | undefined;
-  if (!domain) return;
-  const affected = [...new Set([...before, ...after])].filter(value => before.has(value) !== after.has(value));
-  if (!affected.length) return;
-  const distinguishing = domain.filter(value => affected.includes(value));
-  const stable = domain.filter(value => before.has(value) && after.has(value));
+  const contrast = enumGuardContrast(change, 'link.get("native_invoice_kind")', invoiceTypeInput);
+  if (!contrast) return;
+  const { before, after, affected, distinguishing, stable } = contrast;
   const appendLine = originalLines.indexOf('        missing.append("RENEWAL_INVOICE_MAPPING")', line) + 1;
   if (appendLine <= line || appendLine > line + 7) return;
   // 只展开变化的集合项。其余短路条件仍来自原代码和具体工况；预测表不替代整个函数的实际值。
@@ -82,6 +100,7 @@ export function invoiceKindMembershipImpact(structure: Material, bundle: Release
     ...(distinguishing.length && stable.length ? { plan_input_contrast: {
       input_name: invoiceTypeInput, distinguishing_values: distinguishing, stable_control_values: stable,
       observation_fields: mappingObservations,
+      observation_member_enums: missingEvidenceVocabulary(originalLines),
       prerequisite: "Hold other inputs fixed. Invoice period, mapping, and other guards must independently allow the changed term to affect the result.",
       source_branch: {
         changed_guard_line: line, effect_line: appendLine,
@@ -130,6 +149,7 @@ export function contractBooleanGuardImpact(structure: Material, bundle: ReleaseB
     plan_input_contrast: {
       input_name: mapping.input, distinguishing_values: affected.map(row => row.input_value),
       stable_control_values: controls.map(row => row.input_value), observation_fields: mapping.observations,
+      observation_member_enums: missingEvidenceVocabulary(originalLines),
       prerequisite: "Keep the linked contract, renewal, payment and other fixture facts fixed so both versions reach this guard.",
       source_branch: { changed_guard_line: line, effect_line: line + 1, changed_term_by_input: rows,
         recorded_branch_body: mapping.branch,
@@ -140,6 +160,19 @@ export function contractBooleanGuardImpact(structure: Material, bundle: ReleaseB
 
 const reconciliationInput = "commercial_source.coverage.reconciliation.matched";
 const reconciliationGuard = /^(\s+if )(reconciliation\.get\("matched"\) is not True or )?(receipt\.get\("service"\) != "lago" or .+)$/;
+const usageObservations = ["decision.missing_evidence", "decision.usage_units", "decision.usage_within_limit"];
+const observedCoverage = "When _coverage_units returns None, _assess records USAGE_COMPLETENESS and leaves usage_units and usage_within_limit unset.";
+
+/** 给用量选测复用 _coverage_units 返回 None 到 _assess 输出的固定消费关系。 */
+function coverageRejection(change: NonNullable<ReturnType<typeof singleCommercialGuardChange>>) {
+  const rejection = change.baselineStructure.find(row => row.kind === "RETURN" && row.expression === "None" &&
+    row.expression_truncated === false && Array.isArray(row.enclosing) && row.enclosing.length === 1 &&
+    (row.enclosing[0] as Json)?.line === change.line && (row.enclosing[0] as Json)?.branch === "IF_TRUE");
+  const consumer = change.originalLines.indexOf("    units = _coverage_units(context, source, event, claim, terms)");
+  if (rejection && consumer >= Number(rejection.line) && change.originalLines[consumer + 3] === "    if units is None:" &&
+      change.originalLines[consumer + 4] === '        missing.append("USAGE_COMPLETENESS")' &&
+      change.originalLines[consumer + 6] === '        result.update(usage_units=str(units), usage_within_limit=units <= maximum)') return rejection;
+}
 
 /**
  * 对账标志的 OR 子句增加或删除时，原函数的 return None 会影响用量缺项和用量值。
@@ -152,18 +185,14 @@ export function reconciliationGuardImpact(structure: Material, bundle: ReleaseBu
   const base = reconciliationGuard.exec(change.baselineGuard), head = reconciliationGuard.exec(change.candidateGuard);
   if (!base || !head || base[1] !== head[1] || base[3] !== head[3] || Boolean(base[2]) === Boolean(head[2]) ||
       !(capabilityContract.inputs as Json[]).some(input => input.name === reconciliationInput && input.type === "boolean")) return;
-  const rejection = change.baselineStructure.find(row => row.kind === "RETURN" && row.expression === "None" &&
-    row.expression_truncated === false && Array.isArray(row.enclosing) && row.enclosing.length === 1 &&
-    (row.enclosing[0] as Json)?.line === change.line && (row.enclosing[0] as Json)?.branch === "IF_TRUE");
-  const consumer = change.originalLines.indexOf("    units = _coverage_units(context, source, event, claim, terms)");
-  if (!rejection || consumer < Number(rejection.line) || change.originalLines[consumer + 3] !== "    if units is None:" ||
-      change.originalLines[consumer + 4] !== '        missing.append("USAGE_COMPLETENESS")' ||
-      change.originalLines[consumer + 6] !== '        result.update(usage_units=str(units), usage_within_limit=units <= maximum)') return;
+  const rejection = coverageRejection(change);
+  if (!rejection) return;
   return { kind: "USAGE_RECONCILIATION_GUARD_CONTRAST", scope: "_coverage_units", requirement_ref: "R3", line: change.line,
     authority: "READ_SOURCE_SYNTAX_ONLY", business_outcome_observed: false, source_body_recallable: true,
     plan_input_contrast: {
       input_name: reconciliationInput, distinguishing_values: ["false"], stable_control_values: ["true"],
-      observation_fields: ["decision.missing_evidence", "decision.usage_units", "decision.usage_within_limit"],
+      observation_fields: usageObservations,
+      observation_member_enums: missingEvidenceVocabulary(change.originalLines),
       preserve_fixture_defaults: true,
       prerequisite: "Use the registered fixture unchanged except for matched. Keep SEALED coverage, event delivery, scope, period, native aggregate and receipt fixed.",
       source_branch: { changed_guard_line: change.line, effect_line: rejection.line, guard_return: "None",
@@ -173,7 +202,29 @@ export function reconciliationGuardImpact(structure: Material, bundle: ReleaseBu
         ],
         when_term_rejects: "If this guard is reached, the term alone makes it return None.",
         otherwise: "The remaining receipt and aggregate checks still apply in both revisions.",
-        direct_observation: "When _coverage_units returns None, _assess records USAGE_COMPLETENESS and leaves usage_units and usage_within_limit unset.",
+        direct_observation: observedCoverage,
       },
+    } };
+}
+
+/** 将有限枚举比较复用于用量收集状态，只投影可区分的输入和原输出关系。 */
+export function coverageStatusMembershipImpact(structure: Material, bundle: ReleaseBundle): Json | undefined {
+  const change = singleCommercialGuardChange(structure, bundle, "_coverage_units");
+  if (!change) return;
+  const input = "commercial_source.coverage.status";
+  const contrast = enumGuardContrast(change, 'coverage.get("status")', input);
+  const rejection = coverageRejection(change);
+  if (!contrast?.distinguishing.length || !contrast.stable.length || !rejection) return;
+  const { before, after, distinguishing, stable } = contrast;
+  return { kind:"COVERAGE_STATUS_MEMBERSHIP_CONTRAST", scope:"_coverage_units", requirement_ref:"R3", line:change.line,
+    authority:"READ_SOURCE_SYNTAX_ONLY", business_outcome_observed:false, source_body_recallable:true,
+    plan_input_contrast: {
+      input_name:input, distinguishing_values:distinguishing, stable_control_values:stable, preserve_fixture_defaults:true,
+      observation_fields:usageObservations, observation_member_enums:missingEvidenceVocabulary(change.originalLines),
+      prerequisite:"Keep the registered fixture's coverage identity, period, events, ledger and receipt fixed except for coverage status.",
+      source_branch:{ changed_guard_line:change.line, effect_line:rejection.line,
+        changed_term_by_input:[...distinguishing,...stable].map(value=>({input_value:value,
+          baseline_term_rejects:!before.has(value),candidate_term_rejects:!after.has(value)})),
+        direct_observation:observedCoverage },
     } };
 }

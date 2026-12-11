@@ -320,6 +320,8 @@ def _accepted_check(ledger: dict, bundle: dict) -> tuple[dict | None, dict]:
             "material_ref":requirement["material_ref"],"request_digest":_H.digest(bundle["review_request"])},
             "forecast":{"baseline":raw["expected_baseline"],"candidate":raw["expected_candidate"],"relation":raw["forecast_relation"]},
             "assertion":{"operator":raw["operator"],"value":raw["expected_value"]},"observation_status":"NOT_EXECUTED","candidate_pass":False}
+        if "control_comparisons" in raw:
+            expected["control_comparisons"] = raw["control_comparisons"]
         if any(item.get("planning_semantics")!=expected for item in (draft,receipt,original[0]["result"])):
             raise ValueError("versioned planning semantics changed")
     elif spec["change_relation"]["claim"] != raw["claim"]:
@@ -432,19 +434,29 @@ def evaluate(prepared: Path, case_id: str, evidence_file: Path) -> dict:
                           "satisfied": _H._assertion(_H._field({"decision": outputs[version]["primary"]}, row["field"]), row["operator"], row["value"])}
                          for version in ("baseline", "candidate") for row in assertions]
     control = compiled["control_relation"]
+    control_comparisons = ledger["run"]["state"]["review_cycle"]["draft"]["proposal"]["payload"]["draft"].get("control_comparisons")
     controls = []
+    field = observed[control["observation_ref"]]
     for version in ("baseline", "candidate"):
-        field = observed[control["observation_ref"]]
         values = [_H._field({"decision": outputs[version][label]}, field) for label in ("primary", "control")]
         actual_relation = "SAME" if _H._same_json_value(*values) else "DIFFERENT"
+        prediction = control_comparisons[version + "_primary_to_control"] if control_comparisons else control["expected_relation"]
         controls.append({"version": version, "actual_relation": actual_relation,
-                         "expected_relation": control["expected_relation"], "matches": actual_relation == control["expected_relation"]})
+                         "expected_relation": prediction, "matches": actual_relation == prediction})
+    control_cross_version = None
+    if control_comparisons:
+        actual_control = [_H._field({"decision": outputs[version]["control"]}, field) for version in ("baseline", "candidate")]
+        actual_relation = "SAME" if _H._same_json_value(*actual_control) else "DIFFERENT"
+        prediction = control_comparisons["control_between_versions"]
+        control_cross_version = {"actual_relation": actual_relation, "expected_relation": prediction,
+                                 "matches": actual_relation == prediction}
     witness = relation_witness(definition, contexts, outputs)
     baseline_assertions = all(row["satisfied"] for row in assertion_results if row["version"] == "baseline")
     candidate_assertions = all(row["satisfied"] for row in assertion_results if row["version"] == "candidate")
     expected_assertion_behavior = baseline_assertions and (not candidate_assertions if definition["relation_kind"] == "BROKEN" else candidate_assertions)
     relation_matches = relation["claim"] == definition["claim"] and relation["requirement_ref"] == definition["requirement"]
-    control_matches = controls[0]["matches"] and (definition["relation_kind"] == "BROKEN" or controls[1]["matches"])
+    control_matches = (all(row["matches"] for row in controls) and control_cross_version["matches"] if control_cross_version
+                       else controls[0]["matches"] and (definition["relation_kind"] == "BROKEN" or controls[1]["matches"]))
     effective = witness and relation_matches and all(row["matches"] for row in predictions) and expected_assertion_behavior and control_matches
     # 保留历史 effective_plan 作为严格预测指标；新增 supported_plan 单独衡量证伪价值。
     # 对保留关系，主/对照的已选观察必须实际不同，拒绝无关的恒真字段。
@@ -453,6 +465,7 @@ def evaluate(prepared: Path, case_id: str, evidence_file: Path) -> dict:
     return {**base_result, "status": "EVALUATED", "compiled_plan_sha256": _H.digest(compiled),
             "contexts_used_without_golden_completion": True, "outputs": outputs, "model_predictions": predictions,
             "assertion_results": assertion_results, "control_results": controls, "relation_witness": witness,
+            **({"control_cross_version": control_cross_version} if control_cross_version else {}),
             "relation_claim_and_rule_match": relation_matches, "expected_assertion_behavior": expected_assertion_behavior,
             "effective_plan": effective,"supported_plan":supported,
             "forecast_all_matched":relation_matches and all(row["matches"] for row in predictions) and control_matches,

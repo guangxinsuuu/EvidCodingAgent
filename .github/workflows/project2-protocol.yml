@@ -74,6 +74,7 @@ jobs:
           pnpm test:verify:python
           pnpm test:registry
           pnpm test:support
+          tools/registry/.venv/bin/python -m unittest discover -s tests/verify_capabilities -q
           PYTHONPATH=tools/ml-inference:tools/platform-boundary tools/product-boundary/.venv/bin/python \
             -m unittest -q test_lease_oracle test_lease_settlement_witness test_invalid_image_oracle test_queue_capacity_trial
           PYTHONPATH=tools/platform-boundary tools/product-boundary/.venv/bin/python \

@@ -53,6 +53,7 @@ export interface DecisionPromptProjection {
 export const boundPlanCloseContextVersion = "BOUND_PLAN_CLOSE_V2";
 export const investigationContextVersion = "INVESTIGATION_NAVIGATION_V1";
 export const capabilityChoiceContextVersion = "CAPABILITY_CHOICE_NAVIGATION_V1";
+export const purePlanContextVersion = "PURE_PLAN_SELECTED_MEASUREMENT_V1";
 export const phaseResultContextVersion = "BOUND_PHASE_RESULT_CONTEXT_V2";
 export const scopedFindingContextVersion = "BOUND_SCOPED_FINDING_CONTEXT_V1";
 export const saasAdmissionFindingContextVersion = "BOUND_SAAS_ADMISSION_FINDING_CONTEXT_V1";
@@ -61,6 +62,7 @@ export const repairRecheckContextVersion = "BOUND_REPAIR_RECHECK_CONTEXT_V1";
 export const wordingReviewContextVersion = "BOUND_WORDING_REVIEW_CONTEXT_V1";
 const phaseResultActions=new Set(["UPDATE_DIRECTION","READ","REPORT_FINDING","CLARIFY","STOP"]);
 const investigationActions=new Set(["UPDATE_DIRECTION","READ","CLARIFY","STOP"]);
+const purePlanningActions = new Set(["PLAN_DRAFT","ACCEPT_PLAN","REOPEN_PLANNING","CLARIFY","STOP"]);
 
 function capabilityNavigation(row:Json):Json {
   const {fixture_inputs,observation_definition,invocation_profiles,...refs}=row;
@@ -148,6 +150,39 @@ export function projectBoundPlanCloseContext(view: Json) {
     receipt: { version: boundPlanCloseContextVersion, full_bytes: fullBytes, projected_bytes: projectedBytes,
       material_gaps_retained: materialGaps.length,clarification_retained:clarify },
   };
+}
+
+/**
+ * 已选纯函数只留当前输出和必要输入定义。默认夹具、源变化、规则回执、重开及澄清范围保持可见。
+ * 需要发现新能力、读取新材料时保留完整视图。原 Schema、context_ref 和账本均沿用完整权威状态。
+ */
+export function projectPurePlanContext(view: Json) {
+  const actions = view.allowed_actions, contracts = view.planning_contracts, current = view.current_selection as Json | undefined;
+  if (!["DRAFT_SELECTED_CAPABILITY", "REVIEW_BOUND_PLAN"].includes(String(view.planning_stage)) ||
+      !Array.isArray(actions) || !actions.some(action => action === "PLAN_DRAFT" || action === "ACCEPT_PLAN") ||
+      actions.some(action => !purePlanningActions.has(action)) || !Array.isArray(contracts) || contracts.length !== 1 || !current) return null;
+  const [contract] = contracts as Json[];
+  if (!contract || contract.execution_mode !== "PURE_FIXTURE" || contract.capability_ref !== current.capability_ref ||
+      !Array.isArray(contract.inputs) || !Array.isArray(contract.outputs)) return null;
+  const measurement = (contract.outputs as Json[]).find(output => output.field === current.observation_field);
+  if (!measurement) return null;
+
+  const investigation = Array.isArray(view.source_investigation) ? (view.source_investigation as Json[])
+    .find(row => row.diff_ref === current.diff_ref) : undefined;
+  const provenImpact = Array.isArray(investigation?.impact_signals) ? (investigation.impact_signals as Json[])
+    .find(row => row.capability_ref === current.capability_ref && row.requirement_ref === current.requirement_ref) : undefined;
+  const contrast = provenImpact?.plan_input_contrast as Json | undefined;
+  const targeted = contrast?.preserve_fixture_defaults === true && Array.isArray(contrast.observation_fields) &&
+    contrast.observation_fields.includes(current.observation_field)
+    ? (contract.inputs as Json[]).find(input => input.name === contrast.input_name) : undefined;
+  const provenance = contract.fixture_provenance as Json | undefined;
+  const { fixture_provenance: _provenance, ...selectedContract } = contract;
+  const projected: Json = { ...view, model_context_projection: purePlanContextVersion, planning_contracts: [{ ...selectedContract,
+    outputs: [measurement], ...(targeted ? { inputs: [targeted] } : {}),
+    ...(provenance ? { fixture_provenance: { authority_scope: provenance.authority_scope, source_commit: provenance.source_commit } } : {}) }] };
+  const fullBytes = Buffer.byteLength(JSON.stringify(view)), projectedBytes = Buffer.byteLength(JSON.stringify(projected));
+  return projectedBytes < fullBytes ? { view: projected, receipt: { version: purePlanContextVersion,
+    full_bytes: fullBytes, projected_bytes: projectedBytes } } : null;
 }
 
 /**

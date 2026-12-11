@@ -29,7 +29,7 @@ import {singlePlanningPrerequisite} from "./investigation-reading.js";
 import { boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
   projectPhaseResultContext, projectRepairRecheckContext, repairRecheckContextVersion, scopedFindingContextVersion,
   saasAdmissionClosureContextVersion,saasAdmissionFindingContextVersion,projectInvestigationContext,investigationContextVersion,
-  projectCapabilityChoiceContext,capabilityChoiceContextVersion } from "./decision-prompt.js";
+  projectCapabilityChoiceContext,capabilityChoiceContextVersion,projectPurePlanContext,purePlanContextVersion } from "./decision-prompt.js";
 import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
 import {observationDefinitionDigest} from "./observation-definitions.js";
 import { phaseUsageFixtureDigest } from "./business-packs/saas-support-phase-fixtures.js";
@@ -132,7 +132,7 @@ export class Runtime {
     for (const path of ["planning-capability-registry.js", "profiled-phase-planning.js",
       "business-packs/saas-support-contracts.js", "business-packs/saas-support-planning.js",
       "source-structure-sides.js", "business-packs/saas-usage-source-impact.js", "business-packs/saas-commercial-source-impact.js",
-      "business-packs/saas-commercial-assertions.js",
+      "business-packs/saas-commercial-assertions.js", "business-packs/saas-commercial-decimal.js",
       "business-packs/saas-support-phase-fixtures.js", "business-packs/saas-reevaluation-admission-evidence.js",
       "business-packs/saas-support-admission-effect.js", "business-packs/ml-inference-planning.js",
       "business-packs/ml-lease-recovery-finding.js", "business-packs/ml-lease-settlement-evidence.js",
@@ -147,6 +147,7 @@ export class Runtime {
       bound_plan_close_context: config.reviewPlanningMode === "DIRECT_DRAFT" ? null : boundPlanCloseContextVersion,
       investigation_context: config.reviewPlanningMode === "DIRECT_DRAFT" ? null : investigationContextVersion,
       capability_choice_context: config.reviewPlanningMode === "DIRECT_DRAFT" ? null : capabilityChoiceContextVersion,
+      pure_plan_context: config.reviewPlanningMode === "DIRECT_DRAFT" ? null : purePlanContextVersion,
       ...(config.planningPrerequisiteReads?{planning_prerequisite_reads:config.planningPrerequisiteReads}:{}),
       model_action_encoding:config.reviewPlanningMode==="DIRECT_DRAFT"?null:modelActionEncoding,
       model_server_profile_sha256:config.model.serverProfileDigest??null,
@@ -812,7 +813,8 @@ export class Runtime {
       const choiceContext=capabilityFirst(s)&&bundle.task_mode==="RELEASE_VERIFICATION"?
         projectCapabilityChoiceContext(view,new Set(selecting?selectionOptions(bundle,s,groundedRequirements(bundle,s))
           .map(option=>option.capability_ref):[])):null;
-      const projectedContext=closeContext??resultContext??recheckContext??(capabilityFirst(s)?projectInvestigationContext(view):null)??choiceContext;
+      const projectedContext=closeContext??resultContext??recheckContext??(capabilityFirst(s)?projectInvestigationContext(view):null)??
+        choiceContext??(capabilityFirst(s)?projectPurePlanContext(view):null);
       const modelView = projectedContext?.view ?? view;
       const recheck=row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.repair_recheck_source;
       const promptProjection=!recheck&&row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.schema_version===2&&capabilityFirst(s)

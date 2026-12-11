@@ -148,6 +148,17 @@ test("v2 布尔和枚举行为必须给准确断言，字段存在不能替代�
     "旧编码的历史语义保持可读，不回写旧评估");
 });
 
+test("用量预测保留准确 Decimal 文本和显式未知，拒绝写入说明文字",()=>{
+  const {claim:_legacy,...base}=draft();
+  const value:PlanDraft={...base,plan_semantics_version:2,forecast_relation:"DIFFERENT",observation_field:"decision.usage_units",
+    operator:"EQUALS",expected_value:"null",expected_baseline:"null",expected_candidate:"9007199254740993.000001"};
+  const compiled=compilePlanDraft(bundle(),proposal(value),authority);
+  assert.equal(compiled.status,"BOUND_PLAN");
+  assert.equal(((compiled.binding!.compiled_plan!.change_relation as Json).expected_candidate as Json).primary,value.expected_candidate);
+  const prose=compilePlanDraft(bundle(),proposal({...value,expected_candidate:"实际结果应与基线相同"}),authority);
+  assert.deepEqual(prose.issues.map(issue=>[issue.code,issue.path]),[["DECIMAL_USAGE_REQUIRED","/payload/draft/expected_candidate"]]);
+});
+
 test("输入非法和未触及diff会定位到草案字段，不能被结构完整掩盖", () => {
   const result = compilePlanDraft(bundle(), proposal({ ...draft(), inputs: [{ name: "commercial_source.contracts.0.acceptance.accepted_at", value: "2026-02-30T00:00:00Z" }], changed_fields: ["not_changed"] }), authority);
   assert.equal(result.status, "NEEDS_REVISION");

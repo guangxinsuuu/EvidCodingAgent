@@ -17,14 +17,25 @@ export function forecastConflictMessage(draft: PlanDraft, same: boolean): string
  * 断言仍由各能力的规则门禁检查；本模块不读取执行结果，也不推导模型应答。
  * 缺少版本的历史提案保持原语义，由旧编译分支继续验证。
  */
-export function assessPlanSemantics(bundle: ReleaseBundle, draft: PlanDraft, allowsPhaseControlForecast=false): {
+export function assessPlanSemantics(bundle: ReleaseBundle, draft: PlanDraft,
+  options: { phaseControlForecast?: boolean; pureControlComparisons?: boolean } = {}): {
   issues: { code: string; path: string; message: string }[]; semantics?: Json;
 } {
   const issues: { code: string; path: string; message: string }[] = [];
   const add = (code: string, field: string, message: string) => issues.push({code,path:"/payload/draft/"+field,message});
   if (draft.phase_control_forecast_version !== undefined &&
-      (!allowsPhaseControlForecast || draft.plan_semantics_version !== 2 || draft.phase_control_forecast_version !== 1))
+      (!options.phaseControlForecast || draft.plan_semantics_version !== 2 || draft.phase_control_forecast_version !== 1))
     add("PLAN_PHASE_CONTROL_FORECAST_UNSUPPORTED","phase_control_forecast_version","此来源和计划版本未安装分开的对照维度");
+  const controls = draft.control_comparisons;
+  if (controls) {
+    if (!options.pureControlComparisons || draft.plan_semantics_version !== 2 || controls.candidate_primary_to_control !== draft.control_relation)
+      add("PLAN_CONTROL_COMPARISONS_UNBOUND", "control_comparisons", "本组关系必须来自同一个 v2 纯函数计划，且与候选的主组/对照关系一致。");
+    const sides = [draft.forecast_relation, controls.baseline_primary_to_control,
+      controls.candidate_primary_to_control, controls.control_between_versions];
+    // 四个观测形成闭合比较。任意三个关系均相等时，余下的关系也必须相等。
+    if (sides.filter(side => side === "SAME").length === 3 && sides.includes("DIFFERENT"))
+      add("PLAN_CONTROL_COMPARISONS_CONFLICT", "control_comparisons", "主组 B/C 以及两版内主组/对照和对照 B/C 的四条关系无法同时成立。");
+  }
   if (draft.plan_semantics_version === undefined) {
     if (draft.forecast_relation !== undefined) add("PLAN_SEMANTICS_VERSION_REQUIRED","plan_semantics_version","显式声明预测语义版本；不能把新字段按旧 claim 解释");
     return {issues};
@@ -39,6 +50,7 @@ export function assessPlanSemantics(bundle: ReleaseBundle, draft: PlanDraft, all
   const semantics = {version:2, requirement_intent:{requirement_ref:requirement?.id,kind:requirement?.kind,
     material_ref:requirement?.material_ref,request_digest:digest(bundle.review_request ?? null)},
     forecast:{baseline:draft.expected_baseline,candidate:draft.expected_candidate,relation:draft.forecast_relation},
+    ...(controls ? { control_comparisons: controls } : {}),
     assertion:{operator:draft.operator,value:draft.expected_value},
     observation_status:"NOT_EXECUTED",candidate_pass:false};
   return {issues,...(issues.length ? {} : {semantics})};

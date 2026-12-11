@@ -23,6 +23,7 @@ SCENARIO = "commercial_unit"
 STAGE = "commercial_unit.evaluate"
 SOURCE_PATH = "services/genai-support-sut/src/genai_support/integrations/commercial.py"
 DATE_TIME = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$")
+DECIMAL_TEXT = re.compile(r"-?[0-9]+(\.[0-9]+)?([Ee][+-]?[0-9]+)?")
 
 
 class FixtureBindingError(ValueError):
@@ -149,6 +150,9 @@ def validate_result(result: dict) -> dict:
             or kind == "number" and type(value) in {int, float} and math.isfinite(value) \
             or kind == "string[]" and isinstance(value, list) and all(isinstance(item, str) for item in value)
         _require(valid, "PRODUCT_OUTPUT_TYPE_INVALID")
+        # 产品接口以文本保留 Decimal 精度，只有真正的数值才可进入独立比较。
+        if name in {"usage_units", "maximum_usage_units"}:
+            _require(DECIMAL_TEXT.fullmatch(value) is not None, "PRODUCT_OUTPUT_DECIMAL_INVALID")
         if "enum" in descriptor:
             _require(value in descriptor["enum"], "PRODUCT_OUTPUT_ENUM_INVALID")
     return {"decision": deepcopy(result), "schema_conformance": "VALID",

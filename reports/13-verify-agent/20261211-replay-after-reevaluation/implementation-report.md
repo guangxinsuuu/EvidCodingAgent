@@ -247,3 +247,13 @@ App 的 Check 准备和派发使用同一个 PR、原复验和重放原件。批
 关闭跨工具的同范围缺口后，真实模型 Run `7662e7a9-a065-4aec-874b-81eba8fd233e` 选了缺失证据字段、`false` 主组与 `true` 对照，并提交 `CONTAINS USAGE_COMPLETENESS`。但两侧预测都写入了源码引用，且其理由将被删除的条件描述成仍存在。Run 在明确接受前停止，交接拒绝。五次调用为 54,894 输入和 2,528 输出 token，账本摘要 `a225b6a7902047a283e85c11ecdbd45ba9f0a1b5001b7b481190d62a3d7488e1`。
 
 用明确标识的人工校准 Provider 另开 Run `d5735bc6-12a0-4209-aaf0-43729648e51d`。真实 LangGraph 与 PostgreSQL 依次登记方向、能力、草案和接受。受信命令从原账本重建准确输入和独立断言，在四个一次性无网络容器中分别加载 B/C 的准确商业模块及两组输入。实测主组只有基线报告 `USAGE_COMPLETENESS`，候选没有该缺项；对照在两版相同。错误批准摘要在派发前被拒。重复命令核对四份原观察与结果摘要，没有新增操作或改写回执。试验绑定 `5700e43098432b92cddf138fc02c76716717ad7501cb8b719b692ea9ef7ca6f3`，实测摘要 `b6700ea8b29ace02e94d76ea6fe953aef7e015e80b29d79c1aaaa7b0f3192e2d`。该范围为隔离组件反例，保持原生系统覆盖和发布资格待验。TypeScript、实际 PostgreSQL、实际 Git 和 Graph 组合回归 161 项通过，商业夹具 Python 回归 12 项通过。
+
+## 用量状态留出与三组预测
+
+新候选 `0b2ff0279331f19addc6dc2b608e5065cee60016` 将用量覆盖可接受状态扩展到 `OPEN`。独立评分清单在提交模型前固定，摘要 `3aa66e8b8936628c2cd5e7514435704b897b06a0af57b6e082651a486f3dcbc4`。隔离试验固定事件、原生回执与账期。B 在 `OPEN` 主组报告 `USAGE_COMPLETENESS`，C 给出可进入人工审核的资格。两侧 `SEALED` 对照一致，独立观察摘要 `4a12d315d36da6569eec0a385eca89d043b2b5fd0788771de46efb814be88350`。
+
+首轮真实 7B Run `ae939460-be0d-4636-8681-41c5128cd0f5` 两次选到直接受影响的 `decision.usage_units`。其草案交换主组与对照，预测值填入说明文字。六次实际调用共 75,292 输入和 3,471 输出 token。接收端保留冲突和一次修正，Run 以 `CHECK_REPAIR_LIMIT` 停止。原账本摘要 `45eb80b7750cdc8bc906e4b49d0b6e9e180f39f2434abf970ac19e21a523f21b`。安装在本机的 14B 对已见 `matched` 案例另跑 Run `fc33377e-f93c-4e2b-8a8b-f69ff788bb14`，前两次调用用量为 17,140 输入及 883 输出 token，第三次在 180 秒超时，调用用量保留为未知。Run 停在 `MODEL_EXECUTION_UNCERTAIN`，尚无实验计划可评估。原账本摘要 `a7ce8f16abf17e0c2edb16a377413eada7551dcf9bde9b88e2ad253d7cef62d7`。
+
+已读源码精确对比单处枚举 guard 与调用关系，允许从登记输入中推导受影响工况与稳定对照。草案需要给出基线主组与对照、候选主组与对照、两版对照的各自预测。接收端拒绝彼此冲突的关系，并限制 Decimal 为精确文本或显式空值、缺项列表为实际消费函数中的业务码。模型视图只展示本轮已选观测和必要输入，原 Schema、完整权威状态、原提案和回执仍由 Runtime 登记。
+
+人工校准 Provider Run `ecea1a1b-8bc1-4e61-945e-2813f745331e` 经真实 Graph、PostgreSQL 和正式交接读取三组预测。隔离容器的四份真实观察逐项验证这些预测并取得同一 R3 反例。第二次命令读回原材料，仍为四份派发。试验绑定 `1c3bf8b22d6dd8f513197a89cb1ec54f2fb93fd0e8c8c80eb337c541bcbbe1c8`，实测摘要 `ef6dda77e4204871d0bc3d5e1aad2002a0aad88fbf47821a1b1d10a1ea3b1e13`。本轮 213 项 TypeScript 与实际 PostgreSQL、Git、LangGraph 组合回归，14 项商业能力 Python 回归全部通过。

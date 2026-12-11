@@ -19,7 +19,7 @@ export function compileProfiledPhasePlan(bundle: ReleaseBundle, proposal: PhaseD
   bindAssertion: BindProfileAssertion, confirmation?: PlanningConfirmation, allowsPhaseControlForecast=false): PlanDraftCompilation {
   const d = proposal.payload.draft;
   const issues: {code:string;path:string;message:string}[] = [];
-  const semantics=assessPlanSemantics(bundle,d,allowsPhaseControlForecast); issues.push(...semantics.issues);
+  const semantics=assessPlanSemantics(bundle,d,{phaseControlForecast:allowsPhaseControlForecast}); issues.push(...semantics.issues);
   const add = (code: string, field: string, message: string) => issues.push({code,path:"/payload/draft/"+field,message});
   if (d.capability_ref !== contract.capability_ref) add("PHASE_CAPABILITY_MISMATCH", "capability_ref", "必须明确选择登记的阶段能力");
   for (const key of ["requirement_ref", "diff_ref", "changed_fields", "inputs", "control_inputs", "observation_field",

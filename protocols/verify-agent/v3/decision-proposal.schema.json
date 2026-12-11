@@ -332,6 +332,16 @@
             "DIFFERENT"
           ]
         },
+        "control_comparisons": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["baseline_primary_to_control", "candidate_primary_to_control", "control_between_versions"],
+          "properties": {
+            "baseline_primary_to_control": { "enum": ["SAME", "DIFFERENT"] },
+            "candidate_primary_to_control": { "enum": ["SAME", "DIFFERENT"] },
+            "control_between_versions": { "enum": ["SAME", "DIFFERENT"] }
+          }
+        },
         "phase_control_forecast_version": {
           "const": 1
         },

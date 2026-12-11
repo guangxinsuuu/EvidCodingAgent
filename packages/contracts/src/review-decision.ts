@@ -74,6 +74,12 @@ export interface PlanDraft {
   readonly expected_baseline?: string;
   readonly expected_candidate?: string;
   readonly control_relation?: "SAME" | "DIFFERENT";
+  /** 纯函数主组与对照可在两版表现不同。三组比较保留为预测，不能写入实际覆盖。 */
+  readonly control_comparisons?: {
+    readonly baseline_primary_to_control: "SAME" | "DIFFERENT";
+    readonly candidate_primary_to_control: "SAME" | "DIFFERENT";
+    readonly control_between_versions: "SAME" | "DIFFERENT";
+  };
   /** 有来源绑定的阶段计划分别记录各版本内的主控关系及对照跨版本的关系。 */
   readonly phase_control_forecast_version?: 1;
   readonly control_reason?: string;

@@ -11,12 +11,13 @@ import { test, type TestContext } from "node:test";
 import { parseReviewDecisionProposal, type ReviewRequest } from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { commercialBaselineReview } from "./business-packs/saas-support-contracts.js";
-import { contractBooleanGuardImpact, invoiceKindMembershipImpact, reconciliationGuardImpact } from "./business-packs/saas-commercial-source-impact.js";
+import { contractBooleanGuardImpact, coverageStatusMembershipImpact, invoiceKindMembershipImpact, reconciliationGuardImpact } from "./business-packs/saas-commercial-source-impact.js";
 import { bindCommercialContrastAssertion } from "./business-packs/saas-commercial-assertions.js";
 import { selectionOptions } from "./capability-selection.js";
 import { assessCapabilityGap } from "./capability-gap.js";
 import { buildCommercialPlanHandoff } from "./commercial-plan-handoff.js";
 import { readPhasePreviewSnapshot } from "./phase-plan-preview.js";
+import { assessPlanSemantics } from "./plan-semantics.js";
 import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { Runtime } from "./runtime.js";
 import {createVerifyServer} from "./server.js";
@@ -697,16 +698,19 @@ test("布尔域只在存在受影响值和稳定对照时收敛到原操作数",
 });
 
 const reconciliationInput = "commercial_source.coverage.reconciliation.matched";
+const reconciliationComparisons = { baseline_primary_to_control: "DIFFERENT", candidate_primary_to_control: "SAME",
+  control_between_versions: "SAME" } as const;
 
-function reconciliationFixture() {
+function usageGuardFixture(beforeTerm='if reconciliation.get("matched") is not True or receipt.get("service")',
+  afterTerm='if receipt.get("service")') {
   const input = bundle();
   const original = input.materials.find(row => row.kind === "BASELINE_SOURCE")!;
   const candidate = input.materials.find(row => row.kind === "CANDIDATE_SOURCE")!;
   const diff = input.materials.find(row => row.kind === "UNTRUSTED_DIFF")!;
-  const prefix = 'reconciliation.get("matched") is not True or ';
-  const line = original.content.split("\n").findIndex(row => row.startsWith("    if " + prefix)) + 1;
-  const before = original.content.split("\n")[line - 1]!, after = before.replace(prefix, "");
-  assert.ok(line > 0);
+  const lines = original.content.split("\n"), line = lines.findIndex(row => row.startsWith("    " + beforeTerm)) + 1;
+  const before = lines[line - 1]!, after = before.replace(beforeTerm, afterTerm);
+  const reject = lines.indexOf("        return None", line) + 1;
+  assert.ok(line > 0 && reject > line);
   candidate.content = original.content.replace(before, after);
   candidate.sha256 = sha(candidate.content);
   diff.content = `--- a/${original.path}\n+++ b/${original.path}\n@@ -${line} +${line} @@\n-${before}\n+${after}\n`;
@@ -716,13 +720,13 @@ function reconciliationFixture() {
     { side: name, changed_source_lines: [line], changes_truncated: false },
     { scope: "_coverage_units", start_line: line - 12, end_line: line + 8 },
     { kind: "IF", line, enclosing: [], expression_truncated: false, expression },
-    { kind: "RETURN", line: line + 4, enclosing: [{ branch: "IF_TRUE", line }], expression_truncated: false, expression: "None" },
+    { kind: "RETURN", line: reject, enclosing: [{ branch: "IF_TRUE", line }], expression_truncated: false, expression: "None" },
   ];
   return withStructure(input, [...side("baseline", before), ...side("candidate", after)]);
 }
 
 test("用量对账只绑定可追溯的直接观察，有额外改动时回到一般影响分析", () => {
-  const { input, structure } = reconciliationFixture();
+  const { input, structure } = usageGuardFixture();
   const impact = reconciliationGuardImpact(structure, input)!;
   const contrast = impact.plan_input_contrast as Json;
   assert.equal(impact.business_outcome_observed, false);
@@ -733,14 +737,32 @@ test("用量对账只绑定可追溯的直接观察，有额外改动时回到�
     input_name: reconciliationInput, distinguishing_values: ["false"] };
   assert.equal(bindCommercialContrastAssertion(input, proof, "decision.usage_within_limit")?.expected_value, "null");
   assert.equal(bindCommercialContrastAssertion(input, proof, "decision.workflow_revision"), undefined);
+  const comparisons = assessPlanSemantics(input, { objective:"对账检查", requirement_ref:"R3", plan_semantics_version:2,
+    forecast_relation:"DIFFERENT", control_relation:"SAME", control_comparisons:{...reconciliationComparisons,
+      baseline_primary_to_control:"SAME"} }, {pureControlComparisons:true});
+  assert.deepEqual(comparisons.issues.map(row=>row.code),["PLAN_CONTROL_COMPARISONS_CONFLICT"]);
   const changed = input.materials.find(row => row.kind === "CANDIDATE_SOURCE")!;
   changed.content = changed.content.replace('missing.append("USAGE_COMPLETENESS")', 'missing.append("OTHER")');
   changed.sha256 = sha(changed.content);
   assert.equal(reconciliationGuardImpact(structure, input), undefined);
 });
 
+test("有限枚举的等价写法不会制造新工况，集合扩展才改变用量状态的主组",()=>{
+  const before='if coverage.get("status") != "SEALED"';
+  const equivalent=usageGuardFixture(before,'if coverage.get("status") not in {"SEALED"}');
+  assert.equal(coverageStatusMembershipImpact(equivalent.structure,equivalent.input),undefined);
+  const expanded=usageGuardFixture(before,'if coverage.get("status") not in {"OPEN", "SEALED"}');
+  const impact=coverageStatusMembershipImpact(expanded.structure,expanded.input)!;
+  const contrast=impact.plan_input_contrast as Json;
+  assert.deepEqual(contrast.distinguishing_values,["OPEN"]);
+  assert.deepEqual(contrast.stable_control_values,["SEALED"]);
+  assert.equal(contrast.preserve_fixture_defaults,true);
+  assert.ok((contrast.observation_fields as string[]).includes("decision.usage_units"));
+  assert.equal(impact.business_outcome_observed,false);
+});
+
 pgTest("用量对账PG：拒绝无关观察和共享输入，保留合法的空值断言与 B/C 预测", async t => {
-  const { input, structure } = reconciliationFixture();
+  const { input, structure } = usageGuardFixture();
   input.planning_contracts!.push(phaseContract);
   (input.catalog.capabilities as Json[]).push({ id:phaseContract.capability_ref, requirement_refs:["R3"], dispatch_enabled:false });
   const read = (ref: string): Reply => view => {
@@ -750,12 +772,15 @@ pgTest("用量对账PG：拒绝无关观察和共享输入，保留合法的空�
   const choose = (observation_field: string) => select({ requirement_ref: "R3", changed_fields: ["matched"], observation_field });
   const plan = (override: boolean) => {
     const shared = override ? [{ name: "billing.total_amount_cents", value: "101" }] : [];
-    return draft({ objective: "核对对账标志未确认时是否错误地产出用量是否达标的结论",
+    const proposal = draft({ objective: "核对对账标志未确认时是否错误地产出用量是否达标的结论",
       inputs: [...shared, { name: reconciliationInput, value: "false" }],
       control_inputs: [...shared, { name: reconciliationInput, value: "true" }],
-      operator: "EQUALS", expected_value: "null", expected_baseline: "null", expected_candidate: "true", control_relation: "SAME",
+      operator: "EQUALS", expected_value: "null", expected_baseline: "null", expected_candidate: "true",
+      control_comparisons:reconciliationComparisons,
       control_reason: "对账已经确认的场景应在两版保持相同。", change_reason: "删除拒绝分支的一项条件可能让未核对的值进入用量限制判定。",
     });
+    delete ((proposal.payload as Json).draft as Json).control_relation;
+    return proposal;
   };
   const initial = { ...direction("对账标志缺失时新版可能误用零值，确认的同一账期作对照。"), requirement_refs: ["R3"] };
   const finish: Reply = view => ({ ...accept(view), requirement_refs: ["R3"] });
@@ -786,6 +811,8 @@ pgTest("用量对账PG：拒绝无关观察和共享输入，保留合法的空�
   const properties = (definition.oneOf as Json[])[0]!.properties as Json;
   assert.deepEqual(properties.expected_value, { const: "null" });
   assert.deepEqual(properties.shared_inputs, { const: [] });
+  assert.ok(properties.control_comparisons);
+  assert.equal(properties.control_relation,undefined);
   assert.deepEqual(((await step(h.runtime, h.runId)).result.issues as Json[]).map(row => row.code),
     ["PLAN_CONTRAST_REQUIRES_FIXED_FIXTURE"]);
   assert.equal((await step(h.runtime, h.runId)).result.status, "BOUND_PLAN");
@@ -803,6 +830,7 @@ pgTest("用量对账PG：拒绝无关观察和共享输入，保留合法的空�
     assert.equal(handoff.status, "COMMERCIAL_PLAN_REVALIDATED");
     assert.equal(handoff.binding.origins.length, 3);
     assert.equal(handoff.execution_authorized, false);
+    assert.deepEqual(handoff.binding.control_comparisons,reconciliationComparisons);
     assert.deepEqual(handoff.binding.plan.assertions, [{ observation_ref: "primary", field: "decision.usage_within_limit",
       operator:"EQUALS", value:null, requirement_ref:"R3" }]);
     assert.throws(()=>buildCommercialPlanHandoff(snapshot,{...expected,candidate_sha:"0".repeat(40)}),
@@ -868,7 +896,8 @@ pgTest("选测实质PG：观察与主对照必须触及变化，拒绝、原提�
     control_inputs: [{ name: invoiceKindInput, value: "RENEWAL" },
       ...(varyOther ? [{ name: "billing.total_amount_cents", value: "101" }] : [])],
     operator: "CONTAINS", expected_value: "RENEWAL_INVOICE_MAPPING", forecast_relation: varyOther ? "SAME" : "DIFFERENT",
-    expected_baseline: varyOther ? [] : ["RENEWAL_INVOICE_MAPPING"], expected_candidate: [],
+    expected_baseline: varyOther ? ["diff:commercial.py"] : ["RENEWAL_INVOICE_MAPPING"],
+    expected_candidate: varyOther ? ["diff:commercial.py"] : [],
     change_reason: "变化点是续期账单类型的集合，不是原申请时间。",
     control_reason: "用登记的续期账单作为两版可接受的发票映射对照。",
   });
@@ -887,10 +916,18 @@ pgTest("选测实质PG：观察与主对照必须触及变化，拒绝、原提�
   assert.deepEqual(pairs.map(pair => pair.properties), [
     {name:{ const:invoiceKindInput },main_value:{ const:"TERMINATION" },control_value:{ enum:["INITIAL","RENEWAL"] }},
   ]);
+  const definition = (schema.$defs as Json).planDraft as Json;
+  const properties = (definition.oneOf as Json[])[0]!.properties as Json;
+  const elements = (properties.expected_baseline as Json).items as Json;
+  assert.ok((elements.enum as string[]).includes("RENEWAL_INVOICE_MAPPING"));
+  assert.ok(!(elements.enum as string[]).includes("diff:commercial.py"));
   const rejection = await step(h.runtime, h.runId);
   assert.equal(rejection.result.status, "NEEDS_REVISION");
   assert.deepEqual((rejection.result.issues as Json[]).map(issue => issue.code),
-    ["PLAN_MAIN_MISSES_EDITED_GUARD", "PLAN_CONTRAST_ALTERS_OTHER_FACTS"]);
+    ["PLAN_MAIN_MISSES_EDITED_GUARD", "PLAN_CONTRAST_ALTERS_OTHER_FACTS",
+      "PLAN_OBSERVATION_MEMBER_OUTSIDE_REGISTERED_CODES", "PLAN_OBSERVATION_MEMBER_OUTSIDE_REGISTERED_CODES"]);
+  assert.deepEqual((rejection.result.issues as Json[]).slice(-2).map(issue => issue.path),
+    ["/payload/draft/expected_baseline", "/payload/draft/expected_candidate"]);
   await h.close(h.runtime);
   const resumed = await h.open();
   const revised = await step(resumed, h.runId);

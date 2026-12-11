@@ -120,6 +120,11 @@ class FixtureContractTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(adapter.FixtureBindingError):
                 adapter.validate_result({**original, key: value})
 
+        with self.assertRaisesRegex(adapter.FixtureBindingError, "PRODUCT_OUTPUT_DECIMAL_INVALID"):
+            adapter.validate_result({**original, "usage_units": "文字说明"})
+        exact = "9007199254740993.000001"
+        self.assertEqual(adapter.validate_result({**original, "usage_units": exact})["decision"]["usage_units"], exact)
+
     def test_public_development_generator_provides_inputs_without_answers_or_execution(self):
         with patch("socket.socket", side_effect=AssertionError("NO_NETWORK")):
             example = development_inputs()

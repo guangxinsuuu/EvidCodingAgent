@@ -4,6 +4,7 @@ import { assessCheckBinding, type CheckBindingAssessment, type InstalledCheckBas
 import { digest, type Json, type ReleaseBundle } from "./types.js";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
 import { assessPlanSemantics, forecastConflictMessage } from "./plan-semantics.js";
+import { commercialDecimalPattern, isCommercialDecimalObservation } from "./business-packs/saas-commercial-decimal.js";
 
 type DraftProposal = Extract<ReviewDecisionProposal, { action_kind: "PLAN_DRAFT" }>;
 type CheckProposal = Extract<DecisionProposal, { action_kind: "CHECK_INTENT" }>;
@@ -118,7 +119,7 @@ export function compilePlanDraft(bundle: ReleaseBundle, proposal: DraftProposal,
   confirmation?: PlanningConfirmation, baselineReview?:InstalledCheckBaselineReview): PlanDraftCompilation {
   const draft = proposal.payload.draft;
   const issues: CheckQualityIssue[] = [];
-  const semantics = assessPlanSemantics(bundle,draft);
+  const semantics = assessPlanSemantics(bundle,draft,{pureControlComparisons:true});
   issues.push(...semantics.issues);
   const add = (code: string, field: string, message: string): void => { issues.push({ code, path: "/payload/draft/" + field, message }); };
   if (draft.phase_stages !== undefined || (draft.capability_ref !== undefined && draft.capability_ref !== authorityContract.capability_ref))
@@ -150,6 +151,15 @@ export function compilePlanDraft(bundle: ReleaseBundle, proposal: DraftProposal,
   if (draft.plan_semantics_version === 2 && output && (output.type === "boolean" || Array.isArray(output.enum)) &&
       draft.operator !== undefined && draft.operator !== "EQUALS")
     add("SCALAR_BEHAVIOR_EXACT_ASSERTION_REQUIRED", "operator", "布尔或枚举业务结果需要 EQUALS 准确值；字段存在或不等于某值不能替代本项行为要求。期望值仍须由规则支持。");
+  if (draft.plan_semantics_version === 2 && isCommercialDecimalObservation(authorityContract, draft.observation_field)) {
+    const decimal = new RegExp(commercialDecimalPattern);
+    for (const field of ["expected_baseline", "expected_candidate", "expected_value"] as const) {
+      const value = draft[field];
+      if (field === "expected_value" && ["PRESENT", "ABSENT"].includes(draft.operator ?? "")) continue;
+      if (value !== undefined && value !== "null" && !decimal.test(value))
+        add("DECIMAL_USAGE_REQUIRED", field, "此输出是精确的十进制字符串。用具体数值或 null，解释文字写在理由字段。");
+    }
+  }
   const fixture = authorityContract["fixture"];
   if (!["id", "capability_ref", "scenario_ref", "stage_ref", "source_ref"].every(key =>
     typeof authorityContract[key] === "string" && (authorityContract[key] as string).length > 0) ||

@@ -6,6 +6,7 @@ import { parseReviewDecisionProposal, reviewDecisionProposalSchema, type ReviewD
 import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { contextRef, contextView } from "./context.js";
+import { projectPurePlanContext } from "./decision-prompt.js";
 import { allowedReviewActions, capabilityFirst, currentPlanReady, currentSelection, expandReviewModelBody,
   reviewModelSchema, reviewObservationBasis, reviewPlanBasis, reviewProposalError, reviewClarificationPolicy, canReviewRetainedPlan } from "./review-profile.js";
 import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
@@ -69,10 +70,11 @@ function selectionBody(pure = false): Json {
 }
 function planBody(pure = false): Json {
   const value = body("PLAN_DRAFT", { draft: { objective: "为选定观察形成主实验及对照", plan_semantics_version: 2, forecast_relation: "DIFFERENT",
-    ...(pure ? {input_encoding:"PAIRED_OVERRIDES_V1", input_contrasts:[{name:"billing.total_amount_cents", main_value:"100", control_value:"101"}], shared_inputs:[]}
-      : {inputs:[{ name: "case", value: "late_usage" }],control_inputs:[{ name: "case", value: "post_claim_usage" }]}),
+    ...(pure ? {input_encoding:"PAIRED_OVERRIDES_V1", input_contrasts:[{name:"billing.total_amount_cents", main_value:"100", control_value:"101"}], shared_inputs:[],
+      control_comparisons:{baseline_primary_to_control:"DIFFERENT",candidate_primary_to_control:"SAME",control_between_versions:"SAME"}}
+      : {inputs:[{ name: "case", value: "late_usage" }],control_inputs:[{ name: "case", value: "post_claim_usage" }],control_relation:"SAME"}),
     ...(pure ? {} : { phase_stages: phaseContract.stages }), operator: "EQUALS", expected_value: "true", expected_baseline: "true", expected_candidate: "false",
-    control_relation: "SAME", control_reason: "两组前提固定，明确区分实验所控制的因素。", change_reason: "按已选择的关系比较基线与候选并保留相反观察。" } });
+    control_reason: "两组前提固定，明确区分实验所控制的因素。", change_reason: "按已选择的关系比较基线与候选并保留相反观察。" } });
   delete value.requirement_refs; delete value.hypothesis_refs; delete value.hypothesis_updates;
   return value;
 }
@@ -488,6 +490,9 @@ test("纯函数数组与数值用原生 JSON；只机械序列化已选输出，
   assert.equal(arrayPlan.expected_baseline, '["RENEWAL_INVOICE_MAPPING"]');
   assert.equal(arrayPlan.expected_candidate, "[]");
   assert.equal(arrayPlan.expected_value, "RENEWAL_INVOICE_MAPPING");
+  assert.equal(arrayPlan.control_relation, "SAME");
+  assert.equal(arrayPlan.control_comparisons?.baseline_primary_to_control, "DIFFERENT");
+  assert.equal(values.control_relation,undefined,"原模型 wire 只生成一次对照关系");
   assert.deepEqual(values.expected_candidate, []);
   values.expected_value = [];
   assert.equal(check(wire), false);
@@ -499,6 +504,10 @@ test("纯函数数组与数值用原生 JSON；只机械序列化已选输出，
   Object.assign((stored.payload as Json).draft as Json, { expected_baseline: arrayPlan.expected_baseline,
     expected_candidate: arrayPlan.expected_candidate, expected_value: arrayPlan.expected_baseline });
   assert.equal((full(arrayFixture, stored) as PlanProposal).payload.draft.expected_candidate, "[]");
+  const legacy = (stored.payload as Json).draft as Json;
+  delete legacy.control_comparisons;
+  legacy.control_relation = "DIFFERENT";
+  assert.equal((full(arrayFixture, stored) as PlanProposal).payload.draft.control_relation,"DIFFERENT");
 
   const numeric = fixture(true);
   select(numeric, true, "decision.elapsed_seconds");
@@ -512,6 +521,33 @@ test("纯函数数组与数值用原生 JSON；只机械序列化已选输出，
   Object.assign(numericValues, { operator: "LESS_THAN", expected_value: null });
   assert.equal(numericCheck(numericWire), false);
   assert.throws(() => full(numeric, numericWire));
+});
+
+test("Decimal 用量采用原业务字符串，原生 Schema 拒绝把说明文字当取值",()=>{
+  const f=fixture(true); select(f,true,"decision.usage_units");
+  const wire=planBody(true), values=(wire.payload as Json).draft as Json;
+  Object.assign(values,{operator:"EQUALS",expected_baseline:"null",expected_candidate:"0E-7",expected_value:"null"});
+  const check=validate(f);
+  assert.equal(check(wire),true,JSON.stringify(check.errors));
+  assert.equal((full(f,wire) as PlanProposal).payload.draft.expected_candidate,"0E-7");
+  values.expected_candidate="返回候选的实际观察";
+  assert.equal(check(wire),false);
+});
+
+test("已选纯函数的模型视图只保留当前观察，仍可查完整权威依据",()=>{
+  const f=fixture(true); select(f,true,"decision.usage_units");
+  const view:Json={...contextView(f.bundle,f.state),allowed_actions:["PLAN_DRAFT","STOP"]};
+  const full=digest(view), projection=projectPurePlanContext(view)!;
+  const tool=(projection.view.planning_contracts as Json[])[0]!;
+  const original=(view.planning_contracts as Json[])[0]!;
+  assert.equal(digest(view),full);
+  assert.deepEqual((tool.outputs as Json[]).map(output=>output.field),["decision.usage_units"]);
+  assert.deepEqual(tool.fixture,original.fixture);
+  assert.deepEqual(projection.view.read_receipts,view.read_receipts);
+  assert.deepEqual(projection.view.source_investigation,view.source_investigation);
+  assert.deepEqual(projection.view.current_selection,view.current_selection);
+  assert.ok(projection.receipt.projected_bytes<projection.receipt.full_bytes);
+  assert.equal(projectPurePlanContext({...view,allowed_actions:["PLAN_DRAFT","READ","STOP"]}),null);
 });
 
 test("原生成对因素绑定真实输入类型；不支持的字段和混合两种编码不能生成",()=>{
