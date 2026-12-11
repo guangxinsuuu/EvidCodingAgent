@@ -121,6 +121,13 @@ export class GitHubReviewStore {
         );
         CREATE INDEX IF NOT EXISTS github_advisory_work ON egap_github_app.advisory_outbox(ready_at,created_at)
           WHERE state IN ('QUEUED','DISPATCHED','UNKNOWN');
+        CREATE TABLE IF NOT EXISTS egap_github_app.r6_evidence_checks (
+          operation_sha256 text PRIMARY KEY, approval_sha256 text NOT NULL UNIQUE, intent jsonb NOT NULL,
+          state text NOT NULL DEFAULT 'DISPATCHED' CHECK (state IN ('DISPATCHED','UNKNOWN','CONFIRMED')),
+          dispatched_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+          check_id text, confirmed_at timestamptz,
+          CHECK ((state='CONFIRMED')=(check_id IS NOT NULL AND confirmed_at IS NOT NULL))
+        );
       `);
     });
   }

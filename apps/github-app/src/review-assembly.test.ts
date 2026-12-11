@@ -164,6 +164,11 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
       assert.equal(observed.check_published,false);
       assert.equal(observed.final_eligible,false);
       assert.doesNotMatch(JSON.stringify(observed), /raw private response/);
+      const draft = { ...snapshot, draft: true };
+      await assert.rejects(prepare(first, draft), /GITHUB_REVIEW_SNAPSHOT_NOT_ADMISSIBLE/);
+      const draftEvidence = await match(audit, { async readPullRequest() { return draft; } });
+      assert.equal(draftEvidence.evidence_digest, evidence);
+      assert.notEqual(draftEvidence.snapshot_sha256, observed.snapshot_sha256);
       await assert.rejects(match({ ...audit, native_qa_subject: { ...audit.native_qa_subject, tenant_id: "different-tenant" } }),
         /GITHUB_NATIVE_R6_SUBJECT_MISMATCH/);
       await assert.rejects(match({ ...audit, scope: { ...audit.scope,

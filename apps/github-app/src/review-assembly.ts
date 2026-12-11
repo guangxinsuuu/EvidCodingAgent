@@ -67,7 +67,7 @@ export class GitHubReleaseAssembler {
         ...(this.#changeIntents ? { change_intents: this.#changeIntents.catalogDigest } : {}) }) });
   }
 
-  /** 部署预览和生产 Worker 共用同一装配，任务身份由各自的入口提供。 */
+  /** 部署预览和生产 Worker 共用同一装配。原生证据核对可读取同仓库 Draft，常规 Worker 仍等 PR 就绪。 */
   async prepare(review: Pick<RegisteredPullRequestReview,"revision"|"scope_sha256"|"profile_sha256"|"snapshot">,
     predecessorRunId: string | null, purpose?: "GITHUB_NATIVE_EVIDENCE_PREVIEW"): Promise<FrozenReviewInputs> {
     const { source, admission, phasePlanning, python, scratchDirectory, installedPlatformCommit } = this.options;
@@ -76,7 +76,8 @@ export class GitHubReleaseAssembler {
     if (registered.kind !== "GITHUB_PULL_REQUEST" || review.scope_sha256 !== this.scope.scope_sha256 ||
         review.profile_sha256 !== this.scope.profile_sha256 || registered.installation_id !== snapshot.installation_id ||
         registered.repository_id !== snapshot.repository_id || !registered.allowed_target_refs.includes(snapshot.target_ref) ||
-        snapshot.state !== "open" || snapshot.draft || snapshot.source_repository_id !== snapshot.repository_id) {
+        snapshot.state !== "open" || (snapshot.draft && purpose !== "GITHUB_NATIVE_EVIDENCE_PREVIEW") ||
+        snapshot.source_repository_id !== snapshot.repository_id) {
       throw new GitHubAppError("GITHUB_REVIEW_SNAPSHOT_NOT_ADMISSIBLE", 409);
     }
     const privateDirectory = await mkdtemp(join(scratchDirectory, "review-"));

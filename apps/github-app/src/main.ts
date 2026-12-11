@@ -18,6 +18,7 @@ import { localGraphDriver } from "./graph-driver.js";
 import { GitHubInbox } from "./inbox.js";
 import { refreshNextPullRequest, type IntakeProject } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
+import { GitHubNativeR6Checks } from "./native-evidence-check.js";
 import { previewNativeR6Evidence, readNativeR6Audit } from "./native-evidence-preview.js";
 import { previewCurrentPhasePlan } from "./phase-preview.js";
 import {auditGitHubFinalChecks,auditGitHubFinalReservation,parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal,
@@ -120,22 +121,26 @@ async function buildAssembler(config:AppConfig,configFilename:string,project:Pro
   return {admission,assembler};
 }
 
+async function openPrCommand(configFile: string, selector: string) {
+  const match = /^([1-9][0-9]{0,19})\/([1-9][0-9]{0,15})$/.exec(selector);
+  if (!match || !Number.isSafeInteger(Number(match[2]))) throw new GitHubAppError("GITHUB_PREVIEW_PR_USAGE", 400);
+  const filename = resolve(configFile), config = await loadAppConfig(filename);
+  const projects = config.projects.filter(project => project.repository.repository_id === match[1]);
+  if (projects.length !== 1) throw new GitHubAppError("GITHUB_PREVIEW_REPOSITORY_NOT_REGISTERED", 409);
+  const project = projects[0]!, pem = await privateText(resolve(dirname(filename), config.app_private_key_file));
+  return { filename, config, project, pullRequest: Number(match[2]), github: new GitHubClient(config.app_id, pem, project.repository) };
+}
+
 /** 三类预览共用同一登记仓库和只读 App 令牌，原生结果还需操作员提供专用审计配置。 */
 async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"="inputs") {
   const argsValid=kind==="r6-evidence"?args.length===6&&args[4]==="--result-config"&&Boolean(args[5]):
     args.length===4;
-  const selector=argsValid&&args[2]==="--pull-request"?/^([1-9][0-9]{0,19})\/([1-9][0-9]{0,15})$/.exec(args[3]!):null;
-  if(args[0]!=="--config"||!selector||!Number.isSafeInteger(Number(selector[2])))
+  if(!argsValid||args[0]!=="--config"||!args[1]||args[2]!=="--pull-request"||!args[3])
     throw new GitHubAppError("GITHUB_PREVIEW_PR_USAGE",400);
-  const filename=resolve(args[1]!),config=await loadAppConfig(filename);
-  const projects=config.projects.filter(project=>project.repository.repository_id===selector[1]);
-  if(projects.length!==1)throw new GitHubAppError("GITHUB_PREVIEW_REPOSITORY_NOT_REGISTERED",409);
-  const project=projects[0]!,pem=await privateText(resolve(dirname(filename),config.app_private_key_file));
-  const github=new GitHubClient(config.app_id,pem,project.repository);
+  const { filename, config, project, pullRequest, github } = await openPrCommand(args[1], args[3]);
   const scratchDirectory=await mkdtemp(join(tmpdir(),"egap-pr-preview-"));
   try {
     const {admission,assembler}=await buildAssembler(config,filename,project,github,scratchDirectory);
-    const pullRequest=Number(selector[2]);
     if(kind==="inputs") {
       process.stdout.write(JSON.stringify(await previewPullRequest(assembler,github,pullRequest))+"\n");
       return;
@@ -152,6 +157,44 @@ async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"="inputs"
       process.stdout.write(JSON.stringify(await previewCurrentPhasePlan(inbox,github,admission,assembler.scope,pullRequest))+"\n");
     } finally {await inbox.close();}
   } finally {await rm(scratchDirectory,{recursive:true,force:true});}
+}
+
+/** 仅操作员命令可触发 R6 Check，Webhook 与模型均无法提供批准摘要或提交 Check 内容。 */
+async function nativeR6Check(args: string[]) {
+  const [mode, ...rest] = args;
+  const usage = () => new GitHubAppError("GITHUB_NATIVE_R6_CHECK_USAGE", 400);
+  if (mode !== "prepare" && mode !== "publish" && mode !== "reconcile") throw usage();
+  let values;
+  try {
+    values = parseArgs({ args: rest, strict: true, allowPositionals: false, options: {
+      config: { type: "string" }, "pull-request": { type: "string" }, "result-config": { type: "string" },
+      "approval-sha256": { type: "string" },
+    } }).values;
+  } catch { throw usage(); }
+  const { config: path, "pull-request": selector, "result-config": resultFile, "approval-sha256": approval } = values;
+  if (!path || !selector || (mode === "reconcile" ? resultFile !== undefined : !resultFile) ||
+      (mode === "prepare" ? approval !== undefined : !approval || !/^[a-f0-9]{64}$/.test(approval))) throw usage();
+  const { filename, config, project, pullRequest, github } = await openPrCommand(path, selector);
+  const inbox = new GitHubInbox(await privateText(resolve(dirname(filename), config.database_url_file)));
+  try {
+    const checks = new GitHubNativeR6Checks(inbox, github, { app_id: config.app_id, pull_request: pullRequest,
+      installation_id: project.repository.installation_id, repository_id: project.repository.repository_id,
+      scope_sha256: projectAdmission(project, github.repositoryUrl).scopeDigest });
+    if (mode === "reconcile") {
+      const result = await checks.reconcile(approval!);
+      process.stdout.write(JSON.stringify(result) + "\n");
+      if (result.remote_observation !== "READBACK_VERIFIED") process.exitCode = 2;
+      return;
+    }
+    const scratch = await mkdtemp(join(tmpdir(), "egap-r6-check-"));
+    try {
+      const { assembler } = await buildAssembler(config, filename, project, github, scratch);
+      const evidence = await previewNativeR6Evidence(assembler, github, pullRequest, () => readNativeR6Audit(resolve(resultFile!)));
+      const result = mode === "prepare" ? await checks.prepare(evidence) : await checks.publish(evidence, approval!);
+      process.stdout.write(JSON.stringify(result) + "\n");
+      if (mode === "publish" && !result.check_published) process.exitCode = 2;
+    } finally { await rm(scratch, { recursive: true, force: true }); }
+  } finally { await inbox.close(); }
 }
 
 /** 配置前先核对精确的安装范围。只读 PEM 文件，输出可填入 projects[].repository 的公开身份。 */
@@ -431,6 +474,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if(argv[0]==="preview-pr")return previewPr(argv.slice(1));
   if(argv[0]==="preview-qa")return previewPr(argv.slice(1),"qa");
   if(argv[0]==="preview-r6-evidence")return previewPr(argv.slice(1),"r6-evidence");
+  if(argv[0]==="r6-evidence-check")return nativeR6Check(argv.slice(1));
   if(argv[0]==="final-preview")return finalPreview(argv.slice(1));
   if(argv[0]==="final-qualification")return finalPreview(argv.slice(1),"qualify");
   if(argv[0]==="final-check-audit")return finalPreview(argv.slice(1),"audit-checks");

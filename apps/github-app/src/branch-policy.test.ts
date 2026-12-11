@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {generateKeyPairSync} from "node:crypto";
 import {test} from "node:test";
 import {assessActiveFinalBranchRules,auditFinalBranchProtection} from "./branch-policy.js";
-import {advisoryCheckName,GitHubClient,protectedFinalCheckName} from "./github.js";
+import {advisoryCheckName,GitHubClient,protectedFinalCheckName,r6EvidenceCheckName} from "./github.js";
 
 function required(context:string,source:number|null,strict:boolean,rulesetId=42) {
   return {type:"required_status_checks",ruleset_id:rulesetId,parameters:{strict_required_status_checks_policy:strict,
@@ -17,8 +17,9 @@ test("策略预检要求准确的 Final 名称与发布者，识别误选 adviso
   assert.equal(result.check_published,false);assert.equal(result.release_authorized,false);
   assert.equal(result.bypass_actors,"NOT_AUDITED");assert.equal(result.classic_branch_protection,"NOT_AUDITED");
   assert.deepEqual(assessActiveFinalBranchRules([],"100",mode).issues,["FINAL_REQUIRED_CHECK_NOT_OBSERVED"]);
-  assert.deepEqual(assessActiveFinalBranchRules([eligible,required(advisoryCheckName,100,true)],"100",mode).issues,
-    ["ADVISORY_SELECTED_AS_REQUIRED"]);
+  for(const advisory of [advisoryCheckName,r6EvidenceCheckName])
+    assert.deepEqual(assessActiveFinalBranchRules([eligible,required(advisory,100,true)],"100",mode).issues,
+      ["ADVISORY_SELECTED_AS_REQUIRED"]);
   for(const unexpected of [null,-1,101])assert.deepEqual(assessActiveFinalBranchRules([
     eligible,required(protectedFinalCheckName,unexpected,true,43)],"100",mode).issues,["FINAL_CHECK_APP_SOURCE_MISMATCH"]);
   assert.deepEqual(assessActiveFinalBranchRules([required(protectedFinalCheckName,100,false)],"100",mode).issues,

@@ -61,6 +61,7 @@ export function parsePullRequestSnapshot(
 }
 
 export interface AdvisoryCheck {
+  readonly kind?: "R6_EVIDENCE";
   readonly external_id: string;
   readonly candidate_sha: string;
   readonly title: string;
@@ -79,7 +80,20 @@ export type GitHubPullRequestMergeProof=GitHubDeliveryProof & {
 };
 
 export const advisoryCheckName = "EvidCodingAgent / Review advisory";
+export const r6EvidenceCheckName = "EvidCodingAgent / R6 evidence advisory";
 export const protectedFinalCheckName = "EvidCodingAgent / Final";
+export const isAdvisoryCheckName = (name: unknown) => name === advisoryCheckName || name === r6EvidenceCheckName;
+
+/** 原生证据等待人员审阅。GitHub 会将 neutral 计入可合并结果，范围内观测使用 action_required。 */
+function advisoryCheckIdentity(check: AdvisoryCheck) {
+  const native = check.kind === "R6_EVIDENCE";
+  const prefix = native ? "egap-r6-evidence:" : "egap-advisory:";
+  if ((check.kind !== undefined && !native) || !check.external_id.startsWith(prefix) ||
+      !/^[a-f0-9]{64}$/.test(check.external_id.slice(prefix.length)))
+    throw new GitHubAppError("ADVISORY_CHECK_INVALID");
+  return native ? { name: r6EvidenceCheckName, conclusion: "action_required" } :
+    { name: advisoryCheckName, conclusion: "neutral" };
+}
 const protectedFinalSummary="Protected Final verification recorded for the exact tested commit.";
 type FinalDispatchStart=Extract<Awaited<ReturnType<ProtectedFinalReleaseApprovals["beginPreparedCheck"]>>,{status:"FINAL_CHECK_DISPATCH_STARTED"}>;
 type InstallationToken = { token: string; expiry: number };
@@ -547,19 +561,20 @@ export class GitHubClient implements ProductGitSource {
 
   /** 仅发布咨询检查。固定名称与资格检查分开；尚未验证的项目永不会写 success。 */
   async createAdvisoryCheck(check: AdvisoryCheck): Promise<string> {
-    if (!/^egap-advisory:[0-9a-f]{64}$/.test(check.external_id) || !sha.test(check.candidate_sha) ||
+    const identity = advisoryCheckIdentity(check);
+    if (!sha.test(check.candidate_sha) ||
         check.title.length < 1 || check.title.length > 180 || Buffer.byteLength(check.summary) > 8192)
       throw new GitHubAppError("ADVISORY_CHECK_INVALID");
     const value = await this.requestJson(`${this.#repositoryPath}/check-runs`, await this.token("checks"), "POST", {
-      name: advisoryCheckName, head_sha: check.candidate_sha, external_id: check.external_id,
-      status: "completed", conclusion: "neutral", output: { title: check.title, summary: check.summary },
+      ...identity, head_sha: check.candidate_sha, external_id: check.external_id,
+      status: "completed", output: { title: check.title, summary: check.summary },
     });
     return this.checkReceipt(value, check);
   }
 
   /** UNKNOWN 按原 App、提交、检查名与外部操作身份对账，使用独立的 Checks read 令牌。 */
   async findAdvisoryCheck(check: AdvisoryCheck): Promise<string | null> {
-    const rows=await this.commitCheckRows(check.candidate_sha,advisoryCheckName);
+    const rows=await this.commitCheckRows(check.candidate_sha,advisoryCheckIdentity(check).name);
     const matches=rows.filter(row=>row.external_id===check.external_id);
     if(matches.length>1)throw new GitHubAppError("GITHUB_CHECK_LOOKUP_AMBIGUOUS",502);
     return matches.length?this.checkReceipt(matches[0],check):null;
@@ -648,10 +663,11 @@ export class GitHubClient implements ProductGitSource {
   }
 
   private checkReceipt(value: unknown, expected: AdvisoryCheck): string {
+    const identity = advisoryCheckIdentity(expected);
     if (!object(value) || !object(value.app) || !object(value.output) ||
-        githubNumericId(value.app.id) !== this.#appId || value.name !== advisoryCheckName ||
+        githubNumericId(value.app.id) !== this.#appId || value.name !== identity.name ||
         value.head_sha !== expected.candidate_sha || value.external_id !== expected.external_id ||
-        value.conclusion !== "neutral" || value.status !== "completed" ||
+        value.conclusion !== identity.conclusion || value.status !== "completed" ||
         value.output.title !== expected.title || value.output.summary !== expected.summary)
       throw new GitHubAppError("GITHUB_CHECK_RECEIPT_MISMATCH", 502);
     return githubNumericId(value.id);

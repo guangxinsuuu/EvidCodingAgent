@@ -77,9 +77,12 @@ export async function previewNativeR6Evidence(assembler: GitHubReleaseAssembler,
   }
 
   // 原生审计有独立延时。目标分支或候选在此期间变化时，旧证据只留作历史。
-  if (snapshotDigest(snapshot) !== snapshotDigest(await github.readPullRequest(pullRequest)))
+  const snapshotSha = snapshotDigest(snapshot);
+  if (snapshotSha !== snapshotDigest(await github.readPullRequest(pullRequest)))
     throw new GitHubAppError("GITHUB_PR_SNAPSHOT_MOVED", 409);
+  if (task.source.kind !== "GITHUB_PULL_REQUEST") throw new GitHubAppError("GITHUB_NATIVE_R6_SUBJECT_MISMATCH", 409);
   return { status: "GITHUB_CURRENT_R6_OBSERVATION_MATCHED", source: task.source, comparison: task.comparison,
+    snapshot_sha256: snapshotSha, scope_sha256, profile_sha256,
     evidence_origin: "INDEPENDENT_LOCAL_NATIVE_QA", requirement_ref: requirement.id, obligation_ref: scope.obligation_ref,
     scoped_verdict: verdict, rule_sha256: rule.sha256, review_run_id: scope.review_run_id, evidence_digest: scope.evidence_digest,
     current_candidate_coverage_updated: false, check_published: false, final_eligible: false, release_authorized: false } as const;

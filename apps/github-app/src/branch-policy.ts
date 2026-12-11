@@ -1,6 +1,6 @@
 import {GitHubAppError} from "./errors.js";
 import {digest} from "@egap/verify-runtime/review-inputs";
-import {advisoryCheckName,protectedFinalCheckName,type GitHubClient} from "./github.js";
+import {isAdvisoryCheckName,protectedFinalCheckName,type GitHubClient} from "./github.js";
 
 export type FinalTargetMode="PULL_REQUEST_TEST_MERGE"|"MERGE_GROUP";
 const object=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==="object"&&!Array.isArray(value);
@@ -32,7 +32,7 @@ export function assessActiveFinalBranchRules(rules:readonly unknown[],appId:stri
   }
   const finalChecks=checks.filter(check=>check.context===protectedFinalCheckName);
   const issues:string[]=[];
-  if(checks.some(check=>check.context===advisoryCheckName))issues.push("ADVISORY_SELECTED_AS_REQUIRED");
+  if(checks.some(check=>isAdvisoryCheckName(check.context)))issues.push("ADVISORY_SELECTED_AS_REQUIRED");
   if(!finalChecks.length)issues.push("FINAL_REQUIRED_CHECK_NOT_OBSERVED");
   else if(finalChecks.some(check=>check.app_id!==appId))issues.push("FINAL_CHECK_APP_SOURCE_MISMATCH");
   if(queue!==(mode==="MERGE_GROUP"))issues.push("FINAL_TARGET_MODE_DIFFERS_FROM_ACTIVE_RULES");
@@ -71,7 +71,7 @@ function classicView(value:unknown){
   const contexts=object(checks)&&Array.isArray(checks.contexts)?checks.contexts:[];
   const appChecks=object(checks)&&Array.isArray(checks.checks)?checks.checks.filter(object):[];
   return {status:"CLASSIC_PROTECTION_OBSERVED",enforce_admins:value.enforce_admins.enabled,
-    references_advisory_check:contexts.includes(advisoryCheckName)||appChecks.some(check=>check.context===advisoryCheckName)};
+    references_advisory_check:contexts.some(isAdvisoryCheckName)||appChecks.some(check=>isAdvisoryCheckName(check.context))};
 }
 
 /** 生效规则 → 原 ruleset 与经典保护 → 再读生效规则。结果描述当时可见的规则范围。 */
