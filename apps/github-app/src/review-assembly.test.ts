@@ -182,7 +182,7 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
         native_qa_subject: { schema_version: 1, kind: "LOCAL_NATIVE_QA_READBACK", tenant_id: selected.task.tenant_id,
           project_id: selected.task.project_id, product_id: profile.product, repository_url: url, business_pack: selected.task.business_pack,
           observation_field: "new_job_created", rule_material_ref: rule.material_ref, rule_sha256: rule.sha256 } };
-      const match = (original = audit, reader = { async readPullRequest() { return snapshot; } }) =>
+      const match = (original: Record<string, unknown> = audit, reader = { async readPullRequest() { return snapshot; } }) =>
         previewNativeR6Evidence(first, reader, snapshot.pull_request, async () => original);
       const observed = await match();
       assert.equal(observed.status,"GITHUB_CURRENT_R6_OBSERVATION_MATCHED");
@@ -205,6 +205,21 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
       await assert.rejects(match({ ...audit, native_qa_subject: { ...audit.native_qa_subject, rule_sha256: "0".repeat(64) } }),
         /GITHUB_NATIVE_R6_REQUIREMENT_MISMATCH/);
       await assert.rejects(match({ ...audit, pending_reconciliation: true }), /GITHUB_NATIVE_R6_ORIGINALS_UNSETTLED/);
+      // 原生修复结果可读回自己的 PR，仍须核对关闭许可、原 PR 和注册项目的独立指纹。
+      const githubAudit = { ...audit, status: "GITHUB_NATIVE_REPAIR_FOLLOWUP_AUDITED", execution_permission_now: "REVOKED",
+        scope: { ...audit.scope, read_status: "NATIVE_RECHECK_ORIGINALS_VERIFIED" },
+        repair_dispatch: { reviewed_object_digest: "c".repeat(64) },
+        native_qa_subject: { ...audit.native_qa_subject, schema_version: 2, kind: "GITHUB_R6_NATIVE_QA_READBACK",
+          original_pr: selected.task.source, profile_sha256: first.projectProfileSha256 } };
+      assert.equal((await match(githubAudit)).repair_review_ref, githubAudit.repair_dispatch.reviewed_object_digest);
+      await assert.rejects(match({ ...githubAudit, execution_permission_now: "ACTIVE" }),
+        /GITHUB_NATIVE_R6_ORIGINALS_UNSETTLED/);
+      await assert.rejects(match({ ...githubAudit, native_qa_subject: { ...githubAudit.native_qa_subject,
+        original_pr: { ...selected.task.source, pull_request: 6 } } }), /GITHUB_NATIVE_R6_SUBJECT_MISMATCH/);
+      await assert.rejects(match({ ...githubAudit, native_qa_subject: { ...githubAudit.native_qa_subject,
+        profile_sha256: first.scope.profile_sha256 } }), /GITHUB_NATIVE_R6_SUBJECT_MISMATCH/);
+      await assert.rejects(match({ ...githubAudit, scope: { ...githubAudit.scope,
+        closure: { ...githubAudit.scope.closure, candidate_sha: target } } }), /GITHUB_NATIVE_R6_CLOSURE_MISMATCH/);
       let nativeReads=0;
       await assert.rejects(match(audit,{ async readPullRequest() {
         return nativeReads++===0?snapshot:{ ...snapshot, target_sha: baseline };

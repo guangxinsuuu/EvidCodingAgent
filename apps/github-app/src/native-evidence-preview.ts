@@ -18,11 +18,15 @@ function record(value: unknown): Json {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
 }
 
-/** 操作员选择已安装的审查配置。子进程当次重验持久账本和原生 QA，入口只开放 audit。 */
-export async function readNativeR6Audit(configFile: string): Promise<Json> {
+/** 操作员固定 Worker 类型。每次读取从持久账本和独立 QA 重建原件，浏览器和模型不能选择来源。 */
+export async function readNativeR6Audit(configFile: string, source: "local" | "github" = "local"): Promise<Json> {
   try {
-    const { stdout } = await exec(process.execPath, [recheckWorker, "audit", "--config", configFile],
-      { cwd: root, env: { PATH: process.env["PATH"], LANG: "C.UTF-8" }, timeout: 25_000, maxBuffer: 1_048_576 });
+    const command = source === "github" ? [fileURLToPath(new URL("../../../tools/product-boundary/.venv/bin/python", import.meta.url)),
+      fileURLToPath(new URL("../../../tools/platform-boundary/github_r6_recheck_readback.py", import.meta.url)), "--config", configFile] :
+      [process.execPath, recheckWorker, "audit", "--config", configFile];
+    const { stdout } = await exec(command[0]!, command.slice(1),
+      { cwd: root, env: { PATH: process.env["PATH"], LANG: "C.UTF-8", PYTHONNOUSERSITE: "1", PYTHONDONTWRITEBYTECODE: "1" },
+        timeout: 25_000, maxBuffer: 1_048_576 });
     return record(JSON.parse(stdout));
   } catch {
     throw new GitHubAppError("GITHUB_NATIVE_R6_SOURCE_UNAVAILABLE", 503);
@@ -43,9 +47,13 @@ export async function previewNativeR6Evidence(assembler: GitHubReleaseAssembler,
   const source = record(audit.native_qa_subject), scope = record(audit.scope);
   const cases = record(audit.qa_observations);
   const verdict = scope.verdict;
-  if (audit.status !== "HISTORICAL_REPAIR_RECHECK_AUDITED" || audit.run_status !== "STOPPED" ||
+  const githubRepair = audit.status === "GITHUB_NATIVE_REPAIR_RECHECK_AUDITED" || audit.status === "GITHUB_NATIVE_REPAIR_FOLLOWUP_AUDITED";
+  const closed = githubRepair ? audit.execution_permission_now === "REVOKED" && scope.read_status === "NATIVE_RECHECK_ORIGINALS_VERIFIED" &&
+    typeof scope.permit_id === "string" && runId.test(scope.permit_id) : audit.status === "HISTORICAL_REPAIR_RECHECK_AUDITED" &&
+    audit.run_status === "STOPPED" && scope.read_status === "REPAIR_RECHECK_READ_COMPLETE" && scope.remaining_materials === 0;
+  if (!closed ||
       audit.pending_reconciliation !== false || audit.business_executed !== false || audit.final_eligible !== false ||
-      audit.release_authorized !== false || scope.read_status !== "REPAIR_RECHECK_READ_COMPLETE" || scope.remaining_materials !== 0 ||
+      audit.release_authorized !== false ||
       (verdict !== saasR6RecheckVerdict.preserved && verdict !== saasR6RecheckVerdict.needsReview) || scope.status !== verdict ||
       scope.full_coverage !== false || scope.final_eligible !== false || scope.release_authorized !== false ||
       typeof scope.review_run_id !== "string" || !runId.test(scope.review_run_id) ||
@@ -54,12 +62,16 @@ export async function previewNativeR6Evidence(assembler: GitHubReleaseAssembler,
     throw new GitHubAppError("GITHUB_NATIVE_R6_ORIGINALS_UNSETTLED", 409);
   }
   const closure = record(scope.closure);
-  if (verdict === saasR6RecheckVerdict.preserved && (closure.business_verdict !== verdict ||
+  if ((githubRepair || verdict === saasR6RecheckVerdict.preserved) && (closure.business_verdict !== verdict ||
       closure.candidate_sha !== snapshot.candidate_sha || closure.permit_id !== scope.permit_id ||
       closure.evidence_digest !== scope.evidence_digest || closure.release_authorized !== false))
     throw new GitHubAppError("GITHUB_NATIVE_R6_CLOSURE_MISMATCH", 409);
 
-  if (source.schema_version !== 1 || source.kind !== "LOCAL_NATIVE_QA_READBACK" || source.tenant_id !== task.tenant_id ||
+  // 修复的实物必须已成为同一 PR 的 head，并且目标仍和原批准一致。相同树或不同 PR 的原件不能借用。
+  const sourceMatches = githubRepair ? source.schema_version === 2 && source.kind === "GITHUB_R6_NATIVE_QA_READBACK" &&
+    source.profile_sha256 === assembler.projectProfileSha256 && digest(source.original_pr ?? null) === digest(task.source) :
+    source.schema_version === 1 && source.kind === "LOCAL_NATIVE_QA_READBACK";
+  if (!sourceMatches || source.tenant_id !== task.tenant_id ||
       source.project_id !== task.project_id || source.product_id !== "evid-support" ||
       bundle.product_binding?.schema_version !== 2 || source.repository_url !== bundle.product_binding.repository_url ||
       digest(source.business_pack ?? null) !== digest(task.business_pack) ||
@@ -82,9 +94,11 @@ export async function previewNativeR6Evidence(assembler: GitHubReleaseAssembler,
     throw new GitHubAppError("GITHUB_PR_SNAPSHOT_MOVED", 409);
   if (task.source.kind !== "GITHUB_PULL_REQUEST") throw new GitHubAppError("GITHUB_NATIVE_R6_SUBJECT_MISMATCH", 409);
   const reviewedObject = record(audit.repair_dispatch).reviewed_object_digest;
+  const reviewRef = typeof reviewedObject === "string" && sha256.test(reviewedObject) ? reviewedObject : null;
+  if (githubRepair && !reviewRef) throw new GitHubAppError("GITHUB_NATIVE_R6_WORKBENCH_REVIEW_UNBOUND", 409);
   return { status: "GITHUB_CURRENT_R6_OBSERVATION_MATCHED", source: task.source, comparison: task.comparison,
     snapshot_sha256: snapshotSha, scope_sha256, profile_sha256,
-    repair_review_ref: typeof reviewedObject === "string" && sha256.test(reviewedObject) ? reviewedObject : null,
+    repair_review_ref: reviewRef,
     evidence_origin: "INDEPENDENT_LOCAL_NATIVE_QA", requirement_ref: requirement.id, obligation_ref: scope.obligation_ref,
     scoped_verdict: verdict, rule_sha256: rule.sha256, review_run_id: scope.review_run_id, evidence_digest: scope.evidence_digest,
     current_candidate_coverage_updated: false, check_published: false, final_eligible: false, release_authorized: false } as const;

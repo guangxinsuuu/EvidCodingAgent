@@ -44,6 +44,9 @@ export class GitHubReleaseAssembler {
   readonly #template: ReviewRequest;
   readonly #changeIntents?: GitHubChangeIntents;
 
+  /** 独立复验使用项目注册身份。PR 请求模板与变更意图另有自己的准入指纹。 */
+  get projectProfileSha256() { return this.options.admission.profileDigest; }
+
   constructor(private readonly options: ReviewAssemblyOptions) {
     const { source, admission, request, phasePlanning, installedPlatformCommit } = options;
     const repository = admission.profile.repository;

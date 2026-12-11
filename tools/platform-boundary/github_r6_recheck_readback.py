@@ -31,7 +31,8 @@ def audit_recheck(controller, permit_id):
     result = read_closed_recheck(controller, permit_id)
     source, subject = controller.subject["source"], controller.subject
     predecessor = subject.get("prior_recheck")
-    obligation = subject["retained_obligation"]
+    obligation, project = subject["retained_obligation"], subject["project"]
+    task, assertion = controller.origin["task"], obligation["acceptance_assertion"]
     fingerprint = digest(result)
     materials, rows = [], []
     for side in SIDES:
@@ -62,6 +63,13 @@ def audit_recheck(controller, permit_id):
             "execution_permission_now": "REVOKED",
             "pending_reconciliation": False, "scope": scope,
             "repair_dispatch": {key: subject[key] for key in ("reviewed_object_digest", "attempt_id", "dispatch_id")},
+            # App 用原 PR 权限、登记项目和同一规则片段匹配当前候选。仅公开摘要，原业务数据留在 QA 域。
+            "native_qa_subject": {"schema_version": 2, "kind": "GITHUB_R6_NATIVE_QA_READBACK",
+                "tenant_id": project["tenant_id"], "project_id": project["project_id"],
+                "profile_sha256": project["profile_digest"], "business_pack": project["business_pack"],
+                "product_id": "evid-support", "repository_url": controller.repository, "original_pr": task["source"],
+                "rule_material_ref": assertion["source_material_ref"], "rule_sha256": assertion["source_fragment_sha256"],
+                "observation_field": obligation["observation_field"]},
             "qa_observations": {"main_case": obligation["main_case"], "control_case": obligation["control_case"], "rows": rows},
             "business_executed": False, "final_eligible": False, "release_authorized": False}
 

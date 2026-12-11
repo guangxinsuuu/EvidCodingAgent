@@ -174,7 +174,8 @@ async function openPrCommand(configFile: string, selector: string) {
 async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"|"native-phase-result"|"native-repair-draft"|"native-repair-brief"="inputs") {
   const repair = kind === "native-repair-draft" || kind === "native-repair-brief";
   const readsNative = kind === "native-phase-result" || repair;
-  const argsValid=kind==="r6-evidence"?args.length===6&&args[4]==="--result-config"&&Boolean(args[5]):
+  const argsValid=kind==="r6-evidence"?args.length===6&&
+    (args[4]==="--result-config"||args[4]==="--github-result-config")&&Boolean(args[5]):
     readsNative ? (repair ? args.length === 12 && args[10] === "--finding-ref" &&
       scopedFindingRef.test(args[11] ?? "") : args.length === 10) &&
       args[4]==="--native-config"&&Boolean(args[5])&&
@@ -193,7 +194,7 @@ async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"|"native-
     if(kind==="r6-evidence") {
       const resultFile=resolve(args[5]!);
       process.stdout.write(JSON.stringify(await previewNativeR6Evidence(assembler,github,pullRequest,
-        ()=>readNativeR6Audit(resultFile)))+"\n");
+        ()=>readNativeR6Audit(resultFile,args[4]==="--github-result-config"?"github":"local")))+"\n");
       return;
     }
     // QA 读取现有 App/Runtime 账本。查询不迁移数据库、创建审查、启动模型或写 Check。
@@ -261,12 +262,15 @@ async function nativeR6Check(args: string[]) {
   try {
     values = parseArgs({ args: rest, strict: true, allowPositionals: false, options: {
       config: { type: "string" }, "pull-request": { type: "string" }, "result-config": { type: "string" },
+      "github-result-config": { type: "string" },
       "approval-sha256": { type: "string" }, "webhook-url": { type: "string" }, delivery: { type: "string" },
     } }).values;
   } catch { throw usage(); }
   const { config: path, "pull-request": selector, "result-config": resultFile, "approval-sha256": approval,
-    "webhook-url": webhookUrl, delivery } = values;
-  if (!path || !selector || (readback ? resultFile !== undefined : !resultFile) ||
+    "github-result-config": githubResultFile, "webhook-url": webhookUrl, delivery } = values;
+  const evidenceFile = githubResultFile ?? resultFile;
+  if (!path || !selector || (readback ? evidenceFile !== undefined : !evidenceFile ||
+      (githubResultFile !== undefined && resultFile !== undefined)) ||
       (mode === "prepare" ? approval !== undefined : !approval || !/^[a-f0-9]{64}$/.test(approval))) throw usage();
   if (mode === "audit" ? !webhookUrl || !delivery || !/^[1-9][0-9]{0,19}$/.test(delivery) :
     webhookUrl !== undefined || delivery !== undefined) throw usage();
@@ -291,7 +295,8 @@ async function nativeR6Check(args: string[]) {
     const scratch = await mkdtemp(join(tmpdir(), "egap-r6-check-"));
     try {
       const { assembler } = await buildAssembler(config, filename, project, github, scratch);
-      const evidence = await previewNativeR6Evidence(assembler, github, pullRequest, () => readNativeR6Audit(resolve(resultFile!)));
+      const evidence = await previewNativeR6Evidence(assembler, github, pullRequest,
+        () => readNativeR6Audit(resolve(evidenceFile!), githubResultFile ? "github" : "local"));
       const result = mode === "prepare" ? await checks.prepare(evidence) : await checks.publish(evidence, approval!);
       process.stdout.write(JSON.stringify(result) + "\n");
       if (mode === "publish" && !result.check_published) process.exitCode = 2;
