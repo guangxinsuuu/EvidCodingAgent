@@ -97,7 +97,8 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
   if(Boolean(reviewed.brief.follow_up)!==followUpContext)
     throw new Error("REPAIR_FOLLOWUP_PROVIDER_CONTEXT_MISMATCH");
   if(restoreFollowUp&&!reviewed.continuation_of)throw new Error("REPAIR_CONTINUATION_PRIOR_OUTCOME_REQUIRED");
-  const verifiedBehavior=reviewed.brief.recheck.behavior_context;
+  // 后续通道的业务观察来自 latest.recurrence。原反例上下文仍随批准存证，编码器本轮只消费 C1 复验。
+  const verifiedBehavior=followUpContext?undefined:reviewed.brief.recheck.behavior_context;
   const checkedScope=usesCheckedScopeContext(provider.sourceContext);
   if(Boolean(verifiedBehavior)!==(checkedScope||provider.sourceContext===observedContractRepairContext))
     throw new Error("REPAIR_BEHAVIOR_PROVIDER_CONTEXT_MISMATCH");
