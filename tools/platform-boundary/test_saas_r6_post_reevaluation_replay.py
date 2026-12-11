@@ -1,10 +1,15 @@
 """独立校验新阶段的输入、失败归类和历史试验边界。"""
 from copy import deepcopy
+from hashlib import sha256
+import json
+from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 import saas_r6_post_reevaluation_replay as trial
+from saas_r6_post_reevaluation_originals import ReplayLedgerReader
 
 
 SCOPE = {"tenant_id": "t", "customer_id": "customer", "subscription_id": "subscription", "invoice_id": "invoice",
@@ -86,6 +91,40 @@ class PostReplayTests(unittest.TestCase):
             with self.assertRaisesRegex(Exception, "R6_POST_REPLAY_FRESH_TRIAL_REQUIRED"):
                 trial.PostReevaluationReplay(SimpleNamespace())
         phase.ledger.register_experiment.assert_not_called()
+
+    def test_readback_rejects_replaced_database_result_and_envelope_from_other_operation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder).resolve()
+            evidence = path / "execution-evidence"
+            evidence.mkdir()
+            value = {"observed": True}
+            fingerprints = {name + "_sha256": "a" * 64 for name in ("candidate", "configuration", "inputs")}
+            binding = {**fingerprints, "experiment_id": "trial", "operation_id": "own", "operation_key": "observe",
+                       "request_sha256": trial.digest({})}
+            original = evidence / "result.json"
+            operation = {**binding, "request": {}, "result": value, "status": "COMPLETED",
+                         "kind": "OBSERVE_POST_REPLAY_STATE", "effect": "READ"}
+
+            def publish(envelope):
+                raw = json.dumps({**envelope, "label": "result", "payload": value}).encode()
+                original.write_bytes(raw)
+                original.chmod(0o600)
+                operation["evidence_refs"] = [{"label": "result", "path": str(original),
+                                              "bytes": len(raw), "sha256": sha256(raw).hexdigest()}]
+
+            reader = ReplayLedgerReader.__new__(ReplayLedgerReader)
+            reader.directory = path
+            reader.experiments = {"trial": fingerprints}
+            reader.operations = {("trial", "observe"): operation}
+            publish(binding)
+            self.assertEqual(reader.completed("trial", "observe", "OBSERVE_POST_REPLAY_STATE", "READ"), operation)
+            operation["result"] = {"observed": False}
+            with self.assertRaisesRegex(Exception, "R6_POST_REPLAY_RESULT_IS_NOT_ORIGINAL"):
+                reader.completed("trial", "observe", "OBSERVE_POST_REPLAY_STATE", "READ")
+            operation["result"] = value
+            publish({**binding, "operation_id": "other"})
+            with self.assertRaisesRegex(Exception, "R6_POST_REPLAY_ORIGINAL_OPERATION_MISMATCH"):
+                reader.completed("trial", "observe", "OBSERVE_POST_REPLAY_STATE", "READ")
 
 
 if __name__ == "__main__":
