@@ -9,7 +9,10 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 import github_approved_phase as controller
+import phase_action_settlement as recovery
 from execution_permits import PermitError, sql
+from experiment_ledger import ExperimentLedger
+from phase_evidence import EvidenceError, digest
 from test_phase_review import fixture
 
 
@@ -93,6 +96,84 @@ class GitHubNativePhaseTests(TestCase):
                     entry.verified_plan(binding)
             with self.assertRaisesRegex(PermitError, "GITHUB_NATIVE_PHASE_ARCHIVE_CONFLICT"):
                 entry._seal_authority(active | {"authority": wrong})
+
+    @skipUnless(os.getenv("EGAP_VERIFY_TEST_DATABASE_URL"), "disposable PostgreSQL fixture required")
+    def test_revoked_permit_recovers_only_the_original_committed_operation(self):
+        dsn = os.environ["EGAP_VERIFY_TEST_DATABASE_URL"]
+        with TemporaryDirectory() as name:
+            folder = Path(name).resolve()
+            entry, approved, sides, qa = installation_fixture(folder)
+            suffix = uuid4().hex[:12]
+            basis = sides["candidate"]["basis"]
+            basis["experiment_id"] = "github_recovery_" + suffix
+            directory = folder / basis["experiment_id"]
+            Path(entry.phase["candidate"]["directory"]).rename(directory)
+            entry.phase["candidate"]["directory"] = str(directory)
+            entry.phase["experiment_dsn_file"] = str(folder / "writer.private")
+            reader = folder / "observer.private"
+            reader.touch(mode=0o600)
+            reader.write_text(dsn)
+            current = entry._handoff(approved)
+            entry.store = controller.GitHubPhasePermits(dsn, Mock(return_value=current),
+                                                        schema="phase_review_permits_test_" + suffix)
+            binding = entry._pair(current, sides, qa)
+            key, kind, effect = "post_claim_usage.reevaluate", "PRODUCT_REQUEST", "WRITE"
+            request = {"operation_key": "exact-synthetic-intake"}
+            ledger = ExperimentLedger(dsn, directory / "execution-evidence", schema="independent_phase_ledger")
+            experiment = basis["experiment_id"]
+            ledger.register_experiment(experiment, candidate=basis["candidate"], configuration=basis, inputs={"seed": "lab-only"})
+            try:
+                store = entry.store
+                permit = store.admit(binding, actor_ref=entry.phase["actor_ref"], limits=entry.phase["limits"],
+                                     ttl_seconds=entry.phase["ttl_seconds"])["id"]
+                action = store.reserve(permit, experiment, key, pool="product_requests", descriptor={
+                    "kind": kind, "effect": effect, "request_digest": digest(request), "basis_digest": digest(basis)})
+                store.begin_dispatch(permit, action["id"])
+                store.revoke(permit, actor_ref=entry.phase["actor_ref"])
+                store.read_active_authority.side_effect = AssertionError("恢复不得消费当前执行权")
+                history = approved | {"status": "GITHUB_PR_PHASE_NATIVE_APPROVAL_HISTORICAL", "approval_current_status": "REVOKED"}
+                observer = Mock(snapshot=store.snapshot, experiment_snapshot=lambda exp: recovery.read_snapshot(dsn, exp))
+                with (patch.object(entry, "_read_authority", return_value=history) as read_authority,
+                      patch.object(recovery, "experiment_locks", return_value=nullcontext()),
+                      patch.object(recovery, "CompletionReader", return_value=observer)):
+                    def settle():
+                        return recovery.settle_action(entry, permit, action["id"], reader_dsn_file=reader)
+
+                    self.assertEqual(settle()["status"], "ORIGINAL_RESULT_UNCONFIRMED")
+                    self.assertEqual(store.snapshot(permit)["permit"]["used"]["reconciliation"], 0)
+
+                    with self.assertRaisesRegex(EvidenceError, "DISTINCT_READER_REQUIRED"):
+                        recovery.settle_action(entry, permit, action["id"], reader_dsn_file=Path(entry.phase["experiment_dsn_file"]))
+                    # 试验端已提交的原操作完成，许可端的进程在回执结算前中断。
+                    send = Mock(return_value={"status": 202, "job_id": "synthetic-job"})
+                    completed = ledger.execute(experiment, key, kind=kind, effect=effect, request=request, callback=send)
+                    original = Path(completed["evidence_refs"][0]["path"])
+                    raw = original.read_bytes()
+                    original.write_bytes(raw + b"\n")
+                    with self.assertRaisesRegex(EvidenceError, "EVIDENCE_CHANGED"):
+                        settle()
+                    original.write_bytes(raw)
+                    with patch.object(store, "record_outcome", side_effect=RuntimeError("crash before permit receipt")):
+                        with self.assertRaisesRegex(RuntimeError, "crash before permit receipt"):
+                            settle()
+                    self.assertEqual(settle()["status"], "ORIGINAL_PHASE_ACTION_SETTLED")
+                    self.assertEqual(settle()["status"], "ORIGINAL_PHASE_ACTION_SETTLED")
+                after = store.snapshot(permit)
+                self.assertEqual(after["permit"]["used"]["reconciliation"], 0)
+                self.assertEqual(after["permit"]["status"], "REVOKED")
+                self.assertEqual(len(after["actions"]), 1)
+                self.assertEqual(len([row for row in after["events"] if row["kind"] == "COMPLETED"]), 1)
+                self.assertEqual(after["actions"][0]["receipt"]["phase_operation_id"], completed["operation_id"])
+                self.assertEqual(after["actions"][0]["status"], "COMPLETED")
+                send.assert_called_once()
+                archive = entry._archive_file(binding["plan_binding_digest"])
+                self.assertTrue(all(call.args == (archive,) for call in read_authority.call_args_list))
+            finally:
+                with entry.store.connect() as connection:
+                    connection.execute("DELETE FROM independent_phase_ledger.operation_events WHERE experiment_id=%s", (experiment,))
+                    connection.execute("DELETE FROM independent_phase_ledger.operations WHERE experiment_id=%s", (experiment,))
+                    connection.execute("DELETE FROM independent_phase_ledger.experiments WHERE experiment_id=%s", (experiment,))
+                    connection.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(entry.store.schema)))
 
     @skipUnless(os.getenv("EGAP_VERIFY_TEST_DATABASE_URL"), "disposable PostgreSQL fixture required")
     def test_authority_change_between_reserve_and_dispatch_cannot_send_an_action(self):

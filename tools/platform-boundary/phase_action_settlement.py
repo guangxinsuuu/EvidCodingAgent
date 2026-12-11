@@ -5,7 +5,15 @@ from pathlib import Path
 
 from guarded_phase import step_pool
 from phase_evidence import MAX_EVIDENCE_BYTES, digest, read_private, read_snapshot, require
+from phase_result_reader import PhasePermitReader
 from phase_review import SIDES, experiment_locks
+
+
+class CompletionReader(PhasePermitReader):
+    """许可回读经父类核对角色权限。同一个连接身份读取实验，避免二次加载凭据。"""
+
+    def experiment_snapshot(self, experiment_id):
+        return read_snapshot(self._dsn, experiment_id)
 
 
 def completed_original(ledger, expected, action, directory):
@@ -47,10 +55,11 @@ def completed_original(ledger, expected, action, directory):
             "evidence_refs": op["evidence_refs"]}
 
 
-def settle_action(controller, permit_id, action_id):
+def settle_action(controller, permit_id, action_id, *, reader_dsn_file=None):
     """已登记安装 → 原许可 → 精确动作 → 原业务回执 → 同一许可动作完成。
 
     双方均有派发屏障。只写原许可的结算事件，撤销与 UNKNOWN 历史继续保留。
+    GitHub 入口用单独的只读身份核对原许可和实验账本。既有本机入口可继续用原连接。
     不能读取原结果时仍由操作员调查，整个入口不连接候选或执行 QA。
     """
     with experiment_locks(controller.phase):
@@ -74,8 +83,17 @@ def settle_action(controller, permit_id, action_id):
                 action["pool"] == step_pool(action["operation_key"], descriptor["kind"], descriptor["effect"]),
                 "PHASE_SETTLEMENT_DESCRIPTOR_CHANGED")
         directory = Path(controller.phase[side]["directory"])
-        dsn = read_private(Path(controller.phase["experiment_dsn_file"]), limit=16384).decode().strip()
-        receipt = completed_original(read_snapshot(dsn, expected["experiment_id"]), expected, action, directory)
+        writer_file = Path(controller.phase["experiment_dsn_file"])
+        if reader_dsn_file is not None:
+            require(reader_dsn_file.is_absolute() and reader_dsn_file != writer_file, "PHASE_SETTLEMENT_DISTINCT_READER_REQUIRED")
+            reader = CompletionReader(reader_dsn_file)
+            observed = reader.snapshot(permit_id)
+            require(observed["permit"] == permit and action in observed["actions"], "PHASE_SETTLEMENT_READER_SCOPE_CHANGED")
+            original = reader.experiment_snapshot(expected["experiment_id"])
+        else:
+            dsn = read_private(writer_file, limit=16384).decode().strip()
+            original = read_snapshot(dsn, expected["experiment_id"])
+        receipt = completed_original(original, expected, action, directory)
         status = "ORIGINAL_RESULT_UNCONFIRMED"
         if receipt:
             # 原令牌与规则资料可能在读取本地原件期间失效。落原回执之前再次核验绑定。

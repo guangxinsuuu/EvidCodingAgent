@@ -14,6 +14,7 @@
 
 - App 本地集成测试 34 项通过。测试实际执行 PostgreSQL 账本、Git 装配、LangGraph 和本地 HTTP，GitHub 与验证模型在集成测试中使用固定替身。新的回流测试保留真实 `false`、用 `null` 表示缺失，拒绝父输入错配和读取期间的目标换版。
 - 原生准入按专用 PostgreSQL 测试覆盖派发前换版、QA 决定失效和撤回后的原回执结算。准入提交 `24e39f6` 的远端检查成功。[Project 2 Protocol](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/48728658009)
+- 回流提交 `9a76dbd` 的远端检查成功。[Project 2 Protocol](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/48730425910)
 - 私有客服仓库仍待 ProofGateAgent 获得选定仓库访问与正确签名 Webhook。真实远端 PR/Check 接入和发布资格继续按各自门槛执行。
 
 ## 真实客服实验
@@ -33,3 +34,9 @@ App 使用重建的原件返回 `GITHUB_CURRENT_PHASE_RESULT_MATCHED`，并在�
 - 实验 Run `830be9a9-e0bb-469e-8091-07ea5edeb339`
 - 结果摘要 `0cc6636f32e5147bc7370020cba4dabe8dedf4d3e231da7254af0bdc02134ac6`
 - 本机私有记录位于 `artifacts/phase-experiments/20261211-r6-native-pair-5a772d8788/`。两侧实验容器验收后暂停，数据库和 QA 原件已保留。
+
+## 原许可动作恢复
+
+`github_phase_completion_recovery.py` 接收固定许可和原动作 ID，使用 GitHub 历史审批核对与共用结算器。独立 SELECT 身份先验证原许可、动作与实验账本。原生业务动作已提交且结果原件完整时，按原动作补登记同一完成回执。缺少已完成原件时保留未确认状态。恢复入口只结算本地账本，派发和 QA 额度随原许可保留。
+
+18 项 Python 准入、回流及结算测试全部通过。隔离 PostgreSQL 验证了许可撤回、原件变化、结算前中断和幂等回放。另对上述真实 C0 的重新评估动作重复调用恢复入口。模拟 PR 换版与许可撤回后仍能核对原回执，业务动作、QA 检查、许可事件数与额度均保持原值。
