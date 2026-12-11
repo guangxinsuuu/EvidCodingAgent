@@ -1,5 +1,5 @@
 /** 受信 Worker 的窄装配 API；不导出数据库 Store 或模型派发权限。 */
-export {validateBundle,digest} from "./types.js";
+export {validateBundle,digest,RuntimeError} from "./types.js";
 export type {ReleaseBundle,Material,Json} from "./types.js";
 export {validateConfirmation} from "./planning-confirmation.js";
 export type {PlanningConfirmation} from "./planning-confirmation.js";
@@ -23,3 +23,4 @@ export {repairRecheckReadStatus,validateRepairRecheckSource,repairRecheckDiagnos
   isRepairRecheckDiagnostic,isSaasRepairRecheck,isSaasRepairRecheckResult,type RepairRecheckPredecessor,type RepairRecheckProtocol,type RepairRecheckReviewBundle,
   type RepairRecheckSourceBinding,type RepairRecheckSourcePort} from "./repair-recheck-source.js";
 export {buildRetainedPhasePlanReview,buildPhasePlanForQAReview,type PhaseReviewSnapshot} from "./phase-handoff.js";
+export { buildGitHubPhasePlanPreview, readPhasePreviewSnapshot } from "./phase-plan-preview.js";

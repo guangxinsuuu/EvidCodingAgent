@@ -9,6 +9,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { digest, installedBusinessPack, ProjectReviewAdmission, Runtime } from "@egap/verify-runtime";
 import { createVerifyServer } from "@egap/verify-runtime/server";
+import type { Json } from "@egap/verify-runtime/review-inputs";
 import { GitHubAppError } from "./errors.js";
 import { advisoryReport } from "./advisory-report.js";
 import type { AdvisoryCheck, GitHubPullRequestSnapshot } from "./github.js";
@@ -16,6 +17,7 @@ import { localGraphDriver } from "./graph-driver.js";
 import { GitHubInbox } from "./inbox.js";
 import { refreshNextPullRequest } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
+import { previewCurrentPhasePlan } from "./phase-preview.js";
 import { GitHubPublicationStore } from "./publication-store.js";
 import { publishNextAdvisory } from "./publication-worker.js";
 import { GitHubReleaseAssembler,previewPullRequest,type ReviewAssemblyOptions } from "./review-assembly.js";
@@ -29,7 +31,8 @@ const databaseUrl = process.env["EGAP_GITHUB_TEST_DATABASE_URL"];
 const graphPython = process.env["EGAP_GITHUB_TEST_GRAPH_PYTHON"];
 
 const appProjects=[
-  {product:"evid-support",pack:"saas-support",revision:"local-advisory.v5",repo:"33",url:"https://github.com/guangxinsuuu/EvidSupportSUT.git",file:"src/refund_fixture.py"},
+  {product:"evid-support",pack:"saas-support",revision:"local-advisory.v5",repo:"33",url:"https://github.com/guangxinsuuu/EvidSupportSUT.git",
+    file:"src/genai_support/integrations/persistence.py"},
   {product:"ml-inference",pack:"ml-inference",repo:"34",url:"https://github.com/example-team/ml-inference-fixture.git",
     file:"src/inference_service/worker/queue.py"},
 ] as const;
@@ -178,11 +181,24 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
         state: "open", draft: false, candidate_sha: candidate, target_sha: target,
         target_ref: "refs/heads/main", source_repository_id: profile.repo }, baseline, () => fetchCount - callsBefore);
     });
+    if (profile.product === "evid-support") await t.test("原 PR 阶段计划通过只读 QA 预览，版本和安装变化失效",
+      { skip: !databaseUrl || !graphPython }, async () => {
+      const installation = String(randomInt(1000, 2 ** 31 - 1));
+      const installed = new ProjectReviewAdmission({ ...admission.profile, repository: { kind: "GITHUB_PULL_REQUEST",
+        installation_id: installation, repository_id: profile.repo, repository_url: url, allowed_target_refs: ["refs/heads/main"] } });
+      const planned = new GitHubReleaseAssembler({ ...options, admission: installed, phasePlanning: true, request: { ...options.request,
+        requirements: [{ id: "R6", kind: "PRESERVE", statement: "Preserve explicit reassessment when facts change.",
+          material_ref: "rule:R6", authority: "LOCAL_CALIBRATION", status: "CONFIRMED_LOCAL", owner_ref: "test-owner" }] } });
+      const callsBefore = fetchCount;
+      await runLocalReview(planned, installed, { installation_id: installation, repository_id: profile.repo,
+        pull_request: randomInt(1000, 2 ** 31 - 1), source_repository_id: profile.repo, state: "open", draft: false,
+        candidate_sha: candidate, target_sha: target, target_ref: "refs/heads/main" }, baseline, () => fetchCount - callsBefore, true);
+    });
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
 async function runLocalReview(assembler: GitHubReleaseAssembler, admission: ProjectReviewAdmission,
-  original: GitHubPullRequestSnapshot, newTarget: string, assemblies: () => number): Promise<void> {
+  original: GitHubPullRequestSnapshot, newTarget: string, assemblies: () => number, planPhase = false): Promise<void> {
   const inbox = new GitHubInbox(databaseUrl!);
   const reviews = new GitHubReviewStore(inbox);
   const publications = new GitHubPublicationStore(inbox);
@@ -196,9 +212,12 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
       res.end(JSON.stringify({ models: [{ name: "github-test-model", digest: "4".repeat(64) }] }));
       return;
     }
-    for await (const _chunk of req) { /* 从真实 Runtime 消费请求，再返回已登记的协议响应。 */ }
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk);
     modelRequests++;
-    const action = { action_kind: "STOP", payload: { reason: "The release request has no approved verification requirements." },
+    const wire = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    const context = JSON.parse(wire.messages[1].content).context_view as Json;
+    const action = planPhase ? phaseDecision(context, modelRequests) : { action_kind: "STOP", payload: { reason: "The release request has no approved verification requirements." },
       expected_information: "Record the missing requirements for a person to review.", rationale: "No rule was supplied.",
       hypothesis_refs: [], hypothesis_updates: [], requirement_refs: [], evidence_refs: [], decision_frame: {
         unresolved_questions: [{ id: "q:scope", question: "Which requirement should the change preserve?",
@@ -217,7 +236,10 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
       leaseCurrent:reviews.runtimeLeaseCurrent.bind(reviews) } });
   const runtimeServer = createVerifyServer(runtime);
   const secret = "local-signed-webhook-for-graph-integration";
-  const receiver = createGitHubApp({ inbox, webhookSecret: secret, isInstalledProject: () => true });
+  const receiver = createGitHubApp({ inbox, webhookSecret: secret, isInstalledProject: () => true,
+    lifecycle: { registeredRepositories: installation => installation === original.installation_id ? [original.repository_id] : [],
+      recordRemoval: (delivery, repos) => reviews.recordInstallationRemoval(delivery, repos) } });
+  const removalId = randomUUID();
   let moveOnCheckLookup=false;
   const github = {
     async readPullRequest(number: number) { assert.equal(number, snapshot.pull_request); return snapshot; },
@@ -264,7 +286,7 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
     };
     const tokenKey = randomBytes(32), lifetime = new AbortController();
     const plan = (drive: typeof graph) => planNextReview(reviews, new Map([[profile, { assembler, github, runtime, graph: drive,
-      limits: { model_calls: 4, reads: 1, no_progress: 2, plan_repairs: 0 } }]]), tokenKey, lifetime.signal);
+      limits: { model_calls: planPhase ? 7 : 4, reads: planPhase ? 3 : 1, no_progress: 2, plan_repairs: 0 } }]]), tokenKey, lifetime.signal);
     const first = await enqueue();
     assert(await plan(interrupted));
     assert.equal((await runtime.reconcileProjection(first.run_id))["status"], "ACTIVE");
@@ -285,12 +307,12 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
       await graph(runId,bearer,signal);
     }));
     assert.equal(assemblies(), 1, "恢复不能再次装配 Git 输入");
-    assert.equal(modelRequests, 1);
     const end = await runtime.reconcileProjection(first.run_id);
-    assert.equal(end["status"], "STOPPED");
-    assert.equal(end["stop_reason"], "The release request has no approved verification requirements.");
+    assert.equal(end["status"], planPhase ? "PLANNED" : "STOPPED", JSON.stringify(end.latest_feedback));
+    assert.equal(modelRequests, planPhase ? 6 : 1);
+    assert.equal(end["stop_reason"], planPhase ? "SCOPED_PLAN_ACCEPTED" : "The release request has no approved verification requirements.");
     assert.deepEqual(end["current_candidate_coverage"], []);
-    const usage = (await runtime.store.pool.query("SELECT applied,usage FROM verify_runtime.calls WHERE run_id=$1", [first.run_id])).rows[0];
+    const usage = (await runtime.store.pool.query("SELECT applied,usage FROM verify_runtime.calls WHERE run_id=$1 ORDER BY created_at,id", [first.run_id])).rows[0];
     assert.deepEqual([usage.applied, usage.usage.prompt_tokens, usage.usage.output_tokens], [true, 42, 23]);
 
     const publish = () => publishNextAdvisory(publications, new Map([[profile, github]]), new Map([[scope, github]]));
@@ -319,6 +341,53 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
       "分页对账期间的版本变化不能取得当前 PR 审计成功");
     moveOnCheckLookup=false;snapshot=original;
     assert.equal(postCount,1,"运维审计只回读 GitHub");
+
+    const preview = (reader = github, reviewScope = assembler.scope) =>
+      previewCurrentPhasePlan(inbox, reader, admission, reviewScope, original.pull_request);
+    if (planPhase) {
+      const phase = await preview();
+      assert.equal(phase.status, "GITHUB_PHASE_PLAN_READY_FOR_QA_PREVIEW");
+      assert.equal(phase.review_run_id, first.run_id);
+      assert.equal(phase.candidate_sha, original.candidate_sha);
+      assert.equal(phase.obligation_ref, "R6:NEW_FACTS_NEW_ASSESSMENT");
+      assert.equal(phase.business_verification, "NOT_RUN");
+      assert.equal(phase.execution_authorized, false);
+      assert.equal(phase.release_authorized, false);
+      assert.doesNotMatch(JSON.stringify(phase), /PRIVATE_PR_TEXT|private-test-model-detail/);
+      await assert.rejects(preview(github, { ...assembler.scope, profile_sha256: "0".repeat(64) }), /NO_CURRENT_PLAN/);
+      // 内容相同的候选移动到另一个目标提交时，旧计划也不能进入当前 QA 视图。
+      let reads = 0;
+      const moved = { ...github, async readPullRequest() { return reads++ === 0 ? original : { ...original, target_sha: newTarget }; } };
+      await assert.rejects(preview(moved), /GITHUB_PHASE_PREVIEW_PR_CHANGED/);
+      assert.equal(reads, 2);
+      const originalDraft = (await inbox.pool.query<{ id: string; raw_response: string }>(
+        "SELECT id,raw_response FROM verify_runtime.calls WHERE run_id=$1 AND proposal->>'action_kind'='PLAN_DRAFT'",
+        [first.run_id])).rows[0]!;
+      try {
+        await inbox.pool.query("UPDATE verify_runtime.calls SET raw_response=$2 WHERE id=$1",
+          [originalDraft.id, '{"model":"unrelated","done":true,"message":{"content":"{}"}}']);
+        await assert.rejects(preview(), /GITHUB_PHASE_PREVIEW_MODEL_RESPONSE_MISMATCH/);
+      } finally {
+        await inbox.pool.query("UPDATE verify_runtime.calls SET raw_response=$2 WHERE id=$1", [originalDraft.id, originalDraft.raw_response]);
+      }
+      const revoke = { ...github, async readPullRequest() {
+        if (reads++ === 3) {
+          const payload = JSON.stringify({ action: "removed", installation: { id: Number(original.installation_id) },
+            repository_selection: "selected", repositories_removed: [{ id: Number(original.repository_id) }] });
+          const removed = await receiver.inject({ method: "POST", url: "/webhooks/github", payload, headers: {
+            "content-type": "application/json", "x-github-event": "installation_repositories", "x-github-delivery": removalId,
+            "x-hub-signature-256": "sha256=" + createHmac("sha256", secret).update(payload).digest("hex"),
+          } });
+          assert.deepEqual(removed.json(), { receipt: "RECORDED" });
+        }
+        return original;
+      } };
+      await assert.rejects(preview(revoke), /GITHUB_PHASE_PREVIEW_REVIEW_CHANGED/);
+      assert.equal(modelRequests, 6, "读取以及失败均不发起新的模型调用");
+      assert.equal(postCount, 1);
+      return;
+    }
+    await assert.rejects(preview(), /GITHUB_PHASE_PREVIEW_NO_CURRENT_PLAN/);
 
     // 同一候选位于新的目标提交时也要新身份。第二轮先留在 Graph 启动前，再用第三轮取代。
     snapshot = { ...original, target_sha: newTarget };
@@ -362,6 +431,52 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
     await inbox.pool.query("DELETE FROM egap_github_app.review_runs WHERE pr_key=$1", [key]);
     await inbox.pool.query("DELETE FROM egap_github_app.review_heads WHERE pr_key=$1", [key]);
     await inbox.pool.query("DELETE FROM egap_github_app.deliveries WHERE delivery_id=ANY($1::uuid[])", [sent]);
+    if (planPhase) {
+      await inbox.pool.query("DELETE FROM egap_github_app.repository_access WHERE installation_id=$1 AND repository_id=$2",
+        [original.installation_id, original.repository_id]);
+      await inbox.pool.query("DELETE FROM egap_github_app.installation_removals WHERE delivery_id=$1", [removalId]);
+    }
     await runtime.close(); await inbox.close();
   }
+}
+
+/** 固定 Provider 只推动原生 Graph 协议。没有在测试中直接写入已接受计划或当前候选结论。 */
+function phaseDecision(context: Json, call: number): Json {
+  const materials = context.material_index as Json[];
+  const diff = materials.find(row => row.kind === "UNTRUSTED_DIFF")!.material_ref;
+  const base = { requirement_refs: ["R6"], hypothesis_refs: ["H:usage"], evidence_refs: call > 2 ? [diff, "rule:R6"] : [diff],
+    hypothesis_updates: [], expected_information: "Check the scope and plan of the changed path.",
+    rationale: "private-test-model-detail", decision_frame: { unresolved_questions: [
+      { id: "q:usage", question: "Does the new comparison change work admission?", why_unresolved: "The candidate has no execution evidence.",
+        evidence_refs: [diff] }], selected_question_id: "q:usage", outcome_branches: [
+      { observation: "Rule and input are compatible", implication: "Draft a discriminating plan.", next_action: "PLAN_DRAFT" },
+      { observation: "Preconditions remain unavailable", implication: "Retain that gap.", next_action: "STOP" }] } };
+  if (call === 1) return { ...base, action_kind: "UPDATE_DIRECTION", payload: { focus: "Review job admission around usage changes." },
+    hypothesis_refs: [], hypothesis_updates: [{ id: "H:usage", statement: "The revised comparison could change whether new work gets a new job.",
+      status: "OPEN", evidence_refs: [diff] }] };
+  if (call === 2 || call === 3) {
+    const material = materials.find(row => row.kind === (call === 2 ? "REGISTERED_RULE_EXCERPT" : "STATIC_SOURCE_STRUCTURE"))!;
+    const window = (material.read_windows as Json[])[0];
+    assert.ok(window, JSON.stringify({ call, stage: context.planning_stage, focus: context.investigation_focus,
+      feedback: context.latest_feedback, ref: material.material_ref }));
+    return { ...base, action_kind: "READ", payload: { window_ref: window.window_ref } };
+  }
+  const { requirement_refs: _requirements, hypothesis_refs: _hypotheses, hypothesis_updates: _updates, ...selectedBase } = base;
+  if (call === 4) return { ...selectedBase, action_kind: "SELECT_CAPABILITY", payload: { selection: {
+    capability_ref: "experiment.usage_reassessment", requirement_ref: "R6", hypothesis_ref: "H:usage", diff_ref: diff,
+    changed_fields: ["usage"], observation_field: "new_job_created",
+    reachability_reason: "Run both usage fixtures through the phase workflow and measure the job assigned after reevaluation.",
+    discrimination_reason: "Contrast a late receipt with a post-claim event and compare exact B/C job observations." } } };
+  if (call === 5) {
+    const phase = (context.planning_contracts as Json[]).find(row => row.capability_ref === "experiment.usage_reassessment")!;
+    return { ...selectedBase, action_kind: "PLAN_DRAFT", payload: { draft: {
+      objective: "Distinguish new Job admission under both usage sequences.", plan_semantics_version: 2,
+      inputs: [{ name: "case", value: "post_claim_usage" }], control_inputs: [{ name: "case", value: "late_usage" }],
+      phase_stages: phase.stages, operator: "EQUALS", expected_value: "true", expected_baseline: "true", expected_candidate: "false",
+      forecast_relation: "DIFFERENT", control_relation: "SAME", control_reason: "Both event variants have new sealed facts before reassessment.",
+      change_reason: "Compare the effect of the updated usage check on the explicitly requested new Job." } } };
+  }
+  const draft = (context.review_cycle as Json).draft as Json;
+  return { ...selectedBase, requirement_refs: ["R6"], hypothesis_refs: ["H:usage"], action_kind: "ACCEPT_PLAN",
+    payload: { draft_ref: draft.ref, draft_digest: draft.digest } };
 }

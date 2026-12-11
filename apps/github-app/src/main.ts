@@ -18,6 +18,7 @@ import { localGraphDriver } from "./graph-driver.js";
 import { GitHubInbox } from "./inbox.js";
 import { refreshNextPullRequest, type IntakeProject } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
+import { previewCurrentPhasePlan } from "./phase-preview.js";
 import {auditGitHubFinalChecks,auditGitHubFinalReservation,parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal,
   reconcileGitHubFinalPublication} from "./final-preview.js";
 import { GitHubPublicationStore } from "./publication-store.js";
@@ -118,8 +119,8 @@ async function buildAssembler(config:AppConfig,configFilename:string,project:Pro
   return {admission,assembler};
 }
 
-/** 运维只读检查指定仓库的 PR 装配，不要求已经上线 Webhook，也不启动数据库或模型。 */
-async function previewPr(args:string[]) {
+/** 同一仓库选择器用于新 PR 装配和已规划 PR 的 QA 预览，两条路径均只使用 App 的读取令牌。 */
+async function previewPr(args:string[],kind:"inputs"|"qa"="inputs") {
   const selector=args.length===4&&args[2]==="--pull-request"?/^([1-9][0-9]{0,19})\/([1-9][0-9]{0,15})$/.exec(args[3]!):null;
   if(args[0]!=="--config"||!selector||!Number.isSafeInteger(Number(selector[2])))
     throw new GitHubAppError("GITHUB_PREVIEW_PR_USAGE",400);
@@ -130,8 +131,17 @@ async function previewPr(args:string[]) {
   const github=new GitHubClient(config.app_id,pem,project.repository);
   const scratchDirectory=await mkdtemp(join(tmpdir(),"egap-pr-preview-"));
   try {
-    const {assembler}=await buildAssembler(config,filename,project,github,scratchDirectory);
-    process.stdout.write(JSON.stringify(await previewPullRequest(assembler,github,Number(selector[2])))+"\\n");
+    const {admission,assembler}=await buildAssembler(config,filename,project,github,scratchDirectory);
+    const pullRequest=Number(selector[2]);
+    if(kind==="inputs") {
+      process.stdout.write(JSON.stringify(await previewPullRequest(assembler,github,pullRequest))+"\n");
+      return;
+    }
+    // QA 读取现有 App/Runtime 账本。查询不迁移数据库、创建审查、启动模型或写 Check。
+    const inbox=new GitHubInbox(await privateText(resolve(dirname(filename),config.database_url_file)));
+    try {
+      process.stdout.write(JSON.stringify(await previewCurrentPhasePlan(inbox,github,admission,assembler.scope,pullRequest))+"\n");
+    } finally {await inbox.close();}
   } finally {await rm(scratchDirectory,{recursive:true,force:true});}
 }
 
@@ -410,6 +420,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if(argv[0]==="verify-ping")return verifyWebhookPing(argv.slice(1));
   if(argv[0]==="discover-installation")return discoverInstallation(argv.slice(1));
   if(argv[0]==="preview-pr")return previewPr(argv.slice(1));
+  if(argv[0]==="preview-qa")return previewPr(argv.slice(1),"qa");
   if(argv[0]==="final-preview")return finalPreview(argv.slice(1));
   if(argv[0]==="final-qualification")return finalPreview(argv.slice(1),"qualify");
   if(argv[0]==="final-check-audit")return finalPreview(argv.slice(1),"audit-checks");
