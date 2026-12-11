@@ -8,12 +8,15 @@ import {join} from "node:path";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
-import type { ReviewRequest } from "@egap/contracts";
+import { parseReviewDecisionProposal, type ReviewRequest } from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { commercialBaselineReview } from "./business-packs/saas-support-contracts.js";
-import { contractBooleanGuardImpact, invoiceKindMembershipImpact } from "./business-packs/saas-commercial-source-impact.js";
+import { contractBooleanGuardImpact, invoiceKindMembershipImpact, reconciliationGuardImpact } from "./business-packs/saas-commercial-source-impact.js";
 import { bindCommercialContrastAssertion } from "./business-packs/saas-commercial-assertions.js";
 import { selectionOptions } from "./capability-selection.js";
+import { assessCapabilityGap } from "./capability-gap.js";
+import { buildCommercialPlanHandoff } from "./commercial-plan-handoff.js";
+import { readPhasePreviewSnapshot } from "./phase-plan-preview.js";
 import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { Runtime } from "./runtime.js";
 import {createVerifyServer} from "./server.js";
@@ -632,6 +635,20 @@ test("原件对照可识别集合缩小和未登记的新成员；额外源变�
   assert.equal(invoiceKindMembershipImpact(narrowed.structure, narrowed.input), undefined);
 });
 
+/** 使用版本化规则原件校验测试调用路径，保留协议夹具的人工 B/C 版本。 */
+function registerCommercialRule(input: ReviewBundle, rule: "R1" | "R3", next: "R2" | "R4", statement: string) {
+  const rules = readFileSync(new URL("../../../business-source-pack/v1/policies/rules.md", import.meta.url), "utf8");
+  const text = rules.slice(rules.indexOf(`## ${rule} `), rules.indexOf(`## ${next} `)).trimEnd() + "\n\n";
+  const originalRule = input.materials.find(row => row.kind === "REGISTERED_RULE_EXCERPT")!;
+  const material_ref = `rule:${rule}`;
+  Object.assign(originalRule, { material_ref, content: text, sha256: sha(text) });
+  input.requirement_refs = [rule];
+  input.catalog.requirements = [{ id: rule, material_ref, source_ref: "rules" }];
+  input.catalog.capabilities = [{ id: "probe.commercial_decision", requirement_refs: [rule], dispatch_enabled: false }];
+  input.review_request = { ...input.review_request, requirements: [{ ...input.review_request.requirements[0]!,
+    id: rule, material_ref, statement }] };
+}
+
 function specialContractFixture(condition: string) {
   const operand = 'contract["terms"].get("special_terms")', before = "if " + operand + " is not False:";
   const input = bundle();
@@ -645,15 +662,7 @@ function specialContractFixture(condition: string) {
   candidate.sha256 = sha(candidate.content);
   diff.content = `--- a/${original.path}\n+++ b/${original.path}\n@@ -${line} +${line} @@\n-    ${before}\n+    ${after}\n`;
   diff.sha256 = sha(diff.content);
-  const rules = readFileSync(new URL("../../../business-source-pack/v1/policies/rules.md", import.meta.url), "utf8");
-  const text = rules.slice(rules.indexOf("## R1 "), rules.indexOf("## R2 ")).trimEnd() + "\n\n";
-  const originalRule = input.materials.find(row => row.kind === "REGISTERED_RULE_EXCERPT")!;
-  Object.assign(originalRule, { material_ref: "rule:R1", content: text, sha256: sha(text) });
-  input.requirement_refs = ["R1"];
-  input.catalog.requirements = [{ id: "R1", material_ref: "rule:R1", source_ref: "rules" }];
-  input.catalog.capabilities = [{ id: "probe.commercial_decision", requirement_refs: ["R1"], dispatch_enabled: false }];
-  input.review_request = { ...input.review_request, requirements: [{ ...input.review_request.requirements[0]!,
-    id: "R1", material_ref: "rule:R1", statement: "保留特殊条款的补证要求" }] };
+  registerCommercialRule(input, "R1", "R2", "保留特殊条款的补证要求");
   const side = (name: string, expression: string) => [
     { side: name, changed_source_lines: [line], changes_truncated: false },
     { scope: "_assess", start_line: line - 10, end_line: line + 1 },
@@ -684,6 +693,133 @@ test("布尔域只在存在受影响值和稳定对照时收敛到原操作数",
   for (const token of ["True", "False"]) {
     const other = specialContractFixture(token);
     assert.equal(contractBooleanGuardImpact(other.structure, other.input), undefined);
+  }
+});
+
+const reconciliationInput = "commercial_source.coverage.reconciliation.matched";
+
+function reconciliationFixture() {
+  const input = bundle();
+  const original = input.materials.find(row => row.kind === "BASELINE_SOURCE")!;
+  const candidate = input.materials.find(row => row.kind === "CANDIDATE_SOURCE")!;
+  const diff = input.materials.find(row => row.kind === "UNTRUSTED_DIFF")!;
+  const prefix = 'reconciliation.get("matched") is not True or ';
+  const line = original.content.split("\n").findIndex(row => row.startsWith("    if " + prefix)) + 1;
+  const before = original.content.split("\n")[line - 1]!, after = before.replace(prefix, "");
+  assert.ok(line > 0);
+  candidate.content = original.content.replace(before, after);
+  candidate.sha256 = sha(candidate.content);
+  diff.content = `--- a/${original.path}\n+++ b/${original.path}\n@@ -${line} +${line} @@\n-${before}\n+${after}\n`;
+  diff.sha256 = sha(diff.content);
+  registerCommercialRule(input, "R3", "R4", "保留对账未确认时的用量证据要求");
+  const side = (name: string, expression: string) => [
+    { side: name, changed_source_lines: [line], changes_truncated: false },
+    { scope: "_coverage_units", start_line: line - 12, end_line: line + 8 },
+    { kind: "IF", line, enclosing: [], expression_truncated: false, expression },
+    { kind: "RETURN", line: line + 4, enclosing: [{ branch: "IF_TRUE", line }], expression_truncated: false, expression: "None" },
+  ];
+  return withStructure(input, [...side("baseline", before), ...side("candidate", after)]);
+}
+
+test("用量对账只绑定可追溯的直接观察，有额外改动时回到一般影响分析", () => {
+  const { input, structure } = reconciliationFixture();
+  const impact = reconciliationGuardImpact(structure, input)!;
+  const contrast = impact.plan_input_contrast as Json;
+  assert.equal(impact.business_outcome_observed, false);
+  assert.deepEqual(contrast.observation_fields, ["decision.missing_evidence", "decision.usage_units", "decision.usage_within_limit"]);
+  assert.deepEqual(contrast.distinguishing_values, ["false"]);
+  assert.deepEqual(contrast.stable_control_values, ["true"]);
+  const proof = { capability_ref: String(capabilityContract.capability_ref), requirement_ref: "R3",
+    input_name: reconciliationInput, distinguishing_values: ["false"] };
+  assert.equal(bindCommercialContrastAssertion(input, proof, "decision.usage_within_limit")?.expected_value, "null");
+  assert.equal(bindCommercialContrastAssertion(input, proof, "decision.workflow_revision"), undefined);
+  const changed = input.materials.find(row => row.kind === "CANDIDATE_SOURCE")!;
+  changed.content = changed.content.replace('missing.append("USAGE_COMPLETENESS")', 'missing.append("OTHER")');
+  changed.sha256 = sha(changed.content);
+  assert.equal(reconciliationGuardImpact(structure, input), undefined);
+});
+
+pgTest("用量对账PG：拒绝无关观察和共享输入，保留合法的空值断言与 B/C 预测", async t => {
+  const { input, structure } = reconciliationFixture();
+  input.planning_contracts!.push(phaseContract);
+  (input.catalog.capabilities as Json[]).push({ id:phaseContract.capability_ref, requirement_refs:["R3"], dispatch_enabled:false });
+  const read = (ref: string): Reply => view => {
+    const item = (view.material_index as Json[]).find(row => row.material_ref === ref)!;
+    return { ...decision("READ", { window_ref: (item.read_windows as Json[])[0]!.window_ref }), requirement_refs: ["R3"] };
+  };
+  const choose = (observation_field: string) => select({ requirement_ref: "R3", changed_fields: ["matched"], observation_field });
+  const plan = (override: boolean) => {
+    const shared = override ? [{ name: "billing.total_amount_cents", value: "101" }] : [];
+    return draft({ objective: "核对对账标志未确认时是否错误地产出用量是否达标的结论",
+      inputs: [...shared, { name: reconciliationInput, value: "false" }],
+      control_inputs: [...shared, { name: reconciliationInput, value: "true" }],
+      operator: "EQUALS", expected_value: "null", expected_baseline: "null", expected_candidate: "true", control_relation: "SAME",
+      control_reason: "对账已经确认的场景应在两版保持相同。", change_reason: "删除拒绝分支的一项条件可能让未核对的值进入用量限制判定。",
+    });
+  };
+  const initial = { ...direction("对账标志缺失时新版可能误用零值，确认的同一账期作对照。"), requirement_refs: ["R3"] };
+  const finish: Reply = view => ({ ...accept(view), requirement_refs: ["R3"] });
+  const h = await harness(t, [initial, read("rule:R3"), read(structure.material_ref), choose("decision.workflow_revision"),
+    choose("decision.usage_within_limit"), plan(true), plan(false), finish],
+  { model_calls: 8, reads: 2, no_progress: 3, plan_repairs: 2 }, input);
+  for (let i = 0; i < 3; i++) await step(h.runtime, h.runId);
+  const ready = await h.runtime.projection(h.runId) as unknown as RunState;
+  assert.deepEqual(selectionOptions(input, ready, ["R3"]).filter(row=>row.capability_ref===capabilityContract.capability_ref)
+    .flatMap(row => row.fields).sort(),
+    ["decision.missing_evidence", "decision.usage_units", "decision.usage_within_limit"]);
+  assert.ok(!(contextView(input,ready).allowed_actions as string[]).includes("NOVEL_CHECK"));
+  const attemptedGap = parseReviewDecisionProposal({ ...decision("NOVEL_CHECK", { objective:"核对用量对账",
+    capability_gap:"阶段合同未返回商业缺项", gap_spec:{ version:1, kind:"OBSERVATION_MISSING", requirement_ref:"R3",
+      hypothesis_ref:"H:acceptance", diff_ref:"diff:commercial.py", capability_ref:phaseContract.capability_ref,
+      observation_field:"decision.missing_evidence" } }), requirement_refs:["R3"],
+    schema_version:3, proposal_id:randomUUID(), based_on_decision_revision:ready.decision_basis_revision,
+    candidate_epoch:ready.candidate_epoch, context_view_ref:`context:${"a".repeat(64)}` });
+  assert.equal(attemptedGap.action_kind,"NOVEL_CHECK");
+  const gap = assessCapabilityGap(input,ready,attemptedGap,["R3"],new Set(["diff:commercial.py"]));
+  assert.equal(gap.registered_observation?.capability_ref,capabilityContract.capability_ref);
+  assert.deepEqual(gap.issues.map(row=>row.code),["CAPABILITY_GAP_ALTERNATE_CONTRAST_AVAILABLE"]);
+  assert.deepEqual(((await step(h.runtime, h.runId)).result.issues as Json[]).map(row => row.code),
+    ["SELECTION_OBSERVATION_MISSES_EDITED_GUARD"]);
+  assert.equal((await step(h.runtime, h.runId)).result.status, "CAPABILITY_SELECTED");
+  const selected = await h.runtime.projection(h.runId) as unknown as RunState;
+  const definition = (reviewModelSchema(input, selected, ["R3"]).$defs as Json).planDraft as Json;
+  const properties = (definition.oneOf as Json[])[0]!.properties as Json;
+  assert.deepEqual(properties.expected_value, { const: "null" });
+  assert.deepEqual(properties.shared_inputs, { const: [] });
+  assert.deepEqual(((await step(h.runtime, h.runId)).result.issues as Json[]).map(row => row.code),
+    ["PLAN_CONTRAST_REQUIRES_FIXED_FIXTURE"]);
+  assert.equal((await step(h.runtime, h.runId)).result.status, "BOUND_PLAN");
+  assert.equal((await step(h.runtime, h.runId)).result.status, "PLAN_ACCEPTED_FOR_REVIEW");
+  assert.deepEqual((await h.runtime.projection(h.runId)).current_candidate_coverage, []);
+
+  // 按正式交接使用只读账本截面；原接受、预测、对照与组件执行资格各自核对。
+  const connection = await h.runtime.store.pool.connect();
+  try {
+    await connection.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const snapshot = await readPhasePreviewSnapshot(connection, h.runId);
+    const expected = { run_id:h.runId, bundle_digest:snapshot.run.bundle_digest,
+      baseline_sha:input.baseline_sha, candidate_sha:input.candidate_sha };
+    const handoff = buildCommercialPlanHandoff(snapshot, expected);
+    assert.equal(handoff.status, "COMMERCIAL_PLAN_REVALIDATED");
+    assert.equal(handoff.binding.origins.length, 3);
+    assert.equal(handoff.execution_authorized, false);
+    assert.deepEqual(handoff.binding.plan.assertions, [{ observation_ref: "primary", field: "decision.usage_within_limit",
+      operator:"EQUALS", value:null, requirement_ref:"R3" }]);
+    assert.throws(()=>buildCommercialPlanHandoff(snapshot,{...expected,candidate_sha:"0".repeat(40)}),
+      /COMMERCIAL_HANDOFF_TASK_MISMATCH/);
+    const stale = structuredClone(snapshot);
+    stale.run.state.status = "STOPPED";
+    assert.throws(()=>buildCommercialPlanHandoff(stale,expected), /COMMERCIAL_HANDOFF_NOT_ACCEPTED/);
+    const changed = structuredClone(snapshot);
+    const origin = changed.calls.find(call=>handoff.binding.origins[1]!.model_call_id===call.id)!;
+    const raw = JSON.parse(origin.raw_response!);
+    const body = JSON.parse(raw.message.content);
+    body.payload.draft.expected_candidate="false";
+    origin.raw_response=JSON.stringify({...raw,message:{...raw.message,content:JSON.stringify(body)}});
+    assert.throws(()=>buildCommercialPlanHandoff(changed,expected), /COMMERCIAL_HANDOFF_MODEL_RESPONSE_MISMATCH/);
+  } finally {
+    await connection.query("ROLLBACK");
+    connection.release();
   }
 });
 

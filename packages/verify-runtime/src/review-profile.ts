@@ -655,14 +655,15 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
           candidateContrast.observation_fields.includes(selected.observation_field) ? candidateContrast : undefined;
         const scopedPairs = sourceContrast ? pairedInputSchema(inputVariants, sourceContrast) : undefined;
         const useScopedPair = Boolean((scopedPairs?.oneOf as Json[] | undefined)?.length);
-        // 源码形状确证一条可达的差异输入时，给草案列出符合这条关系的对照组合。
+        // 源码确证一条条件差异时，给草案列出符合这条关系的对照组合。实际可达性仍需实验。
         // 预测和规则期望仍按观测类型生成，并由独立业务结果审查。
         defs[pairedRef] = useScopedPair ? scopedPairs! : pairedInputSchema(inputVariants);
         const paired = properties as Json;
         delete paired.inputs; delete paired.control_inputs;
         paired.input_encoding = { const: pairedInputEncoding };
         paired.input_contrasts = { type: "array", minItems: 1, maxItems: useScopedPair ? 1 : 4, items: { $ref: "#/$defs/" + pairedRef } };
-        paired.shared_inputs = { type: "array", maxItems: 4, items: { $ref: "#/$defs/" + inputRef } };
+        paired.shared_inputs = useScopedPair && sourceContrast?.preserve_fixture_defaults ? { const: [] } :
+          { type: "array", maxItems: 4, items: { $ref: "#/$defs/" + inputRef } };
         variant.required = variant.required.filter(key => !["inputs", "control_inputs"].includes(key))
           .concat(["input_encoding", "input_contrasts", "shared_inputs"]);
         // 每个算子分支自包含，避免 Provider 忽略父层继承。没有填入候选答案，
@@ -671,7 +672,8 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
         const bound = registeredAssertion.status === "BOUND" ? registeredAssertion.assertion : undefined;
         const operators=(output.operators as string[]).filter(operator=>bound ? operator === bound.operator :
           !(output.type === "boolean" || Array.isArray(output.enum)) || operator === "EQUALS");
-        const expected = bound && { const: output.type === "boolean" ? bound.expected_value === "true" : bound.expected_value };
+        // 已登记的布尔值和空值使用与 PlanDraft 相同的字符串编码；绑定器再校验并解析类型。
+        const expected = bound && { const: bound.expected_value };
         return operators.map(operator=>({...variant,properties:{...properties,
           operator:{const:operator},expected_baseline:outputValueSchema(output),expected_candidate:outputValueSchema(output),
           expected_value:expected ?? (["PRESENT","ABSENT"].includes(operator) ? {const:""}

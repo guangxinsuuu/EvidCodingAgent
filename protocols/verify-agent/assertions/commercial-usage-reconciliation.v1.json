@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "id": "commercial-usage-reconciliation.v1",
+  "authority_scope": "LOCAL_CALIBRATION",
+  "capability_ref": "probe.commercial_decision",
+  "capability_contract_digest": "c9cbeec93cee67b545915b48e31f517d2e50616dff69299bd28e8ad3fe5dbf54",
+  "requirement_ref": "R3",
+  "material_ref": "rule:R3",
+  "source_fragment_sha256": "1a0826556b62cf9a1e71e0766be6e40cfed938c9ace7ef79fd85a902ed477106",
+  "rule_clause": "原生聚合核对。缺事件、待处理、指标歧义或聚合不一致均不允许封存覆盖记录。",
+  "primary_input": {
+    "name": "commercial_source.coverage.reconciliation.matched",
+    "value": "false"
+  },
+  "assertions": [
+    {
+      "id": "R3:RECONCILIATION_REQUIRES_EVIDENCE",
+      "observation_field": "decision.missing_evidence",
+      "operator": "CONTAINS",
+      "expected_value": "USAGE_COMPLETENESS"
+    },
+    {
+      "id": "R3:UNRECONCILED_USAGE_VALUE_IS_UNKNOWN",
+      "observation_field": "decision.usage_units",
+      "operator": "EQUALS",
+      "expected_value": "null"
+    },
+    {
+      "id": "R3:UNRECONCILED_USAGE_LIMIT_IS_UNKNOWN",
+      "observation_field": "decision.usage_within_limit",
+      "operator": "EQUALS",
+      "expected_value": "null"
+    }
+  ]
+}

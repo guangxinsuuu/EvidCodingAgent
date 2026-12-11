@@ -21,13 +21,14 @@ export async function readPhasePreviewSnapshot(client: Pick<PoolClient, "query">
 
 type Origin = PhaseReviewSnapshot["calls"][number];
 
-/** 回放原模型 wire，保证准入显示的是 Runtime 当时消费的提案。只保留原回复的摘要。 */
-function verifyOrigin(proposal: ReviewDecisionProposal, calls: Origin[], bundle: ReleaseBundle, state: RunState) {
+/** 供阶段和纯函数计划交接回放原模型 wire。只输出原回复的摘要，实际提案取自同一账本。 */
+export function verifyPlanOrigin(proposal: ReviewDecisionProposal, calls: Origin[], bundle: ReleaseBundle, state: RunState,
+  codePrefix = "GITHUB_PHASE_PREVIEW") {
   const candidates = calls.filter(call => call.status === "COMPLETED" && call.applied && digest(call.proposal) === digest(proposal));
   const origin = candidates[0];
   requireThat(candidates.length === 1 && origin && origin.basis === proposal.based_on_decision_revision &&
     origin.context_ref === proposal.context_view_ref && proposal.candidate_epoch === state.candidate_epoch &&
-    typeof origin.raw_response === "string", "GITHUB_PHASE_PREVIEW_MODEL_ORIGIN_MISMATCH");
+    typeof origin.raw_response === "string", codePrefix + "_MODEL_ORIGIN_MISMATCH");
   try {
     const response = JSON.parse(origin.raw_response);
     const body = JSON.parse(response.message.content);
@@ -36,11 +37,11 @@ function verifyOrigin(proposal: ReviewDecisionProposal, calls: Origin[], bundle:
       context_view_ref: proposal.context_view_ref };
     requireThat(response.model === state.identities?.model_name && response.done === true && !response.error &&
       body && typeof body === "object" && !Array.isArray(body) && Object.keys(identity).every(key => !Object.hasOwn(body, key)),
-    "GITHUB_PHASE_PREVIEW_MODEL_RESPONSE_MISMATCH");
+    codePrefix + "_MODEL_RESPONSE_MISMATCH");
     const replayed = parseReviewDecisionProposal({ ...expandReviewModelBody(body, bundle, state), ...identity });
-    requireThat(digest(replayed) === digest(proposal), "GITHUB_PHASE_PREVIEW_MODEL_RESPONSE_MISMATCH");
+    requireThat(digest(replayed) === digest(proposal), codePrefix + "_MODEL_RESPONSE_MISMATCH");
   } catch {
-    requireThat(false, "GITHUB_PHASE_PREVIEW_MODEL_RESPONSE_MISMATCH");
+    requireThat(false, codePrefix + "_MODEL_RESPONSE_MISMATCH");
   }
   return { model_call_id: origin.id, raw_response_sha256: sha(origin.raw_response) };
 }
@@ -99,7 +100,7 @@ export function buildGitHubPhasePlanPreview(snapshot: PhaseReviewSnapshot,
     draft.digest === digest({ basis: reviewPlanBasis(bundle, state), draft: captured.payload.draft, compiled: null, phase: plan,
       ...(capabilityFirst(state) ? { selection: { ref: selection!.ref, digest: selection!.digest } } : {}) }),
   "GITHUB_PHASE_PREVIEW_COMPILED_PLAN_MISMATCH");
-  const origins = [captured, accepted].map(proposal => verifyOrigin(proposal, calls, bundle, state));
+  const origins = [captured, accepted].map(proposal => verifyPlanOrigin(proposal, calls, bundle, state));
   // 原摘要的字段保持稳定，同时交给独立原生准入端重算来源身份。
   const basis = { kind: "GITHUB_PHASE_PLAN_QA_PREVIEW", run_id: run.id, bundle_digest: run.bundle_digest,
     task, plan_digest: draft.digest, accepted_operation_id: closed.id, origins } as const;

@@ -9,12 +9,12 @@ const membershipLine = /^(\s+if link\.get\("native_invoice_kind"\) not in )\{("[
 const mappingObservations = ["decision.missing_evidence", "decision.reason_codes", "decision.contract_terms_match",
   "decision.eligibility", "decision.proposed_action"];
 
-function changedGuardLine(rows: Json[], marker: Json): number | undefined {
+function changedGuardLine(rows: Json[], marker: Json, scope: string): number | undefined {
   const lines = marker.changed_source_lines;
   if (marker.changes_truncated !== false || !Array.isArray(lines) || lines.length !== 1 ||
       !Number.isSafeInteger(lines[0])) return;
   const line = Number(lines[0]);
-  const scopes = rows.filter(row => row.scope === "_assess" && Number(row.start_line) < line && line <= Number(row.end_line));
+  const scopes = rows.filter(row => row.scope === scope && Number(row.start_line) < line && line <= Number(row.end_line));
   const guards = rows.filter(row => row.line === line && row.kind === "IF" && row.expression_truncated === false &&
     Array.isArray(row.enclosing) && !row.enclosing.length &&
     typeof row.expression === "string");
@@ -22,7 +22,7 @@ function changedGuardLine(rows: Json[], marker: Json): number | undefined {
 }
 
 /** 只处理复核基线到候选的单行条件变化。更复杂的控制流交给普通源码调查。 */
-function singleCommercialGuardChange(structure: Material, bundle: ReleaseBundle) {
+function singleCommercialGuardChange(structure: Material, bundle: ReleaseBundle, scope = "_assess") {
   const entrypoint = capabilityContract.entrypoint as Json;
   const change = bundle.changes[0];
   if (bundle.changes.length !== 1 || change?.source_structure_material_ref !== structure.material_ref ||
@@ -38,13 +38,14 @@ function singleCommercialGuardChange(structure: Material, bundle: ReleaseBundle)
       sha(baseline.content) !== baseline.sha256 || sha(candidate.content) !== candidate.sha256) return;
   const structureSides = comparedSource(structure);
   if (!structureSides) return;
-  const line = changedGuardLine(structureSides.base, structureSides.baseMarker);
-  if (!line || changedGuardLine(structureSides.head, structureSides.headMarker) !== line) return;
+  const line = changedGuardLine(structureSides.base, structureSides.baseMarker, scope);
+  if (!line || changedGuardLine(structureSides.head, structureSides.headMarker, scope) !== line) return;
 
   const originalLines = baseline.content.split("\n"), changedLines = candidate.content.split("\n");
   if (originalLines.length !== changedLines.length ||
       !originalLines.every((text, index) => index === line - 1 || text === changedLines[index])) return;
-  return { line, originalLines, baselineGuard: originalLines[line - 1]!, candidateGuard: changedLines[line - 1]! };
+  return { line, originalLines, baselineGuard: originalLines[line - 1]!, candidateGuard: changedLines[line - 1]!,
+    baselineStructure: structureSides.base };
 }
 
 /**
@@ -135,4 +136,44 @@ export function contractBooleanGuardImpact(structure: Material, bundle: ReleaseB
         direct_observation: "The guard appends a missing-evidence code. HUMAN_REVIEW can also be the action for an eligible standard contract." },
     },
   };
+}
+
+const reconciliationInput = "commercial_source.coverage.reconciliation.matched";
+const reconciliationGuard = /^(\s+if )(reconciliation\.get\("matched"\) is not True or )?(receipt\.get\("service"\) != "lago" or .+)$/;
+
+/**
+ * 对账标志的 OR 子句增加或删除时，原函数的 return None 会影响用量缺项和用量值。
+ * 只有完整已读的单行变更与保留的调用关系同时吻合，才在可选观察中剔除版本等无关字段。
+ * 源码给出可能的因果路径；同一固定夹具的实际资格和用量仍由运行后的独立观察判定。
+ */
+export function reconciliationGuardImpact(structure: Material, bundle: ReleaseBundle): Json | undefined {
+  const change = singleCommercialGuardChange(structure, bundle, "_coverage_units");
+  if (!change) return;
+  const base = reconciliationGuard.exec(change.baselineGuard), head = reconciliationGuard.exec(change.candidateGuard);
+  if (!base || !head || base[1] !== head[1] || base[3] !== head[3] || Boolean(base[2]) === Boolean(head[2]) ||
+      !(capabilityContract.inputs as Json[]).some(input => input.name === reconciliationInput && input.type === "boolean")) return;
+  const rejection = change.baselineStructure.find(row => row.kind === "RETURN" && row.expression === "None" &&
+    row.expression_truncated === false && Array.isArray(row.enclosing) && row.enclosing.length === 1 &&
+    (row.enclosing[0] as Json)?.line === change.line && (row.enclosing[0] as Json)?.branch === "IF_TRUE");
+  const consumer = change.originalLines.indexOf("    units = _coverage_units(context, source, event, claim, terms)");
+  if (!rejection || consumer < Number(rejection.line) || change.originalLines[consumer + 3] !== "    if units is None:" ||
+      change.originalLines[consumer + 4] !== '        missing.append("USAGE_COMPLETENESS")' ||
+      change.originalLines[consumer + 6] !== '        result.update(usage_units=str(units), usage_within_limit=units <= maximum)') return;
+  return { kind: "USAGE_RECONCILIATION_GUARD_CONTRAST", scope: "_coverage_units", requirement_ref: "R3", line: change.line,
+    authority: "READ_SOURCE_SYNTAX_ONLY", business_outcome_observed: false, source_body_recallable: true,
+    plan_input_contrast: {
+      input_name: reconciliationInput, distinguishing_values: ["false"], stable_control_values: ["true"],
+      observation_fields: ["decision.missing_evidence", "decision.usage_units", "decision.usage_within_limit"],
+      preserve_fixture_defaults: true,
+      prerequisite: "Use the registered fixture unchanged except for matched. Keep SEALED coverage, event delivery, scope, period, native aggregate and receipt fixed.",
+      source_branch: { changed_guard_line: change.line, effect_line: rejection.line, guard_return: "None",
+        changed_term_by_input: [
+          { input_value: "false", baseline_term_rejects: Boolean(base[2]), candidate_term_rejects: Boolean(head[2]) },
+          { input_value: "true", baseline_term_rejects: false, candidate_term_rejects: false },
+        ],
+        when_term_rejects: "If this guard is reached, the term alone makes it return None.",
+        otherwise: "The remaining receipt and aggregate checks still apply in both revisions.",
+        direct_observation: "When _coverage_units returns None, _assess records USAGE_COMPLETENESS and leaves usage_units and usage_within_limit unset.",
+      },
+    } };
 }

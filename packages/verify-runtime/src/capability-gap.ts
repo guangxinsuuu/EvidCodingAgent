@@ -37,11 +37,12 @@ function gapScopes(bundle:ReleaseBundle,state:RunState,grounded:readonly string[
       const applicable=scopedContracts(bundle,requirement,diff);
       if(!applicable.length)scopes.push({diff,requirement,contract:null,excluded:[]});
       if(source.status==="READ_REQUIRED")continue;
+      // 缺口是当前变化与规则的问题。已有合同能表达已读原件中的主组和对照时，
+      // 另一个接口缺少同一字段不能让该问题提前结束。其他规则和变化各自保留入口。
+      if(applicable.some(contract=>contrastObservationFields(bundle,state,contract,requirement,diff).length))continue;
       for(const contract of applicable) {
-        // 当前变化已找到有效的直接观察，先做能区分 B/C 的实验。另一个变化或
-        // 独立接口仍可声明缺口；静态未知、等价、被调用前提屏蔽时没有这个限制。
-        if(directSelectionObservation(bundle,state,contract,diff)||
-          contrastObservationFields(bundle,state,contract,requirement,diff).length)continue;
+        // 静态未知、等价、被调用前提屏蔽时仍可核对接口限制。
+        if(directSelectionObservation(bundle,state,contract,diff))continue;
         const invocation=source.invocation_relevance as Json|undefined;
         scopes.push({diff,requirement,contract,excluded:invocation?.capability_ref===contract.capability_ref?
           strings(invocation?.excluded_observations):[]});
@@ -112,10 +113,10 @@ export function assessCapabilityGap(bundle:ReleaseBundle,state:RunState,p:GapPro
     return finish();
   }
   const inputs=rows(contract.inputs),outputs=rows(contract.outputs);
-  const observationScope=(output:Json):Json=>({capability_ref:contract.capability_ref,contract_digest:digest(contract),
+  const observationScope=(output:Json,owner:Json=contract):Json=>({capability_ref:owner.capability_ref,contract_digest:digest(owner),
     diff_ref:spec.diff_ref,hypothesis_ref:spec.hypothesis_ref,observation_field:output.field,
-    requirement_refs:output.requirement_refs??contract.supported_requirements,
-    phase_preconditions:contract.preconditions??contract.stage_prerequisites});
+    requirement_refs:output.requirement_refs??owner.supported_requirements,
+    phase_preconditions:owner.preconditions??owner.stage_prerequisites});
   const contrastFields=contrastObservationFields(bundle,state,contract,spec.requirement_ref,spec.diff_ref);
   if(contrastFields.length) {
     // 同一变化已有登记的主输入、稳定对照及观察。回放旧缺口提案或另一个规则仍开放
@@ -125,6 +126,16 @@ export function assessCapabilityGap(bundle:ReleaseBundle,state:RunState,p:GapPro
     registered_observation=observationScope(outputs.find(output=>output.field===field)!);
     add("CAPABILITY_GAP_REGISTERED_CONTRAST_AVAILABLE","/kind","当前规则已有可表达主组、稳定对照与结果字段。用具体工况起草或审查实验，保留其它未决问题。");
     return finish();
+  }
+  if(spec.kind==="OBSERVATION_MISSING") {
+    const alternative=applicable.find(other=>other!==contract&&
+      contrastObservationFields(bundle,state,other,spec.requirement_ref,spec.diff_ref).includes(spec.observation_field));
+    if(alternative) {
+      registered_observation=observationScope(rows(alternative.outputs).find(output=>output.field===spec.observation_field)!,alternative);
+      add("CAPABILITY_GAP_ALTERNATE_CONTRAST_AVAILABLE","/observation_field",
+        "同一变化和规则已有另一个已登记能力可表达该观察与主对照。请使用对应能力继续起草或审查。");
+      return finish();
+    }
   }
   switch(spec.kind) {
     case "INPUT_FIELD_MISSING":

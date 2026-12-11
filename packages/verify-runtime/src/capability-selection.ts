@@ -99,6 +99,7 @@ interface RegisteredInputContrast {
   readonly distinguishing_values: readonly string[];
   readonly stable_control_values: readonly string[];
   readonly observation_fields: readonly string[];
+  readonly preserve_fixture_defaults?: true;
 }
 
 export function sourceInputContrast(bundle: ReleaseBundle, state: RunState, diffRef: string, capabilityRef: string) {
@@ -129,8 +130,8 @@ export function sourceContrastAssertion(bundle: ReleaseBundle, state: RunState, 
 
 /**
  * Runtime.submit 在草案的类型和能力绑定有效后复核本轮已读源码的对照条件。
- * 主组必须触及发生变化的集合成员，对照提供 B/C 均支持的成员。其他覆写固定，
- * 这样两个实验之间的差别才可归于已登记因素。预期结果和规则值仍由提案给出。
+ * 主组必须触及发生变化的因素取值，对照保持该因素的 B/C 行为。两组的其他事实一致，
+ * 依赖登记夹具前提的检查只允许覆写目标因素。规则值可绑定登记断言，实际预测仍由提案给出。
  */
 export function assessDraftSourceContrast(bundle: ReleaseBundle, state: RunState,
   draft: DraftProposal["payload"]["draft"]): CheckQualityIssue[] {
@@ -144,17 +145,22 @@ export function assessDraftSourceContrast(bundle: ReleaseBundle, state: RunState
   const issues: CheckQualityIssue[] = [];
   if (!mainValues.includes(mainValue ?? "")) issues.push({
     code: "PLAN_MAIN_MISSES_EDITED_GUARD", path: "/payload/draft/inputs",
-    message: "主组应显式改变 " + name + "，至少有一侧的集合成员关系改变。可选 " + mainValues.join(", ") + "。",
+    message: "主组应使用能区分两版条件的 " + name + "。可选 " + mainValues.join(", ") + "。",
   });
   if (!controlValues.includes(controlValue ?? "")) issues.push({
     code: "PLAN_CONTROL_NOT_SHARED_ADMITTED_MEMBER", path: "/payload/draft/control_inputs",
-    message: "对照应显式使用两版共同支持的 " + name + "。可选 " + controlValues.join(", ") + "。",
+    message: "对照应使用两版在已核对条件上行为一致的 " + name + "。可选 " + controlValues.join(", ") + "。",
   });
   const otherInputs = (inputs: typeof main) => Object.fromEntries(inputs.filter(input => input.name !== name)
     .map(input => [input.name, input.value]));
-  if (digest(otherInputs(main)) !== digest(otherInputs(control))) issues.push({
+  const otherMain = otherInputs(main), otherControl = otherInputs(control);
+  if (contrast.preserve_fixture_defaults && (Object.keys(otherMain).length || Object.keys(otherControl).length)) issues.push({
+    code: "PLAN_CONTRAST_REQUIRES_FIXED_FIXTURE", path: "/payload/draft/inputs",
+    message: "此对照依赖登记夹具的原收据、账期和聚合事实，只覆写当前已核对的变化因素。",
+  });
+  else if (digest(otherMain) !== digest(otherControl)) issues.push({
     code: "PLAN_CONTRAST_ALTERS_OTHER_FACTS", path: "/payload/draft/control_inputs",
-    message: "保持两组其余输入一致，以便区分发票映射条件和其他业务事实。",
+    message: "保持两组其余输入一致，以便区分当前条件变化和其他业务事实。",
   });
   const assertion = draft.requirement_ref && draft.observation_field && sourceContrastAssertion(bundle, state, draft.diff_ref,
     draft.capability_ref, draft.requirement_ref, draft.observation_field);
