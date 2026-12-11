@@ -102,6 +102,10 @@ export function assessCapabilityGap(bundle:ReleaseBundle,state:RunState,p:GapPro
     return finish();
   }
   const inputs=rows(contract.inputs),outputs=rows(contract.outputs);
+  const observationScope=(output:Json):Json=>({capability_ref:contract.capability_ref,contract_digest:digest(contract),
+    diff_ref:spec.diff_ref,hypothesis_ref:spec.hypothesis_ref,observation_field:output.field,
+    requirement_refs:output.requirement_refs??contract.supported_requirements,
+    phase_preconditions:contract.preconditions??contract.stage_prerequisites});
   switch(spec.kind) {
     case "INPUT_FIELD_MISSING":
       if(inputs.some(i=>i.name===spec.input_name))add("CAPABILITY_GAP_INPUT_ALREADY_SUPPORTED","/input_name","该输入字段已存在。需要特定枚举值时说明其值限制；仅尚未提供输入或运行不构成缺口。");
@@ -117,14 +121,24 @@ export function assessCapabilityGap(bundle:ReleaseBundle,state:RunState,p:GapPro
       const output=outputs.find(o=>o.field===spec.observation_field);
       if(output) {
         add("CAPABILITY_GAP_OBSERVATION_ALREADY_SUPPORTED","/observation_field","该观察已由合同返回。尚未观察其实际取值不是缺少观察能力；为当前假设设计实验或继续调查具体前提。");
-        registered_observation={capability_ref:contract.capability_ref,contract_digest:digest(contract),
-          diff_ref:spec.diff_ref,hypothesis_ref:spec.hypothesis_ref,observation_field:output.field,
-          requirement_refs:output.requirement_refs??contract.supported_requirements,
-          phase_preconditions:contract.preconditions??contract.stage_prerequisites};
+        registered_observation=observationScope(output);
       }
       break;
     }
     case "STAGE_MISSING": {
+      if(state.review_planning_mode==="CAPABILITY_FIRST"&&contract.execution_mode==="PURE_FIXTURE"){
+        // 单次纯函数的阶段来自固定入口。模型无法用自拟的内部步骤名证明接口缺少一次业务操作。
+        // 将已绑定的同范围观察交回主图。gapRepairPlanningAction 重验原选择和证据，沿用原修正预算。
+        const selected=state.review_cycle?.selection;
+        const output=selected?.status==="BOUND_CAPABILITY"&&selected.contract_digest===digest(contract)&&
+          selected.diff_ref===spec.diff_ref&&selected.requirement_ref===spec.requirement_ref&&selected.hypothesis_ref===spec.hypothesis_ref
+          ? outputs.find(row=>row.field===selected.observation_field):undefined;
+        if(output)registered_observation=observationScope(output);
+        if(spec.stage_ref===contract.stage_ref)
+          add("CAPABILITY_GAP_STAGE_ALREADY_SUPPORTED","/stage_ref","该纯函数阶段已经登记。用确定的输入和已支持的观察形成实验。");
+        else add("CAPABILITY_GAP_PURE_STAGE_UNBOUND","/stage_ref","纯函数由已登记的单次评估阶段执行。请绑定能区分行为的输入与观察；若接口确有缺项，请指出具体缺少的输入或观察。");
+        break;
+      }
       const stages=strings(contract.stages), requiredIndex=stages.indexOf(spec.stage_ref);
       if(spec.after_stage_ref===undefined) {
         if(requiredIndex>=0||contract.stage_ref===spec.stage_ref)
@@ -194,6 +208,7 @@ export function capabilityGapModelSchema(bundle:ReleaseBundle,state:RunState,gro
         props.observation_field={enum:scope.excluded};
       }
       if(kind==="STAGE_MISSING") {
+        if(scope.contract?.execution_mode==="PURE_FIXTURE")return [];
         const stages=strings(scope.contract?.stages);
         if(stages.length)props.after_stage_ref={type:"string",enum:stages};
         else delete props.after_stage_ref;

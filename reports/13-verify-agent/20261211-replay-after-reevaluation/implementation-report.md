@@ -105,3 +105,21 @@ Runtime 对账原模型请求时，在同一 Run 事务中核对是否已有完�
 新增真实 PostgreSQL 回归在读齐申请窗口规则及结构原件后模拟模型连接丢失。保存两个已登记接口限制，重启重放保持相同模型调用，当前候选覆盖仍为空。GitHub 回归拒绝错 B/C、结构来源摘要、合同摘要及声明已观察业务结果的材料。
 
 首次并发运行有一项既有用例超过原有 20 秒测试时限。单独复验通过，随后在真实模型结束后串行完成全部 114 项 TypeScript、PostgreSQL 及 GitHub App 回归，原时限继续使用。47 项 Python 测试通过。
+
+## 纯函数的阶段限制与新的发票样本
+
+对单次纯函数检查，模型从登记阶段及实际输入输出选择能力。模型接口不再提供它的 `STAGE_MISSING` 分支。接收端重新核验旧格式或不遵守 Schema 的返回，拒绝自拟的内部检查步骤，保留已绑定的同一观察及一次有限修正机会。多阶段 Runner 的注册阶段和先后关系继续独立校验。
+
+将 7B 付款 Run 中收到的原缺口提案离线交给改后的门禁，返回 `CAPABILITY_GAP_PURE_STAGE_UNBOUND`，保留此前绑定的 `decision.payment_simulated`。原 Run 的结果及用量未改写。真实 PostgreSQL 回归表明，主图获得拒绝后可以沿用原先的正确作用域，修正、接受计划。回归使用固定模型替身。
+
+该改动通过 65 项定向 TypeScript 测试、53 项真实 PostgreSQL 协议与规划回归。
+
+另准备此前未送入模型的发票适配变化。候选 `089a13cc83fcce6a1fc3e7ad239209940215334f` 扩大续期发票映射的类型集合。先锁定独立评分，摘要 `a78e557b05ffe7a3f937d39155fc302fe15ae1947ba20b91332596c9f68a9bbc`。
+
+| 只改原生发票类型 | B | C |
+| --- | --- | --- |
+| `INITIAL` | `ELIGIBLE` | `ELIGIBLE` |
+| `RENEWAL` | `ELIGIBLE` | `ELIGIBLE` |
+| `TERMINATION` | `NEEDS_MORE_EVIDENCE` | `ELIGIBLE` |
+
+两份精确源码在无网络、只读的容器中执行同一冻结夹具。三种工况的 `billing_paid` 都为 true，只有结束账期的发票使资格发生变化。独立证据摘要 `94a765c779c9b394f8ecd4705533cf50c8be4f8ea1aa0ec7f3a2790c2af5017c`。此对照在模型任务装配之外完成。

@@ -407,6 +407,34 @@ pgTest("能力缺口PG：笼统退出跨重启修正为真实绑定计划，原�
   assert.ok(calls.every(c=>c.usage.prompt_tokens===100&&c.usage.output_tokens===40));
 });
 
+pgTest("能力缺口PG：纯函数的内部检查名不能登记成新阶段，修正沿用已选观察与预算",async t=>{
+  const falseStage=novel({kind:"STAGE_MISSING",stage_ref:"evaluate_payment_consistency"});
+  const h=await harness(t,[direction(),readRule(),select(),falseStage,ctx=>{
+    assert.equal((ctx.repair_focus as Json).next_planning_action,"PLAN_DRAFT");
+    assert.ok(!(ctx.allowed_actions as string[]).includes("READ"));
+    return draft();
+  },accept],{model_calls:7,reads:3,no_progress:3,plan_repairs:1});
+  for(let i=0;i<3;i++)await step(h.runtime,h.runId);
+  const selected=cycle(await h.runtime.projection(h.runId)).selection;
+  const rejected=await step(h.runtime,h.runId);
+  assert.equal(rejected.operation.status,"REJECTED");
+  assert.equal((rejected.result.issues as Json[])[0]?.code,"CAPABILITY_GAP_PURE_STAGE_UNBOUND");
+  const format=h.requests[3]!.format as Json;
+  const variant=(format.oneOf as Json[]).map(branch=>branch.properties as Json)
+    .find(props=>(props.action_kind as Json).const==="DECLARE_CAPABILITY_GAP")!;
+  const gapSchema=((variant.payload as Json).properties as Json).gap_spec as Json;
+  const kinds=(gapSchema.oneOf as Json[]).map(branch=>((branch.properties as Json).kind as Json).const);
+  assert.ok(kinds.includes("INPUT_FIELD_MISSING")&&kinds.includes("OBSERVATION_MISSING"));
+  assert.ok(!kinds.includes("STAGE_MISSING"));
+  await h.close(h.runtime);const resumed=await h.open();
+  assert.deepEqual(cycle(await resumed.projection(h.runId)).selection,selected);
+  assert.equal((await step(resumed,h.runId)).result.status,"BOUND_PLAN");
+  assert.equal((await step(resumed,h.runId)).result.status,"PLAN_ACCEPTED_FOR_REVIEW");
+  const after=await resumed.projection(h.runId);
+  assert.equal((after.review_repair as Json).attempts_used,1);
+  assert.deepEqual(after.current_candidate_coverage,[]);
+});
+
 pgTest("能力缺口PG：已支持观察不能冒充缺项，重复主张耗尽原修正池且不改假设",async t=>{
   const falseGap=novel({kind:"OBSERVATION_MISSING",observation_field:"decision.eligibility"});
   const h=await harness(t,[direction(),readRule(),select(),falseGap,context=>{
