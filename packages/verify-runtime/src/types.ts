@@ -134,7 +134,8 @@ export interface RunState {
       observation_timing?: {capture_stage:string;after_stage_ref:string} };
     draft?: { ref: string; digest: string; basis_digest: string; status: "NEEDS_REVISION" | "BOUND_PLAN" | "REOPENED";
       proposal: Extract<ReviewDecisionProposal, { action_kind: "PLAN_DRAFT" }>;
-      compiled: DecisionProposal | null; phase_plan?: Json; planning_semantics?: Json; progress_fingerprint?: string; issues: readonly unknown[] };
+      compiled: DecisionProposal | null; phase_plan?: Json; planning_semantics?: Json; baseline_source_review?:Json;
+      progress_fingerprint?: string; issues: readonly unknown[] };
     /** 明确重新审议有界产物；不删除原件、不重置预算，理由本身不算新证据。 */
     reopen_count?: number;
     last_reopening?: {operation_id:string;target:"CAPABILITY"|"PLAN";artifact_ref:string;artifact_digest:string;issue_paths:readonly string[];reason:string};

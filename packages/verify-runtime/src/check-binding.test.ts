@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { parseDecisionProposal, type DecisionProposal } from "@egap/contracts";
 import { assessCheckBinding } from "./check-binding.js";
+import {commercialBaselineReview,phaseContract} from "./business-packs/saas-support-contracts.js";
 import { sha, type Json, type ReleaseBundle } from "./types.js";
 
 type Check = Extract<DecisionProposal, { action_kind: "CHECK_INTENT" }>;
@@ -91,6 +92,44 @@ test("必须包含准确入口源码；基线变更后不能沿用旧合同", ()
   assert.ok(assessCheckBinding(drift, proposal(), authority).issues.some(issue => issue.code === "BASELINE_CONTRACT_SOURCE_MISMATCH"));
   const legacy = bundle(); delete legacy.planning_contracts;
   assert.ok(assessCheckBinding(legacy, proposal(), authority).issues.some(issue => issue.code === "BINDING_CONTRACT_NOT_IN_BUNDLE"));
+});
+
+test("阶段能力与纯函数共存时编译原合同；同一能力的冲突登记继续拒绝",()=>{
+  const b=bundle();
+  b.planning_contracts=[phaseContract,authority];
+  assert.equal(assessCheckBinding(b,proposal(),authority).status,"BOUND_PLAN");
+  b.planning_contracts.push({...authority,id:"shadowed-contract"});
+  const duplicate=assessCheckBinding(b,proposal(),authority);
+  assert.ok(duplicate.issues.some(issue=>issue.code==="BINDING_CONTRACT_NOT_IN_BUNDLE"));
+});
+
+test("外部基线复核只允许准确产品、提交、树与源码字节",()=>{
+  const b=bundle(),registered=commercialBaselineReview, baseline=b.materials[0]!;
+  const originalInit='def __init__(self, base_url: str, read_token: str, *, audit: Any = None) -> None:';
+  assert.equal(source.split(originalInit).length,2);
+  baseline.content=source.replace(originalInit,originalInit.replace("None) ->","None, allowed_origins: tuple[str, ...] = ()) ->"))
+    .replace('"commercial", audit)','"commercial", audit, allowed_origins=allowed_origins)');
+  baseline.sha256=sha(baseline.content);
+  assert.equal(baseline.sha256,registered.source_sha256);
+  b.schema_version=2;b.input_provenance="REGISTERED_EXTERNAL_PRODUCT";b.baseline_sha=registered.baseline_commits[0]!;
+  b.product_binding={schema_version:1,authority:"OPERATOR_REGISTERED_LOCAL_CHECKOUT",product_id:registered.product_id,
+    repository_url:registered.repository_url,logical_prefix:"services/genai-support-sut/",remote_attestation:false,
+    baseline:{commit:b.baseline_sha,tree:registered.baseline_tree},candidate:{commit:b.candidate_sha,tree:"b".repeat(40)},egap_commit:"c".repeat(40)};
+  Object.assign(baseline,{git_commit:b.baseline_sha,repository_id:registered.product_id,source_path:registered.source_path});
+  const approved=assessCheckBinding(b,proposal(),authority,registered);
+  assert.equal(approved.status,"BOUND_PLAN");assert.equal(approved.execution_ready,false);
+  assert.deepEqual(approved.compiled_plan?.baseline_source_review,{authority:registered.authority,source_sha256:registered.source_sha256,
+    baseline_tree:registered.baseline_tree,compatibility_evidence_sha256:registered.compatibility_evidence_sha256});
+  assert.ok(assessCheckBinding(b,proposal(),authority).issues.some(issue=>issue.code==="BASELINE_CONTRACT_SOURCE_MISMATCH"));
+  for(const drift of [ (x:ReleaseBundle)=>{x.product_binding!.repository_url="https://github.com/other/repo.git";},
+    (x:ReleaseBundle)=>{x.product_binding!.baseline.tree="e".repeat(40);}, (x:ReleaseBundle)=>{x.materials[0]!.content+="\n# drift";},
+    (x:ReleaseBundle)=>{x.materials[0]!.source_path="another.py";},
+    (x:ReleaseBundle)=>{x.baseline_sha="f".repeat(40);x.materials[0]!.git_commit=x.baseline_sha;x.product_binding!.baseline.commit=x.baseline_sha;} ]) {
+    const changed=structuredClone(b);drift(changed);
+    const denied=assessCheckBinding(changed,proposal(),authority,registered);
+    assert.ok(denied.issues.some(issue=>issue.code==="BASELINE_CONTRACT_SOURCE_MISMATCH"));
+    assert.equal(denied.compiled_plan,undefined);
+  }
 });
 
 test("输入字段必须已绑定；原型字段和模型自造前置条件不成为fixture内容", () => {

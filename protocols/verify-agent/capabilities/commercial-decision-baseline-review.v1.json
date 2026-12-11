@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "authority": "LOCAL_COMPONENT_PLANNING",
+  "contract_digest": "c9cbeec93cee67b545915b48e31f517d2e50616dff69299bd28e8ad3fe5dbf54",
+  "product_id": "evid-support",
+  "repository_url": "https://github.com/guangxinsuuu/EvidSupportSUT.git",
+  "source_path": "src/genai_support/integrations/commercial.py",
+  "baseline_commits": [
+    "76076dd17368a8cf5627e45758db25300b2a2bd2",
+    "ff1a7db1403e25a52b163c7129f5cdd9c00d81a1"
+  ],
+  "baseline_tree": "ec59749e2e0912088acaccc34ba4f200c90d5f74",
+  "source_sha256": "f904aca762f407febe1da8425be8692c8d38c26c152ec53943d8004fc298e2fa",
+  "compatibility_evidence_sha256": "00989177e80ab3cc882960280dfe5abba1ab7bdf21d900cd8036e8ded77886bf",
+  "execution_authorized": false
+}

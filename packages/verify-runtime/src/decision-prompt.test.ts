@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import {test} from "node:test";
 import {boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
   projectPhaseResultContext,saasAdmissionClosureContextVersion,saasAdmissionFindingContextVersion,scopedFindingContextVersion,
-  projectInvestigationContext,investigationContextVersion} from "./decision-prompt.js";
+  projectInvestigationContext,investigationContextVersion,projectCapabilityChoiceContext,capabilityChoiceContextVersion} from "./decision-prompt.js";
 import {capabilityFirstPrompt} from "./review-profile.js";
 import {sha,type Json} from "./types.js";
 
@@ -36,6 +36,51 @@ test("规划调查只缩减暂不可选能力的细节，保留规则、原件�
   assert.equal(JSON.stringify(original),before);
   for(const action of ["SELECT_CAPABILITY","DECLARE_CAPABILITY_GAP","PLAN_DRAFT","REPORT_FINDING"])
     assert.equal(projectInvestigationContext({...original,allowed_actions:["READ",action]}),null);
+});
+
+test("选测上下文保留全部可选能力工况，旁路能力保留原身份及观察导航",()=>{
+  const metadata={contract_digest:"a".repeat(64),observations:[{field:"decision.eligibility"}],
+    preconditions:["已冻结来源"],registered_stage_order:["evaluate"],fixture_inputs:{values:"REGISTERED_INPUTS"},
+    observation_definition:{definition:"REGISTERED_MEASUREMENT"},invocation_profiles:{details:"REGISTERED_CALLER"}};
+  const pure={...metadata,capability_ref:"probe.commercial_decision"};
+  const phase={...metadata,capability_ref:"experiment.usage_reassessment"};
+  const input=view(["READ","SELECT_CAPABILITY","DECLARE_CAPABILITY_GAP"],{planning_stage:"INVESTIGATE_OR_SELECT",
+    capability_catalog:[pure,phase],read_receipts:[{receipt_ref:"read:rule",content:"独立规则"}],
+    material_index:[{material_ref:"source",read_windows:[{window_ref:"original"}]}]});
+  const original=JSON.stringify(input);
+  const projected=projectCapabilityChoiceContext(input,new Set([pure.capability_ref]))!;
+  assert.equal(projected.receipt.version,capabilityChoiceContextVersion);
+  assert.ok(projected.receipt.full_bytes>projected.receipt.projected_bytes);
+  const rows=projected.view.capability_catalog as Json[];
+  assert.deepEqual(rows[0],pure);
+  assert.deepEqual(rows[1]?.observations,phase.observations);
+  assert.deepEqual(rows[1]?.preconditions,phase.preconditions);
+  assert.deepEqual(rows[1]?.registered_stage_order,phase.registered_stage_order);
+  assert.equal(rows[1]?.fixture_inputs,undefined);
+  assert.deepEqual(projected.view.material_index,input.material_index);
+  assert.deepEqual(projected.view.allowed_actions,input.allowed_actions);
+  assert.deepEqual(projected.view.read_receipts,input.read_receipts);
+  assert.equal(JSON.stringify(input),original);
+  assert.equal(projectCapabilityChoiceContext(input,new Set(["unregistered"])),null);
+  assert.equal(projectCapabilityChoiceContext({...input,current_selection:{capability_ref:pure.capability_ref}},new Set([pure.capability_ref])),null);
+});
+
+test("已证实缺工况时仅折叠同合同的工况原描述，保留限制证据与可用操作",()=>{
+  const catalog=[{capability_ref:"registered",contract_digest:"a".repeat(64),
+    fixture_inputs:{shared:"Recorded source and period configuration",profiles:["early event","late event","no event"]}},
+    {capability_ref:"unconfirmed",contract_digest:"b".repeat(64),fixture_inputs:{example:"OTHER_PROFILE"}}];
+  const known={requirement_ref:"R3",registered_interface_limits:[
+    {capability_ref:catalog[0]!.capability_ref,contract_digest:catalog[0]!.contract_digest,input_name:"case",proof:"已登记工况的明确边界"},
+    {capability_ref:catalog[1]!.capability_ref,contract_digest:"0".repeat(64)}]};
+  const focus={status:"REGISTERED_CONTRAST_UNAVAILABLE",gaps:[known]};
+  const input=view(["DECLARE_CAPABILITY_GAP","READ","STOP"],{planning_stage:"INVESTIGATE_OR_SELECT",
+    capability_catalog:catalog,investigation_focus:focus});
+  const projected=projectCapabilityChoiceContext(input,new Set())!;
+  assert.deepEqual(projected.view.investigation_focus,focus);
+  const rows=projected.view.capability_catalog as Json[];
+  assert.equal(rows[0]?.fixture_inputs,undefined);
+  assert.deepEqual(rows[1],catalog[1]);
+  assert.equal(projectCapabilityChoiceContext({...input,investigation_focus:{status:"RULE_GROUNDED"}},new Set()),null);
 });
 
 /** 验证原政策的选择性投影，不用模型回答或业务预期充当提示正确性的判据。 */

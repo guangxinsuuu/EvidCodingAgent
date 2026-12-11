@@ -1,6 +1,6 @@
 import { validateConfirmation } from "./planning-confirmation.js";
 import { allowedReviewActions, capabilityFirst, capabilityFirstPrompt, canUseReviewClosure, currentSelection, currentPlanReady, canReviewRetainedPlan, expandReviewModelBody, phasePlanReviewScope, reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
-import { assessCapabilitySelection,completeSourceContrastGaps } from "./capability-selection.js";
+import { assessCapabilitySelection,completeSourceContrastGaps,selectionOptions } from "./capability-selection.js";
 import {assessCapabilityGap} from "./capability-gap.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
 import {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} from "./phase-finding.js";
@@ -28,10 +28,12 @@ import {materialReadWindows,readWindowGaps} from "./read-windows.js";
 import {singlePlanningPrerequisite} from "./investigation-reading.js";
 import { boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
   projectPhaseResultContext, projectRepairRecheckContext, repairRecheckContextVersion, scopedFindingContextVersion,
-  saasAdmissionClosureContextVersion,saasAdmissionFindingContextVersion,projectInvestigationContext,investigationContextVersion } from "./decision-prompt.js";
+  saasAdmissionClosureContextVersion,saasAdmissionFindingContextVersion,projectInvestigationContext,investigationContextVersion,
+  projectCapabilityChoiceContext,capabilityChoiceContextVersion } from "./decision-prompt.js";
 import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
 import {observationDefinitionDigest} from "./observation-definitions.js";
 import { phaseUsageFixtureDigest } from "./business-packs/saas-support-phase-fixtures.js";
+import { commercialBaselineReviewDigest } from "./business-packs/saas-support-contracts.js";
 import { admissionEffectPolicyDigest, validateAdmissionEffectPolicy } from "./business-packs/saas-support-admission-effect.js";
 import { freshSubmitPolicyDigest } from "./invocation-relevance.js";
 import { ProjectReviewAdmission } from "./registered-review.js";
@@ -142,6 +144,7 @@ export class Runtime {
       review_prompt_projection:config.reviewPlanningMode==="DIRECT_DRAFT" ? "FULL_POLICY" : "ACTION_SCOPED_V1_WITH_FULL_FALLBACK",
       bound_plan_close_context: config.reviewPlanningMode === "DIRECT_DRAFT" ? null : boundPlanCloseContextVersion,
       investigation_context: config.reviewPlanningMode === "DIRECT_DRAFT" ? null : investigationContextVersion,
+      capability_choice_context: config.reviewPlanningMode === "DIRECT_DRAFT" ? null : capabilityChoiceContextVersion,
       ...(config.planningPrerequisiteReads?{planning_prerequisite_reads:config.planningPrerequisiteReads}:{}),
       model_action_encoding:config.reviewPlanningMode==="DIRECT_DRAFT"?null:modelActionEncoding,
       model_server_profile_sha256:config.model.serverProfileDigest??null,
@@ -164,6 +167,7 @@ export class Runtime {
       ...(config.repairRecheckIntake?{repair_recheck_intake:config.repairRecheckIntake,repair_recheck_context:repairRecheckContextVersion}:{}),
       ...(config.repairRecheckClosure?{repair_recheck_closure:config.repairRecheckClosure}:{}),
       capability_contract_sha256: capabilityContractDigest,
+      commercial_baseline_review_sha256:commercialBaselineReviewDigest,
       phase_contract_sha256: digest(phaseContract),
       planning_registry_sha256: planningForProduct(productId).identity,
       ...(this.project ? { registered_review_profile_sha256: this.project.profileDigest,
@@ -795,7 +799,12 @@ export class Runtime {
       const closeContext = closing && capabilityFirst(s) ? projectBoundPlanCloseContext(view) : null;
       const resultContext=this.config.phaseResultIntake&&capabilityFirst(s)?projectPhaseResultContext(view):null;
       const recheckContext=this.config.repairRecheckIntake?projectRepairRecheckContext(view):null;
-      const projectedContext=closeContext??resultContext??recheckContext??(capabilityFirst(s)?projectInvestigationContext(view):null);
+      // 候选和选项由原准入菜单决定。这里只选择哪些工况需要出现在本轮模型请求中。
+      const selecting=Array.isArray(view.allowed_actions)&&view.allowed_actions.includes("SELECT_CAPABILITY");
+      const choiceContext=capabilityFirst(s)&&bundle.task_mode==="RELEASE_VERIFICATION"?
+        projectCapabilityChoiceContext(view,new Set(selecting?selectionOptions(bundle,s,groundedRequirements(bundle,s))
+          .map(option=>option.capability_ref):[])):null;
+      const projectedContext=closeContext??resultContext??recheckContext??(capabilityFirst(s)?projectInvestigationContext(view):null)??choiceContext;
       const modelView = projectedContext?.view ?? view;
       const recheck=row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.repair_recheck_source;
       const promptProjection=!recheck&&row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.schema_version===2&&capabilityFirst(s)
@@ -1299,8 +1308,10 @@ export class Runtime {
         const basis = reviewPlanBasis(row.bundle, { ...s, hypotheses: nextHypotheses });
         const phase = "phase_plan" in compilation ? compilation.phase_plan : undefined;
         const planningSemantics="planning_semantics" in compilation ? compilation.planning_semantics : undefined;
+        const baselineSourceReview=compilation.binding?.compiled_plan?.baseline_source_review as Json|undefined;
         const selected=currentSelection(row.bundle,s);
         const planDigest = digest({ basis, draft: p.payload.draft, compiled: compilation.proposal?.payload ?? null, phase: phase ?? null,
+          ...(baselineSourceReview?{baseline_source_review:baselineSourceReview}:{}),
           ...(capabilityFirst(s) ? {selection:selected ? {ref:selected.ref,digest:selected.digest} : null} : {}) });
         // 操作 ID/选择回执 ID 改变不等于计划进步；比较实质内容，防止 reopen 后
         // 复制同一草案仅靠新身份重置无进展计数。原 digest 仍用于不可变引用绑定。
@@ -1308,6 +1319,7 @@ export class Runtime {
         const fingerprint=digest({basis,draft:substance,selection:selected?.digest ?? null});
         const record = { ref: "plan:" + opId, digest: planDigest, basis_digest: basis, status: compilation.status,
           proposal: structuredClone(p), compiled: compilation.proposal, ...(phase ? { phase_plan: phase } : {}),
+          ...(baselineSourceReview?{baseline_source_review:baselineSourceReview}:{}),
           ...(planningSemantics ? {planning_semantics:planningSemantics} : {}),progress_fingerprint:fingerprint,issues: compilation.issues };
         s.review_cycle!.draft = record;
         reviewProgress = previous?.progress_fingerprint ? previous.progress_fingerprint !== fingerprint : previous?.digest !== planDigest;
@@ -1321,6 +1333,7 @@ export class Runtime {
           if (s.review_repair) { s.review_repair.status = "SATISFIED"; s.review_repair.latest_proposal_id = p.proposal_id; }
           result = { status: "BOUND_PLAN", draft_ref: record.ref, draft_digest: planDigest, compiled_check: compilation.proposal?.payload ?? null, compiled_phase_plan: phase ?? null,
             planning_semantics:planningSemantics ?? null,
+            ...(baselineSourceReview?{baseline_source_review:baselineSourceReview}:{}),
             semantic_correctness: "NOT_ESTABLISHED", execution_authorized: false, current_candidate_coverage: [],
             next_step: "MAIN_AGENT_REVIEW_REQUIRED" };
         }
@@ -1342,6 +1355,7 @@ export class Runtime {
           ...(retained ? {repair_resolution:retained} : {}),
           compiled_check: draft.compiled?.payload ?? null, compiled_phase_plan: draft.phase_plan ?? null, semantic_correctness: "NOT_ESTABLISHED", experiment_executed: false,
           planning_semantics:draft.planning_semantics ?? null,
+          ...(draft.baseline_source_review?{baseline_source_review:draft.baseline_source_review}:{}),
           ...(phaseScope?{phase_plan_review_scope:phaseScope}:{}),
           remaining_requirement_refs: row.bundle.requirement_refs.filter(ref => !(draft.compiled?.requirement_refs ?? [draft.phase_plan?.requirement_ref]).includes(ref)),
           final_eligibility: finalEligibility() };

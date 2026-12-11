@@ -52,6 +52,7 @@ export interface DecisionPromptProjection {
 
 export const boundPlanCloseContextVersion = "BOUND_PLAN_CLOSE_V2";
 export const investigationContextVersion = "INVESTIGATION_NAVIGATION_V1";
+export const capabilityChoiceContextVersion = "CAPABILITY_CHOICE_NAVIGATION_V1";
 export const phaseResultContextVersion = "BOUND_PHASE_RESULT_CONTEXT_V2";
 export const scopedFindingContextVersion = "BOUND_SCOPED_FINDING_CONTEXT_V1";
 export const saasAdmissionFindingContextVersion = "BOUND_SAAS_ADMISSION_FINDING_CONTEXT_V1";
@@ -60,6 +61,11 @@ export const repairRecheckContextVersion = "BOUND_REPAIR_RECHECK_CONTEXT_V1";
 export const wordingReviewContextVersion = "BOUND_WORDING_REVIEW_CONTEXT_V1";
 const phaseResultActions=new Set(["UPDATE_DIRECTION","READ","REPORT_FINDING","CLARIFY","STOP"]);
 const investigationActions=new Set(["UPDATE_DIRECTION","READ","CLARIFY","STOP"]);
+
+function capabilityNavigation(row:Json):Json {
+  const {fixture_inputs,observation_definition,invocation_profiles,...refs}=row;
+  return refs;
+}
 
 /**
  * Runtime.decide 的选测前调查视图。当前还不能选实验时，只发送接口导航。
@@ -73,13 +79,40 @@ export function projectInvestigationContext(view:Json) {
     actions.some(action=>!investigationActions.has(action))||!Array.isArray(catalog)||!catalog.length||
     view.phase_result_review||view.candidate_recheck||view.current_selection||
     catalog.some(row=>!row||typeof row!=="object"||Array.isArray(row)))return null;
-  const navigation=catalog.map((row:Json)=>{
-    const {fixture_inputs,observation_definition,invocation_profiles,...refs}=row;
-    return refs;
-  });
+  const navigation=catalog.map(capabilityNavigation);
   const projected={...view,model_context_projection:investigationContextVersion,capability_catalog:navigation};
   const fullBytes=Buffer.byteLength(JSON.stringify(view)),projectedBytes=Buffer.byteLength(JSON.stringify(projected));
   return projectedBytes<fullBytes?{view:projected,receipt:{version:investigationContextVersion,
+    full_bytes:fullBytes,projected_bytes:projectedBytes}}:null;
+}
+
+/**
+ * Runtime 的选测视图以同一 `selectionOptions` 为准。当前可选能力保留完整工况；
+ * 其余能力保留身份、阶段、观察及前提。已核实工况缺失时保留精确缺口依据。
+ * 材料窗口、证据回执、备选动作和原账本不变，改换调查方向后按新状态重新投影。
+ */
+export function projectCapabilityChoiceContext(view:Json,selectable:ReadonlySet<string>) {
+  const actions=view.allowed_actions,catalog=view.capability_catalog;
+  if(view.planning_stage!=="INVESTIGATE_OR_SELECT"||view.phase_result_review||view.candidate_recheck||view.current_selection||
+    !Array.isArray(actions)||!Array.isArray(catalog)||!catalog.length||
+    catalog.some(row=>!row||typeof row!=="object"||typeof row.capability_ref!=="string"))return null;
+  const choosing=actions.includes("SELECT_CAPABILITY")&&selectable.size>0;
+  const focus=view.investigation_focus as Json|undefined;
+  const gaps=focus?.status==="REGISTERED_CONTRAST_UNAVAILABLE"&&Array.isArray(focus.gaps)?focus.gaps as Json[]:[];
+  const gapReview=!choosing&&gaps.length>0&&(actions.includes(capabilityGapModelName)||actions.includes(capabilityGapLedgerName));
+  if(!choosing&&!gapReview)return null;
+  if(choosing&&[...selectable].some(ref=>!catalog.some(row=>row.capability_ref===ref)))return null;
+  // 确定性限制仅来自原上下文的已核对事实。只有精确匹配同一能力和冻结合同才可省去重复工况。
+  const limits=gapReview?gaps.flatMap(gap=>
+    Array.isArray(gap.registered_interface_limits)?gap.registered_interface_limits as Json[]:[]):[];
+  const navigation=catalog.map((row:Json)=>{
+    const keep=choosing?selectable.has(String(row.capability_ref)):
+      !limits.some(limit=>limit.capability_ref===row.capability_ref&&limit.contract_digest===row.contract_digest);
+    return keep?row:capabilityNavigation(row);
+  });
+  const projected:Json={...view,model_context_projection:capabilityChoiceContextVersion,capability_catalog:navigation};
+  const fullBytes=Buffer.byteLength(JSON.stringify(view)),projectedBytes=Buffer.byteLength(JSON.stringify(projected));
+  return projectedBytes<fullBytes?{view:projected,receipt:{version:capabilityChoiceContextVersion,
     full_bytes:fullBytes,projected_bytes:projectedBytes}}:null;
 }
 

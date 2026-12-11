@@ -10,12 +10,13 @@ import type { AddressInfo } from "node:net";
 import { test, type TestContext } from "node:test";
 import type { ReviewRequest } from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
+import { commercialBaselineReview } from "./business-packs/saas-support-contracts.js";
 import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { Runtime } from "./runtime.js";
 import {createVerifyServer} from "./server.js";
 import {contextView} from "./context.js";
 import { allowedReviewActions, currentPlanReady, currentSelection,reviewPlanBasis,capabilityFirstPrompt } from "./review-profile.js";
-import {boundPlanCloseContextVersion, projectDecisionPrompt} from "./decision-prompt.js";
+import {boundPlanCloseContextVersion, capabilityChoiceContextVersion, projectDecisionPrompt} from "./decision-prompt.js";
 import { sha, type Json, type Limits, type ReleaseBundle, type RuntimeConfig, type RunState } from "./types.js";
 
 const databaseUrl = process.env["EGAP_VERIFY_TEST_DATABASE_URL"];
@@ -280,6 +281,69 @@ pgTest("决策提示PG：逐轮范围来自真实上下文，原样派发与政�
   const final=await h.runtime.projection(h.runId);
   assert.equal(final.status,"PLANNED");assert.equal(final.model_calls_used,5);assert.equal(final.reads_used,1);
   assert.deepEqual(final.current_candidate_coverage,[]);assert.equal((final.final_eligibility as Json).eligible,false);
+});
+
+pgTest("外部基线PG：混合能力任务保留基线复核凭据，审阅不生成结果或授权",async t=>{
+  const input=bundle(),registered=commercialBaselineReview;
+  input.input_provenance="REGISTERED_EXTERNAL_PRODUCT";
+  input.baseline_sha=registered.baseline_commits[0]!;
+  input.product_binding={schema_version:1,authority:"OPERATOR_REGISTERED_LOCAL_CHECKOUT",product_id:registered.product_id,
+    repository_url:registered.repository_url,logical_prefix:"services/genai-support-sut/",remote_attestation:false,
+    baseline:{commit:input.baseline_sha,tree:registered.baseline_tree},
+    candidate:{commit:input.candidate_sha,tree:"b".repeat(40)},egap_commit:"c".repeat(40)};
+  input.review_request={...input.review_request,
+    baseline:{...input.review_request.baseline,commit:input.baseline_sha,source_ref:registered.repository_url},
+    candidate:{...input.review_request.candidate,source_ref:registered.repository_url}};
+  input.planning_contracts=[phaseContract,capabilityContract];
+  const init="def __init__(self, base_url: str, read_token: str, *, audit: Any = None) -> None:";
+  for(const material of input.materials.filter(row=>row.kind!=="REGISTERED_RULE_EXCERPT")){
+    material.repository_id=registered.product_id;material.source_path=registered.source_path;
+    if(material.kind==="UNTRUSTED_DIFF")continue;
+    // 合成候选仅用于协议测试。复原已复核的外部入口字节，避免用伪造摘要冒充本地合同。
+    material.content=material.content.replace(init,init.replace("None) ->","None, allowed_origins: tuple[str, ...] = ()) ->"))
+      .replace('"commercial", audit)','"commercial", audit, allowed_origins=allowed_origins)');
+    material.sha256=sha(material.content);
+    if(material.kind==="BASELINE_SOURCE"){
+      material.git_commit=input.baseline_sha;
+      assert.equal(material.sha256,registered.source_sha256);
+    }
+  }
+  const h=await harness(t,[direction(),readRule(),select(),draft(),accept],undefined,input);
+  for(let i=0;i<2;i++)await step(h.runtime,h.runId);
+  const fullChoice=contextView(input,await h.runtime.projection(h.runId) as unknown as RunState);
+  await step(h.runtime,h.runId);
+  const call=h.requests[2]!;
+  const choice=JSON.parse((call.messages as Json[])[1]!.content as string).context_view as Json;
+  assert.equal(choice.model_context_projection,capabilityChoiceContextVersion);
+  const catalog=choice.capability_catalog as Json[];
+  const fullCatalog=fullChoice.capability_catalog as Json[];
+  assert.deepEqual(catalog.find(row=>row.capability_ref===capabilityContract.capability_ref),
+    fullCatalog.find(row=>row.capability_ref===capabilityContract.capability_ref));
+  const unused=catalog.find(row=>row.capability_ref===phaseContract.capability_ref)!;
+  assert.ok(fullCatalog.find(row=>row.capability_ref===phaseContract.capability_ref)?.fixture_inputs);
+  assert.equal(unused.fixture_inputs,undefined);
+  const reservations=(await h.runtime.store.pool.query(
+    "SELECT payload FROM verify_runtime.events WHERE run_id=$1 AND kind='MODEL_RESERVED' ORDER BY seq",[h.runId])).rows;
+  const projection=reservations[2]!.payload.model_context_projection;
+  assert.equal(projection.version,capabilityChoiceContextVersion);
+  assert.ok(projection.projected_bytes<projection.full_bytes);
+  const bound=await step(h.runtime,h.runId);
+  assert.equal(bound.result.status,"BOUND_PLAN");
+  const proof=bound.result.baseline_source_review as Json;
+  assert.equal(proof.source_sha256,registered.source_sha256);
+  assert.equal(proof.compatibility_evidence_sha256,registered.compatibility_evidence_sha256);
+  assert.equal(bound.result.execution_authorized,false);
+  await h.close(h.runtime);
+  const resumed=await h.open();
+  const projected=await resumed.projection(h.runId);
+  assert.deepEqual((cycle(projected).draft as Json).baseline_source_review,proof);
+  const accepted=await step(resumed,h.runId);
+  assert.equal(accepted.result.status,"PLAN_ACCEPTED_FOR_REVIEW");
+  assert.deepEqual(accepted.result.baseline_source_review,proof);
+  assert.equal(accepted.result.experiment_executed,false);
+  const final=await resumed.projection(h.runId);
+  assert.deepEqual(final.current_candidate_coverage,[]);
+  assert.equal((final.final_eligibility as Json).eligible,false);
 });
 
 pgTest("修正目标PG：草案冲突跨READ与重启保留，重选不能冒充草案修正或续杯",async t=>{

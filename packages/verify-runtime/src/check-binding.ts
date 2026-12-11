@@ -32,6 +32,20 @@ export interface CheckBindingAssessment {
   dispatch_qualified: false;
 }
 
+/** 受信安装随能力合同复核的替代基线，限定仓库、Git 树和入口文件字节。 */
+export interface InstalledCheckBaselineReview {
+  readonly authority:"LOCAL_COMPONENT_PLANNING";
+  readonly contract_digest:string;
+  readonly product_id:string;
+  readonly repository_url:string;
+  readonly source_path:string;
+  readonly baseline_commits:readonly string[];
+  readonly baseline_tree:string;
+  readonly source_sha256:string;
+  readonly compatibility_evidence_sha256:string;
+  readonly execution_authorized:false;
+}
+
 const ROOT = "/payload/check_spec";
 const OWN = (object: object, key: string): boolean => Object.prototype.hasOwnProperty.call(object, key);
 const FORBIDDEN = new Set(["__proto__", "prototype", "constructor"]);
@@ -114,7 +128,8 @@ function parse(value: string, field: Field): { ok: true; value: Value } | { ok: 
  * 编译器将模型的字段引用/字符串值绑定到真实函数的受限输入输出，默认值只取可信 fixture。
  * 本函数不运行 SUT、不确认阶段前置条件、不计算业务裁决；BOUND_PLAN 仍不具备执行许可。
  */
-export function assessCheckBinding(bundle: ReleaseBundle, proposal: CheckProposal, authorityContract: unknown): CheckBindingAssessment {
+export function assessCheckBinding(bundle: ReleaseBundle, proposal: CheckProposal, authorityContract: unknown,
+  installedBaselineReview?:InstalledCheckBaselineReview): CheckBindingAssessment {
   const issues: CheckBindingAssessment["issues"] = [];
   const add = (code: string, path: string, message: string): void => { issues.push({ code, path, message }); };
   const finish = (compiled_plan?: Json): CheckBindingAssessment => ({ policy_version: "capability-binding-v1",
@@ -141,8 +156,9 @@ export function assessCheckBinding(bundle: ReleaseBundle, proposal: CheckProposa
   if (sha(stable(contract.fixture.context)) !== contract.fixture.sha256) {
     add("FIXTURE_DIGEST_MISMATCH", `${ROOT}/binding/fixture_ref`, "受信 fixture 内容摘要不匹配，不能用漂移输入编译实验。"); return finish();
   }
-  if (!bundle.planning_contracts || bundle.planning_contracts.length !== 1 ||
-    stable(bundle.planning_contracts[0]) !== stable(authorityContract)) add("BINDING_CONTRACT_NOT_IN_BUNDLE", `${ROOT}/binding/contract_ref`,
+  // 同一任务可以安装阶段 Runner 和纯函数。只从任务中核对当前能力的唯一准确合同。
+  const declared=bundle.planning_contracts?.filter(item=>item.id===contract.id||item.capability_ref===contract.capability_ref);
+  if (declared?.length !== 1 || stable(declared[0]) !== stable(authorityContract)) add("BINDING_CONTRACT_NOT_IN_BUNDLE", `${ROOT}/binding/contract_ref`,
     "任务发布包必须冻结当前受信合同；旧包或自造合同不能被模型引用升级为绑定计划。");
   // 函数名相同不足以证明绑定合同仍适用。基线必须是合同审查的源码，候选必须
   // 有冻结材料；这里检查来源身份，不执行候选，也不假定它保留了旧函数行为。
@@ -152,7 +168,14 @@ export function assessCheckBinding(bundle: ReleaseBundle, proposal: CheckProposa
     item.path === contract.entrypoint.path && item.git_commit === bundle.candidate_sha);
   if (!baselineSource || !candidateSource) add("TARGET_SOURCE_MISSING", ROOT,
     "发布包必须包含能力入口的准确基线与候选源码材料，不能仅凭 capability 名称假定目标存在。");
-  if (baselineSource && (baselineSource.sha256 !== contract.source_sha256 || sha(baselineSource.content) !== contract.source_sha256))
+  const scope=bundle.product_binding,review=installedBaselineReview;
+  const qualifiedBaseline=review&&scope&&baselineSource&&review.contract_digest===digest(authorityContract)&&
+    bundle.input_provenance==="REGISTERED_EXTERNAL_PRODUCT"&&scope.product_id===review.product_id&&
+    scope.repository_url===review.repository_url&&scope.baseline.commit===bundle.baseline_sha&&
+    review.baseline_commits.includes(bundle.baseline_sha)&&scope.baseline.tree===review.baseline_tree&&
+    baselineSource.repository_id===review.product_id&&baselineSource.source_path===review.source_path?review:null;
+  const expectedBaselineSha=qualifiedBaseline?.source_sha256??contract.source_sha256;
+  if (baselineSource && (baselineSource.sha256 !== expectedBaselineSha || sha(baselineSource.content) !== expectedBaselineSha))
     add("BASELINE_CONTRACT_SOURCE_MISMATCH", ROOT, "基线入口源码与能力合同审查的 source_sha256 不一致，必须重新审查绑定。");
   if (candidateSource && sha(candidateSource.content) !== candidateSource.sha256)
     add("CANDIDATE_SOURCE_DIGEST_MISMATCH", ROOT, "候选源码内容与冻结摘要不一致。");
@@ -287,6 +310,9 @@ export function assessCheckBinding(bundle: ReleaseBundle, proposal: CheckProposa
   }
   return finish({ schema_version: 1, capability_ref: contract.capability_ref, parent_capability_ref: contract.parent_capability_ref,
     execution_mode: "PURE_FIXTURE", baseline_sha: bundle.baseline_sha, candidate_sha: bundle.candidate_sha,
+    ...(qualifiedBaseline?{baseline_source_review:{
+      authority:qualifiedBaseline.authority,source_sha256:qualifiedBaseline.source_sha256,
+      baseline_tree:qualifiedBaseline.baseline_tree,compatibility_evidence_sha256:qualifiedBaseline.compatibility_evidence_sha256}}:{}),
     candidate_source_sha256: candidateSource?.sha256,
     contract_ref: contract.id, contract_sha256: digest(contract), fixture_ref: contract.fixture.id, fixture_sha256: contract.fixture.sha256,
     entrypoint: structuredClone(contract.entrypoint), source_sha256: contract.source_sha256,

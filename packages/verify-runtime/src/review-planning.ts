@@ -1,6 +1,6 @@
 import type { DecisionProposal, ReviewDecisionProposal, ReviewRequest } from "@egap/contracts";
 import { assessCheckQuality, type CheckQualityAssessment, type CheckQualityIssue } from "./check-quality.js";
-import { assessCheckBinding, type CheckBindingAssessment } from "./check-binding.js";
+import { assessCheckBinding, type CheckBindingAssessment, type InstalledCheckBaselineReview } from "./check-binding.js";
 import { digest, type Json, type ReleaseBundle } from "./types.js";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
 import { assessPlanSemantics, forecastConflictMessage } from "./plan-semantics.js";
@@ -114,7 +114,8 @@ function draftPath(path: string): string {
  * 草案不完整时一次返回全部字段缺项；绝不由 diff、fixture 默认值或公开样本推导正确答案。
  * 本版明确采用因素对照：主/对照至少一个同名输入不同；B/C 是同一主输入的另一个比较维度。
  */
-export function compilePlanDraft(bundle: ReleaseBundle, proposal: DraftProposal, authorityContract: Json, confirmation?: PlanningConfirmation): PlanDraftCompilation {
+export function compilePlanDraft(bundle: ReleaseBundle, proposal: DraftProposal, authorityContract: Json,
+  confirmation?: PlanningConfirmation, baselineReview?:InstalledCheckBaselineReview): PlanDraftCompilation {
   const draft = proposal.payload.draft;
   const issues: CheckQualityIssue[] = [];
   const semantics = assessPlanSemantics(bundle,draft);
@@ -182,7 +183,7 @@ export function compilePlanDraft(bundle: ReleaseBundle, proposal: DraftProposal,
     },
   };
   const quality = assessCheckQuality(bundle, check);
-  const binding = assessCheckBinding(bundle, check, authorityContract);
+  const binding = assessCheckBinding(bundle, check, authorityContract, baselineReview);
   for (const issue of [...quality.issues, ...binding.issues]) issues.push(draft.plan_semantics_version === 2 && issue.code === "CHANGE_EXPECTED_RELATION_INCONSISTENT"
     // 此错误仅在类型解析成功且相等关系与声明相反时返回；无需再猜字符串的业务类型。
     ? {code:"PLAN_FORECAST_CONFLICT",path:"/payload/draft/forecast_relation",message:forecastConflictMessage(draft,draft.forecast_relation === "DIFFERENT")}

@@ -6,7 +6,7 @@ import { bindPhaseAssertion } from "../phase-assertions.js";
 import { PlanningCapabilityRegistry, type SourceRuleNavigation } from "../planning-capability-registry.js";
 import { compilePlanDraft } from "../review-planning.js";
 import { requireThat, sha, type Json } from "../types.js";
-import { capabilityContract, phaseContract } from "./saas-support-contracts.js";
+import { capabilityContract, commercialBaselineReview, phaseContract } from "./saas-support-contracts.js";
 import { phaseUsageInputsView } from "./saas-support-phase-fixtures.js";
 import { usageClaimEndpointImpact,usageCoverageReturnImpact,usageZeroPeriodGuardImpact } from "./saas-usage-source-impact.js";
 import { comparedSource } from "../source-structure-sides.js";
@@ -98,7 +98,7 @@ export const saasSupportPlanning = new PlanningCapabilityRegistry([
     },
     planningView: commercialPlanningView,
     compileDraft(bundle, proposal, confirmation) {
-      return compilePlanDraft(bundle, proposal, capabilityContract, confirmation);
+      return compilePlanDraft(bundle, proposal, capabilityContract, confirmation,commercialBaselineReview);
     },
   },
   {
