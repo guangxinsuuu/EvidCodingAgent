@@ -245,3 +245,5 @@ Final 角色回归另外放入一次性 PostgreSQL 环境完成。8 项测试全
 独立 SELECT 角色重读得到 `SCOPED_REEVALUATION_ADMISSION_PRESERVED`，业务证据摘要 `d15f9b6511f9e87699b9ed26b88221d59785ad13ffcbb69d1ca1a270bd794db6`。Runtime Run `4e7bfcd5-dd06-5ba2-a171-696e0f1ff984` 完成四份实际 MCP 原件读取，确定性写入 `SCOPED_NATIVE_QA_RECHECK_RECORDED`，模型调用为零。这是 C3 对当前 R6 受理义务的有限通过，发布与 Final 状态仍由各自的独立门禁决定。GitHub Protocol CI 通过。[代码回归](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/48709357345)
 
 C3 首次工作台回读因递归重建前驱审查而超时。修正后的读取从 PostgreSQL 核对前驱的终止状态和已结算读取，原生端口继续复核相邻许可、原义务和 QA 链。装配使用本次受信来源刚读取的原件，最终响应前再检查原生授权和原件。35 项 MCP、连续复验与审批回归通过。
+
+同一 C3 审查经工作台实际 HTTP 入口回读成功，耗时 11.5 秒。授权账户读到 `R6:NEW_FACTS_NEW_ASSESSMENT` 与 Run `4e7bfcd5-dd06-5ba2-a171-696e0f1ff984`，证据摘要为 `cd4d6fbd4547fd9dd5cbe6a1e4585ff6c2e4675a6ac4ce911c6ef960420d2ce0`。另一租户返回 404，`final_eligible` 和 `release_authorized` 均为 false。保留原候选、原派发与关闭的 QA 许可，本次工作台回读未重新执行实验。
