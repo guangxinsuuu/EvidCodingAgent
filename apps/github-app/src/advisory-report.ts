@@ -64,6 +64,32 @@ function registeredContrastLines(inputs:FrozenReviewInputs,projection:Record<str
   return [...lines];
 }
 
+/** 已接受的纯函数计划 → PR 咨询摘要。用原接受操作核对草案身份，只发布冻结合同中的观察。 */
+function componentPlanLine(inputs:FrozenReviewInputs,draft:Record<string,unknown>,projection:Record<string,unknown>):string|undefined {
+  if(projection.stop_reason!=="SCOPED_PLAN_ACCEPTED"||typeof draft.digest!=="string"||
+    !/^[a-f0-9]{64}$/.test(draft.digest)||!Array.isArray(projection.operations))return;
+  const compiled=object(draft.compiled),payload=object(compiled.payload),spec=object(payload.check_spec);
+  const bind=object(spec.binding),relation=object(spec.change_relation);
+  const requirement=relation.requirement_ref,capability=payload.capability_ref;
+  const observation=Array.isArray(spec.observations)&&spec.observations.length===1?object(spec.observations[0]).field:null;
+  if(compiled.action_kind!=="CHECK_INTENT"||
+    typeof requirement!=="string"||typeof capability!=="string"||typeof observation!=="string"||
+    ![requirement,capability,observation].every(ref=>publicId.test(ref))||
+    !inputs.bundle.requirement_refs.includes(requirement)||
+    !Array.isArray(compiled.requirement_refs)||compiled.requirement_refs.length!==1||compiled.requirement_refs[0]!==requirement)return;
+  const contract=inputs.bundle.planning_contracts?.find(row=>row.execution_mode==="PURE_FIXTURE"&&
+    row.id===bind.contract_ref&&row.capability_ref===capability&&object(row.fixture).id===bind.fixture_ref&&
+    row.stage_ref===spec.stage_ref&&row.scenario_ref===payload.scenario_ref);
+  if(!contract||!Array.isArray(contract.supported_requirements)||!contract.supported_requirements.includes(requirement)||
+    !Array.isArray(contract.outputs)||!contract.outputs.some(row=>object(row).field===observation)||
+    !inputs.bundle.changes.some(change=>change.diff_material_ref===relation.diff_ref&&change.path===object(contract.entrypoint).path))return;
+  const accepted=projection.operations.map(object).filter(op=>op.status==="COMPLETED"&&op.action_kind==="ACCEPT_PLAN");
+  const receipt=accepted.length===1?object(accepted[0]!.result):{};
+  if(receipt.status!=="PLAN_ACCEPTED_FOR_REVIEW"||receipt.draft_ref!==draft.ref||receipt.draft_digest!==draft.digest||
+    receipt.experiment_executed!==false||digest(object(receipt.compiled_check))!==digest(payload))return;
+  return `The proposed component check for \`${requirement}\` observes \`${observation}\` with \`${capability}\`.`;
+}
+
 /**
  * Runtime 投影 → GitHub 咨询摘要。只公开绑定身份、状态与低敏业务标识符，
  * 严禁把模型原文、源文件、凭据、工具载荷或上游证据直接写到 PR。
@@ -104,6 +130,8 @@ export function advisoryReport(review: RegisteredPullRequestReview, inputs: Froz
     const selection = [phasePlan["main_case"], phasePlan["control_case"], phasePlan["observation_field"]];
     if (selection.every(value => typeof value === "string" && publicId.test(value)))
       lines.push(`Planned main \`${selection[0]}\`, control \`${selection[1]}\`, observation \`${selection[2]}\``);
+    const component=componentPlanLine(inputs,draft,projection);
+    if(component)lines.push(component);
   } else if (status === "BLOCKED") {
     // 缺阶段和输入限制都有可验证的来源。超时仍是未完成状态，Check 只附已有材料支持的范围。
     if(projection.stop_reason==="MODEL_EXECUTION_UNCERTAIN"||projection.stop_reason==="MODEL_RECONCILIATION_UNAVAILABLE")

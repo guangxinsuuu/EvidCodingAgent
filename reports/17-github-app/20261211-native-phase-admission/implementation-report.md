@@ -171,3 +171,7 @@ GitHub App 测试 36 项全部通过。新增用例实际完成本机签名 HTTP
 运营方可在单个项目设置 `planning_prerequisite_reads` 为 `SINGLE_WINDOW_V1`。同一设置进入调度指纹和 Runtime 配置，旧调度条目不能由不同配置的 Worker 领取。租约、准确 PR 修订、来源核对及 READ 额度继续生效，模型保留选择调查方向和实验的职责。
 
 36 项 App 测试全部通过。已启用的 Draft 流程通过本机签名 Webhook、准确 Git B/C、实际数据库与 LangGraph，使用五次模型调用以及一次 Runtime 源码结构取证，产出咨询 Check。对照流程保留六次模型请求。仍以原 Check 身份处理丢响应，PR 就绪后重新登记，QA 的草稿限制继续适用。GitHub 与模型提供方采用替身。
+
+## 咨询 Check 展示已接受组件计划
+
+固定组件计划可以在咨询 Check 显示待验证规则、已登记能力和计划观察字段。摘要核对同一份已接受草案、对应的原接受操作、实际 diff 路径和冻结能力合同。具体付款、续期或客户测试输入保留在私有审查。Check 继续显示 `Business verification NOT_RUN`。38 项本地 App 测试全部通过，其中包含原件错配及非合同字段回退。
