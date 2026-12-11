@@ -7,8 +7,9 @@ import {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} 
 import {mlQueueCapacityFindingPolicyDigest,mlQueueCapacityPreserved} from "./business-packs/ml-queue-capacity-finding.js";
 import {mlLeaseSettlementPolicyDigest} from "./business-packs/ml-lease-settlement-evidence.js";
 import {saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reevaluation-admission-evidence.js";
-import {isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,phaseResultRequestId,saasAdmissionClosureProfile,saasAdmissionReviewProfile,
-  validatePhaseResultParent,validateSaasAdmissionClosurePredecessor,
+import {isSaasAdmissionFollowupProfile,isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,phaseResultRequestId,
+  requireUnresolvedSaasModelCall,saasAdmissionRecoveryProfile,saasAdmissionReviewProfile,
+  validatePhaseResultParent,validateSaasAdmissionFollowupPredecessor,
   type PhaseResultReviewBundle} from "./phase-result-source.js";
 import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,repairRecheckPrompt,repairRecheckDiagnosticPrompt,repairRecheckReadStatus,
   repairRecheckDiagnosticRequestId,isRepairRecheckDiagnostic,saasR6DiagnosticContextVersion,saasR6DiagnosticPrompt,
@@ -273,17 +274,17 @@ export class Runtime {
               requireThat(original.status==="STOPPED","PHASE_RESULT_SCOPED_LOCAL_PARENT_REQUIRED",409);
             }
             if(parentBundle)validatePhaseResultParent(parentBundle,bundle as PhaseResultReviewBundle);
-            if(phase.review_profile===saasAdmissionClosureProfile) {
+            if(isSaasAdmissionFollowupProfile(phase.review_profile)) {
               requireThat(limits.model_calls===2&&(limits.plan_repairs??0)===0&&
                 this.config.phaseResultIntake==="BOUND_ORIGINALS_AND_RULE_V1","PHASE_WORKER_ADMISSION_CLOSURE_BUDGET_INVALID",400);
               // 按项目范围、父请求和许可查 v1 原 Run，历史本地校准仍使用空范围。
-              // Runtime 自己复核原件与停滞状态，补评不能换材料或在已有 Finding 后开新循环。
+              // Runtime 自己复核原件与终止状态。新 Run 的登记不重放原 UNKNOWN 调用。
               const previous=(await c.query<{bundle:unknown;bundle_digest:string;state:RunState}>(`
                 SELECT bundle,bundle_digest,state FROM verify_runtime.runs
                 WHERE bundle->'review_request'->>'request_id'=$1
                   AND bundle->'review_request'->>'requester_ref'=$2
                   AND bundle->'phase_result_source'->>'parent_run_id'=$3
-                  AND (state->>'project_scope_sha256') IS NOT DISTINCT FROM $4::text LIMIT 2`,
+                  AND (state->>'project_scope_sha256') IS NOT DISTINCT FROM $4::text LIMIT 2 FOR SHARE`,
               [phaseResultRequestId(old.request_id,phase.permit_id,saasAdmissionReviewProfile),
                 old.requester_ref,phase.parent_run_id,scope])).rows;
               requireThat(previous.length===1,"PHASE_WORKER_ADMISSION_CLOSURE_HISTORY_REQUIRED",409);
@@ -295,7 +296,12 @@ export class Runtime {
               }
               requireThat(digest(prior)===history.bundle_digest&&assessPhaseFinding(prior,history.state).basis?.independent_admission_witness,
                 "PHASE_WORKER_ADMISSION_CLOSURE_ORIGINALS_REQUIRED",409);
-              validateSaasAdmissionClosurePredecessor(prior,history.state,bundle);
+              validateSaasAdmissionFollowupPredecessor(prior,history.state,bundle);
+              if(phase.review_profile===saasAdmissionRecoveryProfile) {
+                requireThat(phase.recovery_call_id&&this.config.phaseResultSource?.identity.binding_digest===digest(phase),
+                  "PHASE_WORKER_ADMISSION_RECOVERY_SOURCE_REQUIRED",403);
+                await requireUnresolvedSaasModelCall(c,history.state.run_id,phase.recovery_call_id);
+              }
             }
           }
           if(bundle.repair_recheck_source) {

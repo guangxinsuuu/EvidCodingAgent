@@ -4,10 +4,10 @@ import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {ProjectReviewAdmission,Runtime,type RegisteredReviewProject,type RuntimeConfig,type Limits} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
-import {assessPhaseFinding,digest,isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,mlInvalidImageResultProfile,
+import {assessPhaseFinding,digest,isSaasAdmissionFollowupProfile,isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,mlInvalidImageResultProfile,
   mlQueueCapacityResultProfile,mlQueueCapacityFindingPolicyDigest,mlSettlementFindingReviewProfile,phaseFindingPolicyDigest,
-  phaseResultReadStatus,saasAdmissionClosureProfile,saasAdmissionReviewProfile,saasWordingReviewProfile,
-  saasReevaluationAdmissionPolicyDigest,validateBundle,validateSaasAdmissionClosurePredecessor,verifyLocalModelIdentity,type Json,
+  phaseResultReadStatus,saasAdmissionRecoveryProfile,saasAdmissionReviewProfile,saasWordingReviewProfile,
+  saasReevaluationAdmissionPolicyDigest,validateBundle,validateSaasAdmissionFollowupPredecessor,verifyLocalModelIdentity,type Json,
   type PhaseResultReviewProfile,type PlanningConfirmation,type SourceReader,type PhaseResultSourcePort,type PhaseResultReviewBundle,type RunState} from "@egap/verify-runtime/review-inputs";
 import {PhaseResultLease,phaseLaunchCredential,publishPrivateOnce} from "./phase-result-launch-store.js";
 import {auditNativePhaseOutcome,auditWordingReview} from "./phase-outcome-audit.js";
@@ -22,6 +22,7 @@ export interface PhaseResultWorkerInput {
   databaseUrl:string;phaseConfigFile:string;parentRunId:string;permitId:string;baselineSha:string;candidateSha:string;
   installationDigest:string;assertInstallation:()=>Promise<void>;
   permitReaderDsnFile?:string;
+  recoveryCallId?:string;
   nativeResultProtocol?:NativePhaseResultProtocol;registeredProject?:RegisteredReviewProject;
   reviewProfile?:PhaseResultReviewProfile;
   intakePolicy?:RuntimeConfig["phaseResultIntake"];
@@ -97,6 +98,7 @@ async function auditPhaseResult(lease:PhaseResultLease,task:PhaseResultReviewBun
   };
   return {status:"HISTORICAL_PHASE_RESULT_AUDITED",run_id:lease.runId,run_status:state.status,stop_reason:state.stop_reason,candidate_sha:task.candidate_sha,
     baseline_sha:task.baseline_sha,permit_id:task.phase_result_source.permit_id,
+    ...(task.phase_result_source.recovery_call_id?{recovery_call_id:task.phase_result_source.recovery_call_id}:{}),
     evidence_digest:task.phase_result_source.evidence_digest,original_read_status:phaseResultReadStatus(task,state).status,
     native_outcome:auditNativePhaseOutcome(task),planning_model_usage:usage(planningCalls),
     ...(wordingAudit?{wording_review:wordingAudit}:{}),
@@ -180,17 +182,24 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     requireThat(grant.review_run_id===runId&&grant.parent_run_id===input.parentRunId&&grant.permit_id===input.permitId&&
       grant.config_file===input.phaseConfigFile&&grant.review_profile===reviewProfile,"PHASE_WORKER_BOOTSTRAP_CHANGED");
     const registry=new RegisteredPhaseResults(port);registry.register(grant);
-    const task=await assemblePhaseResultTask(parent,grant,registry);
-    if(reviewProfile===saasAdmissionClosureProfile) {
-      // 初始化凭据前先核验旧任务的停滞和原件。Runtime 注册新 Run 时还会核验完整依据。
-      const previous=await lease.parent(phaseResultRunId(input.parentRunId,input.permitId,saasAdmissionReviewProfile));
+    const task=await assemblePhaseResultTask(parent,grant,registry,input.recoveryCallId);
+    if(isSaasAdmissionFollowupProfile(reviewProfile)) {
+      requireThat(input.limits.model_calls===2&&(input.limits.plan_repairs??0)===0&&input.intakePolicy==="BOUND_ORIGINALS_AND_RULE_V1",
+        "PHASE_WORKER_ADMISSION_CLOSURE_BUDGET_INVALID");
+      // 安装凭据之前核验前一 Run 的终止状态、项目和原件，登记事务还会复核完整依据。
+      const previousId=phaseResultRunId(input.parentRunId,input.permitId,saasAdmissionReviewProfile);
+      const previous=await lease.parent(previousId);
       const original=validateBundle(previous.bundle),state=previous.state as unknown as RunState;
       requireThat(digest(original)===previous.bundle_digest,"PHASE_WORKER_ADMISSION_CLOSURE_SOURCE_CHANGED");
       requireThat(state.project_scope_sha256===project?.scopeDigest&&(!project||
         state.identities?.registered_review_profile_sha256===project.profileDigest&&
         digest(project.admit(original,state.review_task).source)===digest(originalTask?.source)),
         "PHASE_WORKER_ADMISSION_CLOSURE_PROJECT_CHANGED");
-      validateSaasAdmissionClosurePredecessor(original,state,task);
+      validateSaasAdmissionFollowupPredecessor(original,state,task);
+      if(reviewProfile===saasAdmissionRecoveryProfile) {
+        requireThat(input.permitReaderDsnFile&&input.recoveryCallId,"PHASE_WORKER_ADMISSION_RECOVERY_SOURCE_REQUIRED");
+        if(mode==="run"&&!started)await lease.verifyRecoveryCall(previousId,input.recoveryCallId!);
+      }
     }
     if(reviewProfile===mlSettlementFindingReviewProfile) {
       // 定向补评只针对旧模型已经选定准确依据、却遗漏外层原件引用的已停止任务。

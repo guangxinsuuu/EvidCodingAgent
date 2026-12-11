@@ -27,7 +27,8 @@ export function phaseResultRunId(parentRunId:string,permitId:string,profile?:Pha
  * 不从磁盘报告或 Agent JSON 导入结果；registry.snapshot 已对原 QA/许可/ACL 重验。
  * 原业务要求、diff 和来源身份逐字保留；不继承父状态、旧 READ、预算或 PASS。
  */
-export async function assemblePhaseResultTask(parent:unknown,grant:PhaseResultGrant,registry:RegisteredPhaseResults):Promise<PhaseResultReviewBundle> {
+export async function assemblePhaseResultTask(parent:unknown,grant:PhaseResultGrant,registry:RegisteredPhaseResults,
+  recoveryCallId?:string):Promise<PhaseResultReviewBundle> {
   const original=validateBundle(parent);
   requireThat(original.schema_version===2 && original.review_request && digest(original)===grant.parent_bundle_digest &&
     original.baseline_sha===grant.baseline_sha && original.candidate_sha===grant.candidate_sha &&
@@ -43,6 +44,7 @@ export async function assemblePhaseResultTask(parent:unknown,grant:PhaseResultGr
     baseline_sha:grant.baseline_sha,candidate_sha:grant.candidate_sha,
     materials:materials.map(m=>({material_ref:m.material_ref,sha256:m.sha256})),authority:"LOCAL_TRUSTED_CONTROLLER_ORIGINAL_COMPLETIONS",
     ...(grant.review_profile?{review_profile:grant.review_profile}:{}),
+    ...(recoveryCallId?{recovery_call_id:recoveryCallId}:{}),
     business_execution_authorized:false,inherits_parent_coverage:false,release_authorized:false};
   const request=original.review_request!;
   const next:PhaseResultReviewBundle={...original,

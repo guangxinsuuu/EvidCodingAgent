@@ -2,7 +2,7 @@ import pg from "pg";
 import {randomBytes,randomUUID} from "node:crypto";
 import {link,lstat,mkdir,open,realpath,unlink} from "node:fs/promises";
 import path from "node:path";
-import {digest,type Json} from "@egap/verify-runtime/review-inputs";
+import {digest,requireUnresolvedSaasModelCall,type Json} from "@egap/verify-runtime/review-inputs";
 import {assertLocalDatabase} from "./config.js";
 import {readPhasePrivateFile} from "./phase-result-mcp.js";
 
@@ -53,6 +53,11 @@ export class PhaseResultLease {
   async exists():Promise<boolean> {
     await this.assertHeld();
     return (await this.client.query("SELECT 1 FROM verify_runtime.runs WHERE id=$1",[this.runId])).rowCount===1;
+  }
+  /** 先核对原调用再生成新 Run 凭据。Runtime 持久化前在登记事务中再次核对。 */
+  async verifyRecoveryCall(previousRunId:string,callId:string):Promise<void> {
+    await this.assertHeld();
+    await requireUnresolvedSaasModelCall(this.client,previousRunId,callId);
   }
   /** 原审查与已记账的消耗在同一个只读截面中取得。无需启动凭据，也不结算迟到操作。 */
   async auditSnapshot(parentRunId:string) {

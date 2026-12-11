@@ -1,14 +1,19 @@
+import type {PoolClient} from "pg";
 import {digest,requireThat,type Json,type ReleaseBundle,type EvidenceReadPort,type RunState} from "./types.js";
 
 export const saasAdmissionReviewProfile = "saas-reevaluation-admission-v1" as const;
 export const saasAdmissionClosureProfile = "saas-reevaluation-admission-closure-v1" as const;
+export const saasAdmissionRecoveryProfile = "saas-reevaluation-admission-recovery-v1" as const;
 export const saasWordingReviewProfile = "saas-wording-review-v1" as const;
 export const mlSettlementFindingReviewProfile = "ml-settlement-finding-v2" as const;
-type SaasAdmissionProfile = typeof saasAdmissionReviewProfile | typeof saasAdmissionClosureProfile;
+type SaasAdmissionFollowupProfile = typeof saasAdmissionClosureProfile | typeof saasAdmissionRecoveryProfile;
+type SaasAdmissionProfile = typeof saasAdmissionReviewProfile | SaasAdmissionFollowupProfile;
 type SaasPhaseResultProfile = SaasAdmissionProfile | typeof saasWordingReviewProfile;
 export type PhaseResultReviewProfile = SaasPhaseResultProfile | typeof mlSettlementFindingReviewProfile;
+export const isSaasAdmissionFollowupProfile=(profile:unknown):profile is SaasAdmissionFollowupProfile=>
+  profile===saasAdmissionClosureProfile||profile===saasAdmissionRecoveryProfile;
 export const isSaasAdmissionProfile=(profile:unknown):profile is SaasAdmissionProfile=>
-  profile===saasAdmissionReviewProfile||profile===saasAdmissionClosureProfile;
+  profile===saasAdmissionReviewProfile||isSaasAdmissionFollowupProfile(profile);
 export const isSaasPhaseResultReviewProfile=(profile:unknown):profile is SaasPhaseResultProfile=>
   isSaasAdmissionProfile(profile)||profile===saasWordingReviewProfile;
 
@@ -20,6 +25,7 @@ export interface PhaseResultTaskBinding {
   authority:"LOCAL_TRUSTED_CONTROLLER_ORIGINAL_COMPLETIONS";
   business_execution_authorized:false;inherits_parent_coverage:false;release_authorized:false;
   review_profile?:PhaseResultReviewProfile;
+  recovery_call_id?:string;
 }
 export type PhaseResultReviewBundle=ReleaseBundle & {phase_result_source:PhaseResultTaskBinding};
 /** 仅受信启动器可注入；模型不能提供 endpoint/token、结果原件或授权回执。 */
@@ -50,7 +56,10 @@ export function validatePhaseResultBinding(bundle:ReleaseBundle):void {
   if(record(source)&&(isSaasPhaseResultReviewProfile(source.review_profile)&&product==="evid-support"||
       source.review_profile===mlSettlementFindingReviewProfile&&product==="ml-inference"))
     keys.push("review_profile");
+  const recovery=record(source)&&source.review_profile===saasAdmissionRecoveryProfile;
+  if(recovery)keys.push("recovery_call_id");
   requireThat(record(source)&&Object.keys(source).length===keys.length&&keys.every(key=>Object.hasOwn(source,key))&&
+    (!recovery||uuid(source.recovery_call_id))&&
     source.schema_version===1&&source.kind==="PAIRED_PHASE_RESULT_REVIEW"&&bundle.schema_version===2&&
     [source.review_run_id,source.parent_run_id,source.permit_id].every(uuid)&&source.review_run_id!==source.parent_run_id&&
     [source.parent_bundle_digest,source.permit_binding_digest,source.plan_binding_digest,source.evidence_digest].every(hash)&&
@@ -70,16 +79,54 @@ export function phaseResultBinding(bundle:ReleaseBundle):PhaseResultTaskBinding|
   return (bundle as ReleaseBundle & {phase_result_source?:PhaseResultTaskBinding}).phase_result_source;
 }
 
-/** 同一受理见证只补充审查一次。允许改变本轮结果任务身份，旧 QA 材料及可用范围逐字保留。 */
-export function validateSaasAdmissionClosurePredecessor(previous:ReleaseBundle,state:RunState,next:ReleaseBundle):void {
+/** 工作台启动与 Runtime 登记均复核旧 Run 和新任务之间的准确原件。 */
+export function validateSaasAdmissionFollowupPredecessor(previous:ReleaseBundle,state:RunState,next:ReleaseBundle):void {
   const prior=previous.phase_result_source,current=next.phase_result_source;
-  requireThat(prior?.review_profile===saasAdmissionReviewProfile&&current?.review_profile===saasAdmissionClosureProfile&&
+  const recovery=current?.review_profile===saasAdmissionRecoveryProfile;
+  requireThat(prior?.review_profile===saasAdmissionReviewProfile&&isSaasAdmissionFollowupProfile(current?.review_profile)&&current&&
     prior.review_run_id===state.run_id&&prior.review_run_id!==current.review_run_id&&
-    state.status==="STOPPED"&&state.stop_reason==="NO_PROGRESS_LIMIT"&&
-    state.latest_feedback?.status==="CACHE_REUSED"&&state.no_progress>=state.limits.no_progress&&
-    !state.review_cycle?.registered_finding_ref,"PHASE_WORKER_ADMISSION_CLOSURE_NOT_APPLICABLE");
-  const exactOriginals=({review_run_id:_id,review_profile:_profile,...proof}:PhaseResultTaskBinding)=>digest(proof);
-  requireThat(exactOriginals(prior)===exactOriginals(current),"PHASE_WORKER_ADMISSION_CLOSURE_SOURCE_CHANGED");
+    !state.review_cycle?.registered_finding_ref&&
+    (recovery ? state.status==="BLOCKED"&&state.stop_reason==="MODEL_RECONCILIATION_UNAVAILABLE" :
+      state.status==="STOPPED"&&state.stop_reason==="NO_PROGRESS_LIMIT"&&
+      state.latest_feedback?.status==="CACHE_REUSED"&&state.no_progress>=state.limits.no_progress),
+    recovery?"PHASE_WORKER_ADMISSION_RECOVERY_NOT_APPLICABLE":"PHASE_WORKER_ADMISSION_CLOSURE_NOT_APPLICABLE");
+  const exactOriginals=({review_run_id:_id,review_profile:_profile,recovery_call_id:_call,...proof}:PhaseResultTaskBinding)=>digest(proof);
+  requireThat(exactOriginals(prior)===exactOriginals(current),
+    recovery?"PHASE_WORKER_ADMISSION_RECOVERY_SOURCE_CHANGED":"PHASE_WORKER_ADMISSION_CLOSURE_SOURCE_CHANGED");
+}
+
+/** 历史补评入口仍只接受已耗尽停滞额度的 Run。 */
+export function validateSaasAdmissionClosurePredecessor(previous:ReleaseBundle,state:RunState,next:ReleaseBundle):void {
+  requireThat(next.phase_result_source?.review_profile===saasAdmissionClosureProfile,
+    "PHASE_WORKER_ADMISSION_CLOSURE_NOT_APPLICABLE");
+  validateSaasAdmissionFollowupPredecessor(previous,state,next);
+}
+
+/**
+ * 仅受信 Worker 启动和 Runtime 登记可检查恢复窗口。原调用按原 ID 保留 UNKNOWN，
+ * 已收到回复或还有其他在途动作时停止。Runtime 在新 Run 的登记事务里锁定原行。
+ */
+export async function requireUnresolvedSaasModelCall(client:Pick<PoolClient,"query">,runId:string,callId:string):Promise<void> {
+  requireThat(uuid(runId)&&uuid(callId),"PHASE_WORKER_ADMISSION_RECOVERY_CALL_REQUIRED");
+  const result=await client.query(`
+    SELECT c.id FROM verify_runtime.calls c
+      JOIN verify_runtime.outbox o ON o.id=c.id AND o.run_id=c.run_id
+     WHERE c.run_id=$1 AND c.id=$2 AND c.status='UNKNOWN'
+       AND c.error_code='MODEL_RECONCILIATION_UNAVAILABLE' AND c.deadline<=now()
+       AND NOT c.applied AND c.raw_response IS NULL AND c.proposal IS NULL
+       AND c.usage IS NULL AND c.transport_observation IS NULL
+       AND o.kind='MODEL' AND o.status='UNKNOWN'
+       AND EXISTS (SELECT 1 FROM verify_runtime.events e WHERE e.run_id=c.run_id
+         AND e.kind='MODEL_UNKNOWN' AND e.payload->>'model_call_id'=c.id::text
+         AND e.payload->>'reason'=c.error_code)
+       AND NOT EXISTS (SELECT 1 FROM verify_runtime.calls other WHERE other.run_id=c.run_id
+         AND other.id<>c.id AND (other.status IN ('RESERVED','DISPATCHED','UNKNOWN')
+           OR (other.status='COMPLETED' AND NOT other.applied)))
+       AND NOT EXISTS (SELECT 1 FROM verify_runtime.operations op WHERE op.run_id=c.run_id
+         AND op.status IN ('QUEUED','DISPATCHED','UNKNOWN'))
+     FOR SHARE OF c,o
+  `,[runId,callId]);
+  requireThat(result.rowCount===1,"PHASE_WORKER_ADMISSION_RECOVERY_CALL_UNAVAILABLE",409);
 }
 
 /**

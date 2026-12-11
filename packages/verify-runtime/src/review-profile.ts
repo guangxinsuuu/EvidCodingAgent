@@ -7,7 +7,7 @@ import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./pa
 import { sourceInvestigation } from "./source-investigation.js";
 import { admissionControlForecast, admissionForecastFields, primaryAdmissionEffect, uniqueAdmissionContrast } from "./business-packs/saas-support-admission-effect.js";
 import { investigationReadingFocus, investigationReadCatalog, modelReadWindows } from "./investigation-reading.js";
-import {phaseResultReadStatus,saasAdmissionClosureProfile,saasWordingReviewProfile} from "./phase-result-source.js";
+import {isSaasAdmissionFollowupProfile,phaseResultReadStatus,saasWordingReviewProfile} from "./phase-result-source.js";
 import {expandSaasDiagnosticDecision,repairRecheckReadStatus,saasDiagnosticModelSchema} from "./repair-recheck-source.js";
 import {assessPhaseFinding} from "./phase-finding.js";
 import {modelActionEncoding,modelActionName,expandModelActionNames,capabilityGapModelName,capabilityGapLedgerName} from "./model-action-names.js";
@@ -407,9 +407,8 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
     const ready=phaseResultReadStatus(bundle,state).status==="PAIRED_RESULTS_READ_COMPLETE";
     return ready||state.reads_used>=state.limits.reads ? ["STOP"] : ["READ","STOP"];
   }
-  if(bundle.phase_result_source?.review_profile===saasAdmissionClosureProfile) {
-    // 补评只回答封存后重评的已实测义务。原件齐全后关闭已导致停滞的回看，
-    // 模型仍可登记限定问题或说明为何停下。其他来源状态、根因和扩张实验不在本轮。
+  if(isSaasAdmissionFollowupProfile(bundle.phase_result_source?.review_profile)) {
+    // 补评与恢复审查都只回答已实测义务。新 Run 读齐原件后，可登记限定问题或结束。
     const assessment=assessPhaseFinding(bundle,state);
     if(assessment.basis?.independent_admission_witness)return ["REPORT_FINDING","STOP"];
     return assessment.status==="READ_REQUIRED"&&state.reads_used<state.limits.reads?["READ","STOP"]:["STOP"];

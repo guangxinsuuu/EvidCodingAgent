@@ -2,13 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import pg from "pg";
 import {randomUUID} from "node:crypto";
-import {mkdtemp,realpath,readFile,writeFile,rm,chmod,symlink} from "node:fs/promises";
+import {mkdtemp,realpath,readFile,readdir,writeFile,rm,chmod,symlink} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import path from "node:path";
 import {createServer} from "node:http";
 import type {AddressInfo} from "node:net";
 import {ProjectReviewAdmission,Runtime,type RuntimeConfig,type RegisteredReviewProject} from "@egap/verify-runtime";
-import {digest,installedBusinessPack,saasAdmissionReviewProfile,saasAdmissionClosureProfile,type Json} from "@egap/verify-runtime/review-inputs";
+import {digest,installedBusinessPack,saasAdmissionReviewProfile,saasAdmissionClosureProfile,saasAdmissionRecoveryProfile,type Json} from "@egap/verify-runtime/review-inputs";
 import {PhaseResultLease,phaseLaunchCredential} from "./phase-result-launch-store.js";
 import {loadPhaseResultWorker} from "./phase-result-config.js";
 import {runPhaseResultWorker,phaseWorkerSummary,type PhaseResultWorkerInput} from "./phase-result-worker.js";
@@ -133,9 +133,20 @@ test("客服原生结果复用 QA 安装的项目身份并保留历史空登记"
   await assert.rejects(readFile(phase.experiment_dsn_file),{code:"ENOENT"});
   await writeFile(observer,"postgresql://observer:rotated@127.0.0.1:5432/lab");
   await assert.rejects(scoped.assertInstallation(),/INSTALLATION_CHANGED/);
+  const recoveryCallId=randomUUID();
+  const recovery={...worker,schema_version:14,native_result_protocol:saasAdmissionRecoveryProfile,
+    permit_reader_dsn_file:observer,recovery_call_id:recoveryCallId,limits:{...worker.limits,model_calls:2}};
+  await save("worker.private.json",recovery);
+  assert.equal((await load()).recoveryCallId,recoveryCallId);
+  for(const override of [{recovery_call_id:"unbound"}, {permit_reader_dsn_file:undefined},
+    {limits:{...recovery.limits,model_calls:3}}]) {
+    await save("worker.private.json",{...recovery,...override});
+    await assert.rejects(load(),/CONFIG_INVALID|BUDGET_INVALID/);
+  }
 });
 
-test("PG + Worker + MCP 客服原计划已接受后可按同一登记项目回流与补评",{skip:!databaseUrl,timeout:25000},async t=>{
+for(const scenario of ["closure","recovery"] as const)test(
+  `PG + Worker + MCP 客服结果续查核对 QA 与登记项目 (${scenario})`,{skip:!databaseUrl,timeout:45000},async t=>{
   const f=findingFixture(),original=f.parent,source=original.review_request!,repo="https://github.com/guangxinsuuu/EvidSupportSUT.git";
   const prefix="services/genai-support-sut/",pack=installedBusinessPack("saas-support"),parentId=f.grant.parent_run_id;
   const repository={kind:"LOCAL_REGISTERED_GIT",repository_ref:"evid-support"} as const;
@@ -150,21 +161,35 @@ test("PG + Worker + MCP 客服原计划已接受后可按同一登记项目回�
     changes:original.changes.map(change=>({...change,path:prefix+change.path})),
     materials:original.materials.map(material=>material.kind==="UNTRUSTED_DIFF"?
       {...material,repository_id:project.product_id,source_path:material.path,path:prefix+material.path}:material)};
-  // 模拟模型身份，无任何模型派发。原件经过实际 MCP，SQL 只装配父接受状态和一次已停滞历史。
+  // 原件走实际 MCP。合成模型只在恢复分支通过标准 Graph 提交已绑定的候选行为反例。
   let modelRequests=0;
-  const modelServer=createServer((req,res)=>{
-    if(req.url!=="/api/tags"){modelRequests++;res.writeHead(500).end();return;}
+  const modelServer=createServer(async(req,res)=>{
     res.setHeader("content-type","application/json");
-    res.end(JSON.stringify({models:[{name:"fixture",digest:"f".repeat(64)}]}));
+    if(req.url==="/api/tags"){res.end(JSON.stringify({models:[{name:"fixture",digest:"f".repeat(64)}]}));return;}
+    modelRequests++;
+    if(scenario!=="recovery"){res.writeHead(500).end();return;}
+    let wire="";for await(const chunk of req)wire+=String(chunk);
+    const view=JSON.parse(JSON.parse(wire).messages[1].content).context_view as Json;
+    assert.deepEqual(view.allowed_actions,["REPORT_FINDING","STOP"]);
+    const basis=(view.finding_assessment as Json).basis as Json;
+    const body={action_kind:"REPORT_FINDING",hypothesis_refs:[],expected_information:"核对封存事实后的重评",
+      rationale:"按本轮两侧原件登记限定反例",decision_frame:{
+        unresolved_questions:[{id:"Q1",question:"封存后是否新建评估任务？",why_unresolved:"根因仍需调查",evidence_refs:basis.evidence_material_refs}],
+        selected_question_id:"Q1",outcome_branches:[{observation:"候选复用旧任务",implication:"登记行为差异",next_action:"REPORT_FINDING"},
+          {observation:"原件不足",implication:"保留未决问题",next_action:"STOP"}]},
+      payload:{version:1,basis_ref:basis.ref,summary:"候选未为已封存的新事实创建重评任务。",unresolved_causes:["尚未定位源码根因。"]}};
+    res.end(JSON.stringify({done:true,model:"fixture",message:{content:JSON.stringify(body)},prompt_eval_count:90,eval_count:50}));
   });
   await new Promise<void>(done=>modelServer.listen(0,"127.0.0.1",done));
   t.after(async()=>{modelServer.closeAllConnections();await new Promise<void>(done=>modelServer.close(()=>done()));});
   const model={endpoint:`http://127.0.0.1:${(modelServer.address() as AddressInfo).port}`,
     name:"fixture",digest:"f".repeat(64),timeoutMs:5000,maxOutputTokens:1000};
   const runtime=new Runtime({databaseUrl:databaseUrl!,registeredProject:project,model,plannerPrompt:"scope-fixture"});
+  const followupProfile=scenario==="recovery"?saasAdmissionRecoveryProfile:saasAdmissionClosureProfile;
   const permitId=f.grant.permit_id,priorId=phaseResultRunId(parentId,permitId,saasAdmissionReviewProfile),
-    closureId=phaseResultRunId(parentId,permitId,saasAdmissionClosureProfile);
-  const ids=[parentId,priorId,closureId],privateRoot=await privateTemp();
+    followupId=phaseResultRunId(parentId,permitId,followupProfile);
+  // 真实 Graph 只在仓库许可的 artifacts/ 目录创建执行报告。
+  const ids=[parentId,priorId,followupId],privateRoot=path.join(process.cwd(),"artifacts/phase-result-worker-tests",randomUUID());
   t.after(async()=>{
     try {
       for(const table of ["events","outbox","operations","calls"])
@@ -202,16 +227,57 @@ test("PG + Worker + MCP 客服原计划已接受后可按同一登记项目回�
   assert.equal(result.original_intake_status,"INTAKE_ORIGINALS_COMPLETE");
   assert.equal(result.independent_evidence_status,"SCOPED_FAILURE_SUPPORTED");
 
-  const closure={...input,nativeResultProtocol:saasAdmissionClosureProfile,reviewProfile:saasAdmissionClosureProfile,
+  const followup={...input,nativeResultProtocol:followupProfile,reviewProfile:followupProfile,
     limits:{...input.limits,model_calls:2}};
+  if(scenario==="recovery") {
+    // 预置进程中断时遗留的派发行，由真实 Runtime 时限扫描生成 UNKNOWN 事件。
+    const callId=randomUUID();
+    await runtime.store.pool.query(`INSERT INTO verify_runtime.calls
+      (id,run_id,command_id,basis,status,context_ref,request,request_text,deadline)
+      VALUES($1,$2,'interrupted',1,'DISPATCHED','fixture','{}','{}',now()-interval '1 second')`,[callId,priorId]);
+    await runtime.store.pool.query("INSERT INTO verify_runtime.outbox(id,run_id,kind,status) VALUES($1,$2,'MODEL','DISPATCHED')",[callId,priorId]);
+    await updateState(priorId,{model_calls_used:1});
+    const blocked=await runPhaseResultWorker(input,"status",options);
+    assert.equal(blocked.run_status,"BLOCKED");assert.equal(blocked.pending_reconciliation,true);
+    const recovery={...followup,permitReaderDsnFile:path.join(privateRoot,"observer.private"),recoveryCallId:callId};
+    native.execution_permission_current_status="ACTIVE";
+    await assert.rejects(runPhaseResultWorker(recovery,"run",options),/RECOVERY_PERMIT_NOT_REVOKED/);
+    native.execution_permission_current_status="REVOKED";
+    await assert.rejects(runPhaseResultWorker({...recovery,recoveryCallId:randomUUID()},"run",options),/RECOVERY_CALL_UNAVAILABLE/);
+    // 原回复已到的情况走原调用对账，即使 Run 状态仍显示 BLOCKED。
+    await runtime.store.pool.query("UPDATE verify_runtime.calls SET raw_response='late-original' WHERE id=$1",[callId]);
+    await assert.rejects(runPhaseResultWorker(recovery,"run",options),/RECOVERY_CALL_UNAVAILABLE/);
+    await runtime.store.pool.query("UPDATE verify_runtime.calls SET raw_response=NULL WHERE id=$1",[callId]);
+    await assert.rejects(readFile(path.join(privateRoot,followupId,"launch.private.json")),{code:"ENOENT"});
+    const runOptions={port,privateRoot};
+    const recovered=await runPhaseResultWorker(recovery,"run",runOptions);
+    const audit=await runPhaseResultWorker(recovery,"audit",runOptions);
+    assert.equal(recovered.run_id,followupId);
+    if(!recovered.scoped_finding_registered) {
+      const directory=path.join(privateRoot,followupId);
+      const output=(await readdir(directory)).find(file=>file.startsWith("graph."));
+      const graph=output?JSON.parse(await readFile(path.join(directory,output),"utf8")):null;
+      assert.fail(JSON.stringify({recovered,model_decisions:audit.model_decisions,graph_outcome:graph?.outcome,trace:graph?.trace}));
+    }
+    assert.equal(recovered.final_eligible,false);
+    assert.equal(recovered.release_authorized,false);
+    assert.equal(recovered.current_candidate_coverage_updated,false);
+    assert.equal(audit.recovery_call_id,callId);
+    assert.equal(audit.finding_basis_revalidated,true);
+    assert.equal((await runPhaseResultWorker(recovery,"run",runOptions)).graph_started,false);
+    assert.equal(modelRequests,1);
+    const original=(await runtime.store.pool.query("SELECT status,raw_response,usage,applied FROM verify_runtime.calls WHERE id=$1",[callId])).rows;
+    assert.deepEqual(original,[{status:"UNKNOWN",raw_response:null,usage:null,applied:false}]);
+    return;
+  }
   // 补评只接旧 Run 的真实读取。改变项目标识模拟错配记录；恢复原记录后才准入。
   await updateState(priorId,{status:"STOPPED",stop_reason:"NO_PROGRESS_LIMIT",latest_feedback:{status:"CACHE_REUSED"},
     no_progress:input.limits.no_progress,project_scope_sha256:"0".repeat(64)});
-  await assert.rejects(runPhaseResultWorker(closure,"run",options),/PHASE_WORKER_ADMISSION_CLOSURE_PROJECT_CHANGED/);
+  await assert.rejects(runPhaseResultWorker(followup,"run",options),/PHASE_WORKER_ADMISSION_CLOSURE_PROJECT_CHANGED/);
   assert.equal(graphs,1);
   await updateState(priorId,{project_scope_sha256:admission.scopeDigest});
-  const closed=await runPhaseResultWorker(closure,"run",options);
-  assert.equal(closed.run_id,closureId);assert.equal(closed.independent_evidence_status,"SCOPED_FAILURE_SUPPORTED");
+  const closed=await runPhaseResultWorker(followup,"run",options);
+  assert.equal(closed.run_id,followupId);assert.equal(closed.independent_evidence_status,"SCOPED_FAILURE_SUPPORTED");
   assert.equal(closed.final_eligible,false);assert.equal(closed.release_authorized,false);
   assert.equal(closed.current_candidate_coverage_updated,false);
   assert.equal(graphs,2);assert.equal(modelRequests,0);

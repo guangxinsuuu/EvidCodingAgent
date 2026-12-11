@@ -5,7 +5,7 @@ import {open,realpath} from "node:fs/promises";
 import {fileURLToPath} from "node:url";
 import path from "node:path";
 import {isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,mlInvalidImageResultProfile,mlQueueCapacityResultProfile,mlSettlementFindingReviewProfile,
-  saasWordingReviewProfile,type PhaseResultReviewProfile} from "@egap/verify-runtime/review-inputs";
+  saasAdmissionRecoveryProfile,saasWordingReviewProfile,type PhaseResultReviewProfile} from "@egap/verify-runtime/review-inputs";
 import {createBoundedReadMcpServer,McpArchiveReader,type ArchiveRead,type ArchiveReadResult,type BoundedReadRegistry} from "./evidence-mcp.js";
 
 type Json=Record<string,unknown>;
@@ -237,6 +237,9 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
       original.evidence_digest===grant!.evidence_digest && original.original_qa_receipts_revalidated===true &&
       original.source_access==="REAUTHORIZED_FOR_THIS_READ_ONLY" && original.fresh_business_execution===false &&
       record(original.evidence),"PHASE_RESULT_FRESH_ORIGINAL_REQUIRED");
+    // 恢复审查只消费已经关闭派发权限的一对原件，保证旁路恢复不参与业务执行。
+    requireThat(grant!.review_profile!==saasAdmissionRecoveryProfile||
+      (original as Json).execution_permission_current_status==="REVOKED","PHASE_RESULT_RECOVERY_PERMIT_NOT_REVOKED");
     const evidence=(original as Json).evidence as Json;
     requireThat(Object.hasOwn(evidence,"transition_review")===isSaasAdmissionProfile(grant!.review_profile),
       "PHASE_RESULT_REVIEW_PROFILE_MISMATCH");

@@ -1,7 +1,7 @@
 import path from "node:path";
 import {createHash} from "node:crypto";
-import {digest,mlInvalidImageResultProfile,mlQueueCapacityResultProfile,mlSettlementFindingReviewProfile,ProjectReviewAdmission,saasAdmissionClosureProfile,
-  saasAdmissionReviewProfile,saasWordingReviewProfile,SourceReaderSet,validateModelConfig,
+import {digest,isSaasAdmissionFollowupProfile,mlInvalidImageResultProfile,mlQueueCapacityResultProfile,mlSettlementFindingReviewProfile,
+  ProjectReviewAdmission,saasAdmissionClosureProfile,saasAdmissionRecoveryProfile,saasAdmissionReviewProfile,saasWordingReviewProfile,SourceReaderSet,validateModelConfig,
   type Json,type RegisteredReviewProject} from "@egap/verify-runtime/review-inputs";
 import type {RuntimeConfig,Limits} from "@egap/verify-runtime";
 import {assertLocalDatabase} from "./config.js";
@@ -29,7 +29,7 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
   const file=await read(filename,16384),config:unknown=JSON.parse(file.bytes.toString("utf8"));
   const hasSaasReader=record(config)&&Object.hasOwn(config,"permit_reader_dsn_file");
   if(hasSaasReader)requireThat(
-    ["saas-qa-approved-v1",saasAdmissionReviewProfile,saasAdmissionClosureProfile,saasWordingReviewProfile]
+    ["saas-qa-approved-v1",saasAdmissionReviewProfile,saasAdmissionClosureProfile,saasAdmissionRecoveryProfile,saasWordingReviewProfile]
       .some(profile=>profile===config.native_result_protocol)&&typeof config.permit_reader_dsn_file==="string"&&
     path.isAbsolute(config.permit_reader_dsn_file),"PHASE_WORKER_SAAS_READER_CONFIG_INVALID");
   const common=["schema_version","phase_config_file","permit_id","model","limits",...(hasSaasReader?["permit_reader_dsn_file"]:[])];
@@ -52,8 +52,13 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     exact(config,[...common,"native_result_protocol","intake_policy"]);
   const invalidImage=record(config)&&config.native_result_protocol===mlInvalidImageResultProfile&&config.schema_version===10&&
     config.intake_policy==="BOUND_ORIGINALS_AND_RULE_V1"&&exact(config,[...common,"native_result_protocol","intake_policy"]);
+  // 限定操作员选择原调用 ID，独立取证连接是恢复审查的前置条件。
+  const recovery=hasSaasReader&&record(config)&&config.schema_version===14&&config.native_result_protocol===saasAdmissionRecoveryProfile&&
+    config.intake_policy==="BOUND_ORIGINALS_AND_RULE_V1"&&exact(config,[...common,"native_result_protocol","intake_policy","recovery_call_id"])&&
+    typeof config.recovery_call_id==="string"&&/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(config.recovery_call_id);
   // 文案原件只用于诊断。历史 R6 规则的读取回执不能充作文案的语义验收标准。
-  const scopedSaas=record(config)&&exact(config,[...common,"native_result_protocol","intake_policy"])?
+  const scopedSaas=recovery?saasAdmissionRecoveryProfile:
+    record(config)&&exact(config,[...common,"native_result_protocol","intake_policy"])?
     config.schema_version===7&&config.native_result_protocol===saasAdmissionReviewProfile&&
       config.intake_policy==="BOUND_ORIGINALS_AND_RULE_V1"?saasAdmissionReviewProfile:
     config.schema_version===12&&config.native_result_protocol===saasAdmissionClosureProfile&&
@@ -74,7 +79,7 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
     Number.isInteger(limits.reads)&&limits.reads>=1&&limits.reads<=8&&Number.isInteger(limits.no_progress)&&limits.no_progress>=1&&limits.no_progress<=3&&
     Number.isInteger(limits.plan_repairs)&&limits.plan_repairs!>=0&&limits.plan_repairs!<=2&&limits.plan_repairs!<limits.model_calls-1,
     "PHASE_WORKER_BUDGET_INVALID");
-  requireThat(scopedSaas!==saasAdmissionClosureProfile||limits.model_calls===2&&limits.plan_repairs===0,
+  requireThat(!isSaasAdmissionFollowupProfile(scopedSaas)||limits.model_calls===2&&limits.plan_repairs===0,
     "PHASE_WORKER_ADMISSION_CLOSURE_BUDGET_INVALID");
   const phaseFile=await read(c.phase_config_file,65536);
   let phase:unknown=JSON.parse(phaseFile.bytes.toString("utf8"));
@@ -146,6 +151,7 @@ export async function loadPhaseResultWorker(filename:string):Promise<PhaseResult
   return {databaseUrl,phaseConfigFile:phaseFile.absolute,parentRunId:String(p.run_id),permitId:String(c.permit_id),
     baselineSha:String(p.baseline_sha),candidateSha:String(p.candidate_sha),model,limits,installationDigest,
     ...(permitReaderDsnFile?{permitReaderDsnFile}:{}),
+    ...(recovery?{recoveryCallId:String(c.recovery_call_id)}:{}),
     ...(sourcePaths.length?{sourceReader:SourceReaderSet.fromFiles(sourcePaths)}:{}),
     ...(approved?{nativeResultProtocol:scopedSaas??"saas-qa-approved-v1" as const}:{}),
     ...(intake||settlementSource||scopedSaas||invalidImage||leaseClosure||capacity?{intakePolicy:c.intake_policy as RuntimeConfig["phaseResultIntake"]}:{}),
