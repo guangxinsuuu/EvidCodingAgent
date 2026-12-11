@@ -669,6 +669,8 @@ test("精确断言下的实测未知不是人员缺项，生成端与提交端�
   assert.equal(validate(f)(question),false);assert.equal(error(question),"CLARIFICATION_REQUIREMENT_SCOPE_REQUIRED");
   question.requirement_refs=["R3"];
   assert.equal(validate(f)(question),true);assert.equal(error(question),null,"门禁约束对象，不冒充自然语言裁决器");
+  const duplicate = {...question,payload:{question:f.bundle.review_request!.requirements.find(row=>row.id==="R3")!.statement+"？"}};
+  assert.equal(error(duplicate),"CLARIFICATION_RESTATES_REQUIREMENT");
   f.grounded=["R6"];
   assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("CLARIFY"));
   assert.equal(actionBranch(schema(f),"CLARIFY"),undefined);

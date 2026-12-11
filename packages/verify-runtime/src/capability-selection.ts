@@ -5,6 +5,7 @@ import type { DraftProposal } from "./planning-capability-registry.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { focusedRequirement, sourceInvestigation } from "./source-investigation.js";
 import { primaryAdmissionEffect } from "./business-packs/saas-support-admission-effect.js";
+import { bindCommercialContrastAssertion } from "./business-packs/saas-commercial-assertions.js";
 import { verifiedReadReceipt } from "./working-evidence.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
@@ -106,6 +107,26 @@ export function sourceInputContrast(bundle: ReleaseBundle, state: RunState, diff
   return impact && { requirement_ref: impact.requirement_ref, ...impact.plan_input_contrast as RegisteredInputContrast };
 }
 
+/** 只有当前已读的对照符合安装规则的输入条件，才对所选观察提交规范断言。 */
+export function sourceContrastAssertion(bundle: ReleaseBundle, state: RunState, diffRef: string, capabilityRef: string,
+  requirement: string, observation: string): Json | undefined {
+  const contrast = sourceInputContrast(bundle, state, diffRef, capabilityRef);
+  if (!contrast || contrast.requirement_ref !== requirement || !contrast.observation_fields.includes(observation) ||
+      !assessReviewBasis(bundle, state.planning_confirmation).eligible_requirement_refs.includes(requirement)) return;
+  const ruleRef = bundle.review_request?.requirements.find(row => row.id === requirement)?.material_ref;
+  const rule = bundle.materials.find(row => row.material_ref === ruleRef);
+  if (!rule) return;
+  let through = 0;
+  const reads = state.read_receipts.filter(row => row.material_ref === ruleRef && verifiedReadReceipt(bundle, state, row))
+    .sort((left, right) => Number(left.start_line) - Number(right.start_line));
+  for (const receipt of reads) {
+    if (Number(receipt.start_line) > through + 1) break;
+    through = Math.max(through, Number(receipt.end_line));
+  }
+  if (through < rule.content.split("\n").length) return;
+  return bindCommercialContrastAssertion(bundle, { capability_ref: capabilityRef, ...contrast }, observation);
+}
+
 /**
  * Runtime.submit 在草案的类型和能力绑定有效后复核本轮已读源码的对照条件。
  * 主组必须触及发生变化的集合成员，对照提供 B/C 均支持的成员。其他覆写固定，
@@ -134,6 +155,12 @@ export function assessDraftSourceContrast(bundle: ReleaseBundle, state: RunState
   if (digest(otherInputs(main)) !== digest(otherInputs(control))) issues.push({
     code: "PLAN_CONTRAST_ALTERS_OTHER_FACTS", path: "/payload/draft/control_inputs",
     message: "保持两组其余输入一致，以便区分发票映射条件和其他业务事实。",
+  });
+  const assertion = draft.requirement_ref && draft.observation_field && sourceContrastAssertion(bundle, state, draft.diff_ref,
+    draft.capability_ref, draft.requirement_ref, draft.observation_field);
+  if (assertion && (draft.operator !== assertion.operator || draft.expected_value !== assertion.expected_value)) issues.push({
+    code: "PLAN_CONTRAST_NORMATIVE_ASSERTION_MISMATCH", path: "/payload/draft/expected_value",
+    message: "当前主工况已有准确的规则断言。按登记算子和期望值保留验收规则，另行预测 B/C 实际结果。",
   });
   return issues;
 }

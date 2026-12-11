@@ -217,3 +217,15 @@ Run `92ef9210-4342-594c-8f5c-36cd08ef9f2f` 经同一 Python Graph 完成两次 M
 在本地 PR 联调中，App 按真实 Git 对象重新装配 C2 和比较基线，从原审批复核 B/C 重评受理，再通过同一 C2 审批读取 J2 后重放的两份原件。结果的两个义务各有范围和摘要，重放两条均返回 J1。读取前校验原审批、Git 提交和树，读取后重查 PR 版本。错误 PR、Git 树失配和候选移动均被拒绝。预览验收摘要为 `d43a6b4589be89b81c8179fab60cae98e4f1085744785688e319b644d6f7b42b`。实际 Git、验签入口、Graph、PostgreSQL 以及 Check 对账的联调回归共 10 项通过。
 
 真实 App 只读预检确认账号安装有效，事件和权限项齐备。私有客服仓库仍返回 `GITHUB_SOURCE_UNAVAILABLE`，Webhook 同时报告地址失配及缺少签名密钥。当前预览的 PR 来自本地联调，实际 GitHub 投递与 Check 写入保留为未验收。
+
+## 特殊合同固定主工况与独立规则期望
+
+已知特殊合同 Run `b4ee1053-6885-468b-b936-b9018cf91932` 正确绑定了 `special_terms=true` 主组和 `false` 对照组。模型选择合同条款匹配观察，却对 B/C 均预测为真，还将规则的期望设为真。最终的澄清复述了要求，Run 以 `CLARIFICATION_REQUIRED` 停止。五次实际调用共 47,284 输入和 2,953 输出 token。原账本摘要为 `c06fa833cd16aee04a23fb6af571b9c1155576ce26700a4833743113a18b3bce`。
+
+精确已读 R1、受复核的 B/C guard 和对应能力合同共同绑定规则断言。特殊条款主组的合同匹配需为假，或缺失证据列表需含 `SPECIAL_CONTRACT_TERMS`，由所选观察决定。模型仍提交独立的 B/C 实际预测。接收门禁拒绝错误断言与复述已确认要求的澄清，保留原响应和既定修正次数。93 项 TypeScript 及实际 PostgreSQL 回归通过，测试中的限定计划明确排除派发和覆盖。
+
+## 新的用量对账留出任务
+
+候选 `3ca9aa7bfce3430f792f314815b0a2b91c404ddf` 删除 `reconciliation.matched` 条件。规则、用例和独立评分在首次提交模型前冻结，评分摘要为 `49dd0c3164cceba95fadeae9fcafc738de2e26cc5ee0f9f483fd7c2f2c9e5037`。独立隔离组件保持其余事实与零用量一致，发现 `matched=false` 时 B 要求补查 `USAGE_COMPLETENESS`，C 给出可进入人工审核的资格；`matched=true` 对照保持一致。隔离观察摘要为 `db360a7f01c3dcb25ebc1538182875c1046ab3a6d710243324df231f91efa209`。
+
+真实模型 Run `cc16226b-3f2e-49b4-8d75-ed5b42f3ce48` 找到 R3 和 `matched` 字段，却选了与该 guard 无关的 `decision.workflow_revision`。结构绑定的草案将 `true` 当作主组，反转了有区分力的工况。两次缺口提案都将合同已登记的观察误报为缺项。六次实际调用共 70,265 输入和 2,929 输出 token，以 `CHECK_REPAIR_LIMIT` 停止，未接受计划或派发实验。完整账本摘要为 `4bf37ded5faa5961ce3f3feb2f9e8cc05183940fe30e05897d8ba1d43ca88baa`。这个首轮留出结果作为选测失败保留。

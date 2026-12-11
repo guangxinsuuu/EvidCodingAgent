@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "commercial-special-contract.v1",
+  "authority_scope": "LOCAL_CALIBRATION",
+  "capability_ref": "probe.commercial_decision",
+  "capability_contract_digest": "c9cbeec93cee67b545915b48e31f517d2e50616dff69299bd28e8ad3fe5dbf54",
+  "requirement_ref": "R1",
+  "material_ref": "rule:R1",
+  "source_fragment_sha256": "f73e02e2a3d7c3c0344c3c7b0296b695c3ff1f00ffa4ca9e8c01ed25dc04c40b",
+  "rule_clause": "特殊条款首期转人工补证。",
+  "primary_input": {
+    "name": "commercial_source.contracts.0.terms.special_terms",
+    "value": "true"
+  },
+  "assertions": [
+    {
+      "id": "R1:SPECIAL_TERMS_REQUIRES_EVIDENCE",
+      "observation_field": "decision.missing_evidence",
+      "operator": "CONTAINS",
+      "expected_value": "SPECIAL_CONTRACT_TERMS"
+    },
+    {
+      "id": "R1:SPECIAL_TERMS_CANNOT_MATCH_STANDARD_CONTRACT",
+      "observation_field": "decision.contract_terms_match",
+      "operator": "EQUALS",
+      "expected_value": "false"
+    }
+  ]
+}

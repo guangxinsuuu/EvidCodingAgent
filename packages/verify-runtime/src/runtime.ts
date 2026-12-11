@@ -34,6 +34,7 @@ import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
 import {observationDefinitionDigest} from "./observation-definitions.js";
 import { phaseUsageFixtureDigest } from "./business-packs/saas-support-phase-fixtures.js";
 import { commercialBaselineReviewDigest } from "./business-packs/saas-support-contracts.js";
+import { commercialContrastPolicyDigest } from "./business-packs/saas-commercial-assertions.js";
 import { admissionEffectPolicyDigest, validateAdmissionEffectPolicy } from "./business-packs/saas-support-admission-effect.js";
 import { freshSubmitPolicyDigest } from "./invocation-relevance.js";
 import { ProjectReviewAdmission } from "./registered-review.js";
@@ -131,6 +132,7 @@ export class Runtime {
     for (const path of ["planning-capability-registry.js", "profiled-phase-planning.js",
       "business-packs/saas-support-contracts.js", "business-packs/saas-support-planning.js",
       "source-structure-sides.js", "business-packs/saas-usage-source-impact.js", "business-packs/saas-commercial-source-impact.js",
+      "business-packs/saas-commercial-assertions.js",
       "business-packs/saas-support-phase-fixtures.js", "business-packs/saas-reevaluation-admission-evidence.js",
       "business-packs/saas-support-admission-effect.js", "business-packs/ml-inference-planning.js",
       "business-packs/ml-lease-recovery-finding.js", "business-packs/ml-lease-settlement-evidence.js",
@@ -168,6 +170,7 @@ export class Runtime {
       ...(config.repairRecheckClosure?{repair_recheck_closure:config.repairRecheckClosure}:{}),
       capability_contract_sha256: capabilityContractDigest,
       commercial_baseline_review_sha256:commercialBaselineReviewDigest,
+      commercial_contrast_policy_sha256:commercialContrastPolicyDigest,
       phase_contract_sha256: digest(phaseContract),
       planning_registry_sha256: planningForProduct(productId).identity,
       ...(this.project ? { registered_review_profile_sha256: this.project.profileDigest,

@@ -1,7 +1,7 @@
 import { reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
 import { assessReviewBasis } from "./review-planning.js";
 import { capabilityRuleNavigation, capabilitySelectionCatalog, investigatedCapabilityImpacts, registeredContracts, selectableCapabilityDiffs, selectionOptions,
-  sourceInputContrast, visibleDiffAnchors } from "./capability-selection.js";
+  sourceContrastAssertion, sourceInputContrast, visibleDiffAnchors } from "./capability-selection.js";
 import { bindInstalledAssertion,bindInstalledExperimentContrast,planningForBundle } from "./capability-authority.js";
 import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./paired-inputs.js";
 import { sourceInvestigation } from "./source-investigation.js";
@@ -30,6 +30,15 @@ export function currentSelection(bundle: ReleaseBundle, state: RunState): NonNul
       selection.proposal.payload.selection.after_stage_ref!==selection.observation_timing.after_stage_ref)return;
   }
   return selection;
+}
+/** 已读规则授权期望值。阶段不变量可以直接绑定，纯函数断言还须验证具体主工况。 */
+function selectedAssertion(bundle: ReleaseBundle, state: RunState, selected: NonNullable<ReturnType<typeof currentSelection>>):
+  ReturnType<typeof bindInstalledAssertion> {
+  const assertion = bindInstalledAssertion(bundle, selected.capability_ref, selected.requirement_ref, selected.observation_field);
+  if (assertion.status !== "NOT_APPLICABLE") return assertion;
+  const concrete = sourceContrastAssertion(bundle, state, selected.diff_ref, selected.capability_ref,
+    selected.requirement_ref, selected.observation_field);
+  return concrete ? { status: "BOUND", assertion: concrete } : assertion;
 }
 /** 主图阶段由权威回执导出，不由模型自由声明；当前反例可进入限定问题审查。 */
 export function reviewPlanningStage(bundle: ReleaseBundle, state: RunState): string {
@@ -80,7 +89,7 @@ export function reviewClarificationPolicy(bundle: ReleaseBundle,state: RunState,
   const basis=assessReviewBasis(bundle,state.planning_confirmation);
   const selected=currentSelection(bundle,state);
   const assertion=selected && grounded.includes(selected.requirement_ref)
-    ? bindInstalledAssertion(bundle,selected.capability_ref,selected.requirement_ref,selected.observation_field) : undefined;
+    ? selectedAssertion(bundle,state,selected) : undefined;
   const empiricalScope=selected && assertion?.status === "BOUND" ? {
     requirement_ref:selected.requirement_ref,observation_field:selected.observation_field,
     selection_ref:selected.ref,assertion_ref:String(assertion.assertion.id)} : null;
@@ -115,7 +124,7 @@ export function planningReopenTargets(bundle: ReleaseBundle, state: RunState): J
     issue_paths:["/capability_ref","/requirement_ref","/hypothesis_ref","/diff_ref","/changed_fields","/observation_field","/reachability_reason","/discrimination_reason"]}] : [];
   if (discoveryRemaining(state)>=2 && currentPlanReady(bundle,state) && draft) result.push({target:"PLAN",artifact_ref:draft.ref,artifact_digest:draft.digest,
     issue_paths:["/objective","/inputs","/control_inputs","/expected_baseline","/expected_candidate","/forecast_relation","/control_relation","/control_reason","/change_reason",
-      ...(bindInstalledAssertion(bundle,selected.capability_ref,selected.requirement_ref,selected.observation_field).status === "BOUND" ? [] : ["/expected_value","/operator"])]});
+      ...(selectedAssertion(bundle,state,selected).status === "BOUND" ? [] : ["/expected_value","/operator"])]});
   return result;
 }
 /** 相同证据下重选工具也必须使旧草案失效；只比 basis 不足以发现这种替换。 */
@@ -257,7 +266,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
   const catalog = base.catalog as Json;
   const contracts = base.planning_contracts as Json[];
   const selected = currentSelection(bundle, state);
-  const assertion = selected ? bindInstalledAssertion(bundle,selected.capability_ref,selected.requirement_ref,selected.observation_field) : undefined;
+  const assertion = selected ? selectedAssertion(bundle,state,selected) : undefined;
   const installedContrast=selected?bindInstalledExperimentContrast(bundle,selected.capability_ref,selected.requirement_ref,selected.observation_field):undefined;
   const cycle=cycleContext(state);
   const allowedActions=allowedReviewActions(bundle,state,grounded);
@@ -658,13 +667,16 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
           .concat(["input_encoding", "input_contrasts", "shared_inputs"]);
         // 每个算子分支自包含，避免 Provider 忽略父层继承。没有填入候选答案，
         // 只是让 bool 不能变成字段名、PRESENT 不能带一个编造的事实值。
-        const operators=(output.operators as string[]).filter(operator=>
+        const registeredAssertion = selectedAssertion(bundle, state, selected);
+        const bound = registeredAssertion.status === "BOUND" ? registeredAssertion.assertion : undefined;
+        const operators=(output.operators as string[]).filter(operator=>bound ? operator === bound.operator :
           !(output.type === "boolean" || Array.isArray(output.enum)) || operator === "EQUALS");
+        const expected = bound && { const: output.type === "boolean" ? bound.expected_value === "true" : bound.expected_value };
         return operators.map(operator=>({...variant,properties:{...properties,
           operator:{const:operator},expected_baseline:outputValueSchema(output),expected_candidate:outputValueSchema(output),
-          expected_value:["PRESENT","ABSENT"].includes(operator) ? {const:""}
+          expected_value:expected ?? (["PRESENT","ABSENT"].includes(operator) ? {const:""}
             : operator==="CONTAINS" && output.type==="string[]" ? {type:"string",minLength:1,maxLength:2000}
-            : outputValueSchema(["GREATER_THAN","LESS_THAN","CONTAINS"].includes(operator) ? {...output,nullable:false} : output)}}));
+            : outputValueSchema(["GREATER_THAN","LESS_THAN","CONTAINS"].includes(operator) ? {...output,nullable:false} : output))}}));
       }
       return [variant];
     }) };
@@ -914,6 +926,10 @@ export function reviewProposalError(bundle: ReleaseBundle, state: RunState, p: R
     const clarification=reviewClarificationPolicy(bundle,state,grounded);
     if(!p.requirement_refs.length && !clarification.global_gap) return "CLARIFICATION_REQUIREMENT_SCOPE_REQUIRED";
     if(p.requirement_refs.some(ref=>!clarification.requirement_refs.includes(ref))) return "CLARIFICATION_REQUIREMENT_SCOPE_UNAVAILABLE";
+    const statement = (value:string) => value.trim().replace(/[。！？.!?]+$/, "").trimEnd();
+    const question = statement(p.payload.question);
+    if (bundle.review_request?.requirements.some(row => p.requirement_refs.includes(row.id) && statement(row.statement) === question))
+      return "CLARIFICATION_RESTATES_REQUIREMENT";
   }
   if (p.action_kind === "REPORT_FINDING") {
     const basis=assessPhaseFinding(bundle,state).basis;

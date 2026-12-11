@@ -12,6 +12,7 @@ import type { ReviewRequest } from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { commercialBaselineReview } from "./business-packs/saas-support-contracts.js";
 import { contractBooleanGuardImpact, invoiceKindMembershipImpact } from "./business-packs/saas-commercial-source-impact.js";
+import { bindCommercialContrastAssertion } from "./business-packs/saas-commercial-assertions.js";
 import { selectionOptions } from "./capability-selection.js";
 import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { Runtime } from "./runtime.js";
@@ -631,25 +632,38 @@ test("原件对照可识别集合缩小和未登记的新成员；额外源变�
   assert.equal(invoiceKindMembershipImpact(narrowed.structure, narrowed.input), undefined);
 });
 
-test("布尔域只在存在受影响值和稳定对照时收敛到原操作数", () => {
+function specialContractFixture(condition: string) {
   const operand = 'contract["terms"].get("special_terms")', before = "if " + operand + " is not False:";
-  const fixture = (condition: string) => {
-    const input = bundle();
-    const original = input.materials.find(row => row.kind === "BASELINE_SOURCE")!;
-    const native = input.materials.find(row => row.kind === "CANDIDATE_SOURCE")!;
-    const line = original.content.split("\n").findIndex(row => row.includes(before)) + 1;
-    const after = "if " + operand + " is " + condition + ":";
-    assert.ok(line > 0);
-    native.content = original.content.replace(before, after);
-    native.sha256 = sha(native.content);
-    const side = (name: string, expression: string) => [
-      { side: name, changed_source_lines: [line], changes_truncated: false },
-      { scope: "_assess", start_line: line - 10, end_line: line + 1 },
-      { kind: "IF", line, enclosing: [], expression_truncated: false, expression },
-    ];
-    return withStructure(input, [...side("baseline", before), ...side("candidate", after)]);
-  };
-  const narrowed = fixture("None"), impact = contractBooleanGuardImpact(narrowed.structure, narrowed.input)!;
+  const input = bundle();
+  const original = input.materials.find(row => row.kind === "BASELINE_SOURCE")!;
+  const candidate = input.materials.find(row => row.kind === "CANDIDATE_SOURCE")!;
+  const diff = input.materials.find(row => row.kind === "UNTRUSTED_DIFF")!;
+  const line = original.content.split("\n").findIndex(row => row.includes(before)) + 1;
+  const after = "if " + operand + " is " + condition + ":";
+  assert.ok(line > 0);
+  candidate.content = original.content.replace(before, after);
+  candidate.sha256 = sha(candidate.content);
+  diff.content = `--- a/${original.path}\n+++ b/${original.path}\n@@ -${line} +${line} @@\n-    ${before}\n+    ${after}\n`;
+  diff.sha256 = sha(diff.content);
+  const rules = readFileSync(new URL("../../../business-source-pack/v1/policies/rules.md", import.meta.url), "utf8");
+  const text = rules.slice(rules.indexOf("## R1 "), rules.indexOf("## R2 ")).trimEnd() + "\n\n";
+  const originalRule = input.materials.find(row => row.kind === "REGISTERED_RULE_EXCERPT")!;
+  Object.assign(originalRule, { material_ref: "rule:R1", content: text, sha256: sha(text) });
+  input.requirement_refs = ["R1"];
+  input.catalog.requirements = [{ id: "R1", material_ref: "rule:R1", source_ref: "rules" }];
+  input.catalog.capabilities = [{ id: "probe.commercial_decision", requirement_refs: ["R1"], dispatch_enabled: false }];
+  input.review_request = { ...input.review_request, requirements: [{ ...input.review_request.requirements[0]!,
+    id: "R1", material_ref: "rule:R1", statement: "保留特殊条款的补证要求" }] };
+  const side = (name: string, expression: string) => [
+    { side: name, changed_source_lines: [line], changes_truncated: false },
+    { scope: "_assess", start_line: line - 10, end_line: line + 1 },
+    { kind: "IF", line, enclosing: [], expression_truncated: false, expression },
+  ];
+  return withStructure(input, [...side("baseline", before), ...side("candidate", after)]);
+}
+
+test("布尔域只在存在受影响值和稳定对照时收敛到原操作数", () => {
+  const narrowed = specialContractFixture("None"), impact = contractBooleanGuardImpact(narrowed.structure, narrowed.input)!;
   const contrast = impact.plan_input_contrast as Json;
   assert.equal(impact.requirement_ref, "R1");
   assert.equal(impact.business_outcome_observed, false);
@@ -658,10 +672,51 @@ test("布尔域只在存在受影响值和稳定对照时收敛到原操作数",
   assert.deepEqual(contrast.stable_control_values, ["false"]);
   assert.ok((contrast.observation_fields as string[]).includes("decision.missing_evidence"));
   assert.ok(!(contrast.observation_fields as string[]).includes("decision.proposed_action"));
+  const proof = { capability_ref: String(capabilityContract.capability_ref), requirement_ref: "R1",
+    input_name: String(contrast.input_name), distinguishing_values: ["true"] };
+  assert.equal(bindCommercialContrastAssertion(narrowed.input, proof, "decision.contract_terms_match")?.expected_value,"false");
+  assert.equal(bindCommercialContrastAssertion(narrowed.input, proof, "decision.missing_evidence")?.expected_value,"SPECIAL_CONTRACT_TERMS");
+  assert.equal(bindCommercialContrastAssertion(narrowed.input, {...proof,distinguishing_values:["false"]}, "decision.contract_terms_match"),undefined);
+  assert.equal(bindCommercialContrastAssertion(narrowed.input, proof, "decision.proposed_action"),undefined);
+  const originalRule = narrowed.input.materials.find(row=>row.material_ref==="rule:R1")!;
+  originalRule.content = originalRule.content.replace("人工补证", "自动适用");
+  assert.equal(bindCommercialContrastAssertion(narrowed.input, proof, "decision.contract_terms_match"),undefined);
   for (const token of ["True", "False"]) {
-    const other = fixture(token);
+    const other = specialContractFixture(token);
     assert.equal(contractBooleanGuardImpact(other.structure, other.input), undefined);
   }
+});
+
+pgTest("布尔条件PG：从已读 R1 绑定主工况断言，错误期望可有限修正", async t => {
+  const { input, structure } = specialContractFixture("None");
+  const read = (ref:string):Reply => view => {
+    const item = (view.material_index as Json[]).find(row=>row.material_ref===ref)!;
+    return {...decision("READ",{window_ref:(item.read_windows as Json[])[0]!.window_ref}),requirement_refs:["R1"]};
+  };
+  const choose = select({ requirement_ref:"R1", changed_fields:["special_terms"], observation_field:"decision.contract_terms_match" });
+  const initial = {...direction("特殊条款不再进入原补证分支，标准合同应保持"),requirement_refs:["R1"]};
+  const assertion = (expected_value:string) => draft({
+    objective:"区分特殊条款是否仍会触发补证",
+    inputs:[{name:"commercial_source.contracts.0.terms.special_terms",value:"true"}],
+    control_inputs:[{name:"commercial_source.contracts.0.terms.special_terms",value:"false"}],
+    operator:"EQUALS",expected_value,expected_baseline:"false",expected_candidate:"true",control_relation:"SAME",
+    control_reason:"标准合同分支在两版保持一致。",change_reason:"两版对 True 的身份比较结果不同。",
+  });
+  const finish:Reply = context => ({...accept(context),requirement_refs:["R1"]});
+  const h = await harness(t,[initial,read("rule:R1"),read(structure.material_ref),choose,assertion("true"),assertion("false"),finish],
+    {model_calls:7,reads:2,no_progress:3,plan_repairs:1},input);
+  for(let i=0;i<4;i++)await step(h.runtime,h.runId);
+  const state=await h.runtime.projection(h.runId) as unknown as RunState;
+  const view=contextView(input,state);
+  assert.equal((view.normative_assertions as Json[])[0]?.expected_value,"false");
+  assert.ok(!(view.allowed_actions as string[]).includes("CLARIFY"));
+  const rejected=await step(h.runtime,h.runId);
+  assert.deepEqual((rejected.result.issues as Json[]).map(row=>row.code),["PLAN_CONTRAST_NORMATIVE_ASSERTION_MISMATCH"]);
+  assert.equal((await step(h.runtime,h.runId)).result.status,"BOUND_PLAN");
+  assert.equal((await step(h.runtime,h.runId)).result.status,"PLAN_ACCEPTED_FOR_REVIEW");
+  const final=await h.runtime.projection(h.runId);
+  assert.equal(final.model_calls_used,7);
+  assert.deepEqual(final.current_candidate_coverage,[]);
 });
 
 pgTest("选测实质PG：观察与主对照必须触及变化，拒绝、原提案和有限修正跨重启保留", async t => {
