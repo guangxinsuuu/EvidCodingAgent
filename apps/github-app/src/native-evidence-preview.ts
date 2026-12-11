@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { digest } from "@egap/verify-runtime";
 import { saasR6RecheckVerdict, type Json } from "@egap/verify-runtime/review-inputs";
+import type { R6PostReplayReader } from "../../review-workbench/dist/r6-post-replay-evidence.js";
 import { GitHubAppError } from "./errors.js";
 import type { GitHubClient } from "./github.js";
 import type { GitHubReleaseAssembler } from "./review-assembly.js";
@@ -38,7 +39,7 @@ export async function readNativeR6Audit(configFile: string, source: "local" | "g
  * 本地实验可解释当前版本的一个行为。列出证据来源，完整候选验收仍由专用门禁处理。
  */
 export async function previewNativeR6Evidence(assembler: GitHubReleaseAssembler, github: Pick<GitHubClient, "readPullRequest">,
-  pullRequest: number, readAudit: () => Promise<Json>) {
+  pullRequest: number, readAudit: () => Promise<Json>, postReplay?: R6PostReplayReader) {
   const snapshot = await github.readPullRequest(pullRequest);
   const { scope_sha256, profile_sha256 } = assembler.scope;
   const { bundle, task } = await assembler.prepare({ revision: 1, scope_sha256, profile_sha256, snapshot }, null,
@@ -88,18 +89,44 @@ export async function previewNativeR6Evidence(assembler: GitHubReleaseAssembler,
     throw new GitHubAppError("GITHUB_NATIVE_R6_REQUIREMENT_MISMATCH", 409);
   }
 
-  // 原生审计有独立延时。目标分支或候选在此期间变化时，旧证据只留作历史。
-  const snapshotSha = snapshotDigest(snapshot);
-  if (snapshotSha !== snapshotDigest(await github.readPullRequest(pullRequest)))
-    throw new GitHubAppError("GITHUB_PR_SNAPSHOT_MOVED", 409);
   if (task.source.kind !== "GITHUB_PULL_REQUEST") throw new GitHubAppError("GITHUB_NATIVE_R6_SUBJECT_MISMATCH", 409);
   const reviewedObject = record(audit.repair_dispatch).reviewed_object_digest;
   const reviewRef = typeof reviewedObject === "string" && sha256.test(reviewedObject) ? reviewedObject : null;
   if (githubRepair && !reviewRef) throw new GitHubAppError("GITHUB_NATIVE_R6_WORKBENCH_REVIEW_UNBOUND", 409);
+  const replay = postReplay && await previewPostReplay(postReplay, githubRepair ? reviewRef : null, task.comparison.candidate);
+
+  // 原生审计有独立延时。包含补充原件时也在最后重新读取 PR，避免拼接两个时点的证据。
+  const snapshotSha = snapshotDigest(snapshot);
+  if (snapshotSha !== snapshotDigest(await github.readPullRequest(pullRequest)))
+    throw new GitHubAppError("GITHUB_PR_SNAPSHOT_MOVED", 409);
   return { status: "GITHUB_CURRENT_R6_OBSERVATION_MATCHED", source: task.source, comparison: task.comparison,
     snapshot_sha256: snapshotSha, scope_sha256, profile_sha256,
     repair_review_ref: reviewRef,
     evidence_origin: "INDEPENDENT_LOCAL_NATIVE_QA", requirement_ref: requirement.id, obligation_ref: scope.obligation_ref,
     scoped_verdict: verdict, rule_sha256: rule.sha256, review_run_id: scope.review_run_id, evidence_digest: scope.evidence_digest,
+    ...(replay ? { post_reevaluation_replay: replay } : {}),
     current_candidate_coverage_updated: false, check_published: false, final_eligible: false, release_authorized: false } as const;
+}
+
+/** 同一 PR 的已复核修复对象才能引用重评后的证据；原受理义务和后续重放各自有结论。 */
+async function previewPostReplay(source: R6PostReplayReader, approval: string | null, candidate: { commit: string; tree: string }) {
+  const { attachment } = source;
+  const mismatch = () => new GitHubAppError("GITHUB_NATIVE_R6_POST_REPLAY_SCOPE_MISMATCH", 409);
+  if (!approval || attachment.approval_id !== approval || attachment.candidate_sha !== candidate.commit ||
+      attachment.candidate_tree !== candidate.tree) throw mismatch();
+  const result = await source.read(AbortSignal.timeout(15_000))
+    .catch(() => { throw new GitHubAppError("GITHUB_NATIVE_R6_POST_REPLAY_UNAVAILABLE", 503); });
+  if (result.approval_id !== approval || result.candidate_sha !== candidate.commit || result.candidate_tree !== candidate.tree ||
+      result.trial_id !== attachment.trial_id || result.evidence_sha256 !== attachment.evidence_sha256 ||
+      result.current_candidate_coverage_updated !== false || result.final_eligible !== false || result.release_authorized !== false)
+    throw mismatch();
+  return {
+    requirement_ref: "R6",
+    obligation_ref: "R6:ORIGINAL_REQUEST_AFTER_REEVALUATION",
+    origin: "INDEPENDENT_LOCAL_OPERATOR_TRIAL",
+    trial_id: result.trial_id,
+    evidence_sha256: result.evidence_sha256,
+    status: result.status,
+    cases: result.observations.map(row => ({ case: row.case, returned_job: row.observed_job_role })),
+  } as const;
 }

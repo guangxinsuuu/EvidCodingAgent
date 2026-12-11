@@ -193,6 +193,46 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
       assert.equal(observed.check_published,false);
       assert.equal(observed.final_eligible,false);
       assert.doesNotMatch(JSON.stringify(observed), /raw private response/);
+      const approvedRef = "c".repeat(64), replayDigest = "6".repeat(64);
+      const githubAudit = { ...audit, status: "GITHUB_NATIVE_REPAIR_FOLLOWUP_AUDITED", execution_permission_now: "REVOKED",
+        scope: { ...audit.scope, read_status: "NATIVE_RECHECK_ORIGINALS_VERIFIED" },
+        native_qa_subject: { ...audit.native_qa_subject, schema_version: 2, kind: "GITHUB_R6_NATIVE_QA_READBACK",
+          original_pr: selected.task.source, profile_sha256: first.projectProfileSha256 },
+        repair_dispatch: { reviewed_object_digest: approvedRef } };
+      const attachment = { approval_id: approvedRef, candidate_sha: candidate, candidate_tree: candidateTree,
+        trial_id: "r6-replay-" + "e".repeat(24), evidence_sha256: replayDigest };
+      let replayReads = 0, currentHead = snapshot;
+      const replay = { attachment, async read() {
+        replayReads++;
+        return { ...attachment, status: "SCOPED_COUNTEREXAMPLE", requirement_ref: "R6",
+          profile: "R6_ORIGINAL_REQUEST_AFTER_REEVALUATION_V1",
+          observations: (["late_usage", "post_claim_usage"] as const).map((name,index) => ({
+            case: name, observed_job_role: "J2" as const, original_snapshot_unchanged: true, original_claim_unchanged: true,
+            no_new_jobs_deliveries_or_model_calls: true, failed_checks: ["ordinary_retries_reuse_original_job"],
+            operation_ref: String(index).repeat(64), replay_receipt_sha256: replayDigest, observation_sha256: replayDigest,
+          })),
+          current_candidate_coverage_updated: false, final_eligible: false, release_authorized: false } as const;
+      } };
+      const reader = { async readPullRequest() { return currentHead; } };
+      const pair = await previewNativeR6Evidence(first, reader, 5, async () => githubAudit, replay);
+      assert.equal(pair.scoped_verdict, verdict);
+      assert.deepEqual(pair.post_reevaluation_replay?.cases.map(row => row.returned_job), ["J2","J2"]);
+      assert.equal(pair.post_reevaluation_replay?.status, "SCOPED_COUNTEREXAMPLE");
+      assert.equal(pair.check_published, false);
+      assert.equal(pair.release_authorized, false);
+      const mismatched = { ...replay, attachment: { ...attachment, candidate_tree: target } };
+      await assert.rejects(previewNativeR6Evidence(first, reader, 5, async () => githubAudit, mismatched),
+        /GITHUB_NATIVE_R6_POST_REPLAY_SCOPE_MISMATCH/);
+      await assert.rejects(previewNativeR6Evidence(first, reader, 5, async () => audit, replay),
+        /GITHUB_NATIVE_R6_POST_REPLAY_SCOPE_MISMATCH/);
+      assert.equal(replayReads, 1);
+      await assert.rejects(previewNativeR6Evidence(first, reader, 5, async () => githubAudit, {
+        attachment, async read() {
+          const result = await replay.read();
+          currentHead = { ...snapshot, candidate_sha: target };
+          return result;
+        },
+      }), /GITHUB_PR_SNAPSHOT_MOVED/);
       const draft = { ...snapshot, draft: true };
       await assert.rejects(prepare(first, draft), /GITHUB_REVIEW_SNAPSHOT_NOT_ADMISSIBLE/);
       const draftAdvisory=new GitHubReleaseAssembler({...options, request, changeIntents:catalog, allowDraftAdvisory:true});
@@ -213,11 +253,6 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
         /GITHUB_NATIVE_R6_REQUIREMENT_MISMATCH/);
       await assert.rejects(match({ ...audit, pending_reconciliation: true }), /GITHUB_NATIVE_R6_ORIGINALS_UNSETTLED/);
       // 原生修复结果可读回自己的 PR，仍须核对关闭许可、原 PR 和注册项目的独立指纹。
-      const githubAudit = { ...audit, status: "GITHUB_NATIVE_REPAIR_FOLLOWUP_AUDITED", execution_permission_now: "REVOKED",
-        scope: { ...audit.scope, read_status: "NATIVE_RECHECK_ORIGINALS_VERIFIED" },
-        repair_dispatch: { reviewed_object_digest: "c".repeat(64) },
-        native_qa_subject: { ...audit.native_qa_subject, schema_version: 2, kind: "GITHUB_R6_NATIVE_QA_READBACK",
-          original_pr: selected.task.source, profile_sha256: first.projectProfileSha256 } };
       assert.equal((await match(githubAudit)).repair_review_ref, githubAudit.repair_dispatch.reviewed_object_digest);
       await assert.rejects(match({ ...githubAudit, execution_permission_now: "ACTIVE" }),
         /GITHUB_NATIVE_R6_ORIGINALS_UNSETTLED/);

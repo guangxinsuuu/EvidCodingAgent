@@ -20,6 +20,7 @@ import { refreshNextPullRequest, type IntakeProject } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
 import { evidenceWorkbenchOrigin, GitHubNativeR6Checks } from "./native-evidence-check.js";
 import { previewNativeR6Evidence, readNativeR6Audit } from "./native-evidence-preview.js";
+import { loadR6PostReplayReaders } from "../../review-workbench/dist/r6-post-replay-evidence.js";
 import { previewGitHubNativePhaseResult, readGitHubNativePhaseResult } from "./native-phase-result.js";
 import { previewCurrentPhasePlan, readCurrentPhasePlanForQA } from "./phase-preview.js";
 import { createPhaseQAReader } from "./phase-qa-reader.js";
@@ -180,8 +181,10 @@ async function openPrCommand(configFile: string, selector: string) {
 async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"|"native-phase-result"|"native-repair-draft"|"native-repair-brief"="inputs") {
   const repair = kind === "native-repair-draft" || kind === "native-repair-brief";
   const readsNative = kind === "native-phase-result" || repair;
-  const argsValid=kind==="r6-evidence"?args.length===6&&
-    (args[4]==="--result-config"||args[4]==="--github-result-config")&&Boolean(args[5]):
+  const argsValid=kind==="r6-evidence"?(
+    args.length===6&&(args[4]==="--result-config"||args[4]==="--github-result-config")||
+    args.length===8&&args[4]==="--github-result-config"&&args[6]==="--post-replay-config"&&Boolean(args[7])
+  )&&Boolean(args[5]):
     readsNative ? (repair ? args.length === 12 && args[10] === "--finding-ref" &&
       scopedFindingRef.test(args[11] ?? "") : args.length === 10) &&
       args[4]==="--native-config"&&Boolean(args[5])&&
@@ -199,8 +202,10 @@ async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"|"native-
     }
     if(kind==="r6-evidence") {
       const resultFile=resolve(args[5]!);
+      // 附加来源是操作员私有配置。只有当前 PR、原审批和候选的三重匹配后才打开原件。
+      const replay=args[7]?(await loadR6PostReplayReaders([resolve(args[7])])).values().next().value:undefined;
       process.stdout.write(JSON.stringify(await previewNativeR6Evidence(assembler,github,pullRequest,
-        ()=>readNativeR6Audit(resultFile,args[4]==="--github-result-config"?"github":"local")))+"\n");
+        ()=>readNativeR6Audit(resultFile,args[4]==="--github-result-config"?"github":"local"),replay))+"\n");
       return;
     }
     // QA 读取现有 App/Runtime 账本。查询不迁移数据库、创建审查、启动模型或写 Check。
