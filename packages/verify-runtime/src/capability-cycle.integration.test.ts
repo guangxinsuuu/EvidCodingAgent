@@ -12,7 +12,7 @@ import { parseReviewDecisionProposal, type ReviewRequest } from "@egap/contracts
 import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { commercialBaselineReview } from "./business-packs/saas-support-contracts.js";
 import { assessCommercialFixtureReachability } from "./business-packs/saas-commercial-fixture-reachability.js";
-import { contractBooleanGuardImpact, coverageStatusMembershipImpact, invoiceKindMembershipImpact, paymentStatusMembershipImpact, reconciliationGuardImpact } from "./business-packs/saas-commercial-source-impact.js";
+import { contractBooleanGuardImpact, coverageStatusMembershipImpact, invoiceKindMembershipImpact, paymentAmountComparisonPreservation, paymentStatusMembershipImpact, reconciliationGuardImpact } from "./business-packs/saas-commercial-source-impact.js";
 import { bindCommercialContrastAssertion } from "./business-packs/saas-commercial-assertions.js";
 import { selectionOptions } from "./capability-selection.js";
 import { assessCapabilityGap } from "./capability-gap.js";
@@ -709,6 +709,38 @@ test("付款集合变化优先于等价窗口重写，其余行为变化交回�
   candidate.content = candidate.content.replace('instant(payment["paid_at"]) <= claimed', 'instant(payment["paid_at"]) < claimed');
   candidate.sha256 = sha(candidate.content);
   assert.equal(paymentStatusMembershipImpact(structure, input), undefined);
+});
+
+test("原件只交换已验证整数的等式操作数时，建议按同一工况比较 B/C", () => {
+  const input = bundle();
+  const [, baseline, candidate, diff] = input.materials;
+  const equal = 'payment["amount_minor"] == context["billing"]["total_amount_cents"]';
+  const swapped = 'context["billing"]["total_amount_cents"] == payment["amount_minor"]';
+  const lines = baseline!.content.split("\n");
+  const index = lines.findIndex(line => line.includes(equal));
+  assert.ok(index > 0);
+  const before = lines[index]!, after = before.replace(equal, swapped), line = index + 1;
+  candidate!.content = baseline!.content.replace(before, after);
+  candidate!.sha256 = sha(candidate!.content);
+  diff!.content = `--- a/${baseline!.path}\n+++ b/${baseline!.path}\n@@ -${line} +${line} @@\n-${before}\n+${after}\n`;
+  diff!.sha256 = sha(diff!.content);
+  const start_line = lines.findIndex(text => text.startsWith("def _assess(")) + 1;
+  const { structure } = withStructure(input, ["baseline", "candidate"].flatMap(side => [
+    { side, changed_source_lines: [line], changes_truncated: false },
+    { scope: "_assess", start_line, end_line: lines.length },
+  ]));
+  const impact = paymentAmountComparisonPreservation(structure, input)!;
+  assert.equal(impact.kind, "PAYMENT_AMOUNT_EQUALITY_PRESERVATION");
+  assert.equal(impact.business_outcome_observed, false);
+  assert.equal((impact.preservation_check as Json).input_name, "commercial_source.payment.amount_minor");
+  // 同一行改成上界，以及另行编辑付款日期界限，都会打破等价依据。
+  const exchange = candidate!.content;
+  for (const content of [exchange.replace(swapped, swapped.replace(" == ", " <= ")),
+    exchange.replace('instant(payment["paid_at"]) <= claimed', 'instant(payment["paid_at"]) < claimed')]) {
+    candidate!.content = content;
+    candidate!.sha256 = sha(content);
+    assert.equal(paymentAmountComparisonPreservation(structure, input), undefined);
+  }
 });
 
 pgTest("多处改动PG：读到等价重写后仍须读付款规则、更新方向，再绑定实质变化的计划", async t => {

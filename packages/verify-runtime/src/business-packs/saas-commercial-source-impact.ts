@@ -71,6 +71,41 @@ const paymentStatusInput = "commercial_source.payment.status";
 const paymentTerm = /^(\s+and payment\.get\("status"\)) (==|in) (\{"[A-Z][A-Z0-9_]*"(?:,\s*"[A-Z][A-Z0-9_]*")*\}|"[A-Z][A-Z0-9_]*")( and .+)$/;
 const windowChain = 'within_window=0 <= elapsed <= terms["window_seconds"],';
 const windowConjunction = 'within_window=(0 <= elapsed and elapsed <= terms["window_seconds"]),';
+const invoiceAmount = 'context["billing"]["total_amount_cents"]';
+const paidAmount = 'payment["amount_minor"]';
+
+/**
+ * 仅确认冻结商业函数中两个普通整数的等式保持。必须有原有类型前提，
+ * 且两版其它字节、同一 AST 函数坐标及已复核基线相符。供 Agent 设计一次有区分力的保留检查，
+ * 没有读取业务结果、认定候选通过或跳过运行。
+ */
+export function paymentAmountComparisonPreservation(structure: Material, bundle: ReleaseBundle): Json | undefined {
+  const source = alignedCommercialSources(structure, bundle);
+  if (!source || source.baseMarker.changes_truncated !== false || source.headMarker.changes_truncated !== false) return;
+  const { originalLines, changedLines } = source;
+  const index = originalLines.findIndex((line, index) => line !== changedLines[index]);
+  if (index < 1 || !originalLines.every((line, i) => i === index || line === changedLines[i])) return;
+  const before = originalLines[index]!, after = changedLines[index]!;
+  const paidTypeGuard = /^\s+and type\(payment\.get\("amount_minor"\)\) is int and /.exec(before)?.[0];
+  const invoiceTypeGuard = 'and type(context["billing"].get("total_amount_cents")) is int and ' + invoiceAmount + ' >= 0';
+  const line = index + 1;
+  if (!paidTypeGuard || originalLines[index - 1]!.trim() !== invoiceTypeGuard ||
+      before !== paidTypeGuard + paidAmount + " == " + invoiceAmount ||
+      after !== paidTypeGuard + invoiceAmount + " == " + paidAmount ||
+      ![source.base, source.head].every(rows => rows.some(row =>
+        row.scope === "_assess" && Number(row.start_line) < line && line <= Number(row.end_line)))) return;
+
+  return { kind: "PAYMENT_AMOUNT_EQUALITY_PRESERVATION", scope: "_assess", requirement_ref: "R4", line,
+    authority: "READ_SOURCE_SYNTAX_ONLY", business_outcome_observed: false, source_body_recallable: true,
+    preserved_relation: "The same two integer fields are compared with equality after the same type guards. Swapping their order keeps the condition for each unchanged fixture.",
+    preservation_check: {
+      input_name: "commercial_source.payment.amount_minor",
+      vary: "One amount matching the invoice total and one amount differing from it. Keep other payment and invoice facts fixed.",
+      observation_fields: ["decision.billing_paid", "decision.payment_simulated", "decision.missing_evidence"],
+      comparisons: "Compare each case across B and C. Match and mismatch can give different values within a version without indicating a version regression.",
+    },
+  };
+}
 
 function stringEnum(literals: string): Set<string> {
   return new Set([...literals.matchAll(/"([A-Z][A-Z0-9_]*)"/g)].map(match => match[1]!));
