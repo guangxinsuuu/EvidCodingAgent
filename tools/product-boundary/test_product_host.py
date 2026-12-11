@@ -1,6 +1,8 @@
 """构建输入隔离测试：真实 Git 对象、脏工作树、未跟踪凭据与链接边界。"""
 import json
+import os
 from pathlib import Path
+from stat import S_IMODE
 import subprocess
 import tempfile
 import unittest
@@ -43,6 +45,22 @@ class BuildContextTests(unittest.TestCase):
         self.assertFalse((self.context / ".local").exists())
         self.assertFalse((self.context / ".git").exists())
         self.assertEqual(source["commit"], commit)
+
+    def test_build_context_package_directories_are_traversable_with_private_umask(self):
+        package = self.repo / "src" / "genai_support"
+        package.mkdir(parents=True)
+        (package / "container_runtime.py").write_text("value = 1\n")
+        commit = self.commit()
+        previous = os.umask(0o077)
+        try:
+            product.build_context(self.repo, commit, self.context)
+        finally:
+            os.umask(previous)
+
+        for directory in (self.context, self.context / "src", self.context / "src" / "genai_support"):
+            self.assertEqual(S_IMODE(directory.stat().st_mode), 0o755)
+        self.assertEqual(S_IMODE(self.root.stat().st_mode), 0o700)
+        self.assertEqual(S_IMODE((self.context / "src/genai_support/container_runtime.py").stat().st_mode), 0o644)
 
     def test_committed_private_files_and_links_fail_closed(self):
         (self.repo / ".env").write_text("private sentinel")

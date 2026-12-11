@@ -70,6 +70,10 @@ def build_context(repo: Path, commit: str, destination: Path) -> dict:
         files.append({"path": path, "blob": blob.decode(), "sha256": hashlib.sha256(raw).hexdigest(), "mode": mode.decode()})
     if not (destination / "Dockerfile").is_file():
         raise MaterialError("PRODUCT_DOCKERFILE_REQUIRED")
+    # Git 不记录目录权限。Docker COPY 会保留子目录权限，所以要在冻结上下文中统一目录模式，
+    # 让以非 root UID 运行的镜像能导入源码。build() 的外层临时目录仍保持私有。
+    for directory, _, _ in os.walk(destination):
+        Path(directory).chmod(0o755)
     return {"repository_url": git.profile["repository_url"], "commit": commit,
             "tree": git._git("rev-parse", commit + "^{tree}").decode().strip(), "files": files,
             "bytes": total, "scope": "LOCAL_SYNTHETIC_PRODUCT"}
