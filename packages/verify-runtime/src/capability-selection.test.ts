@@ -131,6 +131,39 @@ function gap(f:ReturnType<typeof fixture>,details:Json) {
 }
 const assessGap=(f:ReturnType<typeof fixture>,p:ReturnType<typeof gap>)=>assessCapabilityGap(f.bundle,f.state,p,f.grounded,f.observed);
 
+test("原生零聚合与申请窗口零用量有别，两个固定工况均无法隔离账期门槛",()=>{
+  const f=fixture(true),path=String(f.bundle.changes[0]!.path),ref="structure:commercial-native-period";
+  f.state.review_planning_mode="CAPABILITY_FIRST";
+  f.state.review_cycle={directions:[{proposal_id:f.proposal.proposal_id,focus:"H:changed",evidence_refs:["diff:changed"]}]};
+  Object.assign(f.bundle.changes[0]!,{source_structure_material_ref:ref});
+  const guard="any((not _same_time(reconciliation.get('native_period_' + label), period.get(field)) or not _same_time(link.get('native_period_' + label), period.get(field)) for label, field in (('start', 'from_datetime'), ('end', 'to_datetime'))))";
+  const side=(name:string,expression:string)=>[
+    {side:name,changes_truncated:false,changed_source_lines:[20]},
+    {scope:"_coverage_units",start_line:4,end_line:25},
+    {kind:"ASSIGN",line:10,expression:"native = normalized_lago_usage(context, terms['metric_code'], terms['unit'])",expression_truncated:false,enclosing:[]},
+    {kind:"IF",line:15,expression:"native is None or (native != total)",expression_truncated:false,enclosing:[]},
+    {kind:"IF",line:20,expression,expression_truncated:false,enclosing:[]},
+  ];
+  const rows=[{schema_version:1},...side("baseline",guard),...side("candidate","native != 0 and "+guard)];
+  const content=rows.map(row=>JSON.stringify(row)).join("\n"),sha256=sha(content);
+  f.bundle.materials.push({path,title:"结构",kind:"STATIC_SOURCE_STRUCTURE",material_ref:ref,
+    git_commit:f.bundle.candidate_sha,sha256,content});
+  assert.deepEqual(completeSourceContrastGaps(f.bundle,f.state,f.grounded),[]);
+  f.state.read_receipts.push({status:"COMPLETED",receipt_ref:"read:structure",candidate_epoch:1,material_ref:ref,content,
+    git_commit:f.bundle.candidate_sha,source_sha256:sha256,fragment_sha256:sha256,start_line:1,end_line:rows.length});
+  const [gap]=completeSourceContrastGaps(f.bundle,f.state,f.grounded);
+  assert.equal(gap?.required_contrast,"ZERO_NATIVE_USAGE_PERIOD_MISMATCH");
+  assert.deepEqual(gap?.registered_interface_limits.map(row=>[row.capability_ref,row.kind]),[
+    ["probe.commercial_decision","INPUT_FIELD_MISSING"],["experiment.usage_reassessment","INPUT_VALUE_UNSUPPORTED"]]);
+  assert.deepEqual(selectionOptions(f.bundle,f.state,f.grounded),[]);
+  assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("NOVEL_CHECK"));
+  assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("SELECT_CAPABILITY"));
+  const chosen={...f.proposal,payload:{selection:{...f.proposal.payload.selection,capability_ref:String(phaseContract.capability_ref),
+    observation_field:"final_eligibility"}}};
+  assert.ok(assessCapabilitySelection(f.bundle,f.state,chosen,f.grounded,f.observed).issues
+    .some(issue=>issue.code==="SELECTION_REQUIRED_CONTRAST_UNAVAILABLE"));
+});
+
 test("阶段观察：同名的重放字段不能测量 J2 可见后的行为",()=>{
   const f=fixture(),original=f.proposal.payload.selection;
   const pick=(observation_field:string,after_stage_ref:string)=>assessCapabilitySelection(

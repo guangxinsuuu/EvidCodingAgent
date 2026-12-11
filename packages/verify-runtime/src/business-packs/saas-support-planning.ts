@@ -8,7 +8,7 @@ import { compilePlanDraft } from "../review-planning.js";
 import { requireThat, sha, type Json } from "../types.js";
 import { capabilityContract, phaseContract } from "./saas-support-contracts.js";
 import { phaseUsageInputsView } from "./saas-support-phase-fixtures.js";
-import { usageClaimEndpointImpact,usageCoverageReturnImpact } from "./saas-usage-source-impact.js";
+import { usageClaimEndpointImpact,usageCoverageReturnImpact,usageZeroPeriodGuardImpact } from "./saas-usage-source-impact.js";
 import { comparedSource } from "../source-structure-sides.js";
 
 const root = new URL("../../../../", import.meta.url);
@@ -48,6 +48,26 @@ function commercialPlanningView(): Json {
   };
 }
 
+/** 只有登记的纯函数夹具本身使用相同账期，且无任何独立账期覆写，才标记缺口。 */
+function fixedNativePeriod() {
+  const {context}=capabilityContract.fixture as {context:Json};
+  const invoice=context.invoice_period as Json|undefined, source=context.commercial_source as Json|undefined;
+  const link=source?.invoice_link as Json|undefined,coverage=source?.coverage as Json|undefined;
+  const reconciliation=coverage?.reconciliation as Json|undefined;
+  const anchors=[["native_period_start","from_datetime"],["native_period_end","to_datetime"]] as const;
+  const samePeriod=anchors.every(([key,field])=>{
+    const instant=invoice?.[field];
+    return typeof instant==="string"&&Number.isFinite(Date.parse(instant))&&link?.[key]===instant&&reconciliation?.[key]===instant;
+  });
+  const paths=anchors.flatMap(([key,field])=>["invoice_period."+field,"commercial_source.invoice_link."+key,
+    "commercial_source.coverage.reconciliation."+key]);
+  const editable=(capabilityContract.inputs as Json[]).some(input=>paths.some(path=>{
+    const name=String(input.name);
+    return name===path||name.startsWith(path+".")||path.startsWith(name+".");
+  }));
+  return samePeriod&&!editable;
+}
+
 /** 首个已安装规划包。客服相关的工具可见范围、测量定义以及编译函数集中登记。 */
 export const saasSupportPlanning = new PlanningCapabilityRegistry([
   {
@@ -63,6 +83,10 @@ export const saasSupportPlanning = new PlanningCapabilityRegistry([
       return { observation_scope: "Calls the frozen commercial_decision module with a supplied context; cannot observe upstream caller, Job admission or queue transitions." };
     },
     describeSourceImpact(structure){
+      const period=usageZeroPeriodGuardImpact(structure);
+      if(period)return {...period,...(fixedNativePeriod()?{known_contrast_limit:{kind:"INPUT_FIELD_MISSING",
+        input_name:"commercial_source.coverage.reconciliation.native_period_start",
+        proof:"The installed pure fixture has the same invoice, binding and reconciled periods, with no accepted override for these period coordinates."}}:{})};
       const impact=usageClaimEndpointImpact(structure);
       if(!impact)return;
       const name="commercial_source.coverage.expected_events",inputs=capabilityContract.inputs as Json[];
@@ -102,6 +126,15 @@ export const saasSupportPlanning = new PlanningCapabilityRegistry([
         .map(({scope,requirement_ref,relationship})=>({scope,requirement_ref,relationship}));
     },
     describeSourceImpact(structure){
+      const period=usageZeroPeriodGuardImpact(structure);
+      if(period) {
+        // 申请窗口内可为零，受控原生账期的目标聚合量仍为正。用两个固定工况不能隔离零聚合的分支。
+        const profiles=phaseUsageInputsView().profiles as Json[];
+        const positive=profiles.length>0&&profiles.every(profile=>Number(profile.native_period_units_target_after_delivery)>0);
+        return {...period,...(positive?{known_contrast_limit:{kind:"INPUT_VALUE_UNSUPPORTED",input_name:"case",
+          required_value:"zero_native_usage_period_mismatch",
+          proof:"Both registered cases target nonzero native-period usage before the SEALED result. Zero claim-window usage is a different measurement."}}:{})};
+      }
       const impact=usageClaimEndpointImpact(structure);
       if(!impact)return usageCoverageReturnImpact(structure);
       const inputs=phaseUsageInputsView(),profiles=inputs.profiles as Json[];

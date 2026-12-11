@@ -45,17 +45,23 @@ export function usageCoverageReturnImpact(structure:Material):Json|undefined {
 
 const claimUsageExpression=/^selected = sum\(\(number\(row\['units'\]\) for row in expected if start (<=|<) instant\(row\['occurred_at'\]\) (<=|<) end\), Decimal\(0\)\)$/;
 
-function changedClaimComparator(rows:Json[],marker:Json) {
+function changedCoverageStatement(rows:Json[],marker:Json,kind:string) {
   const changed=marker.changed_source_lines;
   if(marker.changes_truncated!==false||!Array.isArray(changed)||changed.length!==1||!Number.isSafeInteger(changed[0]))return;
   const line=Number(changed[0]);
   const scopes=rows.filter(row=>row.scope===usageFunction&&Number.isSafeInteger(row.start_line)&&Number.isSafeInteger(row.end_line)&&
     Number(row.start_line)<line&&line<=Number(row.end_line));
   if(scopes.length!==1)return;
-  const edits=rows.filter(row=>row.kind==="ASSIGN"&&row.line===line&&row.expression_truncated===false&&
+  const edits=rows.filter(row=>row.kind===kind&&row.line===line&&row.expression_truncated===false&&
     Array.isArray(row.enclosing)&&!row.enclosing.length&&typeof row.expression==="string");
   if(edits.length!==1)return;
-  const expression=String(edits[0]!.expression),match=claimUsageExpression.exec(expression);
+  return {line,expression:String(edits[0]!.expression)};
+}
+
+function changedClaimComparator(rows:Json[],marker:Json) {
+  const statement=changedCoverageStatement(rows,marker,"ASSIGN");
+  if(!statement)return;
+  const {line,expression}=statement,match=claimUsageExpression.exec(expression);
   if(match)return {line,expression,start_operator:match[1],end_operator:match[2]};
 }
 
@@ -72,4 +78,40 @@ export function usageClaimEndpointImpact(structure:Material):Json|undefined {
     required_contrast:lower?"EVENT_OCCURRED_AT_RENEWAL":"EVENT_OCCURRED_AT_ORIGINAL_CLAIM",
     authority:"READ_SOURCE_SYNTAX_ONLY",source_body_recallable:true,
     unresolved:"The edited comparators differ only when the event time equals the changed endpoint. Verify source completeness and the business outcome independently."};
+}
+
+const periodMatch="any((not _same_time(reconciliation.get('native_period_' + label), period.get(field)) or not _same_time(link.get('native_period_' + label), period.get(field)) for label, field in (('start', 'from_datetime'), ('end', 'to_datetime'))))";
+const nonzeroPeriodMatch="native != 0 and "+periodMatch;
+
+function hasNativeAggregateBefore(rows:Json[],line:number):boolean {
+  const scope=rows.find(row=>row.scope===usageFunction&&typeof row.start_line==="number"&&
+    typeof row.end_line==="number"&&row.start_line<line&&line<=row.end_line);
+  if(!scope)return false;
+  const start=Number(scope.start_line);
+  const statements=rows.filter(row=>typeof row.line==="number"&&row.line>start&&row.line<line);
+  const assignments=statements.filter(row=>row.kind==="ASSIGN"&&typeof row.expression==="string"&&/^native\s*=/.test(row.expression));
+  return assignments.length===1&&assignments[0]!.expression==="native = normalized_lago_usage(context, terms['metric_code'], terms['unit'])"&&
+    assignments[0]!.expression_truncated===false&&Array.isArray(assignments[0]!.enclosing)&&!assignments[0]!.enclosing.length&&
+    statements.some(row=>row.kind==="IF"&&typeof row.expression==="string"&&row.expression.includes("(native != total)")&&
+      row.expression_truncated===false&&Array.isArray(row.enclosing)&&!row.enclosing.length)&&
+    !statements.some(row=>row.kind==="COMPLEX_CONTROL_FLOW_SOURCE_READ_REQUIRED");
+}
+
+/**
+ * 只识别原样账期比较加上或移除的非零门槛。检测到此变化时，正用量上的两段表达式
+ * 相同。实验仍需构造零用量与账期不一致的事实，不能由静态对照得出合格或故障。
+ */
+export function usageZeroPeriodGuardImpact(structure:Material):Json|undefined {
+  if(structure.path!==usageModule)return;
+  const source=comparedSource(structure);
+  if(!source)return;
+  const baseline=changedCoverageStatement(source.base,source.baseMarker,"IF");
+  const candidate=changedCoverageStatement(source.head,source.headMarker,"IF");
+  if(!baseline||!candidate||!hasNativeAggregateBefore(source.base,baseline.line)||
+    !hasNativeAggregateBefore(source.head,candidate.line))return;
+  if(![baseline.expression,candidate.expression].includes(periodMatch)||
+    ![baseline.expression,candidate.expression].includes(nonzeroPeriodMatch))return;
+  return {kind:"USAGE_ZERO_PERIOD_GUARD",scope:usageFunction,baseline,candidate,requirement_ref:"R3",
+    required_contrast:"ZERO_NATIVE_USAGE_PERIOD_MISMATCH",authority:"READ_SOURCE_SYNTAX_ONLY",
+    unresolved:"Can an installed experiment hold the native aggregate at zero and vary the reconciled period independently of the invoice period?"};
 }
