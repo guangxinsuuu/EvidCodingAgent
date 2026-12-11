@@ -68,12 +68,17 @@ function selectionBody(pure = false): Json {
   delete value.requirement_refs; delete value.hypothesis_refs; delete value.hypothesis_updates;
   return value;
 }
+const forecastCases = (baseline: unknown, baselineControl: unknown, candidate: unknown, candidateControl: unknown) => ({
+  baseline: { primary: baseline, control: baselineControl }, candidate: { primary: candidate, control: candidateControl },
+});
+
 function planBody(pure = false): Json {
-  const value = body("PLAN_DRAFT", { draft: { objective: "为选定观察形成主实验及对照", plan_semantics_version: 2, forecast_relation: "DIFFERENT",
+  const value = body("PLAN_DRAFT", { draft: { objective: "为选定观察形成主实验及对照", plan_semantics_version: 2,
     ...(pure ? {input_encoding:"PAIRED_OVERRIDES_V1", input_contrasts:[{name:"billing.total_amount_cents", main_value:"100", control_value:"101"}], shared_inputs:[],
-      control_comparisons:{baseline_primary_to_control:"DIFFERENT",candidate_primary_to_control:"SAME",control_between_versions:"SAME"}}
-      : {inputs:[{ name: "case", value: "late_usage" }],control_inputs:[{ name: "case", value: "post_claim_usage" }],control_relation:"SAME"}),
-    ...(pure ? {} : { phase_stages: phaseContract.stages }), operator: "EQUALS", expected_value: "true", expected_baseline: "true", expected_candidate: "false",
+      forecast_cases:forecastCases("true", "false", "false", "false")}
+      : {inputs:[{ name: "case", value: "late_usage" }],control_inputs:[{ name: "case", value: "post_claim_usage" }],control_relation:"SAME",
+        phase_stages: phaseContract.stages, forecast_relation: "DIFFERENT", expected_baseline: "true", expected_candidate: "false"}),
+    operator: "EQUALS", expected_value: "true",
     control_reason: "两组前提固定，明确区分实验所控制的因素。", change_reason: "按已选择的关系比较基线与候选并保留相反观察。" } });
   delete value.requirement_refs; delete value.hypothesis_refs; delete value.hypothesis_updates;
   return value;
@@ -464,15 +469,15 @@ test("单能力草案只生成该工具的业务参数，阶段顺序和预期�
 
 test("纯函数生成类型跟随已选观察，准确空值断言与存在性空串保持不同语义",()=>{
   const f=fixture(true);select(f,true);const check=validate(f);
-  for(const mutation of [{expected_value:"decision.usage_within_limit"},{expected_baseline:"True"},
-    {expected_candidate:"ELIGIBLE"},{operator:"CONTAINS",expected_value:"true"},
+  for(const mutation of [{expected_value:"decision.usage_within_limit"},{forecast_cases:forecastCases("True","false","false","false")},
+    {forecast_cases:forecastCases("true","false","ELIGIBLE","false")},{operator:"CONTAINS",expected_value:"true"},
     {operator:"PRESENT",expected_value:"true"},{operator:"PRESENT",expected_value:""},
     {operator:"ABSENT",expected_value:""}]){
     const invalid=planBody(true);Object.assign((invalid.payload as Json).draft as Json,mutation);
     assert.equal(check(invalid),false,JSON.stringify(mutation));
   }
   const nullable=planBody(true);Object.assign((nullable.payload as Json).draft as Json,
-    {operator:"EQUALS",expected_value:"null",expected_baseline:"null",expected_candidate:"false"});
+    {operator:"EQUALS",expected_value:"null",forecast_cases:forecastCases("null","false","false","false")});
   assert.equal(check(nullable),true,JSON.stringify(check.errors));
   const view=contextView(f.bundle,f.state),contract=(view.planning_contracts as Json[])[0]!;
   assert.equal((contract.input_semantics as Json).mode,"OVERRIDES_ON_TWO_INDEPENDENT_FROZEN_FIXTURE_COPIES");
@@ -483,7 +488,7 @@ test("纯函数数组与数值用原生 JSON；只机械序列化已选输出，
   select(arrayFixture, true, "decision.missing_evidence");
   const wire = planBody(true), values = (wire.payload as Json).draft as Json;
   Object.assign(values, { operator: "CONTAINS", expected_value: "RENEWAL_INVOICE_MAPPING",
-    expected_baseline: ["RENEWAL_INVOICE_MAPPING"], expected_candidate: [] });
+    forecast_cases: forecastCases(["RENEWAL_INVOICE_MAPPING"], [], [], []) });
   const check = validate(arrayFixture);
   assert.equal(check(wire), true, JSON.stringify(check.errors));
   const arrayPlan = (full(arrayFixture, wire) as PlanProposal).payload.draft;
@@ -492,8 +497,12 @@ test("纯函数数组与数值用原生 JSON；只机械序列化已选输出，
   assert.equal(arrayPlan.expected_value, "RENEWAL_INVOICE_MAPPING");
   assert.equal(arrayPlan.control_relation, "SAME");
   assert.equal(arrayPlan.control_comparisons?.baseline_primary_to_control, "DIFFERENT");
-  assert.equal(values.control_relation,undefined,"原模型 wire 只生成一次对照关系");
-  assert.deepEqual(values.expected_candidate, []);
+  assert.deepEqual(arrayPlan.control_forecasts, { baseline: "[]", candidate: "[]" });
+  assert.equal(values.control_relation,undefined,"原模型只给取值，Runtime 派生关系");
+  assert.deepEqual((values.forecast_cases as Json).candidate, { primary: [], control: [] });
+  const ambiguous = structuredClone(wire);
+  ((ambiguous.payload as Json).draft as Json).forecast_relation = "SAME";
+  assert.throws(() => full(arrayFixture, ambiguous), "拒绝新旧预测格式混用");
   values.expected_value = [];
   assert.equal(check(wire), false);
   assert.throws(() => full(arrayFixture, wire));
@@ -501,10 +510,11 @@ test("纯函数数组与数值用原生 JSON；只机械序列化已选输出，
   assert.equal(check(wire), true, JSON.stringify(check.errors));
   assert.equal((full(arrayFixture, wire) as PlanProposal).payload.draft.expected_value, '["RENEWAL_INVOICE_MAPPING"]');
   const stored = structuredClone(wire);
-  Object.assign((stored.payload as Json).draft as Json, { expected_baseline: arrayPlan.expected_baseline,
-    expected_candidate: arrayPlan.expected_candidate, expected_value: arrayPlan.expected_baseline });
-  assert.equal((full(arrayFixture, stored) as PlanProposal).payload.draft.expected_candidate, "[]");
   const legacy = (stored.payload as Json).draft as Json;
+  delete legacy.forecast_cases;
+  Object.assign(legacy, { expected_baseline: arrayPlan.expected_baseline, expected_candidate: arrayPlan.expected_candidate,
+    expected_value: arrayPlan.expected_baseline, forecast_relation: "DIFFERENT", control_comparisons: arrayPlan.control_comparisons });
+  assert.equal((full(arrayFixture, stored) as PlanProposal).payload.draft.expected_candidate, "[]");
   delete legacy.control_comparisons;
   legacy.control_relation = "DIFFERENT";
   assert.equal((full(arrayFixture, stored) as PlanProposal).payload.draft.control_relation,"DIFFERENT");
@@ -512,7 +522,7 @@ test("纯函数数组与数值用原生 JSON；只机械序列化已选输出，
   const numeric = fixture(true);
   select(numeric, true, "decision.elapsed_seconds");
   const numericWire = planBody(true), numericValues = (numericWire.payload as Json).draft as Json;
-  Object.assign(numericValues, { operator: "EQUALS", expected_value: null, expected_baseline: 1.25, expected_candidate: null });
+  Object.assign(numericValues, { operator: "EQUALS", expected_value: null, forecast_cases: forecastCases(1.25, null, null, null) });
   const numericCheck = validate(numeric);
   assert.equal(numericCheck(numericWire), true, JSON.stringify(numericCheck.errors));
   const numericPlan = (full(numeric, numericWire) as PlanProposal).payload.draft;
@@ -526,11 +536,11 @@ test("纯函数数组与数值用原生 JSON；只机械序列化已选输出，
 test("Decimal 用量采用原业务字符串，原生 Schema 拒绝把说明文字当取值",()=>{
   const f=fixture(true); select(f,true,"decision.usage_units");
   const wire=planBody(true), values=(wire.payload as Json).draft as Json;
-  Object.assign(values,{operator:"EQUALS",expected_baseline:"null",expected_candidate:"0E-7",expected_value:"null"});
+  Object.assign(values,{operator:"EQUALS",forecast_cases:forecastCases("null","0E-7","0E-7","0E-7"),expected_value:"null"});
   const check=validate(f);
   assert.equal(check(wire),true,JSON.stringify(check.errors));
   assert.equal((full(f,wire) as PlanProposal).payload.draft.expected_candidate,"0E-7");
-  values.expected_candidate="返回候选的实际观察";
+  values.forecast_cases=forecastCases("null","0E-7","返回候选的实际观察","0E-7");
   assert.equal(check(wire),false);
 });
 

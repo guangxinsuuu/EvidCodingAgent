@@ -82,6 +82,11 @@ class CommercialRunTest(unittest.TestCase):
         ready = {row["field"].removeprefix("decision."): None if row.get("nullable") else
                  row["enum"][0] if "enum" in row else defaults[row["type"]] for row in load_contract()["outputs"]}
         needs = {**ready, "missing_evidence": ["USAGE_COMPLETENESS"]}
+        # 两侧对照都猜成同一个缺项。对照之间相等的预测仍正确，两个具体值均失配。
+        binding = self.approval["binding"]
+        binding["control_forecasts"] = {"baseline": ["APPLICABLE_CONTRACT"], "candidate": ["APPLICABLE_CONTRACT"]}
+        binding["control_comparisons"]["candidate_primary_to_control"] = "DIFFERENT"
+        self.approval["binding_digest"] = runner.digest(binding)
         with patch.object(runner, "observe", side_effect=[needs, ready, ready, ready]):
             observed = self.execute()
         result_file = self.experiment / "result.private.json"
@@ -94,6 +99,9 @@ class CommercialRunTest(unittest.TestCase):
             self.assertEqual([row["observed_value"] for row in packet["observations"]], [["USAGE_COMPLETENESS"], [], [], []])
             self.assertNotIn("FIXTURE_PRIVATE_CONTEXT", json.dumps(packet))
             self.assertTrue(packet["assessment"]["scoped_counterexample"])
+            self.assertTrue(packet["assessment"]["control_forecasts_matched"]["control_between_versions"])
+            self.assertEqual(packet["assessment"]["control_values_matched"], {"baseline": False, "candidate": False})
+            self.assertEqual(packet["forecast"]["control_values"], binding["control_forecasts"])
             self.assertEqual(packet["current_candidate_coverage"], [])
             self.assertFalse(packet["final_eligible"])
             with self.assertRaisesRegex(runner.EvidenceError, "COMMERCIAL_RESULT_ORIGINAL_MISMATCH"):

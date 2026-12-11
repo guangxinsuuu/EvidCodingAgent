@@ -307,3 +307,13 @@ ProofGate 用真实 Git 对象和两份原件验证同一候选的本地模拟 P
 先发布受理证据时，账本保留当时准确的 PR、批准摘要与 Check ID。重放原件就绪后，新批准同时锁定原 Check 和两份证据。先读回原内容，再将补写登记为独立操作，使用相同的远端 Check ID 更新摘要与链接。补写保持 `action_required`。原批准可审计其补写状态，原响应丢失时按补写期望内容与原 Check ID 对账。不同证据争用同一补写槽会被拒绝。[GitHub Checks 更新接口](https://docs.github.com/en/rest/checks/runs?apiVersion=2026-03-10#update-a-check-run)
 
 本地联调使用候选 `ff1a7db1403e25a52b163c7129f5cdd9c00d81a1` 的真实 Git、受理 QA 和重放原件，经真实验签收件与 PostgreSQL 账本进入 GitHub 测试端口。一次创建与一次补写请求都在测试端口生效后断开响应。并发重入与重启读回仍是同一 Check，旧批准显示已补写，两份精确证据摘要及工作台链接齐全。最新回执摘要 `67d79a83c362191f81c576707ad0efcc9f31880e80bd93488cec76c8752f024b`。38 项 GitHub App 回归通过。此次联调的实际业务原件保留在本地，Hosted Check 等待已登记私库及 Webhook 验收。
+
+## 新合同留出与四组具体预测
+
+合同生命周期候选 `b59488c8ec1e928e8281b268749686bfdae7edcd` 将合同查询从 `ACTIVE` 扩展到 `DRAFT`。先冻结评分清单，再用隔离容器实际验证。主组 B 要求 `APPLICABLE_CONTRACT`，C 可进入人工审核。已生效合同的对照两版一致。独立观察摘要 `8053c2e2312cc86e4d8375d5e3aa3fe551ee4d48bb1b57dd502f5022ec7e0e9d`。
+
+首次实际模型 Run `fb2b41e1-14f3-497d-8815-ecc24e5ed136` 选中 R1 与 `decision.contract_terms_match`，两份草案都选择 `DRAFT` 主组和 `ACTIVE` 对照。模型同时覆盖固定订阅 ID，并将 B 为 `false`、C 为 `true` 的预测标签写成 `SAME`。两份草案均被拒绝，第二份还重复提交订阅输入。六次实际调用为 57,709 输入及 3,372 输出 token，原账本摘要 `5dc58bdbb19f09e98cc260dc2228903ac4ef098de539422692e13751d98ef8dc`。
+
+纯函数规划的原生模型接口现在提交 B/C 各自的主组与对照值。Runtime 根据选中输出类型推导四条比较关系，保留原提案和两个具体对照预测。旧草案仍按其既有预测字段校验，阶段计划沿用登记工况。独立结果读取从原 PostgreSQL 计划和四份执行回执分别对照关系与各组实际值。
+
+人工校准 Provider Run `de517b86-fbaf-40a2-8a77-c4d4bfdafdbb` 通过真实 Graph 和账本接受一份用量对账计划。四个隔离容器的实际结果确认，三条对照关系全部匹配，两版对照的具体值均失配，候选主组预测也失配。独立规则与实际值仍支持该工况的限定反例。重复读取仍是原四份派发，原结果摘要 `824363125966b22a24a9dc702c016872736ad8d9764694f1f244c25478cdaeb9`。601 项 Runtime 与协议测试通过，一项数据库角色用例未启用。15 项 Python 能力测试全部通过。

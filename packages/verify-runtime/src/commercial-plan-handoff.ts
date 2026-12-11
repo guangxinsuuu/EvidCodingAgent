@@ -2,6 +2,7 @@ import { parseReviewDecisionProposal } from "@egap/contracts";
 import { capabilityContract, capabilityContractDigest, planningForBundle, validatePlanningAuthority, verifyCapabilitySource } from "./capability-authority.js";
 import { assessDraftSourceContrast, sourceContrastAssertion } from "./capability-selection.js";
 import type { PhaseReviewSnapshot } from "./phase-handoff.js";
+import { fixtureForecastRelations } from "./plan-semantics.js";
 import { verifyPlanOrigin } from "./phase-plan-preview.js";
 import { validateConfirmation } from "./planning-confirmation.js";
 import { capabilityFirst, currentPlanReady, currentSelection, reviewPlanBasis } from "./review-profile.js";
@@ -88,10 +89,15 @@ export function buildCommercialPlanHandoff(snapshot: PhaseReviewSnapshot, expect
     draft.digest === digest({ basis, draft: captured.proposal.payload.draft, compiled, phase: null,
       ...(baselineReview ? { baseline_source_review: baselineReview } : {}),
       selection: { ref: selection.ref, digest: selection.digest } }), "COMMERCIAL_HANDOFF_COMPILATION_MISMATCH");
+  const draftSpec = captured.proposal.payload.draft;
+  const output = (capabilityContract.outputs as Record<string, unknown>[]).find(row => row.field === selection.observation_field);
+  const controls = draftSpec.control_forecasts && output && fixtureForecastRelations(output, draftSpec)?.decoded_controls;
+  requireThat(!draftSpec.control_forecasts || controls, "COMMERCIAL_HANDOFF_CONTROL_FORECAST_MISMATCH");
   const binding = { ...expected, candidate_epoch: state.candidate_epoch, event_seq: state.event_seq,
     product_binding: bundle.product_binding ?? null, accepted_operation_id: accepted.op.id,
     draft_ref: draft.ref, draft_digest: draft.digest, selection_digest: selection.digest,
-    ...(captured.proposal.payload.draft.control_comparisons ? { control_comparisons: captured.proposal.payload.draft.control_comparisons } : {}),
+    ...(draftSpec.control_comparisons ? { control_comparisons: draftSpec.control_comparisons } : {}),
+    ...(controls ? { control_forecasts: controls } : {}),
     normative_assertion: sourceContrastAssertion(bundle, state, selection.diff_ref, selection.capability_ref,
       selection.requirement_ref, selection.observation_field) ?? null,
     origins: [selected.origin, captured.origin, accepted.origin], plan };

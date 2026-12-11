@@ -122,7 +122,7 @@ function typed(value: unknown, field: Field): value is Value {
 }
 
 /** 模型传输使用字符串；只允许显式、无歧义的标量/JSON 数组，不使用 JS 隐式 coercion。 */
-function parse(value: string, field: Field): { ok: true; value: Value } | { ok: false } {
+export function parseFixtureValue(value: string, field: Field): { ok: true; value: Value } | { ok: false } {
   let result: unknown;
   if (field.nullable && value === "null") result = null;
   else if (field.type === "string") result = value;
@@ -212,7 +212,7 @@ export function assessCheckBinding(bundle: ReleaseBundle, proposal: CheckProposa
       const field = inputs.get(item.name);
       if (!field) { add("INPUT_NOT_BOUND", `${path}/${index}/name`, "输入名必须精确匹配能力合同的可控字段。"); continue; }
       if (overrides.has(item.name)) { add("DUPLICATE_BOUND_INPUT", `${path}/${index}/name`, "每组实验对同一字段只能赋值一次。"); continue; }
-      const value = parse(item.value, field);
+      const value = parseFixtureValue(item.value, field);
       if (!value.ok) { add("INPUT_VALUE_TYPE_INVALID", `${path}/${index}/value`, "取值不符合字段类型、枚举、日期或数值范围；不可隐式转换。"); continue; }
       const location = target(context, item.name)!;
       (location.parent as Json)[location.key] = value.value;
@@ -252,10 +252,10 @@ export function assessCheckBinding(bundle: ReleaseBundle, proposal: CheckProposa
     if (!field.operators!.includes(expectation.operator)) add("ASSERTION_OPERATOR_NOT_BOUND", `${path}/operator`, "该输出类型不支持此断言算子。");
     let value: { ok: true; value: Value } | { ok: false };
     if (["PRESENT", "ABSENT"].includes(expectation.operator)) value = field.nullable === true && expectation.value === "" ? { ok: true, value: null } : { ok: false };
-    else if (["GREATER_THAN", "LESS_THAN"].includes(expectation.operator)) value = field.type === "number" ? parse(expectation.value, { ...field, nullable: false }) : { ok: false };
+    else if (["GREATER_THAN", "LESS_THAN"].includes(expectation.operator)) value = field.type === "number" ? parseFixtureValue(expectation.value, { ...field, nullable: false }) : { ok: false };
     else if (expectation.operator === "CONTAINS" && field.type === "string[]") value = text(expectation.value) ? { ok: true, value: expectation.value } : { ok: false };
-    else if (expectation.operator === "CONTAINS") value = field.type === "string" ? parse(expectation.value, { ...field, nullable: false }) : { ok: false };
-    else value = parse(expectation.value, field);
+    else if (expectation.operator === "CONTAINS") value = field.type === "string" ? parseFixtureValue(expectation.value, { ...field, nullable: false }) : { ok: false };
+    else value = parseFixtureValue(expectation.value, field);
     if (!value.ok) add("ASSERTION_VALUE_TYPE_INVALID", `${path}/value`, "断言值不符合输出类型/枚举；存在性仅适用 nullable 输出，数组 CONTAINS 使用单个字符串成员。");
     else assertions.push({ observation_ref: expectation.observation_ref, field: field.field, operator: expectation.operator,
       value: value.value, requirement_ref: expectation.requirement_ref });
@@ -300,7 +300,7 @@ export function assessCheckBinding(bundle: ReleaseBundle, proposal: CheckProposa
       for (const id of relation!.output_refs) {
         const field = observations.get(id);
         if (!field) return null;
-        const value = relation!.output_refs.length === 1 ? parse(encoded, field) :
+        const value = relation!.output_refs.length === 1 ? parseFixtureValue(encoded, field) :
           typed((decoded as Json)[id], field) ? { ok: true as const, value: (decoded as Json)[id] as Value } : { ok: false as const };
         if (!value.ok) { add("CHANGE_EXPECTATION_TYPE_INVALID", fieldPath, "B/C 预期必须符合所引用真实输出的类型与枚举。"); return null; }
         values[id] = value.value;

@@ -895,11 +895,12 @@ pgTest("用量对账PG：拒绝无关观察和共享输入，保留合法的空�
     const proposal = draft({ objective: "核对对账标志未确认时是否错误地产出用量是否达标的结论",
       inputs: [...shared, { name: reconciliationInput, value: "false" }],
       control_inputs: [...shared, { name: reconciliationInput, value: "true" }],
-      operator: "EQUALS", expected_value: "null", expected_baseline: "null", expected_candidate: "true",
-      control_comparisons:reconciliationComparisons,
+      operator: "EQUALS", expected_value: "null",
+      forecast_cases:{ baseline: { primary: "null", control: "true" }, candidate: { primary: "true", control: "true" } },
       control_reason: "对账已经确认的场景应在两版保持相同。", change_reason: "删除拒绝分支的一项条件可能让未核对的值进入用量限制判定。",
     });
-    delete ((proposal.payload as Json).draft as Json).control_relation;
+    const wire = (proposal.payload as Json).draft as Json;
+    for (const key of ["expected_baseline", "expected_candidate", "forecast_relation", "control_relation"]) delete wire[key];
     return proposal;
   };
   const initial = { ...direction("对账标志缺失时新版可能误用零值，确认的同一账期作对照。"), requirement_refs: ["R3"] };
@@ -931,7 +932,8 @@ pgTest("用量对账PG：拒绝无关观察和共享输入，保留合法的空�
   const properties = (definition.oneOf as Json[])[0]!.properties as Json;
   assert.deepEqual(properties.expected_value, { const: "null" });
   assert.deepEqual(properties.shared_inputs, { const: [] });
-  assert.ok(properties.control_comparisons);
+  assert.ok(properties.forecast_cases);
+  assert.equal(properties.control_comparisons, undefined);
   assert.equal(properties.control_relation,undefined);
   assert.deepEqual(((await step(h.runtime, h.runId)).result.issues as Json[]).map(row => row.code),
     ["PLAN_CONTRAST_REQUIRES_FIXED_FIXTURE"]);
@@ -951,6 +953,7 @@ pgTest("用量对账PG：拒绝无关观察和共享输入，保留合法的空�
     assert.equal(handoff.binding.origins.length, 3);
     assert.equal(handoff.execution_authorized, false);
     assert.deepEqual(handoff.binding.control_comparisons,reconciliationComparisons);
+    assert.deepEqual(handoff.binding.control_forecasts,{baseline:true,candidate:true});
     assert.deepEqual(handoff.binding.plan.assertions, [{ observation_ref: "primary", field: "decision.usage_within_limit",
       operator:"EQUALS", value:null, requirement_ref:"R3" }]);
     assert.throws(()=>buildCommercialPlanHandoff(snapshot,{...expected,candidate_sha:"0".repeat(40)}),
@@ -962,7 +965,7 @@ pgTest("用量对账PG：拒绝无关观察和共享输入，保留合法的空�
     const origin = changed.calls.find(call=>handoff.binding.origins[1]!.model_call_id===call.id)!;
     const raw = JSON.parse(origin.raw_response!);
     const body = JSON.parse(raw.message.content);
-    body.payload.draft.expected_candidate="false";
+    body.payload.draft.forecast_cases.candidate.control="false";
     origin.raw_response=JSON.stringify({...raw,message:{...raw.message,content:JSON.stringify(body)}});
     assert.throws(()=>buildCommercialPlanHandoff(changed,expected), /COMMERCIAL_HANDOFF_MODEL_RESPONSE_MISMATCH/);
   } finally {
@@ -1038,7 +1041,9 @@ pgTest("选测实质PG：观察与主对照必须触及变化，拒绝、原提�
   ]);
   const definition = (schema.$defs as Json).planDraft as Json;
   const properties = (definition.oneOf as Json[])[0]!.properties as Json;
-  const elements = (properties.expected_baseline as Json).items as Json;
+  const forecast = (properties.forecast_cases as Json).properties as Json;
+  const primary = ((forecast.baseline as Json).properties as Json).primary as Json;
+  const elements = primary.items as Json;
   assert.ok((elements.enum as string[]).includes("RENEWAL_INVOICE_MAPPING"));
   assert.ok(!(elements.enum as string[]).includes("diff:commercial.py"));
   const rejection = await step(h.runtime, h.runId);

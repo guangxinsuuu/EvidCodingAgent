@@ -80,6 +80,8 @@ export interface PlanDraft {
     readonly candidate_primary_to_control: "SAME" | "DIFFERENT";
     readonly control_between_versions: "SAME" | "DIFFERENT";
   };
+  /** 纯函数草案可保留两侧对照的具体预测值，实际关系仍由独立观察计算。 */
+  readonly control_forecasts?: { readonly baseline: string; readonly candidate: string };
   /** 有来源绑定的阶段计划分别记录各版本内的主控关系及对照跨版本的关系。 */
   readonly phase_control_forecast_version?: 1;
   readonly control_reason?: string;

@@ -1,5 +1,27 @@
 import type { PlanDraft } from "@egap/contracts";
+import { parseFixtureValue } from "./check-binding.js";
 import { digest, type Json, type ReleaseBundle } from "./types.js";
+
+/** 同一组预测值供生成展开和草案编译复用。关系计算沿用 fixture 的输出类型，保持空值和数组顺序。 */
+export function fixtureForecastRelations(output: Json,
+  draft: Pick<PlanDraft, "expected_baseline" | "expected_candidate" | "control_forecasts">) {
+  const encoded = [draft.expected_baseline, draft.expected_candidate, draft.control_forecasts?.baseline, draft.control_forecasts?.candidate];
+  if (typeof output.type !== "string" || !encoded.every((value): value is string => typeof value === "string")) return;
+  const field = { ...output, type: output.type };
+  const observations = encoded.map(value => parseFixtureValue(value, field));
+  if (!observations.every(result => result.ok)) return;
+  const [baseline, candidate, baselineControl, candidateControl] = observations.map(result => result.value);
+  const relation = (first: unknown, second: unknown) => digest(first) === digest(second) ? "SAME" as const : "DIFFERENT" as const;
+  const controls = {
+    baseline_primary_to_control: relation(baseline, baselineControl),
+    candidate_primary_to_control: relation(candidate, candidateControl),
+    control_between_versions: relation(baselineControl, candidateControl),
+  };
+  return {
+    forecast_relation: relation(baseline, candidate), control_relation: controls.candidate_primary_to_control,
+    control_comparisons: controls, decoded_controls: { baseline: baselineControl!, candidate: candidateControl! },
+  };
+}
 
 /**
  * 编译器已发现预测内部矛盾时，给出可定位反馈。只解释模型自己填的值，
@@ -27,6 +49,8 @@ export function assessPlanSemantics(bundle: ReleaseBundle, draft: PlanDraft,
       (!options.phaseControlForecast || draft.plan_semantics_version !== 2 || draft.phase_control_forecast_version !== 1))
     add("PLAN_PHASE_CONTROL_FORECAST_UNSUPPORTED","phase_control_forecast_version","此来源和计划版本未安装分开的对照维度");
   const controls = draft.control_comparisons;
+  if (draft.control_forecasts && (!options.pureControlComparisons || draft.plan_semantics_version !== 2 || !controls))
+    add("PLAN_CONTROL_FORECAST_UNBOUND", "control_forecasts", "对照预测值只属于带完整关系的 v2 纯函数计划。");
   if (controls) {
     if (!options.pureControlComparisons || draft.plan_semantics_version !== 2 || controls.candidate_primary_to_control !== draft.control_relation)
       add("PLAN_CONTROL_COMPARISONS_UNBOUND", "control_comparisons", "本组关系必须来自同一个 v2 纯函数计划，且与候选的主组/对照关系一致。");
@@ -51,6 +75,7 @@ export function assessPlanSemantics(bundle: ReleaseBundle, draft: PlanDraft,
     material_ref:requirement?.material_ref,request_digest:digest(bundle.review_request ?? null)},
     forecast:{baseline:draft.expected_baseline,candidate:draft.expected_candidate,relation:draft.forecast_relation},
     ...(controls ? { control_comparisons: controls } : {}),
+    ...(draft.control_forecasts ? { control_forecasts: draft.control_forecasts } : {}),
     assertion:{operator:draft.operator,value:draft.expected_value},
     observation_status:"NOT_EXECUTED",candidate_pass:false};
   return {issues,...(issues.length ? {} : {semantics})};

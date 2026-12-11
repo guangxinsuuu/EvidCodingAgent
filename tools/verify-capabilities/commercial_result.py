@@ -11,7 +11,7 @@ import subprocess
 
 from commercial_fixture import validate_result
 from commercial_handoff import ROOT, load_commercial_handoff
-from commercial_run import CONDITIONS, SIDES, checked_sources, compare
+from commercial_run import CONDITIONS, SIDES, checked_sources, compare, same_value
 from phase_evidence import EvidenceError, canonical, digest, read_private, require
 from tools.registry.reference_resolver import MaterialError
 
@@ -83,6 +83,14 @@ def read_result(approval: dict, repository: Path, experiment: Path, expected_res
                          "primary_candidate": plan["change_relation"]["expected_candidate"][assertion["observation_ref"]],
                          "control_comparisons": binding.get("control_comparisons")},
             "native_business_executed": False, "current_candidate_coverage": [], "final_eligible": False, "release_authorized": False}
+    controls = binding.get("control_forecasts")
+    if controls is not None:
+        require(isinstance(controls, dict) and set(controls) == set(SIDES), "COMMERCIAL_RESULT_CONTROL_FORECAST_MISMATCH")
+        # 已结算原件的摘要不变。独立回读逐边比较原预测与实际对照，防止只看关系掩盖两侧同时猜错。
+        projection["forecast"]["control_values"] = controls
+        projection["assessment"] = {**assessment, "control_values_matched": {
+            side: same_value(outputs[side]["control"][selected_field], controls[side]) for side in SIDES
+        }}
     # MCP 的单次 READ 窗口上界为 16 KiB，给传输与原件字段留出空间。
     require(len(canonical(projection)) <= 12_288, "COMMERCIAL_RESULT_PROJECTION_LIMIT")
     return projection

@@ -3,7 +3,7 @@ import { assessCheckQuality, type CheckQualityAssessment, type CheckQualityIssue
 import { assessCheckBinding, type CheckBindingAssessment, type InstalledCheckBaselineReview } from "./check-binding.js";
 import { digest, type Json, type ReleaseBundle } from "./types.js";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
-import { assessPlanSemantics, forecastConflictMessage } from "./plan-semantics.js";
+import { assessPlanSemantics, fixtureForecastRelations, forecastConflictMessage } from "./plan-semantics.js";
 import { commercialDecimalPattern, isCommercialDecimalObservation } from "./business-packs/saas-commercial-decimal.js";
 
 type DraftProposal = Extract<ReviewDecisionProposal, { action_kind: "PLAN_DRAFT" }>;
@@ -145,6 +145,14 @@ export function compilePlanDraft(bundle: ReleaseBundle, proposal: DraftProposal,
       add("DRAFT_REQUIREMENT_SCOPE_MISMATCH", "requirement_ref", "当前草案只形成一项要求的检查；提案 requirement_refs 必须准确对应，不能夹带未检查义务。");
   }
   const output = rows(authorityContract.outputs).find(row => row.field === draft.observation_field);
+  if (draft.control_forecasts && output) {
+    // 原生界面由四个值派生关系。直接提交的草案也须通过同一套比较，不能伪造关系或控制值。
+    const relations = fixtureForecastRelations(output, draft);
+    if (!relations) add("PLAN_CONTROL_FORECAST_VALUE_INVALID", "control_forecasts", "四组预测必须各自符合所选观察的类型和枚举。");
+    else if (relations.forecast_relation !== draft.forecast_relation || relations.control_relation !== draft.control_relation ||
+        digest(relations.control_comparisons) !== digest(draft.control_comparisons ?? null))
+      add("PLAN_CONTROL_FORECAST_RELATION_MISMATCH", "control_comparisons", "四组具体预测与声明的比较关系不一致。");
+  }
   // v2 版本行为检查要求布尔/枚举结果的准确值。PRESENT 只能证明字段存在，
   // 不能区分 true/false 或两个业务状态；缺失态仍可通过显式 EQUALS null 表达。
   // 这是计划的可判定性约束，不提供某个业务字段应该取 true 还是 false。
@@ -159,6 +167,8 @@ export function compilePlanDraft(bundle: ReleaseBundle, proposal: DraftProposal,
       if (value !== undefined && value !== "null" && !decimal.test(value))
         add("DECIMAL_USAGE_REQUIRED", field, "此输出是精确的十进制字符串。用具体数值或 null，解释文字写在理由字段。");
     }
+    if (draft.control_forecasts && Object.values(draft.control_forecasts).some(value => value !== "null" && !decimal.test(value)))
+      add("DECIMAL_USAGE_REQUIRED", "control_forecasts", "两个对照预测也使用精确的十进制字符串或 null。");
   }
   const fixture = authorityContract["fixture"];
   if (!["id", "capability_ref", "scenario_ref", "stage_ref", "source_ref"].every(key =>

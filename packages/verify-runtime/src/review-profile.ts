@@ -13,6 +13,7 @@ import {assessPhaseFinding} from "./phase-finding.js";
 import {modelActionEncoding,modelActionName,expandModelActionNames,capabilityGapModelName,capabilityGapLedgerName} from "./model-action-names.js";
 import {canDeclareCapabilityGap,capabilityGapModelSchema} from "./capability-gap.js";
 import { commercialDecimalPattern, isCommercialDecimalObservation } from "./business-packs/saas-commercial-decimal.js";
+import { fixtureForecastRelations } from "./plan-semantics.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
 
 const actions = ["UPDATE_DIRECTION", "READ", "SELECT_CAPABILITY", "PLAN_DRAFT", "ACCEPT_PLAN", "REOPEN_PLANNING", "CLARIFY", "NOVEL_CHECK", "STOP", "REPORT_FINDING"];
@@ -126,6 +127,7 @@ export function planningReopenTargets(bundle: ReleaseBundle, state: RunState): J
   if (discoveryRemaining(state)>=2 && currentPlanReady(bundle,state) && draft) result.push({target:"PLAN",artifact_ref:draft.ref,artifact_digest:draft.digest,
     issue_paths:["/objective","/inputs","/control_inputs","/expected_baseline","/expected_candidate","/forecast_relation","/control_relation","/control_reason","/change_reason",
       ...(draft.proposal.payload.draft.control_comparisons ? ["/control_comparisons"] : []),
+      ...(draft.proposal.payload.draft.control_forecasts ? ["/control_forecasts"] : []),
       ...(selectedAssertion(bundle,state,selected).status === "BOUND" ? [] : ["/expected_value","/operator"])]});
   return result;
 }
@@ -528,6 +530,15 @@ function outputValueSchema(output: Json): Json {
   return {type:"string",maxLength:2000};
 }
 
+/** 原生模型输出可用 JSON 数值与数组。账本沿用原字符串编码，保留类型、数组顺序和空值。 */
+function encodeFixtureObservation(value: unknown, output: Json | undefined): unknown {
+  if (output?.type === "string[]" && Array.isArray(value) && value.every(item => typeof item === "string"))
+    return JSON.stringify(value);
+  if (output?.type === "number" && (typeof value === "number" && Number.isFinite(value) ||
+      value === null && output.nullable === true)) return String(value);
+  return value;
+}
+
 export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, grounded: readonly string[] = []): Json {
   const diagnostic=saasDiagnosticModelSchema(bundle,state);
   if(diagnostic)return diagnostic;
@@ -560,8 +571,8 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
     next.enum=[...(next.enum as string[]),capabilityGapModelName];
   }
   const draft = (defs.planDraft as Json).properties as Json;
-  const controlComparisons = draft.control_comparisons;
   delete draft.control_comparisons;
+  delete draft.control_forecasts;
   if (capabilityFirst(state)) {
     // 新生成路径显式采用 v2；共享协议仍保留历史提案读取能力。
     delete draft.claim;
@@ -663,15 +674,14 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
         // 预测和规则期望仍按观测类型生成，并由独立业务结果审查。
         defs[pairedRef] = useScopedPair ? scopedPairs! : pairedInputSchema(inputVariants);
         const paired = properties as Json;
-        delete paired.inputs; delete paired.control_inputs;
-        delete paired.control_relation;
-        paired.control_comparisons = controlComparisons;
+        const replaced = ["inputs", "control_inputs", "control_relation", "forecast_relation", "expected_baseline", "expected_candidate"];
+        for (const key of replaced) delete paired[key];
         paired.input_encoding = { const: pairedInputEncoding };
         paired.input_contrasts = { type: "array", minItems: 1, maxItems: useScopedPair ? 1 : 4, items: { $ref: "#/$defs/" + pairedRef } };
         paired.shared_inputs = useScopedPair && sourceContrast?.preserve_fixture_defaults ? { const: [] } :
           { type: "array", maxItems: 4, items: { $ref: "#/$defs/" + inputRef } };
-        variant.required = variant.required.filter(key => !["inputs", "control_inputs", "control_relation"].includes(key))
-          .concat(["input_encoding", "input_contrasts", "shared_inputs", "control_comparisons"]);
+        variant.required = variant.required.filter(key => !replaced.includes(key))
+          .concat(["input_encoding", "input_contrasts", "shared_inputs", "forecast_cases"]);
         // 每个算子分支自包含，避免 Provider 忽略父层继承。没有填入候选答案，
         // 只是让 bool 不能变成字段名、PRESENT 不能带一个编造的事实值。
         const registeredAssertion = selectedAssertion(bundle, state, selected);
@@ -681,12 +691,16 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
         const decimalText = { type:"string", pattern:commercialDecimalPattern, maxLength:2000 };
         const observedValue = decimal ? { oneOf: [decimalText, { const:"null" }] } :
           members ? { type: "array", items: { type: "string", enum: members } } : outputValueSchema(output);
+        const caseForecast = { type: "object", additionalProperties: false, required: ["primary", "control"],
+          properties: { primary: observedValue, control: observedValue } };
+        paired.forecast_cases = { type: "object", additionalProperties: false, required: ["baseline", "candidate"],
+          properties: { baseline: caseForecast, candidate: caseForecast } };
         const operators=(output.operators as string[]).filter(operator=>bound ? operator === bound.operator :
           !(output.type === "boolean" || Array.isArray(output.enum)) || operator === "EQUALS");
         // 已登记的布尔值和空值使用与 PlanDraft 相同的字符串编码；绑定器再校验并解析类型。
         const expected = bound && { const: bound.expected_value };
         return operators.map(operator=>({...variant,properties:{...properties,
-          operator:{const:operator},expected_baseline:observedValue,expected_candidate:observedValue,
+          operator:{const:operator},
           expected_value:expected ?? (["PRESENT","ABSENT"].includes(operator) ? {const:""}
             : operator==="CONTAINS" && output.type==="string[]" ? (members ? {type:"string",enum:members} : {type:"string",minLength:1,maxLength:2000})
             : decimal && operator === "CONTAINS" ? decimalText
@@ -887,6 +901,25 @@ export function expandReviewModelBody(body: Json, bundle?: ReleaseBundle, state?
   if (selected && selectedContract?.execution_mode === "PURE_FIXTURE" &&
       (expanded.observation_field === undefined || expanded.observation_field === selected.observation_field)) {
     const output = (selectedContract.outputs as Json[]).find(row => row.field === selected.observation_field);
+    if (Object.hasOwn(expanded, "forecast_cases")) {
+      // 保留四个原预测。只派生数值间关系，显式混用旧关系字段与新格式时留给共享 Schema 拒绝。
+      if (!output || [...sourceForecastFields, "control_comparisons", "control_forecasts"]
+        .some(key => Object.hasOwn(expanded, key))) return body;
+      const cases = expanded.forecast_cases as Json | null;
+      const baseline = cases?.baseline as Json | undefined, candidate = cases?.candidate as Json | undefined;
+      if (!cases || Object.keys(cases).length !== 2 || !baseline || !candidate ||
+          [baseline, candidate].some(side => Object.keys(side).length !== 2)) return body;
+      const values = [baseline.primary, candidate.primary, baseline.control, candidate.control]
+        .map(value => encodeFixtureObservation(value, output));
+      if (!values.every((value): value is string => typeof value === "string")) return body;
+      delete expanded.forecast_cases;
+      const forecasts = { expected_baseline: values[0]!, expected_candidate: values[1]!,
+        control_forecasts: { baseline: values[2]!, candidate: values[3]! } };
+      Object.assign(expanded, forecasts);
+      const resolved = fixtureForecastRelations(output, forecasts);
+      if (resolved) Object.assign(expanded, { forecast_relation: resolved.forecast_relation,
+        control_relation: resolved.control_relation, control_comparisons: resolved.control_comparisons });
+    }
     // 旧 CHECK 对照字段继续承载候选侧的单一关系。详细比较来自原 wire，回放时展开同一字段。
     const comparisons = expanded.control_comparisons as Json | undefined;
     if (comparisons && !Object.hasOwn(expanded,"control_relation")) expanded.control_relation = comparisons.candidate_primary_to_control;
@@ -895,15 +928,9 @@ export function expandReviewModelBody(body: Json, bundle?: ReleaseBundle, state?
     for (const key of ["expected_baseline", "expected_candidate", "expected_value"]) {
       const value = expanded[key], operator = expanded.operator;
       if (key === "expected_value" && ["PRESENT", "ABSENT"].includes(String(operator))) continue;
-      if (output?.type === "string[]" && (key !== "expected_value" || operator !== "CONTAINS") &&
-          Array.isArray(value) && value.every(item => typeof item === "string")) {
-        expanded[key] = JSON.stringify(value);
-      }
-      if (output?.type === "number" && (typeof value === "number" && Number.isFinite(value) ||
-          value === null && output.nullable === true &&
-          (key !== "expected_value" || !["GREATER_THAN", "LESS_THAN"].includes(String(operator))))) {
-        expanded[key] = String(value);
-      }
+      if (key === "expected_value" && (operator === "CONTAINS" && output?.type === "string[]" ||
+          ["GREATER_THAN", "LESS_THAN"].includes(String(operator)) && value === null)) continue;
+      if (value !== undefined) expanded[key] = encodeFixtureObservation(value, output);
     }
   }
   const legacySource="source_forecast_ref" in expanded;
@@ -1048,7 +1075,7 @@ A new READ receipt or hypothesis change invalidates the selection and draft. Whe
 When phase_plan_review_scope is present, decide whether that exact planned_observation would test the changed relationship if executed. All requirements still await business verification. The listed sibling obligations and other requirements remain open after accepting this one plan. Evaluate a blocking flaw against the exact observation and the registered execution prerequisites; an untested sibling behavior can be recorded as follow-up in decision_frame. Keep the option to stop if the selected observation cannot test the change under the available evidence and actions.
 CLARIFY follows clarification_policy: name eligible requirement_refs and the specific missing human decision. A recorded authority/material gap or ambiguity in a read rule can need a person. In empirical_scope the selected observation already has an exact rule-bound assertion: asking whether the changed candidate satisfies it is the purpose of an experiment, not a missing requirement. Investigate, plan or review that experiment, or STOP with the unresolved limitation. Other requirements may still be clarified. Neither narrowing clarification nor a BOUND_PLAN compels acceptance, execution or PASS.
 When normative_assertions is present, its expected_value is the unchanged, version-bound rule assertion. A suspected bug can predict false while the rule still requires true. Never relax the assertion to match a suspected failure. A different rule version requires a new trusted binding, not a model override.
-For PURE_FIXTURE, use input_encoding=PAIRED_OVERRIDES_V1. input_contrasts lists 1 to 4 factors: each has one exact input name, main_value and control_value. Choose values that distinguish the changed business relationship, with at least one genuinely different pair. shared_inputs contains only necessary common overrides, usually an empty array; defaults are already retained. If source_investigation gives plan_input_contrast, choose that factor with a distinguishing value as main and a shared admitted value as control. Keep the other inputs identical. The source contrast identifies inputs and relevant observations, not expected results. Runtime expands these exact values into two independent fixture copies; it does not choose values for you. Do not copy the default input catalog or repeat a name across shared_inputs/input_contrasts. For phase capabilities keep the registered inputs/control_inputs case profiles instead. For control_comparisons, compare main and control within B, then within C, then compare the controls across B and C. A defect may collapse a main/control distinction in C while the two control observations stay equal. Forecast the selected output's actual value in each side. Keep source references in evidence_refs; a list of gap codes contains only gap codes or remains empty.
+For PURE_FIXTURE, use input_encoding=PAIRED_OVERRIDES_V1. input_contrasts lists 1 to 4 factors: each has one exact input name, main_value and control_value. Choose values that distinguish the changed business relationship. shared_inputs contains only necessary common overrides, usually an empty array. Existing fixture values are retained automatically; replacing a linkage field such as an ID can prevent both groups from reaching the changed condition. If source_investigation gives plan_input_contrast, use its distinguishing main and stable control values with all other inputs fixed. forecast_cases contains four values of the selected output: baseline.primary, baseline.control, candidate.primary and candidate.control. Runtime derives comparisons from your values. Keep decision assertions in expected_value and source references in evidence_refs. For phase capabilities use the registered case profiles and phase forecasts.
 For boolean and enumerated behavior outputs, v2 requires an exact EQUALS assertion. Merely finding a field present cannot distinguish correct and incorrect truth values or business states. If admission_forecast_basis is present, use its axes_ref as source_forecast_axes_ref. Runtime binds separate comparisons for main versus control within a version and control across versions. Omit fields supplied by that binding and retain the separate rule-backed expected_value. Explain the changed guard, main/control contrast and what would falsify the source forecast. Without a source binding give your own uncertain predictions. Real experiments establish behavior.
 Use decision_frame to name the current evidence gap, select its question and give two distinguishable possible observations with their implications/next actions. Explanations are brief auditable work products, not evidence.
 REPORT_FINDING is available only when finding_assessment has a current SCOPED_FAILURE_SUPPORTED basis. That status confirms the original rule, paired observations and independent QA needed for this behavior-level finding. Consider another READ only if a specific gap could change the scoped conclusion. An unresolved implementation cause can be named in unresolved_causes without delaying the finding. Use the exact basis_ref; Runtime copies its verified requirement and original evidence references. Omit requirement_refs, evidence_refs and hypothesis_updates from the outer action object. Summarize the scoped behavior conflict; model annotations remain unverified. Model forecast errors are not business failures. Incomplete observations, unrelated QA failures and unknown operations require investigation. A finding does not establish root cause, complete coverage, repair permission or release eligibility.
