@@ -310,13 +310,13 @@ export class Runtime {
             const recheck=bundle.repair_recheck_source,prior=recheck.follow_up;
             let findingSource=original;
             if(prior) {
-              // C2 以已结算的 C1 审查作请求前驱，原业务义务仍由单独的 C0 Finding 决定。
+              // 已结算的直接前驱承接请求顺序。原业务义务由最初的 Finding 及其原 Run 决定。
               requireThat(original,"REPAIR_RECHECK_FOLLOWUP_PREDECESSOR_CHANGED",409);
               const previous=validateBundle(original.bundle),source=previous.repair_recheck_source;
               const proof=repairRecheckReadStatus(previous,original.state);
               requireThat(original.status==="STOPPED"&&original.profile===this.project?.profileDigest&&
                 original.bundle_digest===prior.bundle_digest&&digest(previous)===prior.bundle_digest&&
-                source?.schema_version===5&&source.review_run_id===prior.review_run_id&&source.permit_id===prior.permit_id&&
+                source&&isSaasRepairRecheckResult(source.schema_version)&&source.review_run_id===prior.review_run_id&&source.permit_id===prior.permit_id&&
                 source.subject_digest===prior.subject_digest&&source.evidence_digest===prior.evidence_digest&&
                 source.original_finding_run_id===recheck.original_finding_run_id&&source.original_bundle_digest===recheck.original_bundle_digest&&
                 source.finding_ref===recheck.finding_ref&&source.requirement_ref===recheck.requirement_ref&&source.obligation_ref===recheck.obligation_ref&&
@@ -335,7 +335,8 @@ export class Runtime {
             requireThat(findingSource?.bundle_digest===recheck.original_bundle_digest&&findingSource.finding_ref===recheck.finding_ref&&
               findingSource.status==="STOPPED"&&findingSource.stop_reason==="SCOPED_FINDING_REGISTERED"&&findingSource.profile===this.project?.profileDigest&&
               request.revision===old.revision+1,"REPAIR_RECHECK_ORIGINAL_FINDING_MISMATCH",409);
-            const parentBundle=validateBundle(findingSource.bundle),repairInput=prior?.previous_repair_input??recheck.repair_input;
+            const parentBundle=validateBundle(findingSource.bundle),originalCandidate=parentBundle.product_binding?.candidate;
+            const repairInput=prior?originalCandidate:recheck.repair_input;
             const finding=(await c.query<{ref:string;requirement_ref:string;obligation_ref:string;
               baseline_sha:string;candidate_sha:string}>(`SELECT result->'finding'->>'ref' AS ref,
                      result->'finding'->'basis'->>'requirement_ref' AS requirement_ref,
@@ -349,7 +350,7 @@ export class Runtime {
             // 任务声明和旧 Run 标记均不能替代原 Finding 动作中的冻结业务义务。
             requireThat(finding?.ref===recheck.finding_ref&&finding.requirement_ref===recheck.requirement_ref&&
               finding.obligation_ref===recheck.obligation_ref&&finding.baseline_sha===recheck.baseline.commit&&
-              finding.candidate_sha===repairInput.commit&&digest(parentBundle)===recheck.original_bundle_digest&&
+              repairInput&&finding.candidate_sha===repairInput.commit&&digest(parentBundle)===recheck.original_bundle_digest&&
               digest(parentBundle.product_binding?.baseline??null)===digest(recheck.baseline)&&
               digest(parentBundle.product_binding?.candidate??null)===digest(repairInput)&&
               digest(parentBundle.review_request?.requirements??null)===digest(request.requirements)&&

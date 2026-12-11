@@ -12,7 +12,7 @@ from uuid import UUID
 
 from phase_evidence import canonical, read_private, require
 from saas_r6_recheck_originals import FIELDS, project_originals
-from saas_r6_repair_recheck import SCOPE_PATH, SaasAdmissionRepairRecheck
+from saas_r6_repair_recheck import SCOPE_PATH
 
 
 def read_source_sha(repo, candidate):
@@ -37,19 +37,21 @@ def read_source_sha(repo, candidate):
     return sha256(content).hexdigest()
 
 
-def open_prior_recheck(filename):
-    """源入口只接受 C1 的只读安装，不借用原业务写连接。"""
+def open_prior_recheck(filename, lineage=()):
+    """读取同一修复链的上一次已登记复验，使用其独立只读身份。"""
+    from saas_r6_followup_recheck import open_r6_recheck
+
     config = json.loads(read_private(filename, limit=16384))
     require(isinstance(config, dict) and set(config) == FIELDS and config["schema_version"] == 1 and
             all(isinstance(config[key], str) and Path(config[key]).is_absolute() for key in FIELDS - {"schema_version"}),
             "SAAS_R6_FOLLOWUP_CONFIG_INVALID")
-    return SaasAdmissionRepairRecheck(Path(config["recheck_config_file"]), check_resources=False,
-                                      permit_reader_dsn_file=Path(config["permit_reader_dsn_file"]),
-                                      original_permit_reader_dsn_file=Path(config["original_permit_reader_dsn_file"]))
+    return open_r6_recheck(Path(config["recheck_config_file"]), check_resources=False, lineage=lineage,
+                           permit_reader_dsn_file=Path(config["permit_reader_dsn_file"]),
+                           original_permit_reader_dsn_file=Path(config["original_permit_reader_dsn_file"]))
 
 
 def prove_closed_counterexample(trial, permit_id):
-    """同一独立 QA 摘要、已关闭许可和 C1 Git 文件共同限定新提案和 C2 准入。"""
+    """同一独立 QA 摘要、已关闭许可和当前 Git 文件共同限定下一次修复。"""
     snapshot = trial.store.snapshot(permit_id)
     # 回流读取允许观察在途操作。第二次修复只允许从已收尾、原 QA 可完整重建的实验发起。
     require(snapshot["permit"]["status"] == "REVOKED" and snapshot["actions"] and

@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import {digest,validateBundle,repairRecheckDiagnosticRequestId,isRepairRecheckDiagnostic,
+import {digest,validateBundle,repairRecheckDiagnosticRequestId,isRepairRecheckDiagnostic,isSaasRepairRecheckResult,
   type RepairRecheckPredecessor,type RepairRecheckReviewBundle,type RepairRecheckSourcePort} from "@egap/verify-runtime/review-inputs";
 import type {ArchiveRead} from "./evidence-mcp.js";
 import type {PhaseRepairBrief} from "./repair-brief.js";
@@ -27,21 +27,22 @@ export async function assembleRepairRecheckReview(parentOriginal:unknown,brief:P
   const original=validateBundle(parentOriginal);
   const parent=previous?.review_request??original.review_request,product=original.product_binding;
   const prior=previous?.repair_recheck_source;
-  // C2 的请求沿用 C1 的修订序列。业务规则、许可依据和原 Finding 仍回到原 C0 任务中查证。
-  if(previous)requireThat(binding.protocol===7&&prior?.schema_version===5&&previous.review_request&&
+  // 后续请求沿用直接前驱的修订序列。规则、许可依据和原 Finding 仍回到最初任务中查证。
+  if(previous)requireThat(binding.protocol===7&&prior&&isSaasRepairRecheckResult(prior.schema_version)&&previous.review_request&&
     prior.original_finding_run_id===brief.review_run_id&&prior.original_bundle_digest===brief.review_bundle_digest&&
     prior.finding_ref===brief.finding.ref&&prior.requirement_ref===brief.finding.requirement_ref&&
     prior.obligation_ref===brief.finding.obligation_ref&&digest(prior.candidate)===digest(binding.repair_input)&&
-    digest(prior.repair_input)===digest(brief.source.candidate),"REPAIR_RECHECK_ASSEMBLY_FOLLOWUP_CONFLICT");
+    (prior.follow_up||digest(prior.repair_input)===digest(brief.source.candidate)),"REPAIR_RECHECK_ASSEMBLY_FOLLOWUP_CONFLICT");
   const followed:RepairRecheckPredecessor|undefined=prior&&previous&&{review_run_id:prior.review_run_id,
     bundle_digest:digest(previous),permit_id:prior.permit_id,subject_digest:prior.subject_digest,
     evidence_digest:prior.evidence_digest,previous_repair_input:prior.repair_input};
-  const predecessor=followed?.review_run_id??brief.review_run_id,current=binding.protocol===7?"C2":"C1";
+  const predecessor=followed?.review_run_id??brief.review_run_id,current=binding.protocol===7?"修复候选":"C1";
   const diagnostic=isRepairRecheckDiagnostic(binding.protocol),hasNativeDiff=binding.protocol!==1;
   requireThat(parent&&product&&original.phase_result_source&&!original.external_sources&&
     digest(original)===brief.review_bundle_digest&&original.phase_result_source.review_run_id===brief.review_run_id&&
     (binding.protocol===7)===Boolean(followed)&&binding.review_run_id===repairRecheckReviewRunId(predecessor,binding.permit_id,diagnostic)&&
-    digest(product.baseline)===digest(binding.baseline)&&digest(product.candidate)===digest(followed?.previous_repair_input??binding.repair_input)&&
+    digest(product.baseline)===digest(binding.baseline)&&digest(product.candidate)===digest(brief.source.candidate)&&
+    (followed||digest(product.candidate)===digest(binding.repair_input))&&
     (hasNativeDiff||binding.candidate.tree===binding.baseline.tree),"REPAIR_RECHECK_ASSEMBLY_SOURCE_CONFLICT");
   const originals=await registry.snapshot(binding.review_run_id);
   requireThat(originals.length===(diagnostic?3:4)&&originals.every(item=>item.provenance.candidate_sha===binding.candidate.commit&&

@@ -12,10 +12,10 @@ function fields(value:unknown):Json {
 }
 
 /**
- * Workbench 只公开已核对的范围和摘要。版本相同的 C1 也必须来自本批准的确切派发，
+ * Workbench 只公开已核对的范围和摘要。候选版本相同也必须来自本批准的确切派发，
  * 否则另一回合的合成结果可能被错误地带到当前人员面前。
  */
-function c1Readback(view:RepairView,audit:Json) {
+function candidateReadback(view:RepairView,audit:Json) {
   const result=view.outcome?.result,attempt=view.attempt,brief=view.reviewed_object.brief;
   const scope=fields(audit.scope),dispatch=fields(audit.repair_dispatch),closure=fields(scope.closure);
   const diagnostic=scope.purpose==="EXECUTION_DIAGNOSTIC";
@@ -80,7 +80,7 @@ export function registerRepairReviewRoutes(app:FastifyInstance,store:RepairAppro
     const view=await store.view(id(request),actor(request)),read=resultReaders?.get(view.approval_id);
     if(!read||view.outcome?.result.status!=="CANDIDATE_PROPOSED")throw new ReviewError("REPAIR_RECHECK_NOT_REGISTERED",404);
     const audit=await read(AbortSignal.timeout(25_000)).catch(()=>{throw new ReviewError("REPAIR_RECHECK_ORIGINALS_UNAVAILABLE",503);});
-    return c1Readback(view,audit);
+    return candidateReadback(view,audit);
   }));
   app.post("/api/v1/repair-approvals/:id/decision",safe(request=>store.decide(id(request),actor(request),request.body)));
   app.post("/api/v1/repair-approvals/:id/revoke",safe(request=>store.revoke(id(request),actor(request),request.body)));

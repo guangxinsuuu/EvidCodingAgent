@@ -1,4 +1,4 @@
-import {digest,repairRecheckReadStatus,saasR6RecheckVerdict,type Json,type RepairRecheckReviewBundle,type RunState} from "@egap/verify-runtime/review-inputs";
+import {digest,isSaasRepairRecheckResult,repairRecheckReadStatus,saasR6RecheckVerdict,type Json,type RepairRecheckReviewBundle,type RunState} from "@egap/verify-runtime/review-inputs";
 import type {PhaseResultLease} from "./phase-result-launch-store.js";
 import type {PhaseRepairBrief} from "./repair-brief.js";
 
@@ -29,14 +29,15 @@ function saasObservation(qa:Json,side:"baseline"|"candidate",prior:PhaseRepairBr
 export function buildRepairFollowUpDraft(task:RepairRecheckReviewBundle,prior:PhaseRepairBrief,
   state:RunState,snapshot:Pick<AuditSnapshot,"calls"|"operations">,sourceProof:unknown) {
   const source=task.repair_recheck_source,recheck=repairRecheckReadStatus(task,state);
-  const saas=source.schema_version===5;
+  const saas=isSaasRepairRecheckResult(source.schema_version);
   const originalSaas=prior.recheck.source_result_protocol==="saas-reevaluation-admission-v1"&&prior.finding.requirement_ref==="R6";
   const supported=saas?originalSaas&&recheck.business_verdict===saasR6RecheckVerdict.needsReview:
     source.schema_version===3&&!originalSaas&&recheck.business_verdict==="SCOPED_RECOVERY_REGRESSION";
   requireThat(supported&&recheck.status==="REPAIR_RECHECK_READ_COMPLETE"&&
     source.original_finding_run_id===prior.review_run_id&&source.finding_ref===prior.finding.ref&&
     source.requirement_ref===prior.finding.requirement_ref&&source.obligation_ref===prior.finding.obligation_ref&&
-    digest(source.baseline)===digest(prior.source.baseline)&&digest(source.repair_input)===digest(prior.source.candidate),
+    digest(source.baseline)===digest(prior.source.baseline)&&
+    (source.schema_version===7&&source.follow_up||digest(source.repair_input)===digest(prior.source.candidate)),
     "REPAIR_RECHECK_FOLLOWUP_INDEPENDENT_REGRESSION_REQUIRED");
   requireThat(snapshot.operations.every(op=>!unsettled.has(op.status))&&
     snapshot.calls.every(call=>call.status==="UNKNOWN"||!unsettled.has(call.status)),

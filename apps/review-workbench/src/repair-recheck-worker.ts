@@ -59,8 +59,8 @@ async function loadSaasResultConfig(filename:string,ticketFile:string,ticket:Buf
     requireThat(absoluteName(priorWorker)&&absoluteName(reviewed.prior_recheck_result_config_file)&&
       absoluteName(reviewed.prior_recheck_ticket_file),"REPAIR_RECHECK_WORKER_FOLLOWUP_SOURCE_CHANGED");
     const previous=JSON.parse((await read(priorWorker,16384)).toString("utf8")) as Json;
-    // 只允许从 v5 结果进入，拒绝递归后续配置以及指向同一张票的自引用。
-    requireThat(previous.schema_version===5&&previous.ticket_file===reviewed.prior_recheck_ticket_file&&previous.ticket_file!==ticketFile&&
+    // 后续轮次读取实际完成的正式结果。执行诊断只记录缺项，无法充当前驱独立 QA。
+    requireThat(isSaasRepairRecheckResult(previous.schema_version)&&previous.ticket_file===reviewed.prior_recheck_ticket_file&&previous.ticket_file!==ticketFile&&
       previous.permit_id===reviewed.prior_recheck_permit_id&&previous.permit_id!==reviewed.original_permit_id&&
       previous.saas_result_config_file===reviewed.prior_recheck_result_config_file,
       "REPAIR_RECHECK_WORKER_FOLLOWUP_SOURCE_CHANGED");
@@ -195,15 +195,17 @@ export interface LocalFollowUpReviewSource {
   readonly prior_recheck_result_config_file?:string;
   readonly prior_recheck_worker_config_file?:string;
 }
-export function runLocalRepairRecheckReview(filename:string,mode:"load-follow-up",abort:AbortSignal):Promise<LocalFollowUpReviewSource>;
+export function runLocalRepairRecheckReview(filename:string,mode:"load-follow-up",abort:AbortSignal,
+  lineage?:readonly string[]):Promise<LocalFollowUpReviewSource>;
 export function runLocalRepairRecheckReview(filename:string,mode:ReviewMode,abort:AbortSignal):Promise<Json>;
 export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMode|"load-follow-up",
-  abort:AbortSignal):Promise<Json|LocalFollowUpReviewSource> {
+  abort:AbortSignal,lineage:readonly string[]=[]):Promise<Json|LocalFollowUpReviewSource> {
   const installation=await loadInstallation(filename);
   const {prior,permitId,port,protocol}=installation;
+  requireThat(!lineage.includes(installation.ticketFile),"REPAIR_RECHECK_WORKER_FOLLOWUP_LINEAGE_CYCLE");
   const findingRun=phaseResultRunId(prior.parentRunId,prior.permitId,prior.reviewProfile);
   const continuation=installation.predecessorConfig?
-    await runLocalRepairRecheckReview(installation.predecessorConfig,"load-follow-up",abort):undefined;
+    await runLocalRepairRecheckReview(installation.predecessorConfig,"load-follow-up",abort,[...lineage,installation.ticketFile]):undefined;
   const diagnostic=isRepairRecheckDiagnostic(protocol);
   const runId=repairRecheckReviewRunId(continuation?.brief.review_run_id??findingRun,permitId,diagnostic);
   const lease=await PhaseResultLease.acquire(prior.databaseUrl,runId);
@@ -227,7 +229,7 @@ export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMod
     let predecessor:RepairRecheckReviewBundle|undefined;
     if(continuation) {
       const previous=await lease.parent(continuation.brief.review_run_id),bundle=validateBundle(previous.bundle);
-      requireThat(bundle.repair_recheck_source?.schema_version===5&&digest(bundle)===previous.bundle_digest&&
+      requireThat(isSaasRepairRecheckResult(bundle.repair_recheck_source?.schema_version)&&digest(bundle)===previous.bundle_digest&&
         previous.bundle_digest===continuation.brief.review_bundle_digest&&continuation.original_permit_id===prior.permitId&&
         digest(project.admit(bundle,previous.state.review_task).source)===digest(originalTask.source),
         "REPAIR_RECHECK_WORKER_FOLLOWUP_SOURCE_CHANGED");

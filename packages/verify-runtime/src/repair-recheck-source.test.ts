@@ -302,39 +302,45 @@ for(const scenario of ["complete","unknown","budget","native-closure","saas-r6-c
     if(native){
       let target=source,snapshot=state;
       if(followUp) {
-        // 夹具只模拟 C1 模型停止。当前 C2 的约束、原件登记和关闭由真实 Runtime 执行。
-        await runtime.store.pool.query("UPDATE verify_runtime.runs SET state=state || $2 WHERE id=$1",[ids[1],{status:"STOPPED"}]);
-        const next=structuredClone(bundle),c2=next.repair_recheck_source,evidence=sha("C2 native originals");
-        Object.assign(c2,{schema_version:7,review_run_id:randomUUID(),permit_id:randomUUID(),experiment_run_id:randomUUID(),
-          subject_digest:sha("C2 sealed ticket"),evidence_digest:evidence,repair_input:source.candidate,
-          candidate:{commit:"d".repeat(40),tree:source.baseline.tree},follow_up:{review_run_id:source.review_run_id,
-            bundle_digest:digest(bundle),permit_id:source.permit_id,subject_digest:source.subject_digest,
-            evidence_digest:source.evidence_digest,previous_repair_input:source.repair_input}});
-        next.candidate_sha=c2.candidate.commit;
-        next.product_binding!.candidate=c2.candidate;
-        next.review_request={...next.review_request!,predecessor_run_id:source.review_run_id,revision:4,
-          candidate:{...next.review_request!.candidate,commit:c2.candidate.commit}};
-        for(const material of next.materials) {
-          const suffix=material.material_ref.split(":").at(-1);
-          material.material_ref=`repair-recheck:${evidence}:${suffix}`;
-          material.git_commit=c2.candidate.commit;
-          material.provenance={candidate_sha:c2.candidate.commit,experiment_run_id:c2.experiment_run_id,permit_id:c2.permit_id,evidence_digest:evidence};
-          if(suffix==="verdict")material.content=JSON.stringify({verdict:nativeVerdict,authority:saasR6RecheckVerdict.authority,
-            coverage:[],final_eligible:false,release_authorized:false});
-          material.sha256=sha(material.content);
+        let previousBundle=bundle;
+        for(const version of ["d","e"]){
+          // 夹具只模拟失败侧的模型停止。相邻准入、原件登记和最终关闭均由真实 Runtime 执行。
+          const prior=previousBundle.repair_recheck_source;
+          await runtime.store.pool.query("UPDATE verify_runtime.runs SET state=state || $2 WHERE id=$1",[prior.review_run_id,{status:"STOPPED"}]);
+          const next=structuredClone(previousBundle),current=next.repair_recheck_source,evidence=sha(version+" native originals");
+          Object.assign(current,{schema_version:7,review_run_id:randomUUID(),permit_id:randomUUID(),experiment_run_id:randomUUID(),
+            subject_digest:sha(version+" sealed ticket"),evidence_digest:evidence,repair_input:prior.candidate,
+            candidate:{commit:version.repeat(40),tree:source.baseline.tree},follow_up:{review_run_id:prior.review_run_id,
+              bundle_digest:digest(previousBundle),permit_id:prior.permit_id,subject_digest:prior.subject_digest,
+              evidence_digest:prior.evidence_digest,previous_repair_input:prior.repair_input}});
+          next.candidate_sha=current.candidate.commit;
+          next.product_binding!.candidate=current.candidate;
+          next.review_request={...next.review_request!,predecessor_run_id:prior.review_run_id,revision:next.review_request!.revision+1,
+            candidate:{...next.review_request!.candidate,commit:current.candidate.commit}};
+          for(const material of next.materials) {
+            const suffix=material.material_ref.split(":").at(-1);
+            material.material_ref=`repair-recheck:${evidence}:${suffix}`;
+            material.git_commit=current.candidate.commit;
+            material.provenance={candidate_sha:current.candidate.commit,experiment_run_id:current.experiment_run_id,
+              permit_id:current.permit_id,evidence_digest:evidence};
+            if(suffix==="verdict")material.content=JSON.stringify({verdict:version==="d"?saasR6RecheckVerdict.needsReview:nativeVerdict,
+              authority:saasR6RecheckVerdict.authority,coverage:[],final_eligible:false,release_authorized:false});
+            material.sha256=sha(material.content);
+          }
+          current.materials=next.materials.map(({material_ref,sha256})=>({material_ref,sha256}));
+          ids.push(current.review_run_id);
+          const limits={model_calls:2,reads:4,no_progress:2,plan_repairs:0};
+          const altered=structuredClone(next);
+          altered.repair_recheck_source.follow_up!.evidence_digest=sha("another previous result");
+          await assert.rejects(runtime.acceptRun(altered,token,limits,current.review_run_id,project.freezeTask(altered,repository)),
+            /REPAIR_RECHECK_FOLLOWUP_PREDECESSOR_CHANGED/);
+          tasks.set(current.review_run_id,next);
+          await runtime.acceptRun(next,token,limits,current.review_run_id,project.freezeTask(next,repository));
+          assert.equal((await runtime.intakeRepairRecheckOriginals(current.review_run_id)).status,"INTAKE_ORIGINALS_COMPLETE");
+          target=current;
+          snapshot=await runtime.reconcileProjection(current.review_run_id);
+          previousBundle=next;
         }
-        c2.materials=next.materials.map(({material_ref,sha256})=>({material_ref,sha256}));
-        ids.push(c2.review_run_id);
-        const limits={model_calls:2,reads:4,no_progress:2,plan_repairs:0};
-        const altered=structuredClone(next);
-        altered.repair_recheck_source.follow_up!.evidence_digest=sha("another C1");
-        await assert.rejects(runtime.acceptRun(altered,token,limits,c2.review_run_id,project.freezeTask(altered,repository)),
-          /REPAIR_RECHECK_FOLLOWUP_PREDECESSOR_CHANGED/);
-        tasks.set(c2.review_run_id,next);
-        await runtime.acceptRun(next,token,limits,c2.review_run_id,project.freezeTask(next,repository));
-        assert.equal((await runtime.intakeRepairRecheckOriginals(c2.review_run_id)).status,"INTAKE_ORIGINALS_COMPLETE");
-        target=c2;
-        snapshot=await runtime.reconcileProjection(c2.review_run_id);
       }
       const closureRun=target.review_run_id;
       const command={command_id:String(snapshot.next_command_id),based_on_decision_revision:Number(snapshot.decision_basis_revision)};

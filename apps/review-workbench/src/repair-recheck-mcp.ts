@@ -52,8 +52,9 @@ export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort
   }
   /** 供可信操作员导出后续草案；原件与业务执行的调用端口保持分离。 */
   async loadFollowUpSource(permitId:string):Promise<unknown> {
-    requireThat((this.protocol===3||this.protocol===5)&&uuid.test(permitId),"REPAIR_RECHECK_FOLLOWUP_LIVE_PERMIT_REQUIRED");
-    const script=this.protocol===5?"saas_r6_followup_source.py":"lease_followup_source.py";
+    const saas=isSaasRepairRecheckResult(this.protocol);
+    requireThat((this.protocol===3||saas)&&uuid.test(permitId),"REPAIR_RECHECK_FOLLOWUP_LIVE_PERMIT_REQUIRED");
+    const script=saas?"saas_r6_followup_source.py":"lease_followup_source.py";
     return this.readNative([script],permitId,"follow-up");
   }
   /** 启动时从独立 QA 账本发现确切范围。HTTP/MCP 调用者没有这个入口。 */
@@ -282,7 +283,7 @@ function completedQaParts(evidence:Json,binding:Readonly<RepairRecheckEvidenceBi
     ["verdict","独立 QA 的限定结论",{verdict:evidence.verdict,authority:evidence.authority,coverage:[],
       final_eligible:false,release_authorized:false}],
     ["baseline-qa","基线原始观察与 QA",evidence.independent_qa.baseline],
-    ["candidate-qa",binding.protocol===7?"C2 原始观察与 QA":"C1 原始观察与 QA",evidence.independent_qa.candidate],
+    ["candidate-qa",binding.protocol===7?"当前修复候选原始观察与 QA":"C1 原始观察与 QA",evidence.independent_qa.candidate],
   ];
 }
 

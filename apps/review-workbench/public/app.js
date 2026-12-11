@@ -448,7 +448,7 @@ function renderWordingReview(main, view) {
         receiptId: 'review_id', decisions: controls, maxLength: 1200})]));
 }
 
-/** 只有该审批登记过的独立 C1 读取入口才出现。点击后由后端复核原件权限及派发。 */
+/** 只有该审批登记过独立复验入口才显示。点击后由后端复核原件权限及派发。 */
 function repairResultPanel(view) {
   const output = el('div', {'aria-live': 'polite'});
   const read = button('读取复验结果', async () => {
@@ -459,7 +459,7 @@ function repairResultPanel(view) {
       const labels = {SCOPED_REEVALUATION_ADMISSION_PRESERVED: '本次重评受理检查通过',
         SCOPED_R6_RECHECK_REQUIRES_REVIEW: '本次重评受理检查需复核', REPAIR_RECHECK_PENDING: '证据尚未结算',
         REPAIR_RECHECK_RECONCILIATION_REQUIRED: '原操作待对账'};
-      // 动作 ID 来自已绑定 C1 的只读诊断回执，用于定位同一许可的原请求。
+      // 动作 ID 来自当前候选的只读诊断回执，用于定位同一许可的原请求。
       const unsettled = result.unsettled_action_ids || [];
       output.replaceChildren(factList([
         ['限定结果', labels[result.status] || '证据尚未结算'], ['义务', result.obligation_ref],
@@ -478,8 +478,8 @@ function repairResultPanel(view) {
 function renderRepairReview(main, view) {
   const reviewed = view.reviewed_object, brief = reviewed.brief;
   const followUp = brief.follow_up;
-  const inputLabel = followUp ? 'C1' : 'C0';
-  const outputLabel = followUp ? 'C2' : 'C1';
+  const inputLabel = followUp ? '前次修复候选' : 'C0';
+  const outputLabel = followUp ? '本次候选' : 'C1';
   const approval = view.decision_record, revoked = view.revocation_record;
   const decision = approval?.decision === 'APPROVED' ? '已批准' : approval?.decision === 'REJECTED' ? '已拒绝' : '待审批';
   // 同一页面审阅首次修复和后续修复。新的候选还需要自己的独立复验。
@@ -503,11 +503,11 @@ function renderRepairReview(main, view) {
     ['授权有效期', `自批准起 ${reviewed.approval_ttl_seconds} 秒`],
   ]), null),
   ...(followUp ? [panel('上一次修复的独立复验', '', [
-    factList([['原修复输入 C0', el('code', {}, followUp.previous_repair_input.commit)],
-      ['C1 实验', el('code', {}, followUp.recurrence.experiment_run_id)],
-      ['原业务结论', followUp.recurrence.verdict],
+    factList([['上次编码输入', el('code', {}, followUp.previous_repair_input.commit)],
+      ['上次复验实验', el('code', {}, followUp.recurrence.experiment_run_id)],
+      ['上次业务结论', followUp.recurrence.verdict],
       ['模型审查', followUp.model_reconciliation_required ? '原调用待对账' : followUp.model_review_status]]),
-    technicalDetails('C1 独立观察与原件引用', followUp.recurrence)])] : []),
+    technicalDetails('上次独立观察与原件引用', followUp.recurrence)])] : []),
   panel('失败依据与复验要求', '', [technicalDetails('原 Finding 与观察', brief.finding),
     technicalDetails('独立复验绑定', brief.recheck)]),
   ...(view.recheck_view_available ? [repairResultPanel(view)] : []),

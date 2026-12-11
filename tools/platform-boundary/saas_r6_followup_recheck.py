@@ -1,4 +1,4 @@
-"""C2 准入继续使用真实客服 Runner 与 QA，先重验 C1 失败和新源码批准。"""
+"""后续复验沿用真实客服 Runner 与 QA，准入前重验直接前驱、新源码批准和原义务。"""
 from __future__ import annotations
 
 from hashlib import sha256
@@ -20,9 +20,9 @@ CUSTODY = ROOT / "apps/review-workbench/dist/repair-follow-up-custody.js"
 
 
 class SaasAdmissionFollowUpRecheck(SaasAdmissionRepairRecheck):
-    """C2 复用 C1 独立实验协议，原 C1 审查保留其执行器摘要、许可及结果。"""
+    """每次复验登记自己的执行器及许可。前驱审查保留原摘要、数据和独立结果。"""
 
-    def __init__(self, filename, *, check_resources, permit_reader_dsn_file=None, original_permit_reader_dsn_file=None):
+    def __init__(self, filename, *, lineage, check_resources, permit_reader_dsn_file=None, original_permit_reader_dsn_file=None):
         self.filename = filename
         self.settings = json.loads(read_private(filename, limit=65536))
         require(set(self.settings) == {"schema_version", "phase_config_file", "repair_ticket_file"} and
@@ -45,12 +45,12 @@ class SaasAdmissionFollowUpRecheck(SaasAdmissionRepairRecheck):
         self.check_custody()
 
         source_config = Path(ticket["prior_recheck_result_config_file"])
-        prior = open_prior_recheck(source_config)
+        prior = open_prior_recheck(source_config, lineage)
         self.original_file = prior.original_file
         self.original_permit = prior.original_permit
         self.original = prior.original
         self.origin_plan_digest = prior.origin_plan_digest
-        # 独立只读装配固定 C1 两侧 QA 以及 C0 的原失败。C2 的 Git 父对象必须是该 C1。
+        # 每一环都核对直接前驱的两侧 QA。逐层回到最初失败，候选的 Git 父对象始终是直接前驱。
         previous = subject["prior_recheck"]
         previous_permit = UUID(previous["permit_id"])
         closed = prove_closed_counterexample(prior, previous_permit)
@@ -98,14 +98,16 @@ class SaasAdmissionFollowUpRecheck(SaasAdmissionRepairRecheck):
             "SAAS_R6_FOLLOWUP_RECHECK_CUSTODY_UNVERIFIED")
 
 
-def open_r6_recheck(filename, **options):
+def open_r6_recheck(filename, *, lineage=(), **options):
     """正式入口选择登记的协议。票型不能在同一实例存续期间发生变化。"""
     raw = read_private(filename, limit=65536)
     ticket_path = Path(json.loads(raw)["repair_ticket_file"])
     ticket = read_private(ticket_path, limit=65536)
     kind = json.loads(ticket)["classification"]
-    constructor = SaasAdmissionFollowUpRecheck if kind == TICKET_KIND else SaasAdmissionRepairRecheck
-    trial = constructor(filename, **options)
+    identity = ticket_path.resolve(strict=True)
+    require(identity not in lineage, "SAAS_R6_FOLLOWUP_RECHECK_LINEAGE_CYCLE")
+    trial = (SaasAdmissionFollowUpRecheck(filename, lineage=(*lineage, identity), **options) if kind == TICKET_KIND else
+             SaasAdmissionRepairRecheck(filename, **options))
     require(trial.ticket_bytes == ticket and read_private(filename, limit=65536) == raw,
             "SAAS_R6_RECHECK_INSTALLATION_CHANGED")
     return trial
