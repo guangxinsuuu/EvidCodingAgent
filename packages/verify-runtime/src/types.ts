@@ -67,6 +67,8 @@ export interface RuntimeConfig {
   planningConfirmation?: PlanningConfirmation;
   /** 受信启动配置选择；默认先选能力。DIRECT_DRAFT 仅保留历史接口的对比/兼容路径。 */
   reviewPlanningMode?: "CAPABILITY_FIRST" | "DIRECT_DRAFT";
+  /** 受信启动器可启用唯一窗口取证；READ 入账，Agent 继续负责调查方向和能力选择。 */
+  planningPrerequisiteReads?: "SINGLE_WINDOW_V1";
   /** Workbench 撤回/租约 fence 检查；在数据库事务外调用，失败不释放已预留额度。 */
   assertEvidenceDispatchAllowed?: (runId: string) => Promise<void>;
   /** 仅受信 App/Worker 启动参数提供。旧本地任务沿用未登记的本地校准命名空间。 */

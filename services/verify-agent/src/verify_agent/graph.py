@@ -109,6 +109,17 @@ max_iterations 只是进程保护，不增加模型/读取预算，也不把暂�
         try:
             response = runtime.decide(state["run_id"], command_id, projection["decision_basis_revision"])
             status = response.get("status")
+            if status == "PLANNING_PREREQUISITE_READ":
+                # Runtime 已从当前目录取唯一的前置窗口。记录操作身份，回读投影后再让 Agent 决策。
+                # 这里的轮数仅保护 Graph 循环，模型费用和 READ 预算仍由对应 Runtime 账本记录。
+                if (not isinstance(response.get("operation_id"), str) or response.get("proposal") is not None
+                        or response.get("model_call_id") is not None
+                        or response.get("operation_status") not in ("QUEUED", "DISPATCHED", "COMPLETED", "REJECTED",
+                                                                    "CANCELLED", "UNKNOWN")):
+                    raise ProtocolError("INVALID_PREREQUISITE_READ_RECEIPT")
+                return {"proposal": None, "last_command_id": command_id, "iterations": state.get("iterations", 0) + 1,
+                        "trace": trace(state, "decide_next_action", status=status, action_kind="READ",
+                                       operation_id=response["operation_id"], operation_status=response["operation_status"])}
             # FAILED 是已收到 Provider 拒绝；回读 Runtime 的 BLOCKED，不让模型自修服务故障。
             scoped_closures = {"SCOPED_RECHECK_RECORDED", "SCOPED_PHASE_PRESERVATION_RECORDED"}
             if status not in {"COMPLETED", "INVALID", "UNKNOWN", "BLOCKED", "DISPATCHED", "CANCELLED", "FAILED", *scoped_closures}:

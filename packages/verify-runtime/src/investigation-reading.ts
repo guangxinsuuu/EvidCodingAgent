@@ -1,5 +1,5 @@
 import {assessReviewBasis} from "./review-planning.js";
-import {materialReadWindows,type ReadWindow} from "./read-windows.js";
+import {materialReadWindows,readWindowGaps,type ReadWindow} from "./read-windows.js";
 import {phaseResultReadStatus} from "./phase-result-source.js";
 import {repairRecheckReadStatus} from "./repair-recheck-source.js";
 import {completeSourceContrastGaps,directSelectionObservation,registeredContracts,selectableCapabilityDiffs,selectionOptions,
@@ -124,9 +124,9 @@ function windowLabel(material:Material,window:ReadWindow):string {
  * 达到 READ 上限后只保留原回执回看，避免模型拿到永远无法派发的新读取选项。
  * 完整显示的 diff 不重复提供读取动作，截断 diff 仍保留剩余读取能力。
  */
-export function investigationReadCatalog(bundle:ReleaseBundle,state:RunState,grounded:readonly string[]):
+export function investigationReadCatalog(bundle:ReleaseBundle,state:RunState,grounded:readonly string[],
+  focus=investigationReadingFocus(bundle,state,grounded)):
   (ReadWindow&{material_ref:string;window_ref:string;receipt_ref?:string})[] {
-  const focus=investigationReadingFocus(bundle,state,grounded);
   const restricted=focus.restricted_material_refs as string[]|null;
   const preferred=new Set(focus.preferred_material_refs as string[]|undefined);
   // 精确回看由 Runtime 重新授权并命中原操作，保留已读回执与计划依据。
@@ -151,6 +151,23 @@ export function investigationReadCatalog(bundle:ReleaseBundle,state:RunState,gro
   // 稳定排序只影响模型先看见的窗口，窗口指纹、回看与接收端的权限校验仍来自同一目录。
   return [...fresh.filter(window=>preferred.has(window.material_ref)),
     ...fresh.filter(window=>!preferred.has(window.material_ref)),...recall];
+}
+
+/**
+ * 模型已选调查方向后，Runtime 可取唯一且完整的前置窗口。
+ * 继续和模型共用目录。多份材料、多个窗口、历史回看及原件有无法读取的行都保留人工或 Agent 的选择。
+ */
+export function singlePlanningPrerequisite(bundle:ReleaseBundle,state:RunState,grounded:readonly string[]) {
+  const focus=investigationReadingFocus(bundle,state,grounded);
+  const kind=focus.status==="FOCUSED_RULE_READ_REQUIRED" ? "REGISTERED_RULE_EXCERPT"
+    : focus.status==="SOURCE_STRUCTURE_INVESTIGATION_REQUIRED" ? "STATIC_SOURCE_STRUCTURE" : null;
+  if(!kind||!Array.isArray(focus.restricted_material_refs)||focus.restricted_material_refs.length!==1)return null;
+  const windows=investigationReadCatalog(bundle,state,grounded,focus);
+  const window=windows[0];
+  if(windows.length!==1||!window||window.purpose==="RECALL_RECEIPT")return null;
+  const material=bundle.materials.find(m=>m.material_ref===window.material_ref);
+  if(!material||material.kind!==kind||readWindowGaps(material).length)return null;
+  return { focus:String(focus.status), window };
 }
 
 /**

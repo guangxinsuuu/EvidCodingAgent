@@ -325,6 +325,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--source-reader-config", type=Path, action="append", default=[], help="真实来源 reader 配置，可重复；不进入模型材料")
     parser.add_argument("--planning-mode", choices=("CAPABILITY_FIRST", "DIRECT_DRAFT"), default="CAPABILITY_FIRST",
                         help="受信启动器固定规划模式；DIRECT_DRAFT 用于同条件接口对比，模型不可修改")
+    parser.add_argument("--planning-prerequisite-reads", action="store_true",
+                        help="由 Runtime 读唯一前置证据窗口，记录实际 READ 预算")
     parser.add_argument("--model", default="qwen2:7b")
     parser.add_argument("--expected-model-digest", help="可选的预登记模型摘要；不匹配时在任何生成调用前停止")
     parser.add_argument("--model-endpoint", help="借用既有回环 Ollama；本工具不会停止它")
@@ -345,6 +347,7 @@ def main(argv: list[str] | None = None) -> int:
     directory = args.output_directory.resolve()
     summary: dict = {"schema_version": 1, "run_id": str(uuid4()), "started_at": now(), "status": "PREPARING",
                      "planning_mode": args.planning_mode,
+                     "planning_prerequisite_reads": "SINGLE_WINDOW_V1" if args.planning_prerequisite_reads else None,
                      "scope": "LOCAL_SYNTHETIC_PLANNING", "business_verdict": "NOT_EVALUATED",
                      "ledger_export": "NOT_ATTEMPTED", "cleanup": [], "processes": {}}
     owned: list[tuple[str, subprocess.Popen]] = []
@@ -372,6 +375,8 @@ def main(argv: list[str] | None = None) -> int:
                 or not 0 <= args.max_plan_repairs <= 2 or args.max_plan_repairs >= args.max_model_calls
                 or not 0 <= args.seed <= 2147483647 or not 1 <= args.model_timeout_seconds <= 180 or not 128 <= args.max_output_tokens <= 3000):
             raise DriverError("INVALID_LOCAL_BUDGET")
+        if args.planning_prerequisite_reads and args.planning_mode != "CAPABILITY_FIRST":
+            raise DriverError("INVALID_PLANNING_PREREQUISITE_READ_POLICY")
         if not re.fullmatch(r"[A-Za-z0-9._:/-]{1,160}", args.model):
             raise DriverError("INVALID_MODEL_NAME")
         if args.expected_model_digest is not None and not re.fullmatch(r"[0-9a-f]{64}", args.expected_model_digest):
@@ -438,6 +443,8 @@ def main(argv: list[str] | None = None) -> int:
                                                        "no_progress": 2, "plan_repairs": args.max_plan_repairs},
                   "port": 0, "ready_path": str(directory / "runtime-ready.json")}
         # 可信启动器注入，不允许任务包/模型自行声明权限。Runtime 再核验文件权限和绑定。
+        if args.planning_prerequisite_reads:
+            config["planning_prerequisite_reads"] = "SINGLE_WINDOW_V1"
         if args.planning_confirmation_file:
             config["planning_confirmation_file"] = str(args.planning_confirmation_file.resolve())
         if args.source_reader_config:

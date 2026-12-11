@@ -41,6 +41,26 @@ class ReviewRuntime(FakeRuntime):
 
 
 class ReviewGraphTests(unittest.TestCase):
+    def test_prerequisite_read_returns_to_main_without_submitting_a_model_proposal(self):
+        class PrerequisiteRuntime(ReviewRuntime):
+            def decide(self, run_id, command_id, based_on_decision_revision):
+                if based_on_decision_revision == 1:
+                    self.projection.update(decision_basis_revision=2, context_view_ref="context:2",
+                                           next_command_id="decision:2")
+                    return {"status": "PLANNING_PREREQUISITE_READ", "operation_id": "original:rule",
+                            "operation_status": "COMPLETED"}
+                return super().decide(run_id, command_id, based_on_decision_revision)
+
+        runtime = PrerequisiteRuntime()
+        del runtime.queue[1]
+        report = run_agent(runtime, RUN_ID)
+        self.assertEqual(report["outcome"], "PLANNED")
+        self.assertEqual([item["action_kind"] for item in runtime.submissions],
+                         ["UPDATE_DIRECTION", "PLAN_DRAFT", "PLAN_DRAFT", "ACCEPT_PLAN"])
+        self.assertEqual([row for row in report["trace"] if row.get("status") == "PLANNING_PREREQUISITE_READ"],
+                         [{"node": "decide_next_action", "status": "PLANNING_PREREQUISITE_READ", "action_kind": "READ",
+                           "operation_id": "original:rule", "operation_status": "COMPLETED"}])
+
     def test_branches_return_to_main_decision_and_bound_plan_requires_acceptance(self):
         runtime = ReviewRuntime()
         report = run_agent(runtime, RUN_ID)

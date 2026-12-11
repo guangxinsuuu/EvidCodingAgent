@@ -25,6 +25,7 @@ import { Store, type RunRow } from "./store.js";
 import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequirements, modelBodySchema, modelShapeHint } from "./context.js";
 import {verifiedReadReceipt} from "./working-evidence.js";
 import {materialReadWindows,readWindowGaps} from "./read-windows.js";
+import {singlePlanningPrerequisite} from "./investigation-reading.js";
 import { boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
   projectPhaseResultContext, projectRepairRecheckContext, repairRecheckContextVersion, scopedFindingContextVersion,
   saasAdmissionClosureContextVersion,saasAdmissionFindingContextVersion,projectInvestigationContext,investigationContextVersion } from "./decision-prompt.js";
@@ -48,10 +49,13 @@ interface CallRow {
   transport_observation: ModelTransportObservation | null;
 }
 type CallSnapshot = CallRow & { run_status: RunState["status"] };
-interface IntakeRead {
-  origin:"PHASE_RESULT_INTAKE"|"REPAIR_RECHECK_INTAKE";proposal_id:string;candidate_epoch:number;action_kind:"READ";
+type BoundOriginalOrigin = "PHASE_RESULT_INTAKE" | "REPAIR_RECHECK_INTAKE";
+type DecisionCommand = { command_id:string; based_on_decision_revision:number };
+type IntakeRead = {
+  proposal_id:string;candidate_epoch:number;action_kind:"READ";
   payload:{material_ref:string;start_line:number;end_line:number};
-}
+} & ({origin:BoundOriginalOrigin} |
+  ({origin:"PLANNING_PREREQUISITE"; window_ref:string; focus:string} & DecisionCommand));
 interface OperationRow { id: string; proposal: RuntimeProposal|IntakeRead; status: string; result: Json | null }
 
 /** 权限失效不抹掉 Provider 已报告的消耗；非法或缺失计数保留 null，不能记成零。 */
@@ -94,6 +98,8 @@ export class Runtime {
     validatePhaseFindingPolicy();
     validateAdmissionEffectPolicy();
     requireThat(config.reviewPlanningMode === undefined || ["CAPABILITY_FIRST","DIRECT_DRAFT"].includes(config.reviewPlanningMode),"INVALID_REVIEW_PLANNING_MODE",400);
+    requireThat(config.planningPrerequisiteReads===undefined||config.planningPrerequisiteReads==="SINGLE_WINDOW_V1"&&
+      config.reviewPlanningMode!=="DIRECT_DRAFT","INVALID_PLANNING_PREREQUISITE_READ_POLICY",400);
     requireThat(config.model.seed === undefined || Number.isSafeInteger(config.model.seed) && config.model.seed >= 0 && config.model.seed <= 2147483647, "INVALID_MODEL_SEED", 400);
     requireThat(!config.registeredRunFence || this.project, "REGISTERED_RUN_FENCE_REQUIRES_PROJECT", 400);
     requireThat(config.phaseResultIntake===undefined||config.phaseResultSource&&
@@ -136,6 +142,7 @@ export class Runtime {
       review_prompt_projection:config.reviewPlanningMode==="DIRECT_DRAFT" ? "FULL_POLICY" : "ACTION_SCOPED_V1_WITH_FULL_FALLBACK",
       bound_plan_close_context: config.reviewPlanningMode === "DIRECT_DRAFT" ? null : boundPlanCloseContextVersion,
       investigation_context: config.reviewPlanningMode === "DIRECT_DRAFT" ? null : investigationContextVersion,
+      ...(config.planningPrerequisiteReads?{planning_prerequisite_reads:config.planningPrerequisiteReads}:{}),
       model_action_encoding:config.reviewPlanningMode==="DIRECT_DRAFT"?null:modelActionEncoding,
       model_server_profile_sha256:config.model.serverProfileDigest??null,
       review_prompt_sha256: sha(config.reviewPlanningMode === "DIRECT_DRAFT" ? reviewPrompt : capabilityFirstPrompt), review_action_schema_sha256: digest(reviewDecisionProposalSchema), review_request_schema_sha256: digest(reviewRequestSchema),
@@ -544,10 +551,30 @@ export class Runtime {
     return this.intakeBoundOriginals(id,"REPAIR_RECHECK_INTAKE");
   }
   /**
+   * 系统 READ 与模型 READ 共用操作键、读取额度和出箱。调用方须持 Run 行锁并校验预算和窗口。
+   * 原操作存在时保留其身份，由 drainReads 或 reconcile 处理既有派发。
+   */
+  private async reserveIntakeRead(client:PoolClient,state:RunState,proposal:IntakeRead,event:string):Promise<string|null> {
+    const {payload}=proposal;
+    const key=digest({epoch:state.candidate_epoch,action:"READ",payload});
+    const existing=await client.query("SELECT id FROM verify_runtime.operations WHERE run_id=$1 AND operation_key=$2",[state.run_id,key]);
+    if(existing.rowCount)return null;
+    const operationId=randomUUID();
+    await client.query(`INSERT INTO verify_runtime.operations(id,run_id,proposal_id,operation_key,proposal,status)
+      VALUES($1,$2,$3,$4,$5,'QUEUED')`,[operationId,state.run_id,proposal.proposal_id,key,proposal]);
+    await client.query("INSERT INTO verify_runtime.outbox(id,run_id,kind,status) VALUES($1,$2,'READ','PENDING')",[operationId,state.run_id]);
+    state.reads_used++;
+    await this.store.event(client,state,event,{operation_id:operationId,...payload,
+      ...(proposal.origin==="PLANNING_PREREQUISITE"?{window_ref:proposal.window_ref,focus:proposal.focus,
+        command_id:proposal.command_id,based_on_decision_revision:proposal.based_on_decision_revision}:{})});
+    await this.store.save(client,state);
+    return operationId;
+  }
+  /**
    * Worker → 已绑定材料 → 正常 READ 预算、出箱与回执 → 同一 Graph。
    * 入口只接 Run ID。每次预留并结算一个读取，避免累加多个 MCP 请求的派发期限。
    */
-  private async intakeBoundOriginals(id:string,origin:IntakeRead["origin"],executionLease?:string):Promise<Json> {
+  private async intakeBoundOriginals(id:string,origin:BoundOriginalOrigin,executionLease?:string):Promise<Json> {
     const phase=origin==="PHASE_RESULT_INTAKE";
     const manifest=(bundle:RunRow["bundle"])=>bundle.task_mode==="RELEASE_VERIFICATION"?
       (phase?bundle.phase_result_source:bundle.repair_recheck_source):undefined;
@@ -592,19 +619,10 @@ export class Runtime {
           return {status:"INTAKE_SCOPE_REQUIRES_TARGETED_READ"} as const;
         const payload=remaining[0];
         if(!payload)return {status:"INTAKE_ORIGINALS_COMPLETE"} as const;
-        const key=digest({epoch:state.candidate_epoch,action:"READ",payload});
-        // 崩溃后只从原出箱恢复未派发的动作。拒绝、在途或未知动作不能换 ID 重读。
-        const existing=await client.query("SELECT id FROM verify_runtime.operations WHERE run_id=$1 AND operation_key=$2",[id,key]);
-        if(existing.rowCount)return {status:"INTAKE_ORIGINAL_NOT_CONFIRMED"} as const;
-        const operationId=randomUUID(),proposal:IntakeRead={origin,proposal_id:randomUUID(),
-          candidate_epoch:state.candidate_epoch,action_kind:"READ",payload};
-        await client.query(`INSERT INTO verify_runtime.operations(id,run_id,proposal_id,operation_key,proposal,status)
-          VALUES($1,$2,$3,$4,$5,'QUEUED')`,[operationId,id,proposal.proposal_id,key,proposal]);
-        await client.query("INSERT INTO verify_runtime.outbox(id,run_id,kind,status) VALUES($1,$2,'READ','PENDING')",[operationId,id]);
-        state.reads_used++;
-        await this.store.event(client,state,ruleRead?"PHASE_RESULT_RULE_RESERVED":phase?"PHASE_RESULT_ORIGINAL_RESERVED":"REPAIR_RECHECK_ORIGINAL_RESERVED",
-          {operation_id:operationId,...payload});
-        await this.store.save(client,state);
+        const operationId=await this.reserveIntakeRead(client,state,{origin,proposal_id:randomUUID(),
+          candidate_epoch:state.candidate_epoch,action_kind:"READ",payload},
+          ruleRead?"PHASE_RESULT_RULE_RESERVED":phase?"PHASE_RESULT_ORIGINAL_RESERVED":"REPAIR_RECHECK_ORIGINAL_RESERVED");
+        if(!operationId)return {status:"INTAKE_ORIGINAL_NOT_CONFIRMED"} as const;
         return {status:"INTAKE_READ_QUEUED",operationId} as const;
       });
       if(next.status!=="INTAKE_READ_QUEUED")return next;
@@ -671,7 +689,7 @@ export class Runtime {
    * 检查可独立收尾的复验后，再原子预留预算/调用/outbox、提交 DISPATCHED 和发送请求。
    * 崩溃在发送前但 DISPATCHED 已登记也会保守 UNKNOWN；不声称 exactly-once。
    */
-  async decide(id: string, command: { command_id: string; based_on_decision_revision: number },executionLease?:string): Promise<Json> {
+  async decide(id: string, command: DecisionCommand,executionLease?:string): Promise<Json> {
     // 先授权再预留：来源故障不能消耗一次本可避免的模型预算。
     await this.sourceAccess(id);
     requireThat(typeof command.command_id === "string" && command.command_id.length <= 120 && Number.isSafeInteger(command.based_on_decision_revision), "INVALID_DECISION_COMMAND", 400);
@@ -688,6 +706,16 @@ export class Runtime {
         return { ...existing.rows[0], run_status: s.status };
       }
       if (!mayDispatch) return null;
+      if(this.config.planningPrerequisiteReads) {
+        // Graph 响应丢失或重启时，对账同一个前置动作；状态已经推进也能找回原 ID。
+        const prior=(await c.query<{id:string;basis:number}>(`SELECT id,proposal->'based_on_decision_revision' AS basis
+          FROM verify_runtime.operations WHERE run_id=$1 AND proposal->>'origin'='PLANNING_PREREQUISITE'
+            AND proposal->>'command_id'=$2`,[id,command.command_id])).rows[0];
+        if(prior){
+          requireThat(prior.basis===command.based_on_decision_revision,"COMMAND_ID_CONFLICT");
+          return {prerequisiteId:prior.id};
+        }
+      }
       const recorded=s.scoped_recheck_closure;
       if(recorded?.command_id===command.command_id) {
         requireThat(recorded.based_on_decision_revision===command.based_on_decision_revision,"COMMAND_ID_CONFLICT");
@@ -739,6 +767,23 @@ export class Runtime {
         if (pendingRepair) pendingRepair.status = "EXHAUSTED";
         await this.store.event(c, s, "STOPPED", { reason: s.stop_reason }); await this.store.save(c, s);
         return null;
+      }
+      const bundle=row.bundle;
+      // 只节省模型已选方向后的机械取证。尚未定位方向、修正/收尾、实验结果和复验均走原入口。
+      if(this.config.planningPrerequisiteReads&&!pendingRepair&&!closing&&bundle.task_mode==="RELEASE_VERIFICATION"&&
+        bundle.schema_version===2&&capabilityFirst(s)&&!bundle.phase_result_source&&!bundle.repair_recheck_source&&
+        s.reads_used<s.limits.reads){
+        const grounded=groundedRequirements(bundle,s);
+        const required=singlePlanningPrerequisite(bundle,s,grounded);
+        if(required&&allowedReviewActions(bundle,s,grounded).includes("READ")){
+          const {material_ref,start_line,end_line,window_ref}=required.window;
+          const prerequisiteId=await this.reserveIntakeRead(c,s,{
+            command_id:command.command_id,based_on_decision_revision:command.based_on_decision_revision,
+            origin:"PLANNING_PREREQUISITE",focus:required.focus,window_ref,proposal_id:randomUUID(),
+            candidate_epoch:s.candidate_epoch,action_kind:"READ",payload:{material_ref,start_line,end_line}},
+            "PLANNING_PREREQUISITE_READ_RESERVED");
+          if(prerequisiteId)return {prerequisiteId};
+        }
       }
       if (pendingRepair) pendingRepair.attempts_used += 1;
       if (closing) s.review_close_calls_reserved = (s.review_close_calls_reserved ?? 0) + 1;
@@ -800,6 +845,11 @@ export class Runtime {
       return { status: "BLOCKED", reason: state.stop_reason };
     }
     if("closure" in registered)return registered;
+    if("prerequisiteId" in registered){
+      await this.drainReads(id,executionLease);
+      const operation=await this.operation(id,registered.prerequisiteId);
+      return {status:"PLANNING_PREREQUISITE_READ",operation_id:operation.operation_id,operation_status:operation.status};
+    }
     if (registered.status !== "RESERVED") return this.callProjection(registered);
     const dispatch = await this.store.transaction(async c => {
       const mayDispatch = await this.registeredReviewCurrent(c,id,executionLease);

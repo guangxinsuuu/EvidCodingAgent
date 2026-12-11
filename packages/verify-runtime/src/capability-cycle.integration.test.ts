@@ -147,7 +147,8 @@ pgTest("真实 Provider 名称与原账本协议分离；别名结构错误仍�
 });
 
 /** 模型可故意不遵守原生 Schema；权威接收协议仍须拒绝，不信任 stub 或客户端。 */
-async function harness(t: TestContext, responses: Reply[], limits: Limits = { model_calls: 7, reads: 3, no_progress: 3, plan_repairs: 2 }, input = bundle()) {
+async function harness(t: TestContext, responses: Reply[], limits: Limits = { model_calls: 7, reads: 3, no_progress: 3, plan_repairs: 2 },
+  input = bundle(),settings:Partial<RuntimeConfig> = {}) {
   const requests: Json[] = [];
   const server = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
@@ -164,7 +165,7 @@ async function harness(t: TestContext, responses: Reply[], limits: Limits = { mo
     endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, name: "capability-cycle-stub", digest: "e".repeat(64), timeoutMs: 3000, maxOutputTokens: 2000 } };
   const opened = new Set<Runtime>();
   const open = async (overrides: Partial<RuntimeConfig> = {}) => {
-    const runtime = new Runtime({ ...config, ...overrides }); opened.add(runtime); await runtime.store.migrate(); return runtime;
+    const runtime = new Runtime({ ...config, ...settings, ...overrides }); opened.add(runtime); await runtime.store.migrate(); return runtime;
   };
   const close = async (runtime: Runtime) => { if (opened.delete(runtime)) await runtime.close(); };
   t.after(async () => { for (const runtime of opened) await close(runtime); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())); });
@@ -464,7 +465,7 @@ pgTest("能力缺口PG：拒绝附带的假设改写，避免失败提案通过�
   assert.equal(after.status,"ACTIVE");assert.equal((after.review_repair as Json).attempts_used,0);
 });
 
-pgTest("窗口READ经真实HTTP和PG跨重启展开，持久化原始引用与准确来源回执",async t=>{
+function withStructure() {
   const input=bundle(),change=input.changes[0]!,path=String(change.path);
   const originals=["baseline","candidate"].map(side=>input.materials.find(m=>m.material_ref===side+":commercial.py")!);
   const content=JSON.stringify({schema_version:1,parser:"python-ast-structure.v1",authority:"STATIC_SYNTAX_NOT_EXECUTION_OR_BUSINESS_PROOF",
@@ -474,6 +475,11 @@ pgTest("窗口READ经真实HTTP和PG跨重启展开，持久化原始引用与�
     git_commit:input.candidate_sha,content,sha256:sha(content)};
   Object.assign(change,{baseline_material_ref:originals[0]!.material_ref,candidate_material_ref:originals[1]!.material_ref,
     source_structure_material_ref:structure.material_ref});input.materials.push(structure);
+  return {input,structure,content};
+}
+
+pgTest("窗口READ经真实HTTP和PG跨重启展开，持久化原始引用与准确来源回执",async t=>{
+  const {input,structure,content}=withStructure();
   const readWindow=(ref:string):Reply=>context=>{
     const item=(context.material_index as Json[]).find(m=>m.material_ref===ref)!;
     const windows=item.read_windows as Json[];assert.equal(windows.length,1);
@@ -508,6 +514,68 @@ pgTest("窗口READ经真实HTTP和PG跨重启展开，持久化原始引用与�
   assert.equal(receipt.git_commit,input.candidate_sha);assert.equal(state.model_calls_used,6);
   assert.equal(state.reads_used,2);
   assert.deepEqual((await resumed.projection(h.runId)).current_candidate_coverage,[]);
+});
+
+pgTest("唯一前置READ：重复命令和重启复用原操作，选测保留真实模型额度",async t=>{
+  const {input,structure}=withStructure();
+  const focused={...direction(),payload:{focus:"q:acceptance",focus_requirement_ref:"R4"}};
+  const h=await harness(t,[focused,select(),draft(),accept],
+    {model_calls:5,reads:2,no_progress:3,plan_repairs:1},input,{planningPrerequisiteReads:"SINGLE_WINDOW_V1"});
+  await step(h.runtime,h.runId);
+  const before=await h.runtime.projection(h.runId),read=command(before);
+  const responses=await Promise.all([h.runtime.decide(h.runId,read),h.runtime.decide(h.runId,read)]);
+  for(const response of responses){
+    assert.equal(response.status,"PLANNING_PREREQUISITE_READ");
+    assert.equal(response.operation_id,responses[0]!.operation_id);
+    assert.equal(response.proposal,undefined);
+  }
+  const afterRule=await h.runtime.projection(h.runId);
+  assert.equal(afterRule.model_calls_used,1);assert.equal(afterRule.reads_used,1);
+  assert.equal(afterRule.no_progress,before.no_progress);
+  assert.equal(cycle(afterRule).decisions_completed,cycle(before).decisions_completed);
+  await h.close(h.runtime);const resumed=await h.open();
+  assert.deepEqual(await resumed.decide(h.runId,read),{status:"PLANNING_PREREQUISITE_READ",
+    operation_id:responses[0]!.operation_id,operation_status:"COMPLETED"});
+  await assert.rejects(resumed.decide(h.runId,{...read,based_on_decision_revision:0}),/COMMAND_ID_CONFLICT/);
+  const source=await resumed.decide(h.runId,command(afterRule));
+  assert.equal(source.status,"PLANNING_PREREQUISITE_READ");assert.equal(source.operation_status,"COMPLETED");
+  const beforeSelect=await resumed.projection(h.runId);
+  assert.equal(beforeSelect.model_calls_used,1);assert.equal(beforeSelect.reads_used,2);
+  const receipts=beforeSelect.read_receipts as Json[];
+  assert.deepEqual(receipts.map(r=>[r.material_ref,r.read_origin,r.proves_current_business_behavior]),[
+    ["rule:R4","PLANNING_PREREQUISITE",false],[structure.material_ref,"PLANNING_PREREQUISITE",false]]);
+  assert.equal(receipts[1]!.source_sha256,structure.sha256);
+  assert.equal(receipts[1]!.content,structure.content);
+  assert.equal(h.requests.length,1);
+  assert.equal((await step(resumed,h.runId)).result.status,"CAPABILITY_SELECTED");
+  assert.equal((await step(resumed,h.runId)).result.status,"BOUND_PLAN");
+  assert.equal((await step(resumed,h.runId)).result.status,"PLAN_ACCEPTED_FOR_REVIEW");
+  const final=await resumed.projection(h.runId);
+  assert.equal(final.model_calls_used,4);assert.equal(final.reads_used,2);
+  assert.equal(cycle(final).decisions_completed,4);assert.deepEqual(final.current_candidate_coverage,[]);
+  const saved=await resumed.store.pool.query(`SELECT o.id, b.status FROM verify_runtime.operations o
+    JOIN verify_runtime.outbox b ON b.id=o.id WHERE o.run_id=$1 AND o.proposal->>'origin'='PLANNING_PREREQUISITE'`,[h.runId]);
+  assert.deepEqual(saved.rows.map(row=>row.id).sort(),[responses[0]!.operation_id,source.operation_id].sort());
+  assert.ok(saved.rows.every(row=>row.status==="DONE"));
+});
+
+pgTest("唯一前置READ：多窗口交回Agent，读取不足时保留剩余原件",async t=>{
+  const input=bundle(),rule=input.materials.find(m=>m.material_ref==="rule:R4")!;
+  rule.content=Array.from({length:201},(_,index)=>`规则细节 ${index+1}`).join("\n");
+  rule.sha256=sha(rule.content);
+  const focused={...direction(),payload:{focus:"q:acceptance",focus_requirement_ref:"R4"}};
+  const h=await harness(t,[focused,ctx=>{
+    const windows=(ctx.material_index as Json[]).find(row=>row.material_ref==="rule:R4")!.read_windows as Json[];
+    assert.equal(windows.length,2);
+    return decision("READ",{window_ref:windows[0]!.window_ref});
+  }],{model_calls:6,reads:1,no_progress:3,plan_repairs:1},input,{planningPrerequisiteReads:"SINGLE_WINDOW_V1"});
+  await step(h.runtime,h.runId);
+  const read=await step(h.runtime,h.runId);
+  assert.equal(read.result.status,"COMPLETED");assert.equal(read.result.read_origin,undefined);
+  const current=await h.runtime.projection(h.runId);
+  assert.equal(current.model_calls_used,2);assert.equal(current.reads_used,1);
+  assert.equal((contextView(input,current as unknown as RunState).investigation_focus as Json).status,"FOCUSED_RULE_READ_REQUIRED");
+  assert.deepEqual(current.current_candidate_coverage,[]);
 });
 
 pgTest("能力优先PG：结构错误以原调用为根跨重启修正，与后续计划错误共用额度",async t=>{
