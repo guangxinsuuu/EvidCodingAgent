@@ -35,7 +35,7 @@ interface WorkerSettings {
  * 操作员配置 → 原审批负责人 → 唯一 PG 运行租约 → MCP 取证 → 同一 Python Graph。
  * 这些证据是独立试验的归档，Agent 产生补证提案。产品重试与发布仍归原有执行域。
  */
-export async function runR6PostReplayAgent(filename: string, abort: AbortSignal) {
+export async function runR6PostReplayAgent(filename: string, abort: AbortSignal, mode: "run" | "status" = "run") {
   const config = await readPhasePrivateFile(filename, 16_384);
   const settings = JSON.parse(config.toString("utf8")) as WorkerSettings;
   if (!settings || settings.schema_version !== 1 || Object.keys(settings).length !== 6 ||
@@ -69,8 +69,33 @@ export async function runR6PostReplayAgent(filename: string, abort: AbortSignal)
     };
     await fence();
     const approvals = new RepairApprovalStore(store.pool);
-    await installRepairReviews(approvals, web.repair_reviews, web.identities, new Map());
-    const { task, registry, assertCurrent } = await prepareR6PostReplayReview(approvals, actor, source, fence, signal);
+    if (mode === "run") await installRepairReviews(approvals, web.repair_reviews, web.identities, new Map());
+    const approvalReader = mode === "status" ? { view: approvals.viewArchivedByOwner.bind(approvals) } : approvals;
+    const { task, registry, assertCurrent } = await prepareR6PostReplayReview(approvalReader, actor, source, fence, signal);
+    const snapshot = (state: Json, proposed: boolean, started: boolean, interrupted: boolean) => {
+      const fullReceipts = (state.read_receipts as Json[]).filter(receipt => receipt.transport === "MCP_ARCHIVE" &&
+        receipt.status === "COMPLETED" && receipt.candidate_epoch === 1 &&
+        task.materials.some(row => row.material_ref === receipt.material_ref && row.sha256 === receipt.source_sha256 &&
+          receipt.start_line === 1 && receipt.end_line === row.content.split("\n").length));
+      return { ...phaseWorkerSummary(id, state, started, interrupted), status: "R6_POST_REPLAY_AGENT_SNAPSHOT",
+        candidate_sha: task.candidate_sha, source_trial_id: task.historical_run_id, evidence_sha256: source.attachment.evidence_sha256,
+        source_profile: "LOCAL_ARCHIVED_EVIDENCE", stop_reason: state.stop_reason,
+        exact_mcp_read_refs: fullReceipts.map(receipt => receipt.receipt_ref), evidence_response_proposed: proposed };
+    };
+    if (mode === "status") {
+      // 审计读取现有 Run 和原件，无需复用旧模型/编译产物的派发身份。
+      // 任务不一致时仍拒绝回流；同一原件的历史读回执可以跨部署查询。
+      if (!(await lease.exists())) throw new Error("R6_POST_REPLAY_AGENT_NOT_STARTED");
+      const saved = await lease.auditSnapshot(id), { row, calls, operations } = saved;
+      if (row.state.run_id !== id || row.bundle_digest !== evidenceReviewDigest(task) ||
+          evidenceReviewDigest(row.bundle) !== row.bundle_digest) throw new Error("R6_POST_REPLAY_AGENT_SNAPSHOT_CHANGED");
+      await assertCurrent();
+      const savedProjection = snapshot({ ...row.state, model_calls: calls, operations },
+        operations.some(operation => operation.action_kind === "PROPOSE_EVIDENCE_RESPONSE" && operation.status === "COMPLETED"),
+        false, false);
+      return { ...savedProjection, pending_reconciliation: [...calls, ...operations].some(operation =>
+        ["RESERVED", "QUEUED", "DISPATCHED", "UNKNOWN"].includes(operation.status)) };
+    }
     const secret = randomBytes(32).toString("hex");
     mcp = createBoundedReadMcpServer(registry, secret, "post_replay");
     const endpoint = await mcp.listen({ host: "127.0.0.1", port: 0 });
@@ -107,16 +132,9 @@ export async function runR6PostReplayAgent(filename: string, abort: AbortSignal)
       state = await runtime.reconcileProjection(id);
     }
     await assertCurrent();
-    const fullReceipts = (state.read_receipts as Json[]).filter(receipt => receipt.transport === "MCP_ARCHIVE" &&
-      receipt.status === "COMPLETED" && receipt.candidate_epoch === 1 &&
-      task.materials.some(row => row.material_ref === receipt.material_ref && row.sha256 === receipt.source_sha256 &&
-        receipt.start_line === 1 && receipt.end_line === row.content.split("\n").length));
     const proposalExists = (state.operations as Json[]).some(row => row.status === "COMPLETED" &&
       (row.result as Json | null)?.evidence_response !== undefined);
-    return { ...phaseWorkerSummary(id, state, started, interrupted), status: "R6_POST_REPLAY_AGENT_SNAPSHOT",
-      candidate_sha: task.candidate_sha, source_trial_id: task.historical_run_id, evidence_sha256: source.attachment.evidence_sha256,
-      source_profile: "LOCAL_ARCHIVED_EVIDENCE", stop_reason: state.stop_reason,
-      exact_mcp_read_refs: fullReceipts.map(receipt => receipt.receipt_ref), evidence_response_proposed: proposalExists };
+    return snapshot(state, proposalExists, started, interrupted);
   } finally {
     try { await api?.close(); } finally { try { await mcp?.close(); } finally {
       try { await runtime?.close(); } finally { try { await store.close(); } finally { await lease.close(); } }
@@ -129,10 +147,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   process.once("SIGINT", onStop);
   process.once("SIGTERM", onStop);
   void (async () => {
-    const [flag, file] = process.argv.slice(2);
-    if (process.argv.length !== 4 || flag !== "--config" || !file || !isAbsolute(file))
+    const args = process.argv.slice(2), mode = args[0] === "status" ? "status" : "run";
+    const [flag, file, extra] = mode === "status" ? args.slice(1) : args;
+    if (extra !== undefined || flag !== "--config" || !file || !isAbsolute(file))
       throw new Error("R6_POST_REPLAY_WORKER_USAGE");
-    process.stdout.write(JSON.stringify(await runR6PostReplayAgent(file, controller.signal)) + "\n");
+    process.stdout.write(JSON.stringify(await runR6PostReplayAgent(file, controller.signal, mode)) + "\n");
   })().catch(error => {
     const message: unknown = error?.code ?? error?.message;
     const code = typeof message === "string" && /^[A-Z_0-9]{3,100}$/.test(message) ? message : "R6_POST_REPLAY_WORKER_FAILED";

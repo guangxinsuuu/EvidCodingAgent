@@ -304,6 +304,10 @@ pgTest("工作台只对原审批负责人展示同一派发的 R6 复验，缺�
   await f.store.settleDispatch(reservation,dispatch.dispatch_id,{provider,result:{status:"CANDIDATE_PROPOSED",
     candidate_commit:candidate.commit,candidate_tree:candidate.tree,candidate_digest:"e".repeat(64)},
     usage:{input_tokens:10,output_tokens:5},business_verified:false,release_authorized:false});
+  const archived = new RepairApprovalStore(f.webStore.pool);
+  await assert.rejects(archived.view(f.id,f.owner),/REPAIR_REVIEW_NOT_FOUND/);
+  assert.deepEqual(await archived.viewArchivedByOwner(f.id,f.owner),await f.store.view(f.id,f.owner));
+  await assert.rejects(archived.viewArchivedByOwner(f.id,other),/REPAIR_REVIEW_NOT_FOUND/);
   audit.repair_dispatch.attempt_id=reservation.attempt_id;
   audit.repair_dispatch.dispatch_id=dispatch.dispatch_id;
   const view=await app.inject({method:"GET",url:base,headers:owner});

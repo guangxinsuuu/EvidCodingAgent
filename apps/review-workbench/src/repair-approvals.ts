@@ -327,7 +327,10 @@ export class RepairApprovalStore {
     return target;
   }
   private visible(target:Installation,actor:Actor):boolean {
-    return actor.role==="SOURCE"&&actor.id===target.object.approver_actor_id&&actor.tenant_id===target.object.brief.project.tenant_id;
+    return this.visibleToOwner(target.object,actor);
+  }
+  private visibleToOwner(object:RepairReviewObject,actor:Actor):boolean {
+    return actor.role==="SOURCE"&&actor.id===object.approver_actor_id&&actor.tenant_id===object.brief.project.tenant_id;
   }
   hasReviews(actor:Actor):boolean {return [...this.installed.values()].some(target=>this.visible(target,actor));}
   private async fresh(target:Installation):Promise<void> {
@@ -365,6 +368,15 @@ export class RepairApprovalStore {
   }
   async view(id:string,actor:Actor) {
     this.target(id,actor);
+    return this.readView(id);
+  }
+
+  /** 私有证据审计只检查已经登记的对象及原负责人。无需重安装或写入新的审批。 */
+  async viewArchivedByOwner(id:string,actor:Actor) {
+    return this.readView(id,actor);
+  }
+
+  private async readView(id:string,archiveOwner?:Actor) {
     // 单条只读查询给人同一时点的批准与执行视图。历史决定独立于实时资格。
     const row=(await this.pool.query<ApprovalRow & {now:Date;attempt:Attempt|null;outcome:RepairDispatchReceipt|null;
       outcome_digest:string|null;outcome_dispatch_id:string|null}>(`
@@ -372,6 +384,7 @@ export class RepairApprovalStore {
         o.receipt_digest AS outcome_digest,o.dispatch_id AS outcome_dispatch_id
       FROM egap_repair_reviews.approvals a LEFT JOIN egap_repair_reviews.attempts t ON t.approval_id=a.id
       LEFT JOIN egap_repair_reviews.outcomes o ON o.attempt_id=t.id WHERE a.id=$1`,[id])).rows[0];
+    if(archiveOwner)requireThat(row&&this.visibleToOwner(row.reviewed_object,archiveOwner),"REPAIR_REVIEW_NOT_FOUND",404);
     requireThat(row&&digest(row.reviewed_object)===id,"REPAIR_REVIEW_OBJECT_CONFLICT");
     if(row.outcome) {
       validateRepairDispatchReceipt(row.outcome);
