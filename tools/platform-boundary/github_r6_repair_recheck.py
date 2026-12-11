@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -18,8 +19,9 @@ import phase_approval_history
 from phase_action_settlement import settle_action
 from phase_evidence import digest, read_private
 from phase_result_reader import PhasePermitReader, load_result_phase
-from phase_review import ROOT, SIDES, load_config
+from phase_review import ROOT, SIDES, attempt_directory, experiment_locks, inspect_side, load_config, pair_binding, qa_identity
 from saas_r6_repair_recheck import ACTOR, SCOPE_PATH, SaasAdmissionRepairRecheck
+from seed import save_private
 
 CUSTODY = ROOT / "apps/review-workbench/dist/github-repair-custody.js"
 FIELDS = {"schema_version", "phase_config_file", "repair_ticket_file", "original_permit_reader_dsn_file"}
@@ -27,6 +29,11 @@ FIELDS = {"schema_version", "phase_config_file", "repair_ticket_file", "original
 
 class GitHubRepairRecheckPermits(ExecutionPermits):
     """每份封存 C1 票至多登记一组 B/C1，避免换实验对象重新领取执行预算。"""
+
+    def has_run(self, run_id):
+        with self.connect() as conn:
+            return conn.execute(self.q("SELECT 1 FROM {s}.permits WHERE binding->>'run_id'=%s LIMIT 1"),
+                                (run_id,)).fetchone() is not None
 
     def admit(self, binding, *, actor_ref, limits, ttl_seconds):
         # 准入按确定性 Run 串行。真正写入、限额和幂等仍由父类在原事务中完成。
@@ -142,6 +149,29 @@ class GitHubR6RepairRecheck(SaasAdmissionRepairRecheck):
                    "plan": self.plan, "basis": self.subject_digest, "original_plan_binding_digest": self.origin_plan_digest}
         return {"status": "ACCEPTED_PHASE_PLAN_REVALIDATED", "binding": binding, "binding_digest": digest(binding),
                 "execution_authorized": False}
+
+    def admit(self, *, side_ready=None):
+        """操作员可逐侧启动环境。每侧仍执行原生实物和初态检查，只有全部合格才能领取同一许可。"""
+        ready = side_ready if side_ready is not None else lambda side: nullcontext()
+        directory = attempt_directory()
+        with experiment_locks(self.phase):
+            handoff, qa = self.current_plan(), qa_identity(self.phase, directory)
+            first = not self.store.has_run(self.run_id)
+            sides = {}
+            for side in SIDES:
+                # 始终从受信观察端检查候选，即使只暂停另一侧。准备回执无权替代本次观察。
+                with ready(side):
+                    sides[side] = inspect_side(self.phase, side, fresh=first)
+            # 检查期间源权限可能变化。两个观察同时绑定本次规则、持有的 Git 树和部署 ID。
+            require(self.current_plan() == handoff and qa_identity(self.phase, attempt_directory()) == qa,
+                    "GITHUB_R6_RECHECK_ADMISSION_DRIFT")
+            binding = pair_binding(self.phase, handoff, sides, qa) | {"execution_config_digest": self.config_digest}
+            permit = self.store.admit(binding, actor_ref=ACTOR, limits=self.phase["limits"], ttl_seconds=self.phase["ttl_seconds"])
+            save_private(directory / "admission.private.json", {"permit_id": str(permit["id"]), "binding": binding,
+                         "local_qa_handoff": handoff, "qa": qa, "preflight": sides if first else None,
+                         "replayed": not first, "final_eligible": False})
+        return {"status": permit["status"], "permit_id": str(permit["id"]), "binding_digest": permit["binding_digest"],
+                "attempt": directory.name, "business_executed": False, "final_eligible": False}
 
 
 def main():
