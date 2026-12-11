@@ -17,6 +17,7 @@ const sha=(value:string)=>createHash("sha256").update(value).digest("hex");
 const runNative=promisify(execFile);
 const rootPath=fileURLToPath(new URL("../../../",import.meta.url));
 const sides=["baseline","candidate"] as const;
+const supportedProtocol=(protocol:RepairRecheckProtocol)=>[1,2,3,4].includes(protocol)||isSaasRepairRecheck(protocol);
 function record(value:unknown):value is Json {return value!==null&&typeof value==="object"&&!Array.isArray(value);}
 function requireThat(ok:unknown,code:string):asserts ok {if(!ok)throw new Error(code);}
 
@@ -45,7 +46,7 @@ export interface RepairRecheckOriginalPort {
 export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort {
   constructor(private readonly ticketFile:string,private readonly protocol:RepairRecheckProtocol,private readonly runnerDigest?:string,
     private readonly saasResultConfig?:string) {
-    requireThat(path.isAbsolute(ticketFile)&&[1,2,3,4,5,6,7].includes(protocol)&&
+    requireThat(path.isAbsolute(ticketFile)&&supportedProtocol(protocol)&&
       (protocol===1?typeof runnerDigest==="string"&&hash.test(runnerDigest):runnerDigest===undefined)&&
       (isSaasRepairRecheck(protocol)?typeof saasResultConfig==="string"&&path.isAbsolute(saasResultConfig):saasResultConfig===undefined),
       "REPAIR_RECHECK_INSTALLATION_INVALID");
@@ -197,7 +198,7 @@ export class RegisteredRepairRecheckEvidence implements BoundedReadRegistry {
   constructor(binding:RepairRecheckEvidenceBinding,private readonly port:RepairRecheckOriginalPort,
     private readonly assertReadAllowed:(binding:Readonly<RepairRecheckEvidenceBinding>)=>Promise<void>) {
     requireThat([binding.review_run_id,binding.experiment_run_id,binding.permit_id].every(id=>uuid.test(id))&&
-      [1,2,3,4,5,6].includes(binding.protocol)&&
+      supportedProtocol(binding.protocol)&&
       binding.review_run_id!==binding.experiment_run_id&&[binding.subject_digest,binding.evidence_digest].every(value=>hash.test(value))&&
       [binding.baseline,binding.repair_input,binding.candidate].every(commit=>gitId.test(commit.commit)&&gitId.test(commit.tree))&&
       new Set([binding.baseline.commit,binding.repair_input.commit,binding.candidate.commit]).size===3,"REPAIR_RECHECK_BINDING_INVALID");

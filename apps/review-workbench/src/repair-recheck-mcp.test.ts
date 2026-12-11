@@ -64,10 +64,10 @@ for(const protocol of [1,3] as const)test("C1 MCP 只读取绑定后的独立 QA
   await assert.rejects(reader.read(request),/MCP_READ_REJECTED/);
 });
 
-test("R6 两侧原件保留独立 QA 摘要。C0、缺项或不同结论不能冒充 C1 通过",async t=>{
+for(const protocol of [5,7] as const)test(`R6 两侧原件绑定本候选并核对独立 QA 摘要 v${protocol}`,async t=>{
   const base={commit:"a".repeat(40),tree:"1".repeat(40)};
   const binding:RepairRecheckEvidenceBinding={review_run_id:randomUUID(),experiment_run_id:randomUUID(),permit_id:randomUUID(),
-    protocol:5,subject_digest:"d".repeat(64),evidence_digest:"e".repeat(64),baseline:base,
+    protocol,subject_digest:"d".repeat(64),evidence_digest:"e".repeat(64),baseline:base,
     repair_input:{commit:"b".repeat(40),tree:"2".repeat(40)},candidate:{commit:"c".repeat(40),tree:base.tree}};
   const qa=(candidate_sha:string)=>({action_id:randomUUID(),original_ref:"qa:"+"f".repeat(32),output_sha256:"f".repeat(64),
     candidate_sha,observation:{actual:{main:true,control:true}},scoped_result:"PASS_SCOPED_DETERMINISTIC_CHECKS",
