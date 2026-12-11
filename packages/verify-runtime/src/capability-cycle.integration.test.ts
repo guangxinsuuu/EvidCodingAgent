@@ -716,10 +716,12 @@ pgTest("窗口READ经真实HTTP和PG跨重启展开，持久化原始引用与�
 
 pgTest("唯一前置READ：重复命令和重启复用原操作，选测保留真实模型额度",async t=>{
   const {input,structure}=withStructure();
-  const focused={...direction(),payload:{focus:"q:acceptance",focus_requirement_ref:"R4"}};
+  const focused={...direction(),payload:{focus_requirement_ref:"R4"}};
   const h=await harness(t,[focused,select(),draft(),accept],
     {model_calls:5,reads:2,no_progress:3,plan_repairs:1},input,{planningPrerequisiteReads:"SINGLE_WINDOW_V1"});
-  await step(h.runtime,h.runId);
+  const first = await step(h.runtime,h.runId);
+  assert.equal((first.call.proposal as Json).action_kind,"UPDATE_DIRECTION");
+  assert.equal(((first.call.proposal as Json).payload as Json).focus,"q:acceptance");
   const before=await h.runtime.projection(h.runId),read=command(before);
   const responses=await Promise.all([h.runtime.decide(h.runId,read),h.runtime.decide(h.runId,read)]);
   for(const response of responses){

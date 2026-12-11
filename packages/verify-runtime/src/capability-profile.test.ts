@@ -190,14 +190,16 @@ test("生成时明确当前问题的主规则，接收端拒绝和问题或外�
   const schema=reviewModelSchema(f.bundle,f.state,f.grounded);
   const direction=(schema.oneOf as Json[]).find(option=>((option.properties as Json).action_kind as Json).const==="UPDATE_DIRECTION")!;
   const payload=(direction.properties as Json).payload as Json;
-  assert.deepEqual(payload.required,["focus","focus_requirement_ref"]);
+  assert.deepEqual(payload.required,["focus_requirement_ref"]);
+  assert.equal((payload.properties as Json).focus, undefined);
   assert.deepEqual(((payload.properties as Json).focus_requirement_ref as Json).enum,["R3","R6"]);
 
-  const value=body("UPDATE_DIRECTION",{focus:"q:changed",focus_requirement_ref:"R6"});
+  const value=body("UPDATE_DIRECTION",{focus_requirement_ref:"R6"});
   value.evidence_refs=["diff:changed"];
   value.hypothesis_updates=[{id:"H:changed",status:"OPEN",statement:"新旧评估返回的 Job 可能不同。",evidence_refs:["diff:changed"]}];
   const observed=new Set(["diff:changed","rule:R6"]);
   const inspect=()=>reviewProposalError(f.bundle,f.state,full(f,value),observed,f.grounded);
+  assert.equal((full(f,value).payload as Json).focus,"q:changed");
   assert.equal(inspect(),null);
   (value.payload as Json).focus_requirement_ref="R3";
   assert.equal(inspect(),"DIRECTION_FOCUS_REQUIREMENT_MISMATCH");
@@ -362,7 +364,7 @@ test("能力优先的方向动作必须登记假设；生成端不代替来源�
   const f = fixture(), original = digest(reviewDecisionProposalSchema);
   f.state.hypotheses = []; f.state.read_receipts = []; f.grounded = [];
   f.state.review_cycle = { directions: [], decisions_completed: 0, closure_calls_used: 0 };
-  const direction = body("UPDATE_DIRECTION", { focus: "q:changed", focus_requirement_ref: "R6" });
+  const direction = body("UPDATE_DIRECTION", { focus_requirement_ref: "R6" });
   delete direction.hypothesis_refs; direction.evidence_refs = ["diff:changed"];
   const check = validate(f);
   assert.equal(check(direction), false, "仅外层引用实际 diff、但没有假设更新，不能成为合法生成结果");
@@ -380,6 +382,7 @@ test("能力优先的方向动作必须登记假设；生成端不代替来源�
   assert.equal(reviewProposalError(f.bundle, f.state, full(f, ungrounded), new Set(["diff:changed"]), []), "CHANGE_IMPACT_GROUNDING_REQUIRED");
   f.state.review_planning_mode = "DIRECT_DRAFT";
   delete (direction.payload as Json).focus_requirement_ref;
+  (direction.payload as Json).focus = "q:changed";
   direction.hypothesis_updates = []; direction.hypothesis_refs = [];
   assert.equal(validate(f)(direction), true, "直接草案对照接口保留原生成约束");
   assert.equal(reviewProposalError(f.bundle, f.state, full(f, direction), new Set(["diff:changed"]), []), "CHANGE_IMPACT_GROUNDING_REQUIRED");
