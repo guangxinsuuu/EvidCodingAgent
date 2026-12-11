@@ -147,3 +147,11 @@ App 以单 PR 的专用读取凭据提供已重验的修复对象。工作台安
 - 构建和产品边界测试通过 25 项。Node 全套测试中的 777 项在常规测试库通过。角色权限用例在常规库因禁止创建角色退出，用一次性 PostgreSQL 重跑整组保护测试后，8 项通过，包括独立角色写入和跨角色拒绝。
 
 私有原件位于 `artifacts/phase-experiments/20261211-r6-gh-c2-pair-00d4b271cc/`。该结果只覆盖 R6 新事实后的重评受理，Final 和发布资格保持 false。真实远端预检仍报告私有仓库访问缺失、Webhook 地址不匹配和未配置签名密钥。
+
+## C2 的验证器续查与 Check 联调
+
+启动器从 C2 的单独批准和已关闭许可重建 QA 原件。Runtime 在登记事务中核对三条身份关系，一是原 Finding 与原 PR，二是已结束的 C1 验证 Run，三是 C2 当前候选及自己的四份材料。Worker 升级后仍可只读重验 C1 的五份读取回执与原失败，保持原账本的事件和最终状态。
+
+C2 创建验证 Run `4d7025b1-2c1d-532f-bb2a-52d1b4414de3`，直接前驱为 C1 验证 Run `4d795310-a7f1-5247-888b-53fb8ca2b3ea`。LangGraph 经 MCP 读取范围、限定结论和两侧 QA，共四个窗口。Runtime 从这些原件登记 `SCOPED_REEVALUATION_ADMISSION_PRESERVED` 后停止。账本含四个 `COMPLETED` 操作和零模型调用，无在途对账。只读状态重新计算相同结论，候选完整覆盖、Final 和发布仍单独管理。前驱、MCP 和审批回归通过 37 项。[Project 2 Protocol](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/48761124115)
+
+同一份 C2 证据还完成签名投递与 Check 联调。签名验证及发布账本使用独立 PostgreSQL，GitHub API 由本机替身提供。并发请求使用同一批准指纹，实际只向替身提交一次 `action_required` Check。替身接收后丢弃响应，重启后的读取从同一提交找回原 Check。随后模拟 PR 换版，结果降为历史记录。公开托管的 ProofGateAgent 尚待完成独立安装验收。
