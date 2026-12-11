@@ -8,3 +8,9 @@
 - 既有本地 QA 适配器的编译文件保持原字节，App 预览通过独立读口调用同一规划编译逻辑。升级后实际 C3 工作台在 12.1 秒重读同一限定通过、同一证据摘要，其他租户返回 404。原许可已关闭，未重新运行客服实验。[C3 复验原报告](../../13-verify-agent/20261211-saas-r6-qualification/implementation-report.md)
 
 实际 ProofGateAgent 只读复查仍返回三项缺口。账户安装有效，客服私有仓库在该安装下不可访问，已登记的 Webhook 路径与预期不符，GitHub 未标记签名密钥已配置。真实 PR 投递、正式 QA 准入及向该 PR 回流业务证据仍待实测。此次预览未发布真实 GitHub Check。
+
+## 当前 PR 的原生 R6 证据预览
+
+`pnpm github:preview-r6-evidence --config <private-file> --pull-request <repository-id>/<pr-number> --result-config <native-audit-file>` 从实时 PR 装配精确 Git 比较，再通过既有 Workbench 审计进程重验独立结果。版本核对包含基线和候选各自的 commit 与树，以及租户、项目、源仓库、完整业务包、规则摘录摘要和 R6 义务。预览返回限定观察、来源摘要和实际审查 Run，原始模型内容留在审计账本。[回流预览入口](../../../apps/github-app/src/native-evidence-preview.ts)
+
+实际 Git 核验确认 C3 与 B 提交不同、Git 树相同，C3 恢复了基线全部源码。只读预览可关联这次独立复验，正常发布规划仍拒绝空差异。在模拟 GitHub PR 来源下，使用真实 Git 对象及原生审计重读 C2 的待复核和 C3 的限定通过。把 C3 的通过结论换到 C2 时被拒，C3 的 `local-advisory.v4` 原件也不能用于 `local-advisory.v5` 的任务。53 项 App、Runtime 项目绑定和审批相关回归通过。真实 GitHub PR 投递、业务 Check 发布和 Final 仍需分别验收。
