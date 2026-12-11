@@ -1,6 +1,6 @@
 import {execFile} from "node:child_process";
 import {createHash} from "node:crypto";
-import {chmod,mkdir,mkdtemp,realpath,rm} from "node:fs/promises";
+import {chmod,lstat,mkdir,mkdtemp,realpath,rename,rm} from "node:fs/promises";
 import {promisify} from "node:util";
 import path from "node:path";
 import {digest} from "@egap/verify-runtime/review-inputs";
@@ -285,5 +285,39 @@ export async function importRepairCandidate(recheckRoot:string,artifactFolder:st
   } catch(error) {
     await rm(directory,{force:true,recursive:true});
     throw error;
+  }
+}
+
+/**
+ * prepare-recheck 的票据使用首个发布者的路径。重复调用先从原封存包重建临时副本，
+ * 再核验票据选中的工作目录。仅容许恢复整个目录已丢失的情况，保留原票据和运行身份。
+ */
+export async function reuseFrozenRepairRepository(saved:unknown,fresh:Awaited<ReturnType<typeof importRepairCandidate>>) {
+  const errorCode="REPAIR_CODEX_RECHECK_TICKET_CONFLICT";
+  if(saved===fresh.repository)return;
+  try {
+    requireThat(typeof saved==="string"&&path.basename(saved)==="objects"&&
+      path.dirname(path.dirname(saved))===path.dirname(fresh.directory)&&
+      /^\.recheck-candidate-[a-zA-Z0-9]+$/.test(path.basename(path.dirname(saved))),errorCode);
+    const directory=path.dirname(saved);
+    const existing=await lstat(directory).catch(error=>{
+      if((error as NodeJS.ErrnoException).code!=="ENOENT")throw error;
+      return null;
+    });
+    if(!existing) {
+      // 换入整个已验证目录。并发恢复时首个完成者胜出，后续调用校验其对象库。
+      await rename(fresh.directory,directory).catch(error=>{
+        if(!["ENOTEMPTY","EEXIST"].includes((error as NodeJS.ErrnoException).code??""))throw error;
+      });
+    }
+    requireThat(await realpath(saved)===saved,errorCode);
+    const gitDirectory=await gitText(saved,["rev-parse","--absolute-git-dir"]);
+    requireThat([saved,path.join(saved,".git")].includes(gitDirectory)&&await realpath(gitDirectory)===gitDirectory,errorCode);
+    const identity=fresh.source;
+    requireThat(await gitText(saved,["rev-parse","--verify","HEAD"])===identity.candidate.commit,errorCode);
+    for(const revision of [identity.comparison_baseline,identity.repair_input,identity.candidate])
+      requireThat(await gitText(saved,["rev-parse","--verify",revision.commit+"^{tree}"])===revision.tree,errorCode);
+  } finally {
+    await rm(fresh.directory,{recursive:true,force:true});
   }
 }

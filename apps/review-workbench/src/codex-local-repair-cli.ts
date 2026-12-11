@@ -1,6 +1,6 @@
 import path from "node:path";
 import {pathToFileURL} from "node:url";
-import {realpath,rm} from "node:fs/promises";
+import {rm} from "node:fs/promises";
 import {digest} from "@egap/verify-runtime/review-inputs";
 import {LocalCodexProposalPort,type LocalCodexConfig} from "./codex-local-provider.js";
 import {assertLocalDatabase} from "./config.js";
@@ -10,6 +10,7 @@ import {readPhasePrivateFile} from "./phase-result-mcp.js";
 import {PHASE_WORKER_ROOT} from "./phase-result-worker.js";
 import {localRepairReservation,RepairApprovalStore,repairApprovalId,validateLocalRepairPolicy} from "./repair-approvals.js";
 import {exportPhaseRepairBrief,readLocalRepairProject} from "./repair-brief.js";
+import {reuseFrozenRepairRepository} from "./repair-candidate.js";
 import {prepareLocalRepairRecheck} from "./repair-recheck.js";
 import {runLocalRepairRecheckReview} from "./repair-recheck-worker.js";
 import {runLocalRepair} from "./repair-worker.js";
@@ -98,13 +99,12 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
       await publishPrivateOnce(output,bytes);
       // 重新导入同一 Git Bundle 会生成新的临时目录。并发者复用首张票的对象库，仍核对整份业务绑定。
       const {verified_git_repository:savedRepo,...saved}=JSON.parse((await readPhasePrivateFile(output,65536)).toString("utf8"));
-      if(typeof savedRepo!=="string"||path.dirname(path.dirname(savedRepo))!==recheckRoot||
-        !/^\.recheck-candidate-[a-zA-Z0-9]+$/.test(path.basename(path.dirname(savedRepo)))||
-        path.basename(savedRepo)!=="objects"||await realpath(savedRepo)!==savedRepo)
-        throw new Error("REPAIR_CODEX_RECHECK_TICKET_CONFLICT");
-      if(savedRepo!==recheck.repository)await rm(recheck.directory,{recursive:true,force:true});
       const {verified_git_repository:_generated,...expected}=ticket;
-      if(digest(saved)!==digest(expected))throw new Error("REPAIR_CODEX_RECHECK_TICKET_CONFLICT");
+      if(digest(saved)!==digest(expected)) {
+        if(savedRepo!==recheck.repository)await rm(recheck.directory,{recursive:true,force:true});
+        throw new Error("REPAIR_CODEX_RECHECK_TICKET_CONFLICT");
+      }
+      await reuseFrozenRepairRepository(savedRepo,recheck);
       process.stdout.write(JSON.stringify({status:"CODEX_RECHECK_TICKET_FROZEN",subject_digest:recheck.subject_digest,
         candidate_commit:recheck.subject.source.candidate.commit,ticket_file:output,execution_authorized:false,release_authorized:false})+"\n");
       return;

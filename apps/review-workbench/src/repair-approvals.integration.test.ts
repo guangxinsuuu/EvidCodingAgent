@@ -13,6 +13,7 @@ import {ReviewStore} from "./store.js";
 import {ReviewError,type Actor} from "./types.js";
 import type {PhaseRepairBrief} from "./repair-brief.js";
 import type {LocalRepairBrief} from "./repair-follow-up.js";
+import {reuseFrozenRepairRepository} from "./repair-candidate.js";
 import {verifyFollowUpCustody} from "./repair-follow-up-custody.js";
 import {verifySaasRepairCustody} from "./repair-saas-custody.js";
 import {runLocalRepair,type CodingProposalPort} from "./repair-worker.js";
@@ -543,7 +544,9 @@ pgTest("独立客服构建读取已经结算的封存 C1，且仅从准确 Git �
   assert.ok(result.state==="SETTLED"&&result.receipt.result.status==="CANDIDATE_PROPOSED");
   const attempt=localRepairReservation(f.store.executionObject(f.id));
   const attemptDirectory=path.join(artifacts,attempt.attempt_id);
-  const recheck=await prepareLocalRepairRecheck(f.store,f.id,artifacts,path.join(attemptDirectory,"independent-input"));
+  const recheckRoot=path.join(attemptDirectory,"independent-input");
+  const prepare=()=>prepareLocalRepairRecheck(f.store,f.id,artifacts,recheckRoot);
+  const recheck=await prepare();
   const sealed=recheck.subject.source.candidate;
   assert.equal(sealed.commit,result.receipt.result.candidate_commit);
   assert.equal(sealed.tree,baseline.tree);
@@ -556,6 +559,13 @@ pgTest("独立客服构建读取已经结算的封存 C1，且仅从准确 Git �
   await writeFile(dsnFile,databaseUrl!,{mode:0o600});
   await writeFile(ticket,JSON.stringify({classification:"LOCAL_LIVE_CODEX_SAAS_R6_RECHECK",subject:recheck.subject,
     subject_digest:recheck.subject_digest,verified_git_repository:recheck.repository,workbench_dsn_file:dsnFile}),{mode:0o600});
+  const originalTicket=await readFile(ticket);
+  // 模拟只读输入库丢失。并发重导入原封存包，恢复票据引用的目录并清理其余副本。
+  await rm(recheck.directory,{recursive:true});
+  const repeated=await Promise.all([prepare(),prepare()]);
+  await Promise.all(repeated.map(copy=>reuseFrozenRepairRepository(recheck.repository,copy)));
+  assert.deepEqual(await readFile(ticket),originalTicket);
+  assert.deepEqual(await readdir(recheckRoot),[path.basename(recheck.directory)]);
   assert.deepEqual(await verifySaasRepairCustody(ticket),
     {status:"REPAIR_SAAS_CUSTODY_VERIFIED",subject_digest:recheck.subject_digest,release_authorized:false});
 
@@ -582,6 +592,10 @@ pgTest("独立客服构建读取已经结算的封存 C1，且仅从准确 Git �
   assert.equal(recheck.subject.release_authorized,false);
   git(recheck.repository,"config","--local","remote.origin.url","https://github.com/fixture/other.git");
   assert.deepEqual(buildContext(),{error:"PRODUCT_REPOSITORY_ORIGIN_MISMATCH"});
+  git(recheck.repository,"update-ref","HEAD",baseline.commit);
+  await assert.rejects(reuseFrozenRepairRepository(recheck.repository,await prepare()),/REPAIR_CODEX_RECHECK_TICKET_CONFLICT/);
+  assert.equal(git(recheck.repository,"rev-parse","HEAD"),baseline.commit);
+  assert.deepEqual(await readdir(recheckRoot),[path.basename(recheck.directory)]);
 });
 
 pgTest("越界提案不会封存 C1，无修改结论保留真实修复输入",async t=>{
