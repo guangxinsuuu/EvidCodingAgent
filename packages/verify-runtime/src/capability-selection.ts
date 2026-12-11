@@ -1,5 +1,7 @@
 import type { ReviewDecisionProposal } from "@egap/contracts";
 import { planningForBundle } from "./capability-authority.js";
+import type { CheckQualityIssue } from "./check-quality.js";
+import type { DraftProposal } from "./planning-capability-registry.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { focusedRequirement, sourceInvestigation } from "./source-investigation.js";
 import { primaryAdmissionEffect } from "./business-packs/saas-support-admission-effect.js";
@@ -85,10 +87,55 @@ export function investigatedCapabilityImpacts(bundle:ReleaseBundle,state:RunStat
   }
   if(through<material.content.split("\n").length)return [];
   return entries.flatMap(entry=>{
-    const impact=entry.describeSourceImpact?.(material);
+    const impact=entry.describeSourceImpact?.(material,bundle);
     return impact?[{...impact,capability_ref:entry.contract.capability_ref,diff_ref:diffRef,
       material_ref:material.material_ref,source_sha256:material.sha256}]:[];
   });
+}
+
+interface RegisteredInputContrast {
+  readonly input_name: string;
+  readonly distinguishing_values: readonly string[];
+  readonly stable_control_values: readonly string[];
+  readonly observation_fields: readonly string[];
+}
+
+function sourceInputContrast(bundle: ReleaseBundle, state: RunState, diffRef: string, capabilityRef: string) {
+  const impact = investigatedCapabilityImpacts(bundle, state, diffRef).find(row =>
+    row.capability_ref === capabilityRef && row.plan_input_contrast);
+  return impact && { requirement_ref: impact.requirement_ref, ...impact.plan_input_contrast as RegisteredInputContrast };
+}
+
+/**
+ * Runtime.submit 在草案的类型和能力绑定有效后复核本轮已读源码的对照条件。
+ * 主组必须触及发生变化的集合成员，对照提供 B/C 均支持的成员。其他覆写固定，
+ * 这样两个实验之间的差别才可归于已登记因素。预期结果和规则值仍由提案给出。
+ */
+export function assessDraftSourceContrast(bundle: ReleaseBundle, state: RunState,
+  draft: DraftProposal["payload"]["draft"]): CheckQualityIssue[] {
+  if (!draft.diff_ref || !draft.capability_ref) return [];
+  const contrast = sourceInputContrast(bundle, state, draft.diff_ref, draft.capability_ref);
+  if (!contrast || contrast.requirement_ref !== draft.requirement_ref) return [];
+  const { input_name: name, distinguishing_values: mainValues, stable_control_values: controlValues } = contrast;
+  const main = draft.inputs ?? [], control = draft.control_inputs ?? [];
+  const mainValue = main.find(input => input.name === name)?.value;
+  const controlValue = control.find(input => input.name === name)?.value;
+  const issues: CheckQualityIssue[] = [];
+  if (!mainValues.includes(mainValue ?? "")) issues.push({
+    code: "PLAN_MAIN_MISSES_EDITED_GUARD", path: "/payload/draft/inputs",
+    message: "主组应显式改变 " + name + "，至少有一侧的集合成员关系改变。可选 " + mainValues.join(", ") + "。",
+  });
+  if (!controlValues.includes(controlValue ?? "")) issues.push({
+    code: "PLAN_CONTROL_NOT_SHARED_ADMITTED_MEMBER", path: "/payload/draft/control_inputs",
+    message: "对照应显式使用两版共同支持的 " + name + "。可选 " + controlValues.join(", ") + "。",
+  });
+  const otherInputs = (inputs: typeof main) => Object.fromEntries(inputs.filter(input => input.name !== name)
+    .map(input => [input.name, input.value]));
+  if (digest(otherInputs(main)) !== digest(otherInputs(control))) issues.push({
+    code: "PLAN_CONTRAST_ALTERS_OTHER_FACTS", path: "/payload/draft/control_inputs",
+    message: "保持两组其余输入一致，以便区分发票映射条件和其他业务事实。",
+  });
+  return issues;
 }
 
 /** 只有本地安装侧从当前已读源码推导的明确限制进入准入。尚未运行或不确定的输入不会生成此限制。 */
@@ -198,6 +245,7 @@ export function selectionOptions(bundle: ReleaseBundle, state: RunState, grounde
       const relevance = source.invocation_relevance as Json | undefined;
       const excluded = relevance?.capability_ref === contract.capability_ref ? strings(relevance?.excluded_observations) : [];
       const limitedRequirements=knownSourceContrastLimits(bundle,state,diffRef,String(contract.capability_ref));
+      const contrast = sourceInputContrast(bundle, state, diffRef, String(contract.capability_ref));
       const direct = first??directSelectionObservation(bundle, state, contract, diffRef);
       const focused=focusedRequirement(bundle,state,diffRef);
       const groups = new Map<string, { requirements: string[]; fields: string[] }>();
@@ -205,6 +253,7 @@ export function selectionOptions(bundle: ReleaseBundle, state: RunState, grounde
         if (typeof output.field !== "string" || excluded.includes(output.field) || direct && output.field !== direct.observation_field)
           continue;
         const requirements = supported.filter(ref => (!focused||ref===focused)&&!limitedRequirements.some(limit=>limit.requirement_ref===ref)&&
+          (contrast?.requirement_ref !== ref || contrast.observation_fields.includes(String(output.field))) &&
           (!direct || ref === direct.requirement_ref) &&
           (!Array.isArray(output.requirement_refs) || output.requirement_refs.includes(ref)));
         if (!requirements.length) continue;
@@ -324,6 +373,10 @@ export function assessCapabilitySelection(bundle: ReleaseBundle, state: RunState
   const investigation = sourceInvestigation(bundle, state, selection.diff_ref);
   if (investigation.status === "READ_REQUIRED")
     add("SELECTION_SOURCE_STRUCTURE_READ_REQUIRED", "diff_ref", "先 READ source_investigation 指定的变化函数结构视图，核对条件与提前返回；读到结构仍不证明所选观察能到达变化。");
+  const contrast = sourceInputContrast(bundle, state, selection.diff_ref, selection.capability_ref);
+  if (contrast?.requirement_ref === selection.requirement_ref && !contrast.observation_fields.includes(selection.observation_field))
+    add("SELECTION_OBSERVATION_MISSES_EDITED_GUARD", "observation_field",
+      "选用受变更条件影响且已登记的观察：" + contrast.observation_fields.join(", ") + "。其余观察可支持独立的相邻要求。");
   const relevance=investigation.invocation_relevance as Json|undefined;
   if(relevance?.capability_ref===selection.capability_ref&&strings(relevance.excluded_observations).includes(selection.observation_field))
     add("SELECTION_CHANGE_MASKED_BY_INVOCATION", "observation_field", "已读源码分析表明：产生这个观察的所有已登记调用前提都使实际修改的表达式贡献相同标量。该观察不能区分这处变化；检查 invocation_relevance 的实参前提和原表达式，重新选择或登记能力缺口。其他字段并不因此自动合格。");

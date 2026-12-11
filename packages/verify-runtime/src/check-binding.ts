@@ -1,5 +1,5 @@
 import type { DecisionProposal } from "@egap/contracts";
-import { digest, sha, type Json, type ReleaseBundle } from "./types.js";
+import { digest, sha, type Json, type Material, type ReleaseBundle } from "./types.js";
 
 type CheckProposal = Extract<DecisionProposal, { action_kind: "CHECK_INTENT" }>;
 type Scalar = string | number | boolean | null;
@@ -44,6 +44,18 @@ export interface InstalledCheckBaselineReview {
   readonly source_sha256:string;
   readonly compatibility_evidence_sha256:string;
   readonly execution_authorized:false;
+}
+
+/** 匹配受信复核的完整身份。调用方还须计算实际原件字节的摘要。 */
+export function matchingCheckBaselineReview(bundle:ReleaseBundle,source:Material,authorityContract:unknown,
+  review?:InstalledCheckBaselineReview):InstalledCheckBaselineReview|undefined {
+  const scope=bundle.product_binding;
+  if(review&&scope&&review.contract_digest===digest(authorityContract)&&
+    bundle.input_provenance==="REGISTERED_EXTERNAL_PRODUCT"&&scope.product_id===review.product_id&&
+    scope.repository_url===review.repository_url&&scope.baseline.commit===bundle.baseline_sha&&
+    review.baseline_commits.includes(bundle.baseline_sha)&&scope.baseline.tree===review.baseline_tree&&
+    source.repository_id===review.product_id&&source.source_path===review.source_path&&
+    source.kind==="BASELINE_SOURCE"&&source.git_commit===bundle.baseline_sha) return review;
 }
 
 const ROOT = "/payload/check_spec";
@@ -168,12 +180,7 @@ export function assessCheckBinding(bundle: ReleaseBundle, proposal: CheckProposa
     item.path === contract.entrypoint.path && item.git_commit === bundle.candidate_sha);
   if (!baselineSource || !candidateSource) add("TARGET_SOURCE_MISSING", ROOT,
     "发布包必须包含能力入口的准确基线与候选源码材料，不能仅凭 capability 名称假定目标存在。");
-  const scope=bundle.product_binding,review=installedBaselineReview;
-  const qualifiedBaseline=review&&scope&&baselineSource&&review.contract_digest===digest(authorityContract)&&
-    bundle.input_provenance==="REGISTERED_EXTERNAL_PRODUCT"&&scope.product_id===review.product_id&&
-    scope.repository_url===review.repository_url&&scope.baseline.commit===bundle.baseline_sha&&
-    review.baseline_commits.includes(bundle.baseline_sha)&&scope.baseline.tree===review.baseline_tree&&
-    baselineSource.repository_id===review.product_id&&baselineSource.source_path===review.source_path?review:null;
+  const qualifiedBaseline=baselineSource&&matchingCheckBaselineReview(bundle,baselineSource,authorityContract,installedBaselineReview);
   const expectedBaselineSha=qualifiedBaseline?.source_sha256??contract.source_sha256;
   if (baselineSource && (baselineSource.sha256 !== expectedBaselineSha || sha(baselineSource.content) !== expectedBaselineSha))
     add("BASELINE_CONTRACT_SOURCE_MISMATCH", ROOT, "基线入口源码与能力合同审查的 source_sha256 不一致，必须重新审查绑定。");

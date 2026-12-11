@@ -1,6 +1,6 @@
 import { validateConfirmation } from "./planning-confirmation.js";
 import { allowedReviewActions, capabilityFirst, capabilityFirstPrompt, canUseReviewClosure, currentSelection, currentPlanReady, canReviewRetainedPlan, expandReviewModelBody, phasePlanReviewScope, reviewPrompt, reviewProposalError, reviewPlanBasis, reviewObservationBasis } from "./review-profile.js";
-import { assessCapabilitySelection,completeSourceContrastGaps,selectionOptions } from "./capability-selection.js";
+import { assessCapabilitySelection,assessDraftSourceContrast,completeSourceContrastGaps,selectionOptions } from "./capability-selection.js";
 import {assessCapabilityGap} from "./capability-gap.js";
 import { phaseAssertionPolicyDigest, validatePhaseAssertionPolicy } from "./phase-assertions.js";
 import {assessPhaseFinding,phaseFindingPolicyDigest,validatePhaseFindingPolicy} from "./phase-finding.js";
@@ -130,7 +130,7 @@ export class Runtime {
     modules["observation-definitions.js"]=sha(readFileSync(new URL("observation-definitions.js",import.meta.url),"utf8"));
     for (const path of ["planning-capability-registry.js", "profiled-phase-planning.js",
       "business-packs/saas-support-contracts.js", "business-packs/saas-support-planning.js",
-      "source-structure-sides.js", "business-packs/saas-usage-source-impact.js",
+      "source-structure-sides.js", "business-packs/saas-usage-source-impact.js", "business-packs/saas-invoice-source-impact.js",
       "business-packs/saas-support-phase-fixtures.js", "business-packs/saas-reevaluation-admission-evidence.js",
       "business-packs/saas-support-admission-effect.js", "business-packs/ml-inference-planning.js",
       "business-packs/ml-lease-recovery-finding.js", "business-packs/ml-lease-settlement-evidence.js",
@@ -1302,7 +1302,12 @@ export class Runtime {
       }
       else if (p.schema_version === 3 && row.bundle.task_mode === "RELEASE_VERIFICATION" && p.action_kind === "PLAN_DRAFT") {
         // Registry 只调用该任务已绑定能力的编译器。草案编译与获准派发仍是两个动作。
-        const compilation = planningForBundle(row.bundle).compile(row.bundle, p, s.planning_confirmation);
+        const compiled = planningForBundle(row.bundle).compile(row.bundle, p, s.planning_confirmation);
+        const contrastIssues = compiled.status === "BOUND_PLAN" && capabilityFirst(s)
+          ? assessDraftSourceContrast(row.bundle, s, p.payload.draft) : [];
+        // 源码对照只否决不能区分变化的草案。原模型提案、确切缺项和修正预算沿用同一账本。
+        const compilation: typeof compiled = contrastIssues.length
+          ? { ...compiled, status: "NEEDS_REVISION", proposal: null, issues: contrastIssues } : compiled;
         const previous = s.review_cycle!.draft;
         const nextHypotheses = [...s.hypotheses.filter(h => !p.hypothesis_updates.some(next => next.id === h.id)), ...p.hypothesis_updates];
         const basis = reviewPlanBasis(row.bundle, { ...s, hypotheses: nextHypotheses });

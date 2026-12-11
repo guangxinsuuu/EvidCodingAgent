@@ -11,6 +11,8 @@ import { test, type TestContext } from "node:test";
 import type { ReviewRequest } from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { commercialBaselineReview } from "./business-packs/saas-support-contracts.js";
+import { invoiceKindMembershipImpact } from "./business-packs/saas-invoice-source-impact.js";
+import { selectionOptions } from "./capability-selection.js";
 import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { Runtime } from "./runtime.js";
 import {createVerifyServer} from "./server.js";
@@ -575,6 +577,101 @@ function withStructure(input=bundle(),rows:Json[]=[{purpose:"protocol fixture on
     source_structure_material_ref:structure.material_ref});input.materials.push(structure);
   return {input,structure,content};
 }
+
+const invoiceKindInput = "commercial_source.invoice_link.native_invoice_kind";
+function invoiceGuardFixture(allowed: string[]) {
+  const input = bundle();
+  const [rule, source, changed, diff] = input.materials;
+  const baseValues = '"INITIAL", "RENEWAL"', headValues = allowed.map(value => JSON.stringify(value)).join(", ");
+  const before = source!.content.split("\n");
+  const index = before.findIndex(line => line.includes("native_invoice_kind") && line.includes(baseValues));
+  assert.ok(index >= 0);
+  const guard = before[index]!;
+  const next = guard.replace(baseValues, headValues);
+  assert.notEqual(next, guard);
+  const after = [...before]; after[index] = next;
+  changed!.content = after.join("\n"); changed!.sha256 = sha(changed!.content);
+  diff!.content = "--- a/" + source!.path + "\n+++ b/" + source!.path +
+    "\n@@ -" + (index + 1) + " +" + (index + 1) + " @@\n-" + guard + "\n+" + next + "\n";
+  diff!.sha256 = sha(diff!.content);
+  rule!.content = "终止关闭账单不能作为续期正例。初始账单必须保留本地实验映射。";
+  rule!.sha256 = sha(rule!.content);
+  const side = (name: string, values: string[]) => [
+    { side: name, changed_source_lines: [index + 1], changes_truncated: false },
+    { scope: "_assess", start_line: index - 10, end_line: index + 10, changed_lines: [index + 1] },
+    { kind: "IF", line: index + 1, enclosing: [], expression_truncated: false,
+      expression: "link.get('native_invoice_kind') not in {" + values.map(value => "'" + value + "'").join(", ") + "}" },
+  ];
+  // 原源码逐字核对。结构记录这里仅为协议夹具，真实装配器原件另外做离线回放。
+  return withStructure(input, [...side("baseline", ["INITIAL", "RENEWAL"]), ...side("candidate", allowed)]);
+}
+
+test("原件对照可识别集合缩小和未登记的新成员；额外源变更退出窄化判断", () => {
+  const narrowed = invoiceGuardFixture(["INITIAL"]);
+  const impact = invoiceKindMembershipImpact(narrowed.structure, narrowed.input)!;
+  assert.deepEqual((impact.plan_input_contrast as Json).distinguishing_values, ["RENEWAL"]);
+  assert.deepEqual((impact.plan_input_contrast as Json).stable_control_values, ["INITIAL"]);
+  assert.equal(impact.business_outcome_observed, false);
+  const expanded = invoiceGuardFixture(["INITIAL", "RENEWAL", "OTHER"]);
+  const limit = invoiceKindMembershipImpact(expanded.structure, expanded.input)!;
+  assert.equal(limit.plan_input_contrast, undefined);
+  assert.equal((limit.known_contrast_limit as Json).required_value, "OTHER");
+  narrowed.input.changes.push({ ...narrowed.input.changes[0]!, diff_material_ref: "diff:other" });
+  assert.equal(invoiceKindMembershipImpact(narrowed.structure, narrowed.input), undefined);
+  narrowed.input.changes.pop();
+  const changed = narrowed.input.materials.find(row => row.kind === "CANDIDATE_SOURCE")!;
+  changed.content += "# unrelated edited line\n";
+  changed.sha256 = sha(changed.content);
+  assert.equal(invoiceKindMembershipImpact(narrowed.structure, narrowed.input), undefined);
+});
+
+pgTest("选测实质PG：观察与主对照必须触及变化，拒绝、原提案和有限修正跨重启保留", async t => {
+  const { input, structure } = invoiceGuardFixture(["INITIAL", "RENEWAL", "TERMINATION"]);
+  const read = (ref: string): Reply => view => {
+    const item = (view.material_index as Json[]).find(row => row.material_ref === ref)!;
+    return decision("READ", { window_ref: (item.read_windows as Json[])[0]!.window_ref });
+  };
+  const choose = select({ changed_fields: ["native_invoice_kind"] });
+  const plan = (main: string, varyOther: boolean) => draft({
+    objective: "核对终止账单能否进入续期资格",
+    inputs: [{ name: invoiceKindInput, value: main }],
+    control_inputs: [{ name: invoiceKindInput, value: "RENEWAL" },
+      ...(varyOther ? [{ name: "billing.total_amount_cents", value: "101" }] : [])],
+    expected_value: "NEEDS_MORE_EVIDENCE", forecast_relation: varyOther ? "SAME" : "DIFFERENT",
+    expected_baseline: varyOther ? "ELIGIBLE" : "NEEDS_MORE_EVIDENCE", expected_candidate: "ELIGIBLE",
+    change_reason: "变化点是续期账单类型的集合，不是原申请时间。",
+    control_reason: "用登记的续期账单作为两版可接受的发票映射对照。",
+  });
+  const h = await harness(t, [direction("续期发票类型放宽可能让关闭账单获得资格。"), read("rule:R4"),
+    read(structure.material_ref), choose, plan("INITIAL", true), plan("TERMINATION", false), accept],
+  { model_calls: 7, reads: 2, no_progress: 3, plan_repairs: 1 }, input);
+  for (let i = 0; i < 3; i++) await step(h.runtime, h.runId);
+  const state = await h.runtime.projection(h.runId) as unknown as RunState;
+  const fields = selectionOptions(input, state, ["R4"]).flatMap(row => row.fields);
+  assert.ok(fields.includes("decision.eligibility"));
+  assert.equal(fields.includes("decision.within_window"), false);
+  assert.equal((await step(h.runtime, h.runId)).result.status, "CAPABILITY_SELECTED");
+  const rejection = await step(h.runtime, h.runId);
+  assert.equal(rejection.result.status, "NEEDS_REVISION");
+  assert.deepEqual((rejection.result.issues as Json[]).map(issue => issue.code),
+    ["PLAN_MAIN_MISSES_EDITED_GUARD", "PLAN_CONTRAST_ALTERS_OTHER_FACTS"]);
+  await h.close(h.runtime);
+  const resumed = await h.open();
+  const revised = await step(resumed, h.runId);
+  assert.equal(revised.result.status, "BOUND_PLAN");
+  assert.equal(revised.result.execution_authorized, false);
+  assert.equal((await step(resumed, h.runId)).result.status, "PLAN_ACCEPTED_FOR_REVIEW");
+  const final = await resumed.projection(h.runId);
+  assert.equal(final.model_calls_used, 7);
+  assert.equal((final.review_repair as Json).attempts_used, 1);
+  const captured = (await resumed.store.pool.query("SELECT raw_response,usage FROM verify_runtime.calls WHERE run_id=$1 ORDER BY created_at",
+    [h.runId])).rows;
+  assert.equal(captured.length, 7);
+  assert.ok(captured[4]!.raw_response.includes("INITIAL"));
+  assert.ok(captured[4]!.usage.output_tokens > 0);
+  assert.deepEqual(final.current_candidate_coverage, []);
+  assert.equal((final.final_eligibility as Json).eligible, false);
+});
 
 pgTest("窗口READ经真实HTTP和PG跨重启展开，持久化原始引用与准确来源回执",async t=>{
   const {input,structure,content}=withStructure();

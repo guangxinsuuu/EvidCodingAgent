@@ -29,7 +29,7 @@ export interface InstalledPlanningCapability {
   /** 登记的业务职责用于定位应查规则。只返回坐标与规则引用，不能把未读材料当成证据。 */
   describeRuleNavigation?(structure:Material):readonly SourceRuleNavigation[];
   /** 业务包可从已读结构和安装侧工况报告可区分的来源条件或输入限制，业务结果仍需独立裁决。 */
-  describeSourceImpact?(structure:Material):Json|undefined;
+  describeSourceImpact?(structure:Material,bundle:ReleaseBundle):Json|undefined;
   planningView(): Json;
   bindAssertion?(bundle: ReleaseBundle, requirement: string | undefined, observation: string | undefined): ProfileAssertionBinding;
   bindExperimentContrast?(bundle:ReleaseBundle,requirement:string,observation:string):InstalledExperimentContrast|undefined;
