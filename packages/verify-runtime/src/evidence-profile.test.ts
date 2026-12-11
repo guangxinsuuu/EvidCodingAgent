@@ -26,7 +26,11 @@ test("组件证据使用试验身份，只有本轮实际 MCP 原件能支持补
   const {b,s,p}=setup();
   const target={tenant_id:b.tenant_id,historical_run_id:b.historical_run_id,experiment_id:"isolated-01",
     accepted_binding_sha256:"a".repeat(64),subject_sha256:"b".repeat(64),evidence_sha256:"c".repeat(64)};
-  const content=JSON.stringify({field:"decision.usage_within_limit",observed:[null,true,true,true]});
+  const observations=[{side:"baseline",condition:"primary",observed_value:null},{side:"baseline",condition:"control",observed_value:true},
+    {side:"candidate",condition:"primary",observed_value:true},{side:"candidate",condition:"control",observed_value:true}];
+  const content=JSON.stringify({status:"CURRENT_COMPONENT_RESULT_RECONSTRUCTED",scope:"ISOLATED_REGISTERED_COMPONENT",
+    ...target,parent_run_id:target.historical_run_id,candidate_sha:b.candidate_sha,original_result_sha256:b.authorized_manifest.sha256,
+    rule_binding:null,assessment:{field:"decision.usage_within_limit",expectation_source:"MODEL_DRAFT_ASSERTION"},observations});
   const material={material_ref:"component:observed",kind:componentObservationKind,title:"隔离观察",content,sha256:sha(content),
     provenance:{...target,candidate_sha:b.candidate_sha,source_ref:"component:readback",source_sha256:sha(content)}};
   const task={...b,scope:"LOCAL_COMPONENT_OBSERVATION",source_bundle_id:b.historical_run_id,materials:[material],
@@ -39,9 +43,13 @@ test("组件证据使用试验身份，只有本轮实际 MCP 原件能支持补
     supporting_locations:[{material_ref:material.material_ref,receipt_ref:"read:one",start_line:1,end_line:1}]}];
   s.read_receipts=[{...s.read_receipts[0],material_ref:material.material_ref,source_sha256:material.sha256,
     content,fragment_sha256:sha(content),end_line:1,status:"COMPLETED",transport:"MCP_ARCHIVE"}];
+  assert.equal(contextView(parsed,s).observed_component,undefined);
   assert.equal(evidenceProposalError(parsed,s,p),"EVIDENCE_RECEIPT_LOCATION_INVALID");
   s.read_receipts[0]!.transport="MCP_COMPONENT_RESULT";
   assert.equal(evidenceProposalError(parsed,s,p),null);
+  const view=contextView(parsed,s);
+  assert.deepEqual((view.observed_component as Record<string,unknown>).values,observations);
+  assert.equal((view.read_receipts as Record<string,unknown>[])[0]!.content,undefined);
   const response=buildEvidenceResponse(parsed,s,p,"component-op");
   assert.equal(response.qa_acceptance,"NOT_EVALUATED");
   assert.deepEqual(contextView(parsed,s).current_candidate_coverage,[]);

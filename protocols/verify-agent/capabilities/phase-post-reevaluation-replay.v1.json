@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "id": "phase-post-reevaluation-replay.v1",
+  "capability_ref": "experiment.post_reevaluation_replay",
+  "execution_mode": "DECLARED_PHASE_SEQUENCE",
+  "dispatch_enabled": false,
+  "supported_requirements": [
+    "R6"
+  ],
+  "change_paths": [
+    "services/genai-support-sut/src/genai_support/integrations/persistence.py",
+    "services/genai-support-sut/src/genai_support/integrations/workflow.py"
+  ],
+  "entrypoint": {
+    "path": "tools/platform-boundary/saas_r6_post_reevaluation_replay.py",
+    "symbol": "PostReevaluationReplay.run_case"
+  },
+  "projection": {
+    "path": "tools/platform-boundary/saas_r6_post_reevaluation_originals.py",
+    "symbol": "read_results"
+  },
+  "inputs": [
+    {
+      "name": "replay_phase",
+      "enum": [
+        "after_reevaluation",
+        "before_reevaluation"
+      ]
+    }
+  ],
+  "stages": [
+    "initial",
+    "submit",
+    "observe.j1",
+    "dispatch",
+    "aggregate",
+    "receive",
+    "reconcile",
+    "seal",
+    "retry",
+    "reevaluate",
+    "observe.j2",
+    "observe.old",
+    "replay.original.after_j2",
+    "observe.original.after_replay"
+  ],
+  "outputs": [
+    {
+      "field": "original_job_reused",
+      "type": "boolean",
+      "operators": [
+        "EQUALS"
+      ],
+      "requirement_refs": [
+        "R6"
+      ],
+      "obligation_ref": "R6:ORIGINAL_OPERATION_KEY_AFTER_REEVALUATION",
+      "observation_meaning": "For the selected replay stage, compare the HTTP 202 response Job with the exact original submit Job J1. After J2 the independent readback also checks unchanged J1 and side-effect counters."
+    }
+  ],
+  "preconditions": [
+    "Fresh separately bound B/C deployments and business objects from registered replay profiles.",
+    "Ordinary retry uses byte-equivalent original operation key and body.",
+    "After-reevaluation measurements require two distinct completed Jobs J1 and J2 with verified parent and sealed facts.",
+    "Abnormal transport or unsettled original evidence remains inconclusive.",
+    "Operator execution requires an independently authorized native trial. A bound plan is planning evidence."
+  ],
+  "fixture": {
+    "profile": "R6_ORIGINAL_REQUEST_AFTER_REEVALUATION_V1",
+    "transition_cases": [
+      "late_usage",
+      "post_claim_usage"
+    ],
+    "main": "after_reevaluation",
+    "control": "before_reevaluation",
+    "same_operation": "Within each case the two stages replay the same ordinary submit body and operation key. The transition creates a distinct J2 between them."
+  },
+  "source_files": {
+    "tools/platform-boundary/saas_r6_post_reevaluation_replay.py": "465a0f03774f57aefc4dc31d1cb9a1b85ac33e3dad47921146502bf5b3f40014",
+    "tools/platform-boundary/saas_r6_post_reevaluation_originals.py": "cbfe733077efce53115cf96e45d9cb5bdc1c04c22727b2044191159de3e52095"
+  },
+  "limitations": [
+    "Read-only planning overlay for the local native R6 pilot.",
+    "The legacy usage reassessment observation retry_reused measures before J2.",
+    "This capability does not infer global R6 coverage or grant repair, dispatch or release permissions."
+  ]
+}

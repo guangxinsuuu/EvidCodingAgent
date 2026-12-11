@@ -11,6 +11,8 @@ import { validateConfirmation, type PlanningConfirmation } from "./planning-conf
 import { assessReviewBasis } from "./review-planning.js";
 import { investigatedCapabilityImpacts, sourceSummaryForPlanning } from "./capability-selection.js";
 import { reviewWorkingEvidence } from "./working-evidence.js";
+import { saasPostReevaluationPlanning } from "./business-packs/saas-post-reevaluation-planning.js";
+import { canDeclareCapabilityGap } from "./capability-gap.js";
 import { digest, sha, type Json, type Material, type ReleaseBundle, type RunState } from "./types.js";
 
 type B = ReleaseBundle & { review_request: ReviewRequest };
@@ -60,6 +62,54 @@ test("阶段计划：真实源文件指纹、断言与缺陷预测分离，绝�
   assert.equal((result.phase_plan?.normative_assertion as {policy_ref:string}).policy_ref,"phase-r6-assertions.v1");
   assert.equal(result.execution_ready,false);assert.equal(result.semantic_correctness,"NOT_ESTABLISHED");
   assert.equal(JSON.stringify({b,p,confirmation}),before);
+});
+
+test("R6 重评后重放使用独立合同和主对照，拒绝省略真实 J2 观察",()=>{
+  const {b,p,confirmation}=fixture(), contract=saasPostReevaluationPlanning.contract;
+  b.planning_contracts=[contract];
+  b.changes[0]!.path=(contract.change_paths as string[])[0];
+  const editable=p.payload.draft as unknown as Json;
+  const main=[{name:"replay_phase",value:"after_reevaluation"}], control=[{name:"replay_phase",value:"before_reevaluation"}];
+  Object.assign(editable,{capability_ref:contract.capability_ref,phase_stages:contract.stages,observation_field:"original_job_reused",
+    inputs:main,control_inputs:control,control_relation:"DIFFERENT",
+    control_reason:"同一原键在两个分别观察的阶段，前一阶段只有 J1。",
+    change_reason:"最新评估的选择会在 J2 存在时影响原键返回的 Job。"});
+  const result=installedPlanning.compile(b,p,confirmation);
+  assert.equal(result.status,"BOUND_PLAN");
+  assert.equal(result.phase_plan?.expected_candidate,"false");
+  assert.equal(result.phase_plan?.expected_value,"true");
+  assert.equal(result.phase_plan?.required_predecessor_stage,"observe.j2");
+  assert.equal(result.phase_plan?.observation_stage,"observe.original.after_replay");
+  assert.equal(result.dispatch_qualified,false);
+  assert.equal(compilePhasePlan(b,p,confirmation).status,"NEEDS_REVISION");
+  editable.phase_stages=(contract.stages as string[]).filter(stage=>stage!=="observe.j2");
+  assert.ok(installedPlanning.compile(b,p,confirmation).issues.some(issue=>issue.code==="PHASE_PRECONDITION_SEQUENCE_INVALID"));
+  editable.phase_stages=contract.stages; editable.inputs=control; editable.control_inputs=main;
+  assert.ok(installedPlanning.compile(b,p,confirmation).issues.some(issue=>issue.code==="POST_REEVALUATION_REPLAY_ROLES_INVALID"));
+});
+
+test("R6 已读的最新 Job 覆盖已有前后对照，不能把实际未执行写成接口缺口",()=>{
+  const {b,confirmation}=fixture(), contract=saasPostReevaluationPlanning.contract;
+  const path=(contract.change_paths as string[])[0]!, ref="structure:r6-replay";
+  b.planning_contracts=[contract];
+  Object.assign(b.changes[0]!,{path,source_structure_material_ref:ref});
+  b.materials[0]!.path=path;
+  const content=[{schema_version:1},{side:"baseline"},{scope:"IntegrationStore.operation",start_line:20,end_line:24},
+    {side:"candidate"},{scope:"IntegrationStore.operation",start_line:20,end_line:30,changed_lines:[24,26]},
+    {kind:"ASSIGN",line:24,expression_truncated:false,expression:"current = conn.execute('SELECT latest.job_id FROM support_jobs original JOIN support_jobs latest ORDER BY latest.ticket_revision DESC LIMIT 1').fetchone()"},
+    {kind:"ASSIGN",line:26,expression_truncated:false,expression:"row['job_id'] = current['job_id']"}]
+    .map(row=>JSON.stringify(row)).join("\n");
+  const sha256=sha(content);
+  b.materials.push({path,kind:"STATIC_SOURCE_STRUCTURE",material_ref:ref,title:"重放结构",git_commit:b.candidate_sha,content,sha256});
+  const state={candidate_epoch:1,review_planning_mode:"CAPABILITY_FIRST",planning_confirmation:{...confirmation,bundle_digest:digest(b)},
+    hypotheses:[{id:"H1",status:"OPEN",evidence_refs:["diff:persistence"]}],read_receipts:[]} as unknown as RunState;
+  assert.deepEqual(investigatedCapabilityImpacts(b,state,"diff:persistence"),[]);
+  state.read_receipts.push({status:"COMPLETED",candidate_epoch:1,material_ref:ref,receipt_ref:"read:r6",
+    git_commit:b.candidate_sha,start_line:1,end_line:content.split("\n").length,content,source_sha256:sha256,fragment_sha256:sha256});
+  const [signal]=investigatedCapabilityImpacts(b,state,"diff:persistence");
+  assert.equal(signal?.required_stage,"observe.j2");
+  assert.deepEqual((signal?.plan_input_contrast as Json)?.distinguishing_values,["after_reevaluation"]);
+  assert.equal(canDeclareCapabilityGap(b,state,["R6"]),false);
 });
 
 test("已登记的两组输入只改变事件相对于原申请的时点，保留原生聚合口径", () => {

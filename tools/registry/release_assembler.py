@@ -389,6 +389,7 @@ def assemble_review_request(root: Path, request: object, *, candidate_root: Path
                             catalog_commit: str = CATALOG_COMMIT,
                             input_provenance: str = "LOCAL_COMMITTED_RELEASE", product_id: str | None = None,
                             published_rules: dict | None = None, phase_planning: bool = False,
+                            post_reevaluation_planning: bool = False,
                             github_repository: dict | None = None, installed_knowledge_digest: str | None = None,
                             installed_platform_commit: str | None = None) -> dict:
     """ReviewRequest v1 → ReleaseBundle v2，保留准确任务及所有材料缺项。
@@ -456,6 +457,19 @@ def assemble_review_request(root: Path, request: object, *, candidate_root: Path
             "kind": "PHASE_PLAN", "requirement_refs": phase["supported_requirements"], "dispatch_enabled": False,
             "planning_contract_ref": phase["id"], "catalog_origin": "LOCAL_TRUSTED_BINDING_CONTRACT_OVERLAY"})
         _require(len(json.dumps(bundle, ensure_ascii=False).encode()) <= MAX_BUNDLE_BYTES, "RELEASE_BUNDLE_TOO_LARGE")
+    if post_reevaluation_planning:
+        # 独立本地实验有自己的取值时点和许可，不能用旧 retry 回执或 GitHub 咨询身份派发。
+        _require(product_id == "evid-support" and github_repository is None and "R6" in refs,
+                 "POST_REEVALUATION_LOCAL_R6_REVIEW_REQUIRED")
+        path = ROOT / "protocols/verify-agent/capabilities/phase-post-reevaluation-replay.v1.json"
+        _require(not path.is_symlink(), "POST_REEVALUATION_CONTRACT_SYMLINK")
+        replay = json.loads(path.read_text(encoding="utf-8"))
+        _require(replay["id"] == "phase-post-reevaluation-replay.v1" and replay["dispatch_enabled"] is False,
+                 "POST_REEVALUATION_CONTRACT_INVALID")
+        bundle["planning_contracts"].append(replay)
+        bundle["catalog"]["capabilities"].append({"id": replay["capability_ref"], "name": "重评后原请求键重放",
+            "kind": "PHASE_PLAN", "requirement_refs": replay["supported_requirements"], "dispatch_enabled": False,
+            "planning_contract_ref": replay["id"], "catalog_origin": "LOCAL_TRUSTED_BINDING_CONTRACT_OVERLAY"})
     registered = {row["id"]: row for row in bundle["catalog"]["requirements"]}
     if not refs:
         bundle["gaps"].append({"code": "REVIEW_REQUIREMENTS_MISSING", "requirement_refs": [],
@@ -490,13 +504,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--installed-knowledge-digest", help="已登记项目的安装知识清单 SHA-256")
     parser.add_argument("--installed-platform-commit", help="App 安装资产的定版源码提交")
     parser.add_argument("--phase-planning", action="store_true", help="显式登记固定阶段实验的规划接口；不授予派发权限")
+    parser.add_argument("--post-reevaluation-planning", action="store_true", help="在本地 R6 审查中加入 J2 完成后原键重放的规划接口")
     parser.add_argument("--catalog-commit", default=CATALOG_COMMIT,
                         help="受信安装侧登记的规则目录提交；默认保留本地校准目录版本")
     parser.add_argument("--input-provenance", choices=["LOCAL_COMMITTED_RELEASE", "CALIBRATION_SYNTHETIC", "REGISTERED_EXTERNAL_PRODUCT"], default="LOCAL_COMMITTED_RELEASE")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
-        _require(not args.phase_planning or args.review_request is not None, "PHASE_REVIEW_REQUEST_REQUIRED")
+        _require(not (args.phase_planning or args.post_reevaluation_planning) or args.review_request is not None,
+                 "PHASE_REVIEW_REQUEST_REQUIRED")
         _require(args.product_id is None or (args.review_request is not None and args.candidate_root is not None),
                  "REGISTERED_PRODUCT_REVIEW_REQUEST_REQUIRED")
         _require(args.installed_knowledge_digest is None or args.product_id is not None
@@ -520,6 +536,7 @@ def main(argv: list[str] | None = None) -> int:
             bundle = assemble_review_request(args.root, read_review_request(args.review_request),
                                              candidate_root=args.candidate_root, input_provenance=args.input_provenance, product_id=args.product_id,
                                              catalog_commit=args.catalog_commit, phase_planning=args.phase_planning,
+                                             post_reevaluation_planning=args.post_reevaluation_planning,
                                              github_repository=github_repository,
                                              installed_knowledge_digest=args.installed_knowledge_digest,
                                              installed_platform_commit=args.installed_platform_commit)

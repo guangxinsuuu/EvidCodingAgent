@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "saas-post-reevaluation-replay.v1",
+  "authority_scope": "LOCAL_CALIBRATION",
+  "capability_contract_digest": "256d9d6dd15560f681584c620e2d07fd3c199eda4f98b5e3505f059c205fa8ad",
+  "requirement_ref": "R6",
+  "material_ref": "rule:R6",
+  "source_fragment_sha256": "e2b34f68bd9ce02ba08f1b3b95a9863b9dc547468890fa029671f90e635c8034",
+  "factor_name": "replay_phase",
+  "main_case": "after_reevaluation",
+  "control_case": "before_reevaluation",
+  "assertion": {
+    "id": "R6:ORIGINAL_OPERATION_KEY_AFTER_REEVALUATION",
+    "observation_field": "original_job_reused",
+    "operator": "EQUALS",
+    "expected_value": "true"
+  }
+}

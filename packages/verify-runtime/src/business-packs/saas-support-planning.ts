@@ -11,6 +11,7 @@ import { phaseUsageInputsView } from "./saas-support-phase-fixtures.js";
 import { usageClaimEndpointImpact,usageCoverageReturnImpact,usageZeroPeriodGuardImpact } from "./saas-usage-source-impact.js";
 import { contractBooleanGuardImpact, coverageStatusMembershipImpact, invoiceKindMembershipImpact, reconciliationGuardImpact } from "./saas-commercial-source-impact.js";
 import { comparedSource } from "../source-structure-sides.js";
+import { saasPostReevaluationPlanning } from "./saas-post-reevaluation-planning.js";
 
 const root = new URL("../../../../", import.meta.url);
 const integrationPath="services/genai-support-sut/src/genai_support/integrations/";
@@ -173,4 +174,5 @@ export const saasSupportPlanning = new PlanningCapabilityRegistry([
     compileDraft: compilePhasePlan,
     bindAssertion: bindPhaseAssertion,
   },
+  saasPostReevaluationPlanning,
 ]);

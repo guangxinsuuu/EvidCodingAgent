@@ -16,7 +16,7 @@ import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,repairRecheckPrompt,re
   saasFollowUpRecheckPrompt,
   type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
 import { assessReviewBasis } from "./review-planning.js";
-import { buildEvidenceResponse, componentEvidencePrompt, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint } from "./evidence-profile.js";
+import { buildEvidenceResponse, componentEvidencePrompt, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint, observedComponent } from "./evidence-profile.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { PoolClient } from "pg";
@@ -136,6 +136,7 @@ export class Runtime {
       "business-packs/saas-support-contracts.js", "business-packs/saas-support-planning.js",
       "source-structure-sides.js", "business-packs/saas-usage-source-impact.js", "business-packs/saas-commercial-source-impact.js",
       "business-packs/saas-commercial-assertions.js", "business-packs/saas-commercial-decimal.js",
+      "business-packs/saas-post-reevaluation-planning.js",
       "business-packs/saas-support-phase-fixtures.js", "business-packs/saas-reevaluation-admission-evidence.js",
       "business-packs/saas-support-admission-effect.js", "business-packs/ml-inference-planning.js",
       "business-packs/ml-lease-recovery-finding.js", "business-packs/ml-lease-settlement-evidence.js",
@@ -1410,7 +1411,9 @@ export class Runtime {
         await this.store.event(c,s,"SCOPED_FINDING_REGISTERED",{finding_ref:ref,basis_ref:assessment.basis.ref,operation_id:opId});
       }
       else if (p.action_kind === "PROPOSE_EVIDENCE_RESPONSE" && row.bundle.task_mode === "EVIDENCE_REVIEW") {
-        result = { status: "PROPOSED", evidence_response: buildEvidenceResponse(row.bundle, s, p, opId), trusted_finding: false };
+        const observed = observedComponent(row.bundle,s);
+        result = { status: "PROPOSED", evidence_response: buildEvidenceResponse(row.bundle, s, p, opId), trusted_finding: false,
+          ...(observed ? { independent_component_observation:observed } : {}) };
         s.status = "PLANNED"; s.stop_reason = "EVIDENCE_RESPONSE_PROPOSED";
       }
       else if (p.action_kind === "CHECK_INTENT" && row.bundle.task_mode === "RELEASE_VERIFICATION") {
