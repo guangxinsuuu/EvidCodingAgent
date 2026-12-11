@@ -5,7 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from compose_network import EvidenceError, assign_subnets, desired_networks, load, observed_networks, reserve_plan, verified_merge
+from compose_network import (EvidenceError, assign_subnets, available_subnets, desired_networks, load,
+                             observed_networks, occupied_subnets, reserve_plan, verified_merge)
 
 
 class ComposeNetworkTests(unittest.TestCase):
@@ -24,6 +25,24 @@ class ComposeNetworkTests(unittest.TestCase):
             assign_subnets("11.254.88.0/24", desired_networks(self.base), [])
         with self.assertRaisesRegex(EvidenceError, "PHASE_NETWORK_PRIVATE_POOL_EXHAUSTED"):
             assign_subnets("10.254.88.0/27", desired_networks(self.base), [IPv4Network("10.254.88.0/24")])
+
+    def test_capacity_counts_live_and_same_daemon_reservations_once(self):
+        with TemporaryDirectory() as directory:
+            receipts = Path(directory).resolve()
+            reserve_plan(receipts / "previous.private.json",
+                         {"docker_daemon_id": "current", "networks": {"n": {"subnet": "10.254.88.0/27"}}})
+            reserve_plan(receipts / "other.private.json",
+                         {"docker_daemon_id": "other", "networks": {"n": {"subnet": "10.254.88.32/27"}}})
+            live = {"bridge": {"IPAM": {"Config": [
+                {"Subnet": "10.254.88.0/27"}, {"Subnet": "10.254.88.64/26"},
+                {"Subnet": "10.254.88.112/28"}, {"Subnet": "10.254.88.160/27"},
+                {"Subnet": "fd10:1234::/64"}]}}}
+            occupied = occupied_subnets(live, "current", receipts)
+            pool = "10.254.88.0/24"
+            self.assertEqual(available_subnets(pool, occupied), 4)
+            self.assertEqual(assign_subnets(pool, desired_networks(self.base), occupied)["product-access"]["subnet"],
+                             "10.254.88.32/27")
+            self.assertEqual(available_subnets(pool, [IPv4Network("10.254.0.0/16")]), 0)
 
     def test_docker_resolved_override_cannot_change_service_or_external_network(self):
         valid = deepcopy(self.base)

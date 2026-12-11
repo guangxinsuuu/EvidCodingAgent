@@ -85,10 +85,15 @@ def desired_networks(rendered):
     return planned
 
 
-def assign_subnets(pool, requested, occupied):
-    """固定顺序从批准的私网内分配 /27。已存在和已保留的网段都不能复用。"""
+def private_pool(pool):
     pool = IPv4Network(pool, strict=True)
     require(pool.prefixlen <= 27 and any(pool.subnet_of(block) for block in PRIVATE_RANGES), "PHASE_NETWORK_POOL_INVALID")
+    return pool
+
+
+def assign_subnets(pool, requested, occupied):
+    """固定顺序从批准的私网内分配 /27。已存在和已保留的网段都不能复用。"""
+    pool = private_pool(pool)
     available = (block for block in pool.subnets(new_prefix=27) if not any(block.overlaps(old) for old in occupied))
     plan = {}
     for key, network in sorted(requested.items()):
@@ -107,6 +112,50 @@ def ipv4_subnets(row):
     for config in row.get("IPAM", {}).get("Config") or []:
         if "Subnet" in config and (subnet := ip_network(config["Subnet"])).version == 4:
             yield subnet
+
+
+def occupied_subnets(live, daemon, directory=PLANS):
+    """运行中网络和同一 Docker 的历史保留都占容量。跨守护进程的保留不影响本机。"""
+    occupied = [block for row in live.values() for block in ipv4_subnets(row)]
+    for existing in directory.glob("*.private.json"):
+        previous = load(existing)
+        if previous["docker_daemon_id"] == daemon:
+            occupied.extend(IPv4Network(row["subnet"]) for row in previous["networks"].values())
+    return occupied
+
+
+def available_subnets(pool, occupied):
+    """按实际重叠区间计数。合并重复记录和更窄的网段，避免枚举大私网内的所有 /27。"""
+    pool = private_pool(pool)
+    first, last = int(pool.network_address), int(pool.broadcast_address)
+    intervals = sorted(((max(int(block.network_address), first) - first) // 32,
+                        (min(int(block.broadcast_address), last) - first) // 32)
+                       for block in occupied if block.overlaps(pool))
+    unavailable, previous_end = 0, -1
+    for start, end in intervals:
+        unavailable += max(0, end - max(start, previous_end + 1) + 1)
+        previous_end = max(previous_end, end)
+    return pool.num_addresses // 32 - unavailable
+
+
+def local_docker_binding():
+    context_name = command(["context", "show"]).strip()
+    require(re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", context_name), "PHASE_DOCKER_CONTEXT_INVALID")
+    host = command(["context", "inspect", context_name, "--format", "{{.Endpoints.docker.Host}}"]).strip()
+    require(host.startswith("unix://"), "PHASE_LOCAL_DOCKER_REQUIRED")
+    context = ["--context", context_name]
+    return context, command([*context, "info", "--format", "{{.ID}}"]).strip()
+
+
+def observe_capacity(pool, needed):
+    """只读预检整个实验的地址容量。实际启动仍在文件锁内分配并验证网络。"""
+    require(type(needed) is int and needed > 0, "PHASE_NETWORK_CAPACITY_REQUEST_INVALID")
+    private_pool(pool)
+    context, daemon = local_docker_binding()
+    available = available_subnets(pool, occupied_subnets(live_networks(context), daemon))
+    return {"status": "PHASE_NETWORK_CAPACITY_AVAILABLE" if available >= needed else "PHASE_NETWORK_CAPACITY_INSUFFICIENT",
+            "pool": pool, "required_subnets": needed, "available_subnets": available, "subnet_prefix": 27,
+            "reserved_by_this_check": False}
 
 
 def verified_merge(original, merged, networks):
@@ -150,12 +199,7 @@ def reserve_plan(path, plan):
 
 def operate(project, pool, *, start):
     base, fingerprint = registered_spec(project)
-    context_name = command(["context", "show"]).strip()
-    require(re.fullmatch(r"[A-Za-z0-9_.-]{1,80}", context_name), "PHASE_DOCKER_CONTEXT_INVALID")
-    host = command(["context", "inspect", context_name, "--format", "{{.Endpoints.docker.Host}}"]).strip()
-    require(host.startswith("unix://"), "PHASE_LOCAL_DOCKER_REQUIRED")
-    context = ["--context", context_name]
-    daemon = command([*context, "info", "--format", "{{.ID}}"]).strip()
+    context, daemon = local_docker_binding()
     compose = [*context, "compose", "-f", str(base)]
     original = json.loads(command([*compose, "config", "--format", "json"]))
     requested = desired_networks(original)
@@ -172,12 +216,7 @@ def operate(project, pool, *, start):
             networks = plan["networks"]
         else:
             require(start and not any(row["name"] in live for row in requested.values()), "PHASE_NEW_NETWORK_PLAN_REQUIRED")
-            occupied = [block for row in live.values() for block in ipv4_subnets(row)]
-            for existing in PLANS.glob("*.private.json"):
-                previous = load(existing)
-                if previous["docker_daemon_id"] == daemon:
-                    occupied.extend(IPv4Network(row["subnet"]) for row in previous["networks"].values())
-            networks = assign_subnets(pool, requested, occupied)
+            networks = assign_subnets(pool, requested, occupied_subnets(live, daemon))
             # 原子留下网段身份，再让 Compose 创建资源。失败重试沿用同一份分配。
             reserve_plan(path, {**identity, "networks": networks})
         pool_network = IPv4Network(pool, strict=True)
@@ -199,11 +238,18 @@ def operate(project, pool, *, start):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("up", "status"))
-    parser.add_argument("--project", required=True)
+    parser.add_argument("action", choices=("up", "status", "capacity"))
+    parser.add_argument("--project")
     parser.add_argument("--pool", required=True)
+    parser.add_argument("--required-subnets", type=int)
     args = parser.parse_args()
     try:
+        if args.action == "capacity":
+            require(args.project is None, "PHASE_NETWORK_CAPACITY_REQUEST_INVALID")
+            result = observe_capacity(args.pool, args.required_subnets)
+            print(json.dumps(result))
+            return 0 if result["status"] == "PHASE_NETWORK_CAPACITY_AVAILABLE" else 2
+        require(args.project is not None and args.required_subnets is None, "PHASE_NETWORK_PROJECT_INVALID")
         print(json.dumps(operate(args.project, args.pool, start=args.action == "up")))
     except (EvidenceError, OSError, ValueError, KeyError, TypeError) as error:
         print(json.dumps({"status": "INCOMPLETE", "error_code": getattr(error, "code", "PHASE_NETWORK_STATE_INVALID")}))
@@ -211,4 +257,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
