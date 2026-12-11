@@ -33,8 +33,8 @@ function changedGuardLine(rows: Json[], marker: Json, scope: string): number | u
   if (scopes.length === 1 && guards.length === 1) return line;
 }
 
-/** 只处理复核基线到候选的单行条件变化。更复杂的控制流交给普通源码调查。 */
-function singleCommercialGuardChange(structure: Material, bundle: ReleaseBundle, scope = "_assess") {
+/** 受信两侧结构须与完整源码和已复核基线同一身份。只在行数一致时配对行坐标。 */
+function alignedCommercialSources(structure: Material, bundle: ReleaseBundle) {
   const entrypoint = capabilityContract.entrypoint as Json;
   const change = bundle.changes[0];
   if (bundle.changes.length !== 1 || change?.source_structure_material_ref !== structure.material_ref ||
@@ -48,16 +48,88 @@ function singleCommercialGuardChange(structure: Material, bundle: ReleaseBundle,
   const reviewed = matchingCheckBaselineReview(bundle, baseline, capabilityContract, commercialBaselineReview);
   if (baseline.sha256 !== (reviewed?.source_sha256 ?? capabilityContract.source_sha256) ||
       sha(baseline.content) !== baseline.sha256 || sha(candidate.content) !== candidate.sha256) return;
-  const structureSides = comparedSource(structure);
+  const sides = comparedSource(structure);
+  const originalLines = baseline.content.split("\n"), changedLines = candidate.content.split("\n");
+  if (!sides || originalLines.length !== changedLines.length) return;
+  return { ...sides, originalLines, changedLines };
+}
+
+/** 只处理复核基线到候选的单行条件变化。更复杂的控制流交给普通源码调查。 */
+function singleCommercialGuardChange(structure: Material, bundle: ReleaseBundle, scope = "_assess") {
+  const structureSides = alignedCommercialSources(structure,bundle);
   if (!structureSides) return;
   const line = changedGuardLine(structureSides.base, structureSides.baseMarker, scope);
   if (!line || changedGuardLine(structureSides.head, structureSides.headMarker, scope) !== line) return;
 
-  const originalLines = baseline.content.split("\n"), changedLines = candidate.content.split("\n");
-  if (originalLines.length !== changedLines.length ||
-      !originalLines.every((text, index) => index === line - 1 || text === changedLines[index])) return;
+  const {originalLines,changedLines}=structureSides;
+  if (!originalLines.every((text, index) => index === line - 1 || text === changedLines[index])) return;
   return { line, originalLines, baselineGuard: originalLines[line - 1]!, candidateGuard: changedLines[line - 1]!,
     baselineStructure: structureSides.base };
+}
+
+const paymentStatusInput = "commercial_source.payment.status";
+const paymentTerm = /^(\s+and payment\.get\("status"\)) (==|in) (\{"[A-Z][A-Z0-9_]*"(?:,\s*"[A-Z][A-Z0-9_]*")*\}|"[A-Z][A-Z0-9_]*")( and .+)$/;
+const windowChain = 'within_window=0 <= elapsed <= terms["window_seconds"],';
+const windowConjunction = 'within_window=(0 <= elapsed and elapsed <= terms["window_seconds"]),';
+
+function stringEnum(literals: string): Set<string> {
+  return new Set([...literals.matchAll(/"([A-Z][A-Z0-9_]*)"/g)].map(match => match[1]!));
+}
+
+/**
+ * investigatedCapabilityImpacts 在结构全部被读后调用本函数。复核完整原件找到付款
+ * 分支的主工况与稳定对照，供首个实验选择。窗口比较仅接受已校准的等价改写；
+ * 有额外行为变化时交回普通调查。分支推导不产生候选运行结果。
+ */
+export function paymentStatusMembershipImpact(structure: Material, bundle: ReleaseBundle): Json | undefined {
+  const source = alignedCommercialSources(structure, bundle);
+  if (!source || source.baseMarker.changes_truncated !== false || source.headMarker.changes_truncated !== false) return;
+  const { originalLines, changedLines } = source;
+  const changes = originalLines.flatMap((before, index) => before === changedLines[index] ? [] :
+    [{ before, after: changedLines[index]!, line: index + 1 }]);
+  // elapsed 已在同一函数内计算，两个比较仅重写短路形式，仍保持原边界及操作数。
+  const equivalents = changes.filter(({ before, after }) =>
+    before.includes(windowChain) && before.replace(windowChain, windowConjunction) === after ||
+    before.includes(windowConjunction) && before.replace(windowConjunction, windowChain) === after);
+  const effective = changes.filter(row => !equivalents.includes(row));
+  if (effective.length !== 1 || equivalents.length > 1) return;
+
+  const payment = effective[0]!;
+  const before = paymentTerm.exec(payment.before), after = paymentTerm.exec(payment.after);
+  if (!before || !after || before[1] !== after[1] || before[4] !== after[4] ||
+      [before, after].some(term => (term[2] === "in") !== term[3]!.startsWith("{"))) return;
+  const { line } = payment;
+  const appendIndex = originalLines.indexOf('        missing.append("SIMULATED_PAYMENT_FACT")', line);
+  if (appendIndex < line || appendIndex > line + 5 || originalLines[appendIndex + 1] !== '    else:' ||
+      originalLines[appendIndex + 2] !== '        result.update(billing_paid=True, payment_simulated=True)' ||
+      ![source.base, source.head].every(side => side.some(row =>
+        row.scope === "_assess" && Number(row.start_line) < line && Number(row.end_line) >= appendIndex + 3 &&
+        equivalents.every(change => Number(row.start_line) < change.line && change.line < Number(row.end_line))))) return;
+
+  const allowedBefore = stringEnum(before[3]!), allowedAfter = stringEnum(after[3]!);
+  const domain = (capabilityContract.inputs as Json[]).find(row => row.name === paymentStatusInput)?.enum as string[] | undefined;
+  const main = domain?.filter(value => allowedBefore.has(value) !== allowedAfter.has(value)) ?? [];
+  const control = domain?.filter(value => allowedBefore.has(value) && allowedAfter.has(value)) ?? [];
+  if (!main.length || !control.length) return;
+  return {
+    kind: "PAYMENT_STATUS_MEMBERSHIP_CONTRAST", scope: "_assess", requirement_ref: "R4", line,
+    observation_field: "decision.billing_paid", sole_changed_operation: true, authority: "READ_SOURCE_SYNTAX_ONLY",
+    business_outcome_observed: false, source_body_recallable: true,
+    equivalent_changes: equivalents.map(change => ({ requirement_ref: "R2", field: "decision.within_window",
+      line: change.line, scope: "Same bounds and comparison operands for the refund window." })),
+    plan_input_contrast: {
+      input_name: paymentStatusInput, distinguishing_values: main, stable_control_values: control,
+      observation_fields: ["decision.billing_paid", "decision.missing_evidence"],
+      observation_member_enums: missingEvidenceVocabulary(originalLines), preserve_fixture_defaults: true,
+      prerequisite: "Keep the invoice, amount, currency, paid_at and original application fixed.",
+      source_branch: {
+        changed_term_by_input: [...main, ...control].map(value => ({ input_value: value,
+          baseline_status_allowed: allowedBefore.has(value), candidate_status_allowed: allowedAfter.has(value) })),
+        missing_fact_line: appendIndex + 1,
+        direct_observation: "The original payment check leaves billing_paid unset and records SIMULATED_PAYMENT_FACT when its conditions fail.",
+      },
+    },
+  };
 }
 
 /** `!= "X"` 和 `not in {"X"}` 具有相同的枚举拒绝语义。只找发生变化的取值和两版都允许的对照。 */
@@ -65,8 +137,7 @@ function enumGuardContrast(change: NonNullable<ReturnType<typeof singleCommercia
   const base = enumRejectionTerm.exec(change.baselineGuard), head = enumRejectionTerm.exec(change.candidateGuard);
   if (!base || !head || base[1] !== head[1] || base[1]!.trim() !== "if " + operand || base[4] !== head[4] ||
       [base, head].some(parts => (parts[2] === "not in") !== parts[3]!.startsWith("{"))) return;
-  const literals = (part: string) => [...part.matchAll(/"([A-Z][A-Z0-9_]*)"/g)].map(match => match[1]!);
-  const before = new Set(literals(base[3]!)), after = new Set(literals(head[3]!));
+  const before = stringEnum(base[3]!), after = stringEnum(head[3]!);
   const domain = (capabilityContract.inputs as Json[]).find(row => row.name === input)?.enum as string[] | undefined;
   const affected = [...new Set([...before, ...after])].filter(value => before.has(value) !== after.has(value));
   if (domain && affected.length) return { before, after, affected, distinguishing: domain.filter(value => affected.includes(value)),

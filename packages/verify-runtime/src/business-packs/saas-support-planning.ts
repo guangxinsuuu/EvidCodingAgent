@@ -9,7 +9,7 @@ import { requireThat, sha, type Json } from "../types.js";
 import { capabilityContract, commercialBaselineReview, phaseContract } from "./saas-support-contracts.js";
 import { phaseUsageInputsView } from "./saas-support-phase-fixtures.js";
 import { usageClaimEndpointImpact,usageCoverageReturnImpact,usageZeroPeriodGuardImpact } from "./saas-usage-source-impact.js";
-import { contractBooleanGuardImpact, coverageStatusMembershipImpact, invoiceKindMembershipImpact, reconciliationGuardImpact } from "./saas-commercial-source-impact.js";
+import { contractBooleanGuardImpact, coverageStatusMembershipImpact, invoiceKindMembershipImpact, paymentStatusMembershipImpact, reconciliationGuardImpact } from "./saas-commercial-source-impact.js";
 import { comparedSource } from "../source-structure-sides.js";
 import { saasPostReevaluationPlanning } from "./saas-post-reevaluation-planning.js";
 
@@ -86,7 +86,7 @@ export const saasSupportPlanning = new PlanningCapabilityRegistry([
     },
     describeSourceImpact(structure,bundle){
       const guard=invoiceKindMembershipImpact(structure,bundle)??contractBooleanGuardImpact(structure,bundle)??
-        reconciliationGuardImpact(structure,bundle)??coverageStatusMembershipImpact(structure,bundle);
+        reconciliationGuardImpact(structure,bundle)??coverageStatusMembershipImpact(structure,bundle)??paymentStatusMembershipImpact(structure,bundle);
       if(guard)return guard;
       const period=usageZeroPeriodGuardImpact(structure);
       if(period)return {...period,...(fixedNativePeriod()?{known_contrast_limit:{kind:"INPUT_FIELD_MISSING",

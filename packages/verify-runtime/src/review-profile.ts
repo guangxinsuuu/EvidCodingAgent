@@ -714,9 +714,10 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
       // 一个问题需要一条优先核对的规则。其他适用要求仍可列在外层，保留为之后的调查范围。
       const payload=branch.then.properties.payload, fields=payload.properties as Json;
       if(eligibleRules.length>1){
-        // 导航只影响合法选项的顺序，不能把相邻适用规则移出 Schema 或跳过后续原件读取。
+        // 未证实的导航只排序。已读原件确立唯一可执行主观察时，新方向须和选测门禁一致。
         const suggested=new Set(capabilityRuleNavigation(bundle,eligibleRules).map(row=>row.requirement_ref));
-        fields.focus_requirement_ref={type:"string",enum:[
+        const focus = investigationReadingFocus(bundle, state, grounded);
+        fields.focus_requirement_ref={type:"string",enum: focus.direction_requirement_refs ?? [
           ...eligibleRules.filter(ref=>suggested.has(ref)),...eligibleRules.filter(ref=>!suggested.has(ref))]};
         // 当前问题已经由 decision_frame 精确指明。让模型重复该 ID 会把合法问题
         // 写成另一份自然语言而被接收端拒绝。原账本格式在展开时仍保留 focus。
@@ -979,6 +980,11 @@ export function reviewProposalError(bundle: ReleaseBundle, state: RunState, p: R
       frame.outcome_branches.some(b => !actions.includes(b.next_action))) return "OUTCOME_BRANCHES_INVALID";
   if (p.action_kind === "UPDATE_DIRECTION" && (!p.hypothesis_updates.length ||
       !p.hypothesis_updates.some(h => h.evidence_refs.some(ref => bundle.changes.some(c => c.diff_material_ref === ref))))) return "CHANGE_IMPACT_GROUNDING_REQUIRED";
+  if (p.action_kind === "UPDATE_DIRECTION" && capabilityFirst(state)) {
+    const requiredFocus = investigationReadingFocus(bundle, state, grounded).direction_requirement_refs;
+    if (Array.isArray(requiredFocus) && !requiredFocus.includes(p.payload.focus_requirement_ref))
+      return "DIRECTION_DIRECT_OBSERVATION_REQUIRED";
+  }
   if(p.action_kind==="UPDATE_DIRECTION"&&p.payload.focus_requirement_ref!==undefined){
     const focused=p.payload.focus_requirement_ref;
     const question=frame.unresolved_questions.find(q=>q.id===frame.selected_question_id)!;

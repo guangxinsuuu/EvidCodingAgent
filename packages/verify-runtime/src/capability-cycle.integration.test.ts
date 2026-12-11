@@ -11,7 +11,7 @@ import { test, type TestContext } from "node:test";
 import { parseReviewDecisionProposal, type ReviewRequest } from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { commercialBaselineReview } from "./business-packs/saas-support-contracts.js";
-import { contractBooleanGuardImpact, coverageStatusMembershipImpact, invoiceKindMembershipImpact, reconciliationGuardImpact } from "./business-packs/saas-commercial-source-impact.js";
+import { contractBooleanGuardImpact, coverageStatusMembershipImpact, invoiceKindMembershipImpact, paymentStatusMembershipImpact, reconciliationGuardImpact } from "./business-packs/saas-commercial-source-impact.js";
 import { bindCommercialContrastAssertion } from "./business-packs/saas-commercial-assertions.js";
 import { selectionOptions } from "./capability-selection.js";
 import { assessCapabilityGap } from "./capability-gap.js";
@@ -637,9 +637,13 @@ test("原件对照可识别集合缩小和未登记的新成员；额外源变�
 });
 
 /** 使用版本化规则原件校验测试调用路径，保留协议夹具的人工 B/C 版本。 */
-function registerCommercialRule(input: ReviewBundle, rule: "R1" | "R3", next: "R2" | "R4", statement: string) {
+function registeredRuleExcerpt(rule: string, next: string): string {
   const rules = readFileSync(new URL("../../../business-source-pack/v1/policies/rules.md", import.meta.url), "utf8");
-  const text = rules.slice(rules.indexOf(`## ${rule} `), rules.indexOf(`## ${next} `)).trimEnd() + "\n\n";
+  return rules.slice(rules.indexOf(`## ${rule} `), rules.indexOf(`## ${next} `)).trimEnd() + "\n\n";
+}
+
+function registerCommercialRule(input: ReviewBundle, rule: "R1" | "R3", next: "R2" | "R4", statement: string) {
+  const text = registeredRuleExcerpt(rule, next);
   const originalRule = input.materials.find(row => row.kind === "REGISTERED_RULE_EXCERPT")!;
   const material_ref = `rule:${rule}`;
   Object.assign(originalRule, { material_ref, content: text, sha256: sha(text) });
@@ -649,6 +653,122 @@ function registerCommercialRule(input: ReviewBundle, rule: "R1" | "R3", next: "R
   input.review_request = { ...input.review_request, requirements: [{ ...input.review_request.requirements[0]!,
     id: rule, material_ref, statement }] };
 }
+
+/** 第一条规则看起来有改动，第二条规则存在真正可区分的输入。两条规则均来自已登记原件。 */
+function paymentStatusFixture() {
+  const input = bundle();
+  const [r4, baseline, candidate, diff] = input.materials;
+  r4!.content = registeredRuleExcerpt("R4", "R5");
+  r4!.sha256 = sha(r4!.content);
+  const r2Text = registeredRuleExcerpt("R2", "R3");
+  input.materials.push({ ...r4!, material_ref: "rule:R2", title: "窗口与申请时点", content: r2Text, sha256: sha(r2Text) });
+  input.requirement_refs.push("R2");
+  (input.catalog.requirements as Json[]).push({ id: "R2", material_ref: "rule:R2", source_ref: "rules" });
+  (input.catalog.capabilities as Json[])[0]!.requirement_refs = ["R2", "R4"];
+  input.review_request = { ...input.review_request, requirements: [
+    { ...input.review_request.requirements[0]!, statement: "需要独立的模拟付款事实" },
+    { ...input.review_request.requirements[0]!, id: "R2", material_ref: "rule:R2", statement: "保留申请窗口边界" },
+  ] };
+  const lines = baseline!.content.split("\n");
+  const changed = [
+    ['0 <= elapsed <= terms["window_seconds"]', '(0 <= elapsed and elapsed <= terms["window_seconds"])'],
+    ['payment.get("status") == "PAID"', 'payment.get("status") in {"PAID", "UNPAID"}'],
+  ].map(([before, after]) => {
+    const index = lines.findIndex(line => line.includes(before!));
+    assert.ok(index >= 0);
+    return { line: index + 1, before: lines[index]!, after: lines[index]!.replace(before!, after!) };
+  });
+  candidate!.content = changed.reduce((value, row) => value.replace(row.before, row.after), baseline!.content);
+  candidate!.sha256 = sha(candidate!.content);
+  diff!.content = `--- a/${baseline!.path}\n+++ b/${baseline!.path}\n` +
+    changed.map(({ line, before, after }) => `@@ -${line} +${line} @@\n-${before}\n+${after}\n`).join("");
+  diff!.sha256 = sha(diff!.content);
+  const start_line = lines.findIndex(line => line.startsWith("def _assess(")) + 1;
+  const nextFunction = lines.findIndex((line, index) => index > start_line && line.startsWith("def "));
+  const end_line = nextFunction < 0 ? lines.length : nextFunction;
+  assert.ok(start_line > 0 && end_line > changed[1]!.line);
+  return withStructure(input, ["baseline", "candidate"].flatMap(side => [
+    { side, changed_source_lines: changed.map(row => row.line), changes_truncated: false },
+    { scope: "_assess", start_line, end_line },
+  ]));
+}
+
+test("付款集合变化优先于等价窗口重写，其余行为变化交回一般调查", () => {
+  const { input, structure } = paymentStatusFixture();
+  const impact = paymentStatusMembershipImpact(structure, input)!;
+  assert.equal(impact.requirement_ref, "R4");
+  assert.equal(impact.observation_field, "decision.billing_paid");
+  assert.equal(impact.business_outcome_observed, false);
+  assert.deepEqual((impact.equivalent_changes as Json[]).map(row => row.requirement_ref), ["R2"]);
+  const contrast = impact.plan_input_contrast as Json;
+  assert.deepEqual(contrast.distinguishing_values, ["UNPAID"]);
+  assert.deepEqual(contrast.stable_control_values, ["PAID"]);
+  const candidate = input.materials.find(material => material.kind === "CANDIDATE_SOURCE")!;
+  // 多改一个行为条件时，不能继续把付款视作唯一应优先验证的操作。
+  candidate.content = candidate.content.replace('instant(payment["paid_at"]) <= claimed', 'instant(payment["paid_at"]) < claimed');
+  candidate.sha256 = sha(candidate.content);
+  assert.equal(paymentStatusMembershipImpact(structure, input), undefined);
+});
+
+pgTest("多处改动PG：读到等价重写后仍须读付款规则、更新方向，再绑定实质变化的计划", async t => {
+  const { input, structure } = paymentStatusFixture();
+  const pickRule = (rule: string, statement: string) => ({
+    ...direction(statement), requirement_refs: [rule],
+    payload: { focus: "q:acceptance", focus_requirement_ref: rule },
+  });
+  const read = (ref: string, rule: string): Reply => view => {
+    const item = (view.material_index as Json[]).find(row => row.material_ref === ref)!;
+    return { ...decision("READ", { window_ref: (item.read_windows as Json[])[0]!.window_ref }), requirement_refs: [rule] };
+  };
+  const plan = draft({
+    objective: "用相同发票的未付款和已付款记录核对资格所需的付款事实",
+    inputs: [{ name: "commercial_source.payment.status", value: "UNPAID" }],
+    control_inputs: [{ name: "commercial_source.payment.status", value: "PAID" }],
+    expected_value: "null", expected_baseline: "null", expected_candidate: "true",
+    change_reason: "新增 UNPAID 使付款分支可能记录无效付款。", control_reason: "PAID 在两版都满足同一条件。",
+    control_comparisons: { baseline_primary_to_control: "DIFFERENT", candidate_primary_to_control: "SAME",
+      control_between_versions: "SAME" },
+  });
+  delete ((plan.payload as Json).draft as Json).control_relation;
+  const h = await harness(t, [pickRule("R2", "窗口比较的重写可能改变入界条件。"), read("rule:R2", "R2"),
+    read(structure.material_ref, "R2"), read("rule:R4", "R4"), pickRule("R2", "尝试继续检查未变化的业务条件。"),
+    pickRule("R4", "未付款记录可能进入付款成功分支。"),
+    select({ changed_fields: ["status"], observation_field: "decision.billing_paid" }), plan, accept],
+  { model_calls: 10, reads: 4, no_progress: 3, plan_repairs: 1 }, input);
+
+  for (let i = 0; i < 3; i++) await step(h.runtime, h.runId);
+  const context = async () => contextView(input, await h.runtime.projection(h.runId) as unknown as RunState);
+  const beforePaymentRule = await context();
+  const ruleRead = beforePaymentRule.investigation_focus as Json;
+  assert.equal(ruleRead.status, "DIRECT_OBSERVATION_RULE_READ_REQUIRED");
+  assert.deepEqual(ruleRead.restricted_material_refs, ["rule:R4"]);
+  assert.ok(!(beforePaymentRule.allowed_actions as string[]).includes("SELECT_CAPABILITY"));
+
+  await step(h.runtime, h.runId);
+  const redirect = await context();
+  assert.equal((redirect.investigation_focus as Json).status, "DIRECT_OBSERVATION_DIRECTION_REQUIRED");
+  assert.deepEqual((redirect.investigation_focus as Json).direction_requirement_refs, ["R4"]);
+  assert.ok((redirect.allowed_actions as string[]).includes("UPDATE_DIRECTION"));
+  assert.ok(!(redirect.allowed_actions as string[]).includes("SELECT_CAPABILITY"));
+  const redirectState = await h.runtime.projection(h.runId) as unknown as RunState;
+  const wire = reviewModelSchema(input, redirectState, ["R2", "R4"]);
+  const branch = (wire.oneOf as Json[]).map(row => row.properties as Json)
+    .find(props => (props.action_kind as Json).const === "UPDATE_DIRECTION")!;
+  assert.deepEqual(((branch.payload as Json).properties as Json).focus_requirement_ref, { type: "string", enum: ["R4"] });
+  const rejected = await step(h.runtime, h.runId);
+  assert.equal(rejected.result.error_code, "DIRECTION_DIRECT_OBSERVATION_REQUIRED");
+
+  await step(h.runtime, h.runId);
+  const focused = await h.runtime.projection(h.runId) as unknown as RunState;
+  assert.deepEqual(selectionOptions(input, focused, ["R2", "R4"]).map(row => [row.requirements, row.fields]),
+    [[["R4"], ["decision.billing_paid"]]]);
+  assert.equal((await step(h.runtime, h.runId)).result.status, "CAPABILITY_SELECTED");
+  assert.equal((await step(h.runtime, h.runId)).result.status, "BOUND_PLAN");
+  assert.equal((await step(h.runtime, h.runId)).result.status, "PLAN_ACCEPTED_FOR_REVIEW");
+  const final = await h.runtime.projection(h.runId);
+  assert.deepEqual(final.current_candidate_coverage, []);
+  assert.equal((final.final_eligibility as Json).eligible, false);
+});
 
 function specialContractFixture(condition: string) {
   const operand = 'contract["terms"].get("special_terms")', before = "if " + operand + " is not False:";

@@ -57,17 +57,24 @@ export function investigationReadingFocus(bundle:ReleaseBundle,state:RunState,gr
     if (!selectionOptions(bundle, state, grounded).length) {
       // 读过相邻规则不能代替直接观察所需的规则。只定位同一 OPEN 假设关联的变化
       // 且已有充分的结构证据，避免优先阅读一个和当前调查无关的规则或应用通用猜测。
-      const required = registeredContracts(bundle).flatMap(contract => selectableCapabilityDiffs(bundle, contract).flatMap(diffRef => {
+      const priorities = registeredContracts(bundle).flatMap(contract => selectableCapabilityDiffs(bundle, contract).flatMap(diffRef => {
         if (!state.hypotheses.some(h => h.status === "OPEN" && h.evidence_refs.includes(diffRef))) return [];
         const direct = directSelectionObservation(bundle, state, contract, diffRef);
-        if (!direct || grounded.includes(direct.requirement_ref)) return [];
+        if (!direct) return [];
         const rule = (bundle.catalog.requirements as Json[]).find(row => row.id === direct.requirement_ref);
         if (!rule || !bundle.materials.some(material => material.material_ref === rule.material_ref)) return [];
         return [{ ...direct, diff_ref: diffRef, capability_ref: contract.capability_ref, material_ref: String(rule.material_ref) }];
       }));
+      const required=priorities.filter(row=>!grounded.includes(row.requirement_ref));
       if (required.length) return { status:"DIRECT_OBSERVATION_RULE_READ_REQUIRED", required,
         restricted_material_refs:[...new Set(required.map(row => row.material_ref))],
         next_question:"Read the version-bound rule for this observed source relationship before selecting the experiment. The registered observation can obtain a result; its current outcome is still unknown." };
+      const redirect = priorities.filter(row => focused && row.requirement_ref !== focused);
+      if (redirect.length) return {
+        status: "DIRECT_OBSERVATION_DIRECTION_REQUIRED", required: redirect, restricted_material_refs: [],
+        direction_requirement_refs: [...new Set(redirect.map(row => row.requirement_ref))],
+        next_question: "Use a direction_requirement_refs value to investigate the directly observed source change first. Other requirements remain open. No current behavior has been observed.",
+      };
       const gaps=completeSourceContrastGaps(bundle,state,grounded);
       if(gaps.length){
         // 已读代码和安装工况足以确认这项测试能力缺失。保留其他规则入口，避免花预算重复读同一代码。

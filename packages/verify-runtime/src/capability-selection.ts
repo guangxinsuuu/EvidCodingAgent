@@ -245,7 +245,11 @@ function primarySourceImpact(bundle:ReleaseBundle,state:RunState,diffRef:string,
   if(matches.length!==1)return;
   const focus=matches[0] as PrimarySourceImpact;
   const entry=planningForBundle(bundle).forTask(bundle).find(row=>row.contract.capability_ref===focus.capability_ref);
-  return entry?.bindAssertion?.(bundle,focus.requirement_ref,focus.observation_field).status==="BOUND"?focus:undefined;
+  if(entry?.bindAssertion?.(bundle,focus.requirement_ref,focus.observation_field).status==="BOUND")return focus;
+  const contrast=sourceInputContrast(bundle,state,diffRef,focus.capability_ref);
+  // 这里定位应先阅读的规则。实际生成和接收断言仍由 sourceContrastAssertion 校验完整 READ。
+  if(contrast?.requirement_ref===focus.requirement_ref&&contrast.observation_fields.includes(focus.observation_field)&&
+     bindCommercialContrastAssertion(bundle,{...contrast,capability_ref:focus.capability_ref},focus.observation_field))return focus;
 }
 
 /**

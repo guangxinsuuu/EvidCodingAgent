@@ -3,15 +3,18 @@ import { digest, requireThat, sha, type Json, type ReleaseBundle } from "../type
 import { freezeInstalledContract } from "../planning-capability-registry.js";
 import { capabilityContract, capabilityContractDigest } from "./saas-support-contracts.js";
 
-const policies = ["commercial-special-contract.v1.json", "commercial-usage-reconciliation.v1.json"].map(filename => {
+const policies = ["commercial-special-contract.v1.json", "commercial-usage-reconciliation.v1.json",
+  "commercial-payment-status.v1.json"].map(filename => {
   const policy = freezeInstalledContract(JSON.parse(readFileSync(new URL(
     "../../../../protocols/verify-agent/assertions/" + filename, import.meta.url), "utf8")) as Json);
   const assertions = policy.assertions as Json[], primary = policy.primary_input as Json;
+  const input = (capabilityContract.inputs as Json[]).find(row => row.name===primary.name);
+  const primaryValueSupported = input?.type==="boolean" && ["true","false"].includes(String(primary.value)) ||
+    input?.type==="string" && Array.isArray(input.enum) && input.enum.includes(primary.value);
   requireThat(policy.schema_version === 1 && policy.authority_scope === "LOCAL_CALIBRATION" &&
     policy.capability_ref === capabilityContract.capability_ref && policy.capability_contract_digest === capabilityContractDigest &&
     typeof policy.rule_clause === "string" && policy.rule_clause.length > 0 &&
-    (capabilityContract.inputs as Json[]).some(input => input.name === primary.name && input.type === "boolean") &&
-    ["true", "false"].includes(String(primary.value)) && Array.isArray(assertions) && assertions.length > 0 &&
+    primaryValueSupported && Array.isArray(assertions) && assertions.length > 0 &&
     new Set(assertions.map(row => row.observation_field)).size === assertions.length &&
     assertions.every(row => {
       const { expected_value: expected, operator } = row;
