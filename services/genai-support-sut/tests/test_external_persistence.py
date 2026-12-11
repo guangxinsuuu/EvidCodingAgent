@@ -6,20 +6,29 @@
 """
 
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
+from contextlib import closing
 from copy import deepcopy
+from http.client import HTTPConnection
+import json
 import os
-from threading import Barrier, Event
+from socket import create_server
+from threading import Barrier, Event, Thread
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
 import psycopg
+from fastapi import FastAPI
 from psycopg.rows import dict_row
+import uvicorn
 
 from genai_support.business_tools import digest
 from genai_support.config import DEFAULT_FIXTURE_PATH
 from genai_support.fixtures import load_fixture_bundle
 from genai_support.integrations.persistence import ExternalSnapshotTools, IntegrationStore
+from genai_support.integrations.routes import mount_integration_routes
+from genai_support.integrations.workflow import DisputeService
 from genai_support.store import StoreError
 
 
@@ -304,6 +313,60 @@ class ExternalPersistenceTests(unittest.TestCase):
         self.assertEqual(self.store.operation(*operation)["job_id"], old, "普通提交重放须继续指向 J1")
         self.assertEqual(self.admit()["job_id"], old, "原 key 重试必须回原 Job")
         self.assertEqual(self.refresh(old, {**context, "usage": {"units": 999}})["job_id"], new["job_id"], "原刷新 key 不重新读事实")
+
+    def test_http_replay_returns_original_job_after_reevaluation_even_without_sources(self):
+        """真实路由 → DisputeService._submit → PostgreSQL 原操作。OIDC 和外部来源在测试边界替换。"""
+        body = {"tenant_id": self.tenant, "conversation_id": self.conversation, "invoice_id": self.command["invoice"],
+                "operation_key": self.command["key"]}
+        subject = self.command["subject"]
+        original = {**self.context, "commercial_source": {"source_revision": 11, "coverage": {"status": "OPEN"}}}
+        j1 = self.admit(request_sha=digest({**body, "subject": subject}), context=original)["job_id"]
+        j2 = self.refresh(j1, {**original, "commercial_source": {"source_revision": 12, "coverage": {"status": "SEALED"}}})
+        self.assertEqual(j2["assessment_status"], "REEVALUATED")
+        self.assertNotEqual(j2["job_id"], j1)
+        service = DisputeService(self.store, {
+            "chatwoot": {"base_url": "http://127.0.0.1:58101", "api_token": "test", "account_id": self.command["account"]},
+            "lago": {"base_url": "http://127.0.0.1:58102", "api_key": "test"},
+            "keycloak": {"issuer": "http://127.0.0.1:58103/realms/test", "client_id": "app", "client_secret": "test"},
+            "bindings": {"customers": [{"tenant_id": self.tenant, "chatwoot_account_id": self.command["account"],
+                         "chatwoot_contact_id": self.command["contact"], "allowed_subjects": [subject]}],
+                         "cases": [{"tenant_id": self.tenant, "conversation_id": self.conversation}]},
+        })
+        app = FastAPI()
+        mount_integration_routes(app, service)
+        headers = {"Authorization": "Bearer local-test-identity", "Content-Type": "application/json"}
+        identity = SimpleNamespace(subject=subject, tenant_ids=(self.tenant,))
+        server = uvicorn.Server(uvicorn.Config(app, log_level="warning", access_log=False, lifespan="off"))
+        # 原 key 已有受理回执。即使事实来源暂时无法读取，重放也只依赖原账本。
+        with patch.object(service, "authenticate", return_value=identity), \
+                patch.object(service, "_clients", side_effect=AssertionError("replay attempted live source reads")) as sources, \
+                create_server(("127.0.0.1", 0)) as listener:
+            # 使用被测镜像已有的 HTTP Server。测试不引入 httpx 或向外部平台发请求。
+            worker = Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+            worker.start()
+            try:
+                with closing(HTTPConnection("127.0.0.1", listener.getsockname()[1], timeout=6)) as client:
+                    client.request("POST", "/integrations/disputes", json.dumps(body), headers)
+                    response = client.getresponse()
+                    self.assertEqual(response.status, 202)
+                    self.assertEqual(json.load(response), {"job_id": j1, "reused": True}, "HTTP 重放必须返回 J1 的原受理回执")
+                    client.request("POST", "/integrations/disputes", json.dumps({**body, "invoice_id": "invoice-b"}), headers)
+                    conflict = client.getresponse()
+                    self.assertEqual((conflict.status, json.load(conflict)), (409, {"error_code": "OPERATION_KEY_CONFLICT"}))
+            finally:
+                server.should_exit = True
+                worker.join(6)
+            self.assertFalse(worker.is_alive(), "测试只回收本次启动的回环 HTTP 服务")
+            sources.assert_not_called()
+        self.assertEqual(self.count("support_jobs"), 2)
+        self.assertEqual(self.count("external_inputs"), 2)
+        snapshots = self.rows("SELECT context #>> '{commercial_source,coverage,status}' AS coverage "
+                              "FROM egap_support.external_inputs WHERE tenant_id=%s ORDER BY ticket_revision", (self.tenant,))
+        self.assertEqual([row["coverage"] for row in snapshots], ["OPEN", "SEALED"], "HTTP 读取后仍保留 J1 的原快照")
+        outbox = self.rows("SELECT count(*) AS n FROM egap_support.support_dispatch_outbox o "
+                           "JOIN egap_support.support_jobs j USING(job_id) WHERE j.tenant_id=%s", (self.tenant,))
+        self.assertEqual(outbox[0]["n"], 2)
+        self.assertEqual(self.count("external_request_keys"), 2)
 
     def test_refresh_without_new_facts_only_adds_operation_alias(self):
         old = self.admit()["job_id"]
