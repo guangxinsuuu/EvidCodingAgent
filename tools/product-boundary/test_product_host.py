@@ -5,8 +5,9 @@ from pathlib import Path
 from stat import S_IMODE
 import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import deployment
 import product
@@ -61,6 +62,26 @@ class BuildContextTests(unittest.TestCase):
             self.assertEqual(S_IMODE(directory.stat().st_mode), 0o755)
         self.assertEqual(S_IMODE(self.root.stat().st_mode), 0o700)
         self.assertEqual(S_IMODE((self.context / "src/genai_support/container_runtime.py").stat().st_mode), 0o644)
+
+    def test_clean_rebuild_uses_its_own_record_and_bypasses_cache(self):
+        commit = self.commit()
+        builds = self.root / "builds"
+        docker_reply = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+        docker = Mock(return_value=docker_reply)
+        with (patch.object(product, "BUILDS", builds), patch.object(deployment, "command", return_value="a" * 40),
+              patch.object(product, "subprocess", SimpleNamespace(run=docker)),
+              patch.object(product, "reconcile_build") as reconcile):
+            product.build(self.repo, commit)
+            product.build(self.repo, commit, no_cache=True)
+
+        first, second = (call.args[0] for call in docker.call_args_list)
+        self.assertEqual(first[:3], ["docker", "build", "--build-arg"])
+        self.assertEqual(second[:4], ["docker", "build", "--no-cache", "--build-arg"])
+        first_id, second_id = (call.args[0] for call in reconcile.call_args_list)
+        self.assertNotEqual(first_id, second_id)
+        records = [json.loads((builds / f"{identity}.json").read_text()) for identity in (first_id, second_id)]
+        self.assertEqual([record["cache_policy"] for record in records], ["REUSE_ALLOWED", "BYPASS"])
+        self.assertEqual([record["source"]["commit"] for record in records], [commit, commit])
 
     def test_committed_private_files_and_links_fail_closed(self):
         (self.repo / ".env").write_text("private sentinel")
