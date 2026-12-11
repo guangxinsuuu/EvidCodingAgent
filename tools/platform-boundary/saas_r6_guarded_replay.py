@@ -163,22 +163,28 @@ class GuardedReplayInstallation:
 
     def admit(self, *, activate_side=None):
         """首次准入检查两侧空态。资源有限时由受信操作员串行恢复已装配的专属部署。"""
-        def inspect_pair(fresh):
+        def inspect_pair():
             inspected = {}
             for side in SIDES:
                 if activate_side is not None:
                     activate_side(side)
-                inspected[side] = inspect_side(self.phase, side, fresh=fresh)
+                inspected[side] = inspect_side(self.phase, side, fresh=True)
             return inspected
 
         with experiment_locks(self.phase):
             review = self.current_plan()
             attempt = attempt_directory()
             qa = qa_identity(self.phase, attempt)
-            sides = inspect_pair(fresh=False)
+            # 冻结文件只确定原许可的查找身份。新许可必须现场复核同一部署与两侧空态；
+            # 已有许可只返回原记录，后续运行仍会逐步复核。两侧因此无需为查找身份多启动一轮。
+            sides = {}
+            for side in SIDES:
+                directory = Path(self.phase[side]["directory"])
+                sides[side] = {"basis": json.loads(read_private(directory / "candidate-binding.json"))["basis"],
+                               "seed": json.loads(read_private(directory / "native/seed.json"))}
             binding = self.pair_binding(review, sides, qa)
             if self.store.find_binding(binding) is None:
-                sides = inspect_pair(fresh=True)
+                sides = inspect_pair()
                 require(self.pair_binding(self.current_plan(), sides, qa) == binding, "R6_REPLAY_PERMIT_ADMISSION_DRIFT")
             permit = self.store.admit(binding, actor_ref=self.phase["actor_ref"], limits=self.phase["limits"],
                                       ttl_seconds=self.phase["ttl_seconds"])

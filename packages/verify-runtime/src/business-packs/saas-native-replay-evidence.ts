@@ -24,12 +24,16 @@ export function projectNativeReplayEvidence(body: Json, bundle: NativeReplayEvid
   const target = bundle.materials[0]!.provenance;
   const { readback_sha256: readback, ...comparison } = body;
   const sides = body.sides;
+  const guarded = body.scope === "GUARDED_NATIVE_TRIALS_FOR_ACCEPTED_PLAN";
+  const supportedOrigin = guarded ? /^[a-f0-9-]{36}$/.test(String(body.execution_permit_id)) &&
+    sha256.test(String(body.execution_permit_binding_sha256)) && body.executed_by_this_plan === true :
+    body.scope === "PREEXISTING_NATIVE_TRIALS_FOR_KNOWN_CASE_EVALUATION" && body.executed_by_this_plan === false;
   if (body.schema_version !== 1 || body.status !== "POST_REPLAY_PLAN_COMPARED_WITH_ORIGINALS" ||
-      body.scope !== "PREEXISTING_NATIVE_TRIALS_FOR_KNOWN_CASE_EVALUATION" ||
+      !supportedOrigin ||
       body.run_id !== target.historical_run_id || body.candidate_sha !== bundle.candidate_sha ||
       body.accepted_plan_binding_sha256 !== target.accepted_binding_sha256 ||
       readback !== target.evidence_sha256 || readback !== bundle.authorized_manifest.sha256 ||
-      digest(comparison) !== readback || !record(sides) || body.executed_by_this_plan !== false ||
+      digest(comparison) !== readback || !record(sides) ||
       body.final_eligible !== false || body.release_authorized !== false ||
       !Array.isArray(body.current_candidate_coverage) || body.current_candidate_coverage.length) return;
   const [baseline, candidate] = [sides.baseline, sides.candidate];
@@ -58,7 +62,8 @@ export function projectNativeReplayEvidence(body: Json, bundle: NativeReplayEvid
     baseline_sha:body.baseline_sha, candidate_sha:body.candidate_sha, observations:groups,
     before_reevaluation_control_preserved:preserved, scoped_counterexample:counterexample,
     forecast_matched:forecast, candidate_control_forecast_matched:body.candidate_control_forecast_matched,
-    evidence_sha256:readback, executed_by_this_plan:false };
+    evidence_sha256:readback, executed_by_this_plan:guarded,
+    ...(guarded?{execution_permit_id:body.execution_permit_id,execution_permit_binding_sha256:body.execution_permit_binding_sha256}:{}) };
 }
 
 /** 原件观察是权威，模型字段只表达它对同一组事实的理解。反馈禁止改写已读事实。 */

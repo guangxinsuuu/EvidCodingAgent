@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""将已接受的 R6 计划与同一 B/C 的既有原生回执对照，仅做只读评价。"""
+"""将已接受的 R6 计划与同一 B/C 的原生回执对照，仅做只读评价。"""
 from __future__ import annotations
 
 import argparse
@@ -117,9 +117,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     settings = json.loads(read_private(parser.parse_args().config, limit=16_384))
-    require(set(settings) == {"schema_version", "ledger_dsn_file", "plan", "trials"} and settings["schema_version"] == 1,
+    fields = {"schema_version", "ledger_dsn_file", "plan", "trials"}
+    require(set(settings) in (fields, fields | {"guarded_execution"}) and settings["schema_version"] == 1,
             "POST_REPLAY_COMPARISON_CONFIG_INVALID")
-    result = compare_plan(accepted_plan(Path(settings["ledger_dsn_file"]), settings["plan"]), settings["trials"])
+    approval = accepted_plan(Path(settings["ledger_dsn_file"]), settings["plan"])
+    result = compare_plan(approval, settings["trials"])
+    if "guarded_execution" in settings:
+        # 同一读取端口可以解释历史回执或本计划派发的原件。后者还须重建保护许可。
+        from saas_r6_guarded_replay_readback import bind_guarded_replay
+        result = bind_guarded_replay(result, approval, settings["trials"], settings["guarded_execution"])
     print(json.dumps({**result, "readback_sha256": digest(result)}))
 
 

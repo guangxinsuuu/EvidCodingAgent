@@ -145,6 +145,7 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
       }});
     const sources = [new URL(import.meta.url),new URL("evidence-mcp.js",import.meta.url),new URL("evidence-worker.js",import.meta.url),
       new URL("phase-result-launch-store.js",import.meta.url),reader,join(root,"tools/platform-boundary/saas_r6_post_reevaluation_originals.py"),
+      join(root,"tools/platform-boundary/saas_r6_guarded_replay_readback.py"),
       join(root,"services/verify-agent/src/verify_agent/graph.py"),join(root,"services/verify-agent/src/verify_agent/runtime_port.py")];
     const worker = evidenceReviewDigest(await Promise.all(sources.map(async path => sha(await readFile(path)))));
     const directory = join(root,"artifacts/native-replay-result-reviews",id);
