@@ -23,7 +23,7 @@ import { previewNativeR6Evidence, readNativeR6Audit } from "./native-evidence-pr
 import { previewGitHubNativePhaseResult, readGitHubNativePhaseResult } from "./native-phase-result.js";
 import { previewCurrentPhasePlan, readCurrentPhasePlanForQA } from "./phase-preview.js";
 import { createPhaseQAReader } from "./phase-qa-reader.js";
-import { createGitHubPhaseFindingReader, previewGitHubRepairDraft } from "./phase-result-finding.js";
+import { createGitHubPhaseFindingReader, previewGitHubRepairBrief, previewGitHubRepairDraft } from "./phase-result-finding.js";
 import { runGitHubPhaseResultReview } from "./phase-result-review.js";
 import {auditGitHubFinalChecks,auditGitHubFinalReservation,parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal,
   reconcileGitHubFinalPublication} from "./final-preview.js";
@@ -58,7 +58,10 @@ interface PhaseQAReaderGrantConfig {
   readonly pull_request: number;
   readonly token_file: string;
   readonly native_result?: { config_file: string; permit_id: string; permit_reader_dsn_file: string };
+  readonly native_repair?: { token_file: string; finding_ref: string };
 }
+
+const scopedFindingRef = /^finding:[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
 interface AppConfig {
   readonly app_id: string;
@@ -126,6 +129,10 @@ async function loadAppConfig(filename:string):Promise<AppConfig> {
       const projects = config.projects.filter(project => project.repository.repository_id === grant.repository_id && project.phase_planning);
       if (projects.length !== 1) return true;
       const result = grant.native_result;
+      const repair = grant.native_repair;
+      if (repair !== undefined && (!result || !repair || Object.keys(repair).length !== 2 ||
+          typeof repair.token_file !== "string" || !repair.token_file.trim() ||
+          typeof repair.finding_ref !== "string" || !scopedFindingRef.test(repair.finding_ref))) return true;
       return result !== undefined && (projects[0]!.product_id !== "evid-support" || !result || Object.keys(result).length !== 3 ||
         [result.config_file, result.permit_reader_dsn_file].some(value => typeof value !== "string" || !value.trim()) ||
         typeof result.permit_id !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(result.permit_id));
@@ -164,11 +171,12 @@ async function openPrCommand(configFile: string, selector: string) {
 }
 
 /** 预览共用登记仓库和只读 App 令牌，原生结果还需操作员提供固定许可和审计配置。 */
-async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"|"native-phase-result"|"native-repair-draft"="inputs") {
-  const readsNative = kind === "native-phase-result" || kind === "native-repair-draft";
+async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"|"native-phase-result"|"native-repair-draft"|"native-repair-brief"="inputs") {
+  const repair = kind === "native-repair-draft" || kind === "native-repair-brief";
+  const readsNative = kind === "native-phase-result" || repair;
   const argsValid=kind==="r6-evidence"?args.length===6&&args[4]==="--result-config"&&Boolean(args[5]):
-    readsNative ? (kind === "native-repair-draft" ? args.length === 12 && args[10] === "--finding-ref" &&
-      /^finding:[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(args[11] ?? "") : args.length === 10) &&
+    readsNative ? (repair ? args.length === 12 && args[10] === "--finding-ref" &&
+      scopedFindingRef.test(args[11] ?? "") : args.length === 10) &&
       args[4]==="--native-config"&&Boolean(args[5])&&
       args[6]==="--permit-id"&&Boolean(args[7])&&args[8]==="--permit-reader-dsn-file"&&Boolean(args[9]):
     args.length===4;
@@ -195,8 +203,8 @@ async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"|"native-
         const readPlan = () => readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, pullRequest);
         const readOriginal = () => readGitHubNativePhaseResult(resolve(args[5]!), args[7]!, resolve(args[9]!));
         // 草案只投影同一份当前证据和已登记 Finding，无修复授权副作用。
-        const result = kind === "native-repair-draft" ?
-          await previewGitHubRepairDraft(inbox, admission, assembler.scope, args[11]!, readPlan, readOriginal) :
+        const prepare = kind === "native-repair-brief" ? previewGitHubRepairBrief : previewGitHubRepairDraft;
+        const result = repair ? await prepare(inbox, admission, assembler.scope, args[11]!, readPlan, readOriginal) :
           await previewGitHubNativePhaseResult(readPlan, readOriginal);
         process.stdout.write(JSON.stringify(result)+"\n");
         return;
@@ -570,6 +578,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if(argv[0]==="preview-r6-evidence")return previewPr(argv.slice(1),"r6-evidence");
   if(argv[0]==="preview-native-phase-result")return previewPr(argv.slice(1),"native-phase-result");
   if (argv[0] === "preview-native-repair-draft") return previewPr(argv.slice(1), "native-repair-draft");
+  if (argv[0] === "preview-native-repair-brief") return previewPr(argv.slice(1), "native-repair-brief");
   if(argv[0]==="review-native-phase-result")return reviewNativePhaseResult(argv.slice(1));
   if(argv[0]==="r6-evidence-check")return nativeR6Check(argv.slice(1));
   if(argv[0]==="final-preview")return finalPreview(argv.slice(1));
@@ -647,12 +656,16 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         const { installation_id: installation, repository_id: repository } = project.repository;
         const readPlan = () => readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, grant.pull_request);
         const result = grant.native_result;
+        const repair = grant.native_repair;
         const readFinding = createGitHubPhaseFindingReader(inbox, admission, assembler.scope);
         // 安装方登记一份固定许可。读取结果使用单独端点，草案字节与已封存的审批身份保持稳定。
         qaGrants.push({ token: await privateText(configFile(grant.token_file)), async readDraft() {
           return (await readPlan()).draft;
         }, ...(result ? { readResult: () => previewGitHubNativePhaseResult(readPlan,
           () => readGitHubNativePhaseResult(configFile(result.config_file), result.permit_id, configFile(result.permit_reader_dsn_file)), readFinding) } : {}),
+        ...(result && repair ? { repair: { token: await privateText(configFile(repair.token_file)),
+          readBrief: () => previewGitHubRepairBrief(inbox, admission, assembler.scope, repair.finding_ref, readPlan,
+            () => readGitHubNativePhaseResult(configFile(result.config_file), result.permit_id, configFile(result.permit_reader_dsn_file))) } } : {}),
         async readAccess() {
           const before = await reviews.installationAccess(installation, repository);
           if (before.blocked) throw new GitHubAppError("GITHUB_QA_READER_ACCESS_DENIED", 403);

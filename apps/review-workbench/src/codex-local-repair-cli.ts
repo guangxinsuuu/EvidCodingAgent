@@ -10,6 +10,7 @@ import {readPhasePrivateFile} from "./phase-result-mcp.js";
 import {PHASE_WORKER_ROOT} from "./phase-result-worker.js";
 import {localRepairReservation,RepairApprovalStore,repairApprovalId,validateLocalRepairPolicy} from "./repair-approvals.js";
 import {exportPhaseRepairBrief,readLocalRepairProject} from "./repair-brief.js";
+import {loadGitHubRepairSource} from "./github-repair-source.js";
 import {reuseFrozenRepairRepository} from "./repair-candidate.js";
 import {saasFollowUpTicket} from "./repair-follow-up-custody.js";
 import {prepareLocalRepairRecheck} from "./repair-recheck.js";
@@ -25,7 +26,8 @@ type RepairConfig = {
   provider:LocalCodexConfig;workbench_dsn_file:string;
   source_checkout:string;attempt_root:string;policy:unknown;approval_id:string;continuation_of?:string;
 }&({schema_version:1;phase_worker_config_file:string;saas_repair_project_file?:string}|
-  {schema_version:2;repair_recheck_worker_config_file:string});
+  {schema_version:2;repair_recheck_worker_config_file:string}|
+  {schema_version:3;github_repair_source_file:string;github_original_phase_file?:string});
 
 /**
  * identify 只返回供 Workbench 登记的通道身份。run 从私有配置重装同一审阅对象，
@@ -38,12 +40,14 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
   const filename=path.resolve(argv[2]!),read=async(name:string)=>
     (await readPhasePrivateFile(path.resolve(path.dirname(filename),name),65536)).toString("utf8").trim();
   const config:RepairConfig=JSON.parse(await read(filename));
-  const followUp=config?.schema_version===2;
+  const followUp=config?.schema_version===2,github=config?.schema_version===3;
   const fields=["schema_version","provider",...(argv[0]==="identify"?[]:[
-    followUp?"repair_recheck_worker_config_file":"phase_worker_config_file","workbench_dsn_file","source_checkout","attempt_root","policy","approval_id",
-    ...(!followUp&&config?.saas_repair_project_file!==undefined?["saas_repair_project_file"]:[]),
-    ...(config?.continuation_of!==undefined?["continuation_of"]:[])])];
-  if(!exact(config,fields)||(config.schema_version!==1&&!followUp)||!exact(config.provider,["docker_binary","docker_socket","image_id","model",
+    github?"github_repair_source_file":followUp?"repair_recheck_worker_config_file":"phase_worker_config_file",
+    "workbench_dsn_file","source_checkout","attempt_root","policy","approval_id",
+    ...(github&&argv[0]==="prepare-recheck"?["github_original_phase_file"]:[]),
+    ...(config?.schema_version===1&&config.saas_repair_project_file!==undefined?["saas_repair_project_file"]:[]),
+    ...(!github&&config?.continuation_of!==undefined?["continuation_of"]:[])])];
+  if(!exact(config,fields)||(config.schema_version!==1&&!followUp&&!github)||!exact(config.provider,["docker_binary","docker_socket","image_id","model",
     ...(config.provider?.source_context!==undefined?["source_context"]:[])])||
     !exact(config.provider.model,["endpoint","name","digest","timeoutMs","maxOutputTokens",...(config.provider.model?.seed!==undefined?["seed"]:[])]))
     throw new Error("REPAIR_CODEX_CONFIG_INVALID");
@@ -67,16 +71,21 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
   const saasProjectFile=config.schema_version===1&&config.saas_repair_project_file!==undefined?
     resolveSource(config.saas_repair_project_file):undefined;
   const followUpFile=config.schema_version===2?resolveSource(config.repair_recheck_worker_config_file):undefined;
+  const githubSource=config.schema_version===3?await loadGitHubRepairSource(resolveSource(config.github_repair_source_file)):undefined;
   const currentFollowUp=()=>runLocalRepairRecheckReview(followUpFile!,"load-follow-up",new AbortController().signal);
   const workbench=new ReviewStore(dsn);
   try{
     const approvals=new RepairApprovalStore(workbench.pool);
     await approvals.migrate();
-    const id=await approvals.install(async()=>input?exportPhaseRepairBrief(input,policy.provider?.adapter,
+    const id=githubSource?await approvals.installGitHub(githubSource,policy,config.approval_id):
+      await approvals.install(async()=>input?exportPhaseRepairBrief(input,policy.provider?.adapter,
       saasProjectFile?await readLocalRepairProject(saasProjectFile):undefined):(await currentFollowUp()).brief,
       policy,config.approval_id,config.continuation_of);
     if(argv[0]==="prepare-recheck") {
       const reservation=localRepairReservation(approvals.executionObject(id));
+      const reviewed=approvals.executionObject(id).brief;
+      const githubPhase=config.schema_version===3?resolveSource(config.github_original_phase_file??""):undefined;
+      if(githubPhase)await readPhasePrivateFile(githubPhase,65536);
       const folder=path.join(config.attempt_root,reservation.attempt_id);
       const recheckRoot=path.join(folder,"independent-input");
       const recheck=await prepareLocalRepairRecheck(approvals,id,config.attempt_root,recheckRoot);
@@ -92,8 +101,9 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
         saasAdmission?(previous?saasFollowUpTicket:"LOCAL_LIVE_CODEX_SAAS_R6_RECHECK"):
         previous?"LOCAL_LIVE_CODEX_CALIBRATION_FOLLOW_UP":"LOCAL_LIVE_CODEX_CALIBRATION",
         subject:recheck.subject,subject_digest:recheck.subject_digest,verified_git_repository:recheck.repository,
-        original_phase_file:previous?.original_phase_file??input!.phaseConfigFile,
-        original_permit_id:previous?.original_permit_id??input!.permitId,
+        original_phase_file:githubPhase??previous?.original_phase_file??input!.phaseConfigFile,
+        original_permit_id:reviewed.authority==="GITHUB_SCOPED_VERIFICATION"?reviewed.github_origin.permit_id:
+          previous?.original_permit_id??input!.permitId,
         ...(invalidImage||saasAdmission||previous?{workbench_dsn_file:resolveSource(config.workbench_dsn_file)}:{}),
         ...(previous?{
           prior_recheck_ticket_file:previous.prior_recheck_ticket_file,

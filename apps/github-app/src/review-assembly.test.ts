@@ -35,6 +35,31 @@ const python = process.env["EGAP_GITHUB_TEST_ASSEMBLER_PYTHON"];
 const databaseUrl = process.env["EGAP_GITHUB_TEST_DATABASE_URL"];
 const graphPython = process.env["EGAP_GITHUB_TEST_GRAPH_PYTHON"];
 
+test("单 PR 修复端口独立验证凭据和请求路径", async t => {
+  const qaToken = randomBytes(32).toString("hex"), repairToken = randomBytes(32).toString("hex");
+  let reads = 0;
+  const grant = { token: qaToken, async readDraft(): Promise<never> { throw new Error("unexpected QA read"); },
+    async readAccess() { return { installation_id: "12", repository_id: "32", pull_request: 4 }; },
+    repair: { token: repairToken, async readBrief(): Promise<never> {
+      reads++;
+      throw new GitHubAppError("GITHUB_REPAIR_DRAFT_FINDING_NOT_CURRENT", 409);
+    } } };
+  assert.throws(() => createPhaseQAReader([{ ...grant, repair: { ...grant.repair, token: qaToken } }]), /TOKEN_INVALID/);
+  const api = createPhaseQAReader([grant]);
+  t.after(() => api.close());
+  const url = "/v1/scoped-phase-plan/repair";
+  const read = (path: string, token: string) => api.inject({ url: path, headers: { authorization: `Bearer ${token}` } });
+  assert.equal((await read(url, qaToken)).statusCode, 403);
+  assert.equal((await read("/v1/scoped-phase-plan/access", repairToken)).statusCode, 403);
+  assert.equal((await read(`${url}?pull_request=5`, repairToken)).statusCode, 400);
+  assert.equal(reads, 0);
+  const stale = await read(url, repairToken);
+  assert.equal(stale.statusCode, 409);
+  assert.equal(stale.headers["cache-control"], "no-store");
+  assert.deepEqual(stale.json(), { error_code: "GITHUB_REPAIR_DRAFT_FINDING_NOT_CURRENT" });
+  assert.equal(reads, 1);
+});
+
 const appProjects=[
   {product:"evid-support",pack:"saas-support",revision:"local-advisory.v5",repo:"33",url:"https://github.com/guangxinsuuu/EvidSupportSUT.git",
     file:"src/genai_support/integrations/persistence.py"},

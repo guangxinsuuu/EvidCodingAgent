@@ -5,7 +5,7 @@ import {importRepairCandidate} from "./repair-candidate.js";
 import type {PhaseRepairBrief} from "./repair-brief.js";
 
 /** 封存和只读对账使用同一份义务投影，C1 仍须保留 C0 的主实验与对照。 */
-export function retainedRepairObligation(brief:PhaseRepairBrief) {
+export function retainedRepairObligation(brief:Pick<PhaseRepairBrief,"finding"|"recheck">) {
   const result=brief.recheck;
   return {finding_ref:brief.finding.ref,basis_digest:brief.finding.basis_digest,requirement_ref:brief.finding.requirement_ref,
     obligation_ref:brief.finding.obligation_ref,original_plan_binding_digest:result.original_plan_binding_digest,
@@ -31,6 +31,7 @@ export async function prepareLocalRepairRecheck(store:RepairApprovalStore,approv
   const brief=review.brief;
   const subject={schema_version:brief.follow_up?2:1,kind:"LOCAL_REPAIR_RECHECK_SOURCE",...binding,project:brief.project,
     source:imported.source,provider_mode:settled.receipt.provider.execution_mode,original_review_run_id:brief.review_run_id,
+    ...(brief.authority==="GITHUB_SCOPED_VERIFICATION"?{github_origin:brief.github_origin,original_plan_run_id:brief.original_plan_run_id}:{}),
     ...(brief.follow_up?{prior_recheck:{review_bundle_digest:brief.review_bundle_digest,
       follow_up_brief_digest:brief.follow_up.brief_digest,
       evidence_digest:brief.follow_up.recurrence.evidence_digest,subject_digest:brief.follow_up.recurrence.subject_digest,

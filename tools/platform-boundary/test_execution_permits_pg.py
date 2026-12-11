@@ -122,6 +122,33 @@ class PermitPostgresTests(unittest.TestCase):
         self.store.revoke(self.id, actor_ref="lab:test")
         self.assertEqual(self.store.admit(self.binding, actor_ref="lab:test", limits=self.limits, ttl_seconds=300)["status"], "REVOKED")
 
+    def test_github_recheck_cannot_replace_pair_or_refill_budget_for_same_candidate_run(self):
+        from github_r6_repair_recheck import GitHubRepairRecheckPermits
+
+        # 两个请求都持有合法的新对象。同一张 C1 票仍只允许一个配对，重放继承原有效期。
+        store = GitHubRepairRecheckPermits(self.dsn, schema=self.schema)
+        left = deepcopy(self.binding)
+        left["run_id"] = str(uuid4())
+        left["baseline"]["experiment_id"] = "left_b"
+        left["candidate"]["experiment_id"] = "left_c"
+        right = deepcopy(left)
+        right["baseline"]["experiment_id"] = "right_b"
+        right["candidate"]["experiment_id"] = "right_c"
+
+        def admit(binding):
+            try:
+                permit = store.admit(binding, actor_ref="lab:test", limits=self.limits, ttl_seconds=300)
+                return binding, permit
+            except PermitError as error:
+                return binding, error.code
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(admit, (left, right)))
+        self.assertEqual([value for _, value in outcomes if isinstance(value, str)], ["GITHUB_R6_RECHECK_RUN_ALREADY_BOUND"])
+        [(winner, permit)] = [(binding, value) for binding, value in outcomes if isinstance(value, dict)]
+        replay = store.admit(winner, actor_ref="lab:test", limits=self.limits, ttl_seconds=900)
+        self.assertEqual((replay["id"], replay["expires_at"]), (permit["id"], permit["expires_at"]))
+
     def test_terminal_receipt_immutable_and_cross_scope_reconciliation_rejected(self):
         action = self.reserve()
         self.store.begin_dispatch(self.id, action["id"])

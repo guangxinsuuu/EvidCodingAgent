@@ -4,17 +4,29 @@ import {exportPhaseRepairBrief,readLocalRepairProject} from "./repair-brief.js";
 import {runLocalRepairRecheckReview} from "./repair-recheck-worker.js";
 import {validateLocalRepairPolicy,type RepairApprovalStore} from "./repair-approvals.js";
 import type {RepairResultReader} from "./repair-review-routes.js";
+import {loadGitHubRepairSource} from "./github-repair-source.js";
 
 /**
  * 私有 Workbench 配置 → 当前登记项目/原 QA → 待审对象。配置只指定已受信的
  * Phase Worker 文件、已完成的真实复验与既有会话身份。源和审批身份必须同租户。
  */
-export async function installLocalRepairReviews(store:RepairApprovalStore,entries:unknown,identities:LocalIdentity[],
+export async function installRepairReviews(store:RepairApprovalStore,entries:unknown,identities:LocalIdentity[],
   resultReaders?:Map<string,RepairResultReader>) {
   if(!Array.isArray(entries)||entries.length>16)throw new Error("REPAIR_REVIEW_INSTALLATION_INVALID");
   for(const raw of entries) {
     if(!raw||typeof raw!=="object"||Array.isArray(raw)||!Object.hasOwn(raw,"policy"))
       throw new Error("REPAIR_REVIEW_INSTALLATION_INVALID");
+    if(Object.hasOwn(raw,"github_repair_source_file")) {
+      const filename:unknown=raw.github_repair_source_file;
+      if(Object.keys(raw).length!==2||typeof filename!=="string"||!filename.trim()||filename.length>1024)
+        throw new Error("GITHUB_REPAIR_REVIEW_INSTALLATION_INVALID");
+      const source=await loadGitHubRepairSource(filename),policy=validateLocalRepairPolicy(raw.policy);
+      // 源文件固定 PR 修复对象。运行配置单独从同租户登录身份里指定真正有决定权的源码负责人。
+      if(!identities.some(({actor})=>actor.id===policy.approver_actor_id&&actor.tenant_id===source.tenant_id&&actor.role==="SOURCE"))
+        throw new Error("REPAIR_APPROVER_NOT_REGISTERED");
+      await store.installGitHub(source,policy);
+      continue;
+    }
     const followUp=Object.hasOwn(raw,"repair_recheck_worker_config");
     const continuation:unknown=raw.continuation_of;
     const hasContinuation=Object.hasOwn(raw,"continuation_of");

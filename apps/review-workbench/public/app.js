@@ -378,7 +378,8 @@ function repairReviewControls(view) {
     : view.decision_record.decision === 'APPROVED' && !view.revocation_record ? [['撤销修复授权', 'revoke', undefined, true]] : [];
   return scopedReviewControls({prefix: REPAIR_PENDING_PREFIX, id: view.approval_id, endpoint: `/repair-approvals/${view.approval_id}`,
     route: `#/repairs/${view.approval_id}`, digestField: 'reviewed_object_digest', reviewDigest: view.reviewed_object_digest,
-    receiptId: 'approval_id', decisions, expectedVersion: view.version, maxLength: 1500});
+    receiptId: 'approval_id', decisions, expectedVersion: view.version, maxLength: 1500,
+    timeoutMs: view.reviewed_object.brief.github_origin ? 65000 : undefined});
 }
 
 const phasePlanStatuses = {AWAITING_QA: '待 QA 审查', APPROVE_FOR_ADMISSION: '同意提交实验准入',
@@ -554,6 +555,7 @@ function renderRepairReview(main, view, expected) {
     return;
   }
   const reviewed = view.reviewed_object, brief = reviewed.brief;
+  const github = brief.github_origin?.task.source;
   const followUp = brief.follow_up;
   const inputLabel = followUp ? '前次修复候选' : 'C0';
   const outputLabel = followUp ? '本次候选' : 'C1';
@@ -570,6 +572,8 @@ function renderRepairReview(main, view, expected) {
     el('a', { href: '#/repairs' }, '返回审批列表')),
   panel('审阅范围', '', factList([
     ['项目', brief.project.project_id], ['仓库', brief.source.repository],
+    ...(github ? [['Pull request', `#${github.pull_request}`], ['目标分支', github.target_ref],
+      ['目标提交', el('code', {}, github.target_commit)]] : []),
     [`当前修复输入 ${inputLabel}`, el('code', {}, brief.source.candidate.commit)], [`${inputLabel} Git 树`, el('code', {}, brief.source.candidate.tree)],
     ['审阅对象摘要', el('code', {}, view.reviewed_object_digest)],
     ['允许修改', listText(reviewed.allowed_paths)],

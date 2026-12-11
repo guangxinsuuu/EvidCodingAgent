@@ -10,6 +10,7 @@ import sys
 from uuid import UUID
 
 from execution_permits import QA_READINESS, require
+from github_r6_repair_recheck import GitHubR6RepairRecheck
 from native_platform_diagnosis import diagnose_native_platform
 from phase_action_settlement import settle_action
 from phase_review import SIDES
@@ -82,7 +83,7 @@ def run_approved_pair(controller, permit_id=None, *, preflight=assert_native_tar
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("run", "read", "settle-original"))
-    parser.add_argument("--kind", choices=("qa-approved", "saas-r6-recheck"), required=True)
+    parser.add_argument("--kind", choices=("qa-approved", "saas-r6-recheck", "github-r6-recheck"), required=True)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--permit-id", type=UUID)
     parser.add_argument("--action-id", type=UUID)
@@ -95,7 +96,14 @@ def main():
             bool(args.original_permit_reader_dsn_file) == (reading and recheck), "PAIR_COMMAND_SCOPE_INVALID")
     settings = {"check_resources": not reading and args.permit_id is None,
                 "permit_reader_dsn_file": args.permit_reader_dsn_file}
-    if settling:
+    if args.kind == "github-r6-recheck":
+        # GitHub 原许可的只读身份由安装文件固定。新许可沿用原配对入口的续跑与关闭语义。
+        controller = GitHubR6RepairRecheck(args.config.absolute(), **settings)
+        if settling:
+            result = settle_action(controller, args.permit_id, args.action_id)
+        else:
+            result = controller.results(args.permit_id) if reading else run_approved_pair(controller, args.permit_id)
+    elif settling:
         controller_type = open_r6_recheck if recheck else ApprovedPhaseInstallation
         controller = controller_type(args.config.absolute(), check_resources=False)
         result = settle_action(controller, args.permit_id, args.action_id)

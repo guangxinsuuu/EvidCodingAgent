@@ -98,6 +98,13 @@ export function registerRepairReviewRoutes(app:FastifyInstance,store:RepairAppro
       reply.raw.off("close",onClose);
     }
   }));
-  app.post("/api/v1/repair-approvals/:id/decision",safe(request=>store.decide(id(request),actor(request),request.body)));
+  app.post("/api/v1/repair-approvals/:id/decision",safe(async (request,reply)=>{
+    const socket=reply.raw.socket;
+    const previous=socket?.timeout;
+    // GitHub 的决定会等待 App 从 PR 和独立证据双重回读。浏览器重试仍重放同一命令。
+    socket?.setTimeout?.(63_000);
+    try {return await store.decide(id(request),actor(request),request.body);}
+    finally {socket?.setTimeout?.(previous??10_000);}
+  }));
   app.post("/api/v1/repair-approvals/:id/revoke",safe(request=>store.revoke(id(request),actor(request),request.body)));
 }

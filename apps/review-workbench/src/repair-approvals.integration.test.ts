@@ -19,6 +19,7 @@ import {verifySaasRepairCustody} from "./repair-saas-custody.js";
 import {prepareSaasRepairProductSource} from "./repair-saas-build-source.js";
 import {runLocalRepair,type CodingProposalPort} from "./repair-worker.js";
 import {prepareLocalRepairRecheck} from "./repair-recheck.js";
+import type {GitHubRepairBrief} from "./github-repair-source.js";
 
 const databaseUrl=process.env["EGAP_REVIEW_TEST_DATABASE_URL"];
 const pgTest=(name:string,fn:(t:TestContext)=>Promise<void>)=>test(name,{skip:!databaseUrl,timeout:20_000},fn);
@@ -132,6 +133,79 @@ async function setup(t:TestContext,ttl=3600,source?:Pick<PhaseRepairBrief,"sourc
   return {webStore,store,owner,policy,brief,id,read,approval,evidenceUnavailable:()=>{available=false;},
     replaceOrigin:()=>{original=briefFor(owner.tenant_id);}};
 }
+
+pgTest("GitHub 修复以原 PR 验证批准和新派发，历史批准始终可对账和撤销",async t=>{
+  const web=new ReviewStore(databaseUrl!),store=new RepairApprovalStore(web.pool);
+  const owner:Actor={role:"SOURCE",id:`owner:${randomUUID()}`,tenant_id:`tenant:${randomUUID()}`,display_name:"测试负责人"};
+  const {brief_digest:_original,brief_ref:_ref,...seed}=briefFor(owner.tenant_id);
+  const file="src/genai_support/integrations/persistence.py",pack=installedBusinessPack("saas-support");
+  const {baseline,candidate}=seed.source;
+  const body={...seed,authority:"GITHUB_SCOPED_VERIFICATION",
+    github_origin:{task:{schema_version:2,mode:"ADVISORY_PLANNING",tenant_id:owner.tenant_id,project_id:seed.project.project_id,
+      source:{kind:"GITHUB_PULL_REQUEST",installation_id:"501",repository_id:"502",pull_request:17,target_ref:"refs/heads/main",target_commit:baseline.commit},
+      request:{id:"r6-test",revision:1,sha256:digest("request")},comparison:{basis:"PULL_REQUEST_MERGE_BASE",baseline,candidate},
+      business_pack:pack,bundle_sha256:seed.review_bundle_digest},
+      permit_id:randomUUID(),snapshot_sha256:digest("snapshot"),native_evidence_digest:digest("native originals")},
+    project:{...seed.project,business_pack:pack},
+    source:{...seed.source,product_id:"evid-support",repository:"https://github.com/example/support.git"},
+    finding:{...seed.finding,requirement_ref:"R6",obligation_ref:"R6:NEW_FACTS_NEW_ASSESSMENT",
+      observed:{baseline:{main:true,control:true},candidate:{main:false,control:true}}},
+    proposed_source_paths:[{...seed.proposed_source_paths[0],path:file}],
+    recheck:{...seed.recheck,source_result_protocol:"saas-reevaluation-admission-v1",admission_witness_digest:digest("witness"),
+      observation_field:"new_job_created",behavior_context:{kind:"READ_ONLY_SCOPED_REEVALUATION_BEHAVIOR",
+        rule:{material_ref:"rule:R6",sha256:digest("rule"),excerpt:"核对封存新事实后的显式重评"},baseline:[],candidate:[]}},
+  } as const;
+  const fingerprint=digest(body),brief:GitHubRepairBrief={...body,
+    recheck:{...body.recheck,behavior_context:{...body.recheck.behavior_context,baseline:[],candidate:[]}},
+    brief_ref:`repair-brief:${fingerprint}`,brief_digest:fingerprint};
+  let current=true,reads=0,id:string|undefined;
+  const source={tenant_id:owner.tenant_id,project_id:brief.project.project_id,expected_brief_digest:fingerprint,async readCurrent(){
+    reads++;
+    if(!current)throw new Error("APP_PR_CHANGED");
+    return brief;
+  }};
+  const policy={approver_actor_id:owner.id,allowed_paths:[file],approval_ttl_seconds:600,max_run_seconds:30};
+  await store.migrate();
+  t.after(async()=>{
+    try {
+      if(id)for(const table of ["events","commands","attempts","approvals"])
+        await web.pool.query(`DELETE FROM egap_repair_reviews.${table} WHERE ${table==="approvals"?"id":"approval_id"}=$1`,[id]);
+    } finally {await web.close();}
+  });
+  const approval=await store.installGitHub(source,policy);
+  id=approval;
+  const decision={command_id:randomUUID(),reviewed_object_digest:id,expected_version:1,decision:"APPROVED",reason:"核对此 PR 的 R6 原件。"};
+  assert.equal(reads,1);
+  await assert.rejects(store.decide(id,{...owner,role:"QA"},decision),code("REPAIR_REVIEW_NOT_FOUND"));
+  await assert.rejects(store.decide(id,{...owner,tenant_id:"other"},decision),code("REPAIR_REVIEW_NOT_FOUND"));
+  assert.equal(reads,1);
+  current=false;
+  await assert.rejects(store.decide(id,owner,decision),code("REPAIR_SOURCE_UNVERIFIED"));
+  assert.equal((await store.view(id,owner)).decision_record,null);
+  current=true;
+  const decided=await store.decide(id,owner,decision),reservation=localRepairReservation(store.executionObject(id));
+  current=false;
+  assert.deepEqual(await store.decide(id,owner,decision),decided);
+  await assert.rejects(store.reserve(reservation),code("REPAIR_SOURCE_UNVERIFIED"));
+  assert.equal((await store.view(id,owner)).attempt,null);
+  current=true;
+  await store.reserve(reservation);
+  current=false;
+  const reopened=new RepairApprovalStore(web.pool),beforeRestart=reads;
+  assert.equal(await reopened.installGitHub(source,policy,id),id);
+  assert.equal(reads,beforeRestart); // 启动恢复历史人审不需要活跃 PR。
+  await assert.rejects(reopened.beginDispatch(reservation),code("REPAIR_SOURCE_UNVERIFIED"));
+  current=true;
+  const dispatched=await Promise.all([reopened.beginDispatch(reservation),store.beginDispatch(reservation)]);
+  assert.equal(dispatched.filter(value=>value.dispatch_authorized).length,1);
+  assert.equal(dispatched[0]!.dispatch_id,dispatched[1]!.dispatch_id);
+  current=false;
+  const beforeReplay=reads;
+  assert.equal((await reopened.beginDispatch(reservation)).dispatch_authorized,false);
+  await reopened.revoke(id,owner,{command_id:randomUUID(),reviewed_object_digest:id,reason:"当前 PR 已变化。"});
+  assert.equal(reads,beforeReplay);
+  assert.equal((await reopened.view(id,owner)).attempt?.state,"DISPATCH_ADMITTED");
+});
 
 pgTest("工作台只对原审批负责人展示同一派发的 R6 复验，缺项保持待核对",async t=>{
   const seed=briefFor("fixture"),provider={adapter:"codex-local-stdio.v10",execution_mode:"live",identity_digest:"a".repeat(64)} as const;

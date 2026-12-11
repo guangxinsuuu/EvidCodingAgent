@@ -8,6 +8,7 @@ import { previewGitHubNativePhaseResult } from "./native-phase-result.js";
 import type { readCurrentPhasePlanForQA } from "./phase-preview.js";
 import type { GitHubPhaseResultRegistration } from "./phase-result-review-store.js";
 import type { ReviewScope } from "./review-store.js";
+import type { GitHubRepairBrief } from "../../review-workbench/src/github-repair-source.js";
 
 type PhasePlan = Awaited<ReturnType<typeof readCurrentPhasePlanForQA>>;
 export interface PhaseFindingView {
@@ -104,18 +105,58 @@ function resolveGitHubPhaseFinding(inbox: GitHubInbox, project: ProjectReviewAdm
 /** 受信 Finding → 当前 PR 的源码范围草案。让源码负责人审阅准确输入和独立复验条件。 */
 export async function previewGitHubRepairDraft(inbox: GitHubInbox, project: ProjectReviewAdmission, scope: ReviewScope,
   findingRef: string, readPlan: () => Promise<PhasePlan>, readOriginal: () => Promise<Json>) {
+  return previewScopedGitHubRepair(inbox, project, scope, findingRef, readPlan, readOriginal, buildGitHubRepairDraft);
+}
+
+async function previewScopedGitHubRepair<T>(inbox: GitHubInbox, project: ProjectReviewAdmission, scope: ReviewScope,
+  findingRef: string, readPlan: () => Promise<PhasePlan>, readOriginal: () => Promise<Json>,
+  build: (verified: VerifiedFinding, plan: PhasePlan) => T) {
   const read = resolveGitHubPhaseFinding(inbox, project, scope);
-  let draft: ReturnType<typeof buildGitHubRepairDraft> | undefined;
+  let draft: T | undefined;
   // 使用与 QA 页面相同的原许可和 PR 校验。原件或 PR 在装配期间变化时，草案不会返回。
   await previewGitHubNativePhaseResult(readPlan, readOriginal, async (plan, permitId, nativeDigest) => {
     const verified = await read(plan, permitId, nativeDigest);
     if (verified?.projection.finding_ref !== findingRef)
       throw new GitHubAppError("GITHUB_REPAIR_DRAFT_FINDING_NOT_CURRENT", 409);
-    draft = buildGitHubRepairDraft(verified, plan);
+    draft = build(verified, plan);
     return verified.projection;
   });
-  if (!draft) throw new GitHubAppError("GITHUB_REPAIR_DRAFT_FINDING_NOT_CURRENT", 409);
+  if (draft === undefined) throw new GitHubAppError("GITHUB_REPAIR_DRAFT_FINDING_NOT_CURRENT", 409);
   return draft;
+}
+
+/** 只读 App 安装 → 已证实 Finding → 可登记为源码负责人待审的输入。旧操作员草案保留原字节契约。 */
+export async function previewGitHubRepairBrief(inbox: GitHubInbox, project: ProjectReviewAdmission, scope: ReviewScope,
+  findingRef: string, readPlan: () => Promise<PhasePlan>, readOriginal: () => Promise<Json>): Promise<GitHubRepairBrief> {
+  const { buildSaasAdmissionRepairContext } = await import(
+    new URL("../../review-workbench/dist/repair-behavior-context.js", import.meta.url).href) as
+      typeof import("../../review-workbench/src/repair-behavior-context.js");
+  return previewScopedGitHubRepair(inbox, project, scope, findingRef, readPlan, readOriginal, (verified, plan) => {
+    const preview = buildGitHubRepairDraft(verified, plan);
+    const { bundle, basis, task, source } = verified;
+    const product = bundle.product_binding, witness = basis.independent_admission_witness as Json;
+    if (!product || basis.requirement_ref !== "R6" || typeof witness.witness_digest !== "string")
+      throw new GitHubAppError("GITHUB_REPAIR_BRIEF_SCOPE_UNSUPPORTED", 409);
+    // 审批及复验延用同一 R6 判定口径。编码器只收到经投影的业务观察，不接收 Job 身份或原始 QA 输入。
+    const body = { schema_version: 1, kind: "PROPOSED_REPAIR_BRIEF", authority: "GITHUB_SCOPED_VERIFICATION",
+      github_origin: { task, permit_id: source.permit_id, snapshot_sha256: preview.source.snapshot_sha256,
+        native_evidence_digest: preview.recheck.native_evidence_digest },
+      review_run_id: preview.review_run_id, original_plan_run_id: preview.parent_run_id, review_bundle_digest: preview.review_bundle_digest,
+      project: { ...preview.project, profile_digest: project.profileDigest },
+      source: { product_id: product.product_id, repository: product.repository_url,
+        baseline: task.comparison.baseline, candidate: task.comparison.candidate },
+      finding: { ...preview.finding, requirement_ref: basis.requirement_ref, basis_digest: basis.digest, observed: basis.actual },
+      proposed_source_paths: preview.proposed_source_paths,
+      recheck: { original_plan_binding_digest: source.plan_binding_digest, observation_field: basis.observation_field,
+        expected_value: basis.expected_value, main_case: basis.main_case, control_case: basis.control_case,
+        acceptance_assertion: basis.assertion, evidence_digest: source.evidence_digest,
+        source_result_protocol: "saas-reevaluation-admission-v1", admission_witness_digest: witness.witness_digest,
+        behavior_context: buildSaasAdmissionRepairContext(bundle, basis.evidence_material_refs, witness),
+        materials: preview.recheck.material_refs, requires_new_candidate_and_independent_run: true },
+      authorization_status: "PENDING_REVIEW", repair_authorized: false, release_authorized: false } as const;
+    const fingerprint = digest(body);
+    return { ...body, brief_ref: `repair-brief:${fingerprint}`, brief_digest: fingerprint };
+  });
 }
 
 function buildGitHubRepairDraft(verified: VerifiedFinding, plan: PhasePlan) {

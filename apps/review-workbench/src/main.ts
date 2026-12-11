@@ -7,7 +7,7 @@ import { ReviewStore } from "./store.js";
 import { WorkflowStore } from "./workflow-store.js";
 import { loadEvidenceArchive } from "./evidence-archive.js";
 import {RepairApprovalStore} from "./repair-approvals.js";
-import {installLocalRepairReviews} from "./repair-review-installation.js";
+import {installRepairReviews} from "./repair-review-installation.js";
 import type {RepairResultReader} from "./repair-review-routes.js";
 import {PhasePlanReviewStore} from "./phase-plan-reviews.js";
 import {loadLocalPhasePlanReviewSource} from "./phase-plan-source.js";
@@ -44,7 +44,7 @@ export async function main(): Promise<void> {
       owner_id: actors.find(a => a.role === "BUSINESS")!.id, qa_assignee_id: actors.find(a => a.role === "QA")!.id });
     if(repairs) {
       await repairs.migrate();
-      await installLocalRepairReviews(repairs,config.repair_reviews,config.identities,repairResults);
+      await installRepairReviews(repairs,config.repair_reviews,config.identities,repairResults);
     }
     if(phasePlans) {
       await phasePlans.migrate();

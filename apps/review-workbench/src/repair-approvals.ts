@@ -3,6 +3,8 @@ import type {Pool,PoolClient} from "pg";
 import {digest} from "@egap/verify-runtime/review-inputs";
 import {ReviewError,type Actor} from "./types.js";
 import type {LocalRepairBrief} from "./repair-follow-up.js";
+import {parseGitHubRepairBrief,type GitHubRepairBrief,type GitHubRepairSource} from "./github-repair-source.js";
+import {usesVerifiedRepairBehavior} from "./repair-behavior-context.js";
 import {anchoredScopeRepairAdapter,followUpComparisonRepairAdapter,followUpRestoreRepairAdapter,isRepairScopeRequest,
   referenceScopeRepairAdapter,usesCheckedScopeAdapter,type RepairScopeRequest} from "./repair-scope-request.js";
 
@@ -16,7 +18,7 @@ export interface LocalRepairPolicy {
 export interface RepairReviewObject {
   schema_version:1;
   action:"LOCAL_ISOLATED_CODE_REPAIR";
-  brief:LocalRepairBrief;
+  brief:LocalRepairBrief|GitHubRepairBrief;
   approver_actor_id:string;
   allowed_paths:readonly string[];
   approval_ttl_seconds:number;
@@ -25,7 +27,7 @@ export interface RepairReviewObject {
   continuation_of?:string;
   release_authorized:false;
 }
-interface Installation {id:string;object:RepairReviewObject;readCurrent:()=>Promise<LocalRepairBrief>}
+interface Installation {id:string;object:RepairReviewObject;readCurrent:()=>Promise<RepairReviewObject["brief"]>}
 type Decision="APPROVED"|"REJECTED";
 interface DecisionRecord {
   decision:Decision;actor_ref:string;reason:string;recorded_at:string;expires_at:string|null;
@@ -133,10 +135,10 @@ export function validateLocalRepairPolicy(value:unknown):LocalRepairPolicy {
   return value as unknown as LocalRepairPolicy;
 }
 
-function makeReviewObject(brief:LocalRepairBrief,policyInput:LocalRepairPolicy):RepairReviewObject {
+function makeReviewObject(brief:RepairReviewObject["brief"],policyInput:LocalRepairPolicy):RepairReviewObject {
   const policy=validateLocalRepairPolicy(policyInput);
   const {brief_ref,brief_digest,...basis}=brief;
-  requireThat(brief.kind==="PROPOSED_REPAIR_BRIEF"&&brief.authority==="LOCAL_SCOPED_VERIFICATION"&&
+  requireThat(brief.kind==="PROPOSED_REPAIR_BRIEF"&&
     brief.authorization_status==="PENDING_REVIEW"&&brief.repair_authorized===false&&brief.release_authorized===false&&
     brief_ref==="repair-brief:"+brief_digest&&brief_digest===digest(basis),"REPAIR_BRIEF_INVALID",400);
   requireThat(policy.allowed_paths.every(path=>brief.proposed_source_paths.some(proposed=>proposed.path===path)),
@@ -219,7 +221,36 @@ export class RepairApprovalStore {
   /** 受信启动器登记待审对象。一次续单绑定已结算的原范围请求或受支持的定位纠正。 */
   async install(readCurrent:()=>Promise<LocalRepairBrief>,policy:LocalRepairPolicy,expectedId?:string,
     continuationOf?:string):Promise<string> {
-    const base=makeReviewObject(await readCurrent(),policy);
+    const brief=await readCurrent();
+    requireThat(brief.authority==="LOCAL_SCOPED_VERIFICATION","REPAIR_BRIEF_INVALID",400);
+    return this.installBound(brief,readCurrent,policy,expectedId,continuationOf);
+  }
+
+  /** 单 PR 的只读源 → 待审对象。重启时保留历史批准和撤销路径，实际占用或派发仍走 App 重验。 */
+  async installGitHub(source:GitHubRepairSource,policy:LocalRepairPolicy,expectedId?:string):Promise<string> {
+    requireThat(!policy.provider||usesVerifiedRepairBehavior(policy.provider.adapter),"REPAIR_GITHUB_PROVIDER_CONTEXT_REQUIRED",400);
+    const readCurrent=async()=>{
+      const current=parseGitHubRepairBrief(await source.readCurrent());
+      requireThat(current.project.tenant_id===source.tenant_id&&current.project.project_id===source.project_id&&
+        current.brief_digest===source.expected_brief_digest,"REPAIR_SOURCE_CHANGED");
+      return current;
+    };
+    // 从同一数据库受信审批行还原审查身份。不能通过离线材料登记新的批准。
+    const existing=(await this.pool.query<{id:string;reviewed_object:RepairReviewObject}>(`
+      SELECT id,reviewed_object FROM egap_repair_reviews.approvals
+      WHERE reviewed_object->'brief'->>'brief_digest'=$1 AND reviewed_object->'brief'->>'authority'='GITHUB_SCOPED_VERIFICATION'
+        AND reviewed_object->'brief'->'project'->>'tenant_id'=$2 AND reviewed_object->'brief'->'project'->>'project_id'=$3
+      LIMIT 2`,[source.expected_brief_digest,source.tenant_id,source.project_id])).rows;
+    requireThat(existing.length<=1,"REPAIR_REVIEW_OBJECT_CONFLICT");
+    const prior=existing[0];
+    if(prior)requireThat(digest(prior.reviewed_object)===prior.id&&(!expectedId||expectedId===prior.id),"REPAIR_REVIEW_OBJECT_CONFLICT");
+    const brief=prior?parseGitHubRepairBrief(prior.reviewed_object.brief):await readCurrent();
+    return this.installBound(brief,readCurrent,policy,prior?.id??expectedId);
+  }
+
+  private async installBound(brief:RepairReviewObject["brief"],readCurrent:Installation["readCurrent"],policy:LocalRepairPolicy,
+    expectedId?:string,continuationOf?:string):Promise<string> {
+    const base=makeReviewObject(brief,policy);
     requireThat(continuationOf===undefined||repairApprovalId.test(continuationOf),"REPAIR_CONTINUATION_ID_INVALID",400);
     requireThat(base.approved_provider?.adapter!==followUpRestoreRepairAdapter||continuationOf,
       "REPAIR_CONTINUATION_PRIOR_OUTCOME_REQUIRED");
@@ -296,7 +327,7 @@ export class RepairApprovalStore {
   }
   hasReviews(actor:Actor):boolean {return [...this.installed.values()].some(target=>this.visible(target,actor));}
   private async fresh(target:Installation):Promise<void> {
-    let verified:LocalRepairBrief;
+    let verified:RepairReviewObject["brief"];
     try {verified=await target.readCurrent();}
     catch {throw new ReviewError("REPAIR_SOURCE_UNVERIFIED",409);}
     requireThat(digest(verified)===digest(target.object.brief),"REPAIR_SOURCE_CHANGED");
@@ -363,11 +394,16 @@ export class RepairApprovalStore {
     const cached=await this.replay(this.pool,id,command,commandDigest);
     if(cached)return cached;
     // 撤销与拒绝即使来源不可读也有效；批准和派发各自重新核对当前原件。
-    if(command.decision==="APPROVED")await this.fresh(target);
+    const github=target.object.brief.authority==="GITHUB_SCOPED_VERIFICATION";
+    if(command.decision==="APPROVED"&&!github)await this.fresh(target);
     return this.tx(async c=>{
       const row=await this.lock(c,id);
       const prior=await this.replay(c,id,command,commandDigest);
       if(prior)return prior;
+      if(github&&command.decision==="APPROVED") {
+        requireThat(row.version===command.expected_version&&!row.decision,"REPAIR_DECISION_STALE");
+        await this.fresh(target);
+      }
       const timestamp=(await c.query<{t:Date}>("SELECT clock_timestamp() AS t")).rows[0]!.t;
       let payload:DecisionRecord|Revocation;
       if(revoke) {
@@ -462,6 +498,10 @@ export class RepairApprovalStore {
         return existing;
       }
       await this.assertActive(c,row);
+      if(target.object.brief.authority==="GITHUB_SCOPED_VERIFICATION") {
+        await this.fresh(target);
+        await this.assertActive(c,row);
+      }
       const attempt=(await c.query<Attempt>(`INSERT INTO egap_repair_reviews.attempts(id,approval_id,input_digest,state)
         VALUES($1,$2,$3,'RESERVED') RETURNING *`,[request.attempt_id,row.id,request.payload_digest])).rows[0]!;
       await this.event(c,row.id,"REPAIR_ATTEMPT_RESERVED",{attempt_id:attempt.id,input_digest:attempt.input_digest});
@@ -476,7 +516,8 @@ export class RepairApprovalStore {
   async beginDispatch(request:RepairReservation,provider?:RepairProviderIdentity) {
     const target=this.reservation(request);
     assertRepairProvider(target.object,provider);
-    await this.fresh(target);
+    const github=target.object.brief.authority==="GITHUB_SCOPED_VERIFICATION";
+    if(!github)await this.fresh(target);
     return this.tx(async c=>{
       const row=await this.lock(c,target.id);
       const attempt=(await c.query<Attempt>("SELECT * FROM egap_repair_reviews.attempts WHERE approval_id=$1",[row.id])).rows[0];
@@ -484,6 +525,11 @@ export class RepairApprovalStore {
       if(attempt.state==="DISPATCH_ADMITTED")return {dispatch_authorized:false,status:"POSSIBLY_IN_FLIGHT",dispatch_id:attempt.dispatch_id};
       await this.assertActive(c,row);
       requireThat(attempt.state==="RESERVED","REPAIR_ATTEMPT_BLOCKED");
+      if(github) {
+        // 同一批准锁下重验当前 PR，再核对可能触到的有效期。已派发的重放只保留原派发身份。
+        await this.fresh(target);
+        await this.assertActive(c,row);
+      }
       const dispatch=(await c.query<Attempt>(`UPDATE egap_repair_reviews.attempts
         SET state='DISPATCH_ADMITTED',dispatch_id=$2,dispatch_at=clock_timestamp() WHERE id=$1 RETURNING *`,
         [attempt.id,randomUUID()])).rows[0]!;

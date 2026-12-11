@@ -91,3 +91,9 @@ App 安装方可在单 PR 的 `qa_phase_reader` 授权中登记 `native_result`�
 操作员命令 `preview-native-repair-draft` 指定 PR、已关闭的原许可和 Finding。App 复核原模型已消费提案、独立裁决、当前 PR 和两侧 Git 树。草案只给出该反例绑定的候选文件和 diff 摘要，以及新候选需要复验的 R6 主组和对照。根因保持待核实。
 
 在实际模型原件的只读验收中，草案 `github-repair-brief:5532e09f67446e5418401bda0751e5b35260c75e86af8c0ef85b4f8afc48954a` 提议审查 `src/genai_support/integrations/persistence.py`。实际 B 与 C0 观察、规则和六项原件摘要随草案返回。重复装配得到同一摘要，错误 Finding、仍开放的测试许可和 PR 换版均被拒绝。模型、工具和结果 Run 计数未增加。该草案处于 `PENDING_SOURCE_OWNER_REVIEW`，修复和发布权限为 false。
+
+## 当前 PR 的源码审批与本地编码派发
+
+App 以单 PR 的专用读取凭据提供已重验的修复对象。工作台安装文件固定对象摘要与项目，原有审批账本指定同租户的源码负责人。批准、首次占用和首次派发分别重读 App。撤销与派发共用批准行锁。进程重启从原账本读取已登记决定，来源暂不可用时仍可撤销或对账。
+
+在真实 Finding 的独立数据库副本中，用联调身份通过工作台接口批准。QA、其他租户和错误 CSRF 令牌不能执行该决定，模拟 PR 换版阻断了批准与派发。恢复联调的原 PR 后，正常 `codex-local-repair-cli run` 发出一次 `qwen2.5:14b` 请求，记录 6,560 输入和 159 输出 token。收集器封存候选 `34075bd1c3e2128d31c714d38088da77a8af71f5`，Git 树 `076fa796446e8fff474092b3def134a3bec2b827`。换版后重新运行只返回原结算回执。当前记录确认了审批、编码和封存，业务结论由该候选的独立 QA 决定。私有审批、派发与编码消耗归档于 `20261211-github-r6-repair-owner` 实验目录。
