@@ -1,11 +1,18 @@
 import type {Json} from "./types.js";
 
-export const modelActionEncoding="CAPABILITY_GAP_NAME_V1";
+export const modelActionEncoding="REVIEW_ACTION_NAMES_V2";
 export const capabilityGapModelName="DECLARE_CAPABILITY_GAP";
 export const capabilityGapLedgerName="NOVEL_CHECK";
+export const planHandoffModelName="SUBMIT_PLAN_FOR_REVIEW";
+export const actionNameAliases=[
+  { model_name:capabilityGapModelName, ledger_name:capabilityGapLedgerName,
+    meaning:"Declare an unavailable input, observation or stage. Use PLAN_DRAFT to design a test with an existing interface." },
+  { model_name:planHandoffModelName, ledger_name:"ACCEPT_PLAN",
+    meaning:"Hand off the current experiment design for independent review. Candidate behavior still needs measurement. No dispatch is authorized." },
+] as const;
 /** 模型接口用明确的意图名称；账本继续保存原 v3 动作，以免重写历史协议。 */
-export const modelActionName=(name:string):string=>name===capabilityGapLedgerName?capabilityGapModelName:name;
-export const runtimeActionName=(name:unknown):unknown=>name===capabilityGapModelName?capabilityGapLedgerName:name;
+export const modelActionName=(name:string):string=>actionNameAliases.find(alias=>alias.ledger_name===name)?.model_name??name;
+export const runtimeActionName=(name:unknown):unknown=>actionNameAliases.find(alias=>alias.model_name===name)?.ledger_name??name;
 
 /**
  * ModelPort 原始 JSON → 固定名称反解 → 原 v3 Schema/权限/能力门禁。

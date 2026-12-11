@@ -676,7 +676,9 @@ test("错误缺口之后可审查原有效草案，不强迫重写或自动接�
   assert.equal(view.planning_stage,"REVIEW_BOUND_PLAN");
   assert.equal((focus.retained_plan_review as Json).draft_ref,f.state.review_cycle!.draft!.ref);
   assert.equal((focus.retained_plan_review as Json).automatic_acceptance,false);
-  const accept=body("ACCEPT_PLAN",{draft_ref:f.state.review_cycle!.draft!.ref,draft_digest:f.state.review_cycle!.draft!.digest});delete accept.hypothesis_updates;
+  const accept:Json={...body("ACCEPT_PLAN",{draft_ref:f.state.review_cycle!.draft!.ref,draft_digest:f.state.review_cycle!.draft!.digest}),
+    action_kind:"SUBMIT_PLAN_FOR_REVIEW"};
+  delete accept.hypothesis_updates;
   assert.equal(validate(f)(accept),true);
   const identity=contextRef(f.bundle,f.state);f.state.review_repair.attempts_used=1;f.state.model_calls_used++;
   assert.equal(contextRef(f.bundle,f.state),identity,"修正调用的预算预留不能使原审查身份失效");

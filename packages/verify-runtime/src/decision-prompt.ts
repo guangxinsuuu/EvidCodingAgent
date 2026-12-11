@@ -1,6 +1,6 @@
 import {projectReevaluationAdmission} from "./business-packs/saas-reevaluation-admission-evidence.js";
 import {sha,type Json} from "./types.js";
-import {modelActionEncoding,capabilityGapModelName,capabilityGapLedgerName,runtimeActionName} from "./model-action-names.js";
+import {actionNameAliases,modelActionEncoding,capabilityGapModelName,capabilityGapLedgerName,runtimeActionName} from "./model-action-names.js";
 import {saasR6DiagnosticContextVersion} from "./repair-recheck-source.js";
 
 interface PromptScope {
@@ -124,7 +124,7 @@ export function projectCapabilityChoiceContext(view:Json,selectable:ReadonlySet<
  * READ、重开等动作需要导航，仍使用完整视图。账本另存实际发送的字节和投影回执。
  */
 export function projectBoundPlanCloseContext(view: Json) {
-  const actions = view.allowed_actions;
+  const actions = Array.isArray(view.allowed_actions) ? view.allowed_actions.map(runtimeActionName) : view.allowed_actions;
   const clarify = Array.isArray(actions) && actions.includes("CLARIFY");
   const clarification = view.clarification_policy as Json|undefined;
   if (view.planning_stage !== "REVIEW_BOUND_PLAN" || !Array.isArray(actions) ||
@@ -157,7 +157,8 @@ export function projectBoundPlanCloseContext(view: Json) {
  * 需要发现新能力、读取新材料时保留完整视图。原 Schema、context_ref 和账本均沿用完整权威状态。
  */
 export function projectPurePlanContext(view: Json) {
-  const actions = view.allowed_actions, contracts = view.planning_contracts, current = view.current_selection as Json | undefined;
+  const actions = Array.isArray(view.allowed_actions) ? view.allowed_actions.map(name=>String(runtimeActionName(name))) : view.allowed_actions;
+  const contracts = view.planning_contracts, current = view.current_selection as Json | undefined;
   if (!["DRAFT_SELECTED_CAPABILITY", "REVIEW_BOUND_PLAN"].includes(String(view.planning_stage)) ||
       !Array.isArray(actions) || !actions.some(action => action === "PLAN_DRAFT" || action === "ACCEPT_PLAN") ||
       actions.some(action => !purePlanningActions.has(action)) || !Array.isArray(contracts) || contracts.length !== 1 || !current) return null;
@@ -325,7 +326,7 @@ export function projectDecisionPrompt(policy:string,view:Json):DecisionPromptPro
   // 仅替换受信政策中的动作标识；不对业务材料、模型理由或历史记录做字符串改写。
   // fallback 也使用同一名称投影，避免完整政策退回后提示一个当前 Schema 不接受的动作。
   const result=(original:string,included:string[],omitted:string[],reason:string|null):DecisionPromptProjection=>{
-    const text=encoded?original.replaceAll(capabilityGapLedgerName,capabilityGapModelName):original;
+    const text=encoded?actionNameAliases.reduce((body,alias)=>body.replaceAll(alias.ledger_name,alias.model_name),original):original;
     return {text,receipt:{
     version:1,status:reason ? "FULL_POLICY_FALLBACK" : "ACTION_SCOPED",policy_sha256:sha(policy),prompt_sha256:sha(text),
     included_sections:included,omitted_sections:omitted,reason,action_name_encoding:encoded?modelActionEncoding:null}};

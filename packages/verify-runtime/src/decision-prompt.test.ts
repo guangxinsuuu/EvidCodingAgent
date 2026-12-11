@@ -142,7 +142,8 @@ test("决策提示：计划审查保留失效、独立断言和人工边界，�
   for(const id of ["plan_review_and_invalidation","normative_assertions","typed_assertions"])
     assert.ok(p.receipt.included_sections.includes(id));
   for(const id of ["plan_draft","pure_fixture_inputs"])assert.ok(p.receipt.omitted_sections.includes(id));
-  assert.match(p.text,/Acceptance is scoped planning, not coverage/);
+  assert.match(p.text,/Unknown candidate behavior is a reason to measure it with the plan/);
+  assert.match(p.text,/Handoff leaves all observations, dispatch and release decisions pending/);
   assert.ok(p.receipt.included_sections.includes("clarification_scope"));
   assert.ok(p.receipt.omitted_sections.includes("phase_plan_review_scope"));
   const phase=project(view(["ACCEPT_PLAN","STOP"],selected("DECLARED_PHASE_SEQUENCE")));

@@ -1096,7 +1096,7 @@ pgTest("选测实质PG：观察与主对照必须触及变化，拒绝、原提�
   assert.equal(revised.result.execution_authorized, false);
   assert.equal((((revised.result.compiled_check as Json).check_spec as Json).change_relation as Json).expected_candidate, "[]");
   const review = contextView(input,await resumed.projection(h.runId) as unknown as RunState);
-  assert.ok((review.allowed_actions as string[]).includes("ACCEPT_PLAN"));
+  assert.ok((review.allowed_actions as string[]).includes("SUBMIT_PLAN_FOR_REVIEW"));
   assert.ok(!(review.allowed_actions as string[]).includes("NOVEL_CHECK"));
   assert.equal((await step(resumed, h.runId)).result.status, "PLAN_ACCEPTED_FOR_REVIEW");
   const final = await resumed.projection(h.runId);
@@ -1567,7 +1567,8 @@ pgTest("澄清范围PG：准确断言与草案不代替实测，拒绝泛泛澄�
 pgTest("收口投影PG：保留同一草案和身份，跨重启只消费已结算调用", async t => {
   const { input, read, selection, plan, phase } = boundPhaseFixture();
   ((selection.payload as Json).selection as Json).after_stage_ref="seal";
-  const h = await harness(t, [phase(direction()), read, selection, plan, view => phase(accept(view))],
+  const h = await harness(t, [phase(direction()), read, selection, plan,
+    view => phase({...accept(view),action_kind:"SUBMIT_PLAN_FOR_REVIEW"})],
     { model_calls: 7, reads: 2, no_progress: 3, plan_repairs: 2 }, input);
   for (let i = 0; i < 4; i++) await step(h.runtime, h.runId);
 
@@ -1581,7 +1582,12 @@ pgTest("收口投影PG：保留同一草案和身份，跨重启只消费已结�
   const body = JSON.parse((wire.messages as Json[])[1]!.content as string);
   const projected = body.context_view;
   assert.equal(body.execution_limits.decision_phase, "REVIEW_CLOSE");
-  assert.deepEqual(projected.allowed_actions, ["ACCEPT_PLAN", "STOP"]);
+  assert.deepEqual(projected.allowed_actions, ["SUBMIT_PLAN_FOR_REVIEW", "STOP"]);
+  assert.equal(projected.plan_review.experiment_state, "AWAITING_INDEPENDENT_EXECUTION");
+  assert.equal(projected.plan_review.dispatch_authorized, false);
+  assert.ok(((wire.format as Json).oneOf as Json[]).some(variant=>
+    ((variant.properties as Json).action_kind as Json).const==="SUBMIT_PLAN_FOR_REVIEW"));
+  assert.equal((call.proposal as Json).action_kind, "ACCEPT_PLAN");
   assert.equal(projected.model_context_projection, boundPlanCloseContextVersion);
   assert.deepEqual(projected.review_cycle, full.review_cycle);
   assert.deepEqual(projected.read_receipts, full.read_receipts);
@@ -1592,6 +1598,9 @@ pgTest("收口投影PG：保留同一草案和身份，跨重启只消费已结�
   assert.equal(receipt.model_context_projection.version, boundPlanCloseContextVersion);
   assert.ok(receipt.model_context_projection.projected_bytes < receipt.model_context_projection.full_bytes);
   assert.equal(receipt.request_bytes_sha256, sha(JSON.stringify(wire)));
+  const {raw_response}=(await h.runtime.store.pool.query(
+    "SELECT raw_response FROM verify_runtime.calls WHERE id=$1",[call.model_call_id])).rows[0]!;
+  assert.equal(JSON.parse(JSON.parse(raw_response).message.content).action_kind, "SUBMIT_PLAN_FOR_REVIEW");
 
   await h.close(h.runtime);
   const resumed = await h.open();

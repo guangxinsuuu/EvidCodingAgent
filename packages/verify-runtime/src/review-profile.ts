@@ -10,7 +10,7 @@ import { investigationReadingFocus, investigationReadCatalog, modelReadWindows }
 import {isSaasAdmissionFollowupProfile,phaseResultReadStatus,saasWordingReviewProfile} from "./phase-result-source.js";
 import {expandSaasDiagnosticDecision,repairRecheckReadStatus,saasDiagnosticModelSchema} from "./repair-recheck-source.js";
 import {assessPhaseFinding} from "./phase-finding.js";
-import {modelActionEncoding,modelActionName,expandModelActionNames,capabilityGapModelName,capabilityGapLedgerName} from "./model-action-names.js";
+import {actionNameAliases,modelActionEncoding,modelActionName,expandModelActionNames} from "./model-action-names.js";
 import {canDeclareCapabilityGap,capabilityGapModelSchema} from "./capability-gap.js";
 import { commercialDecimalPattern, isCommercialDecimalObservation } from "./business-packs/saas-commercial-decimal.js";
 import { fixtureForecastRelations } from "./plan-semantics.js";
@@ -377,8 +377,10 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
       requirement_intents: bundle.review_request?.requirements.map(r=>({requirement_ref:r.id,kind:r.kind,material_ref:r.material_ref})),
       reopen_targets:planningReopenTargets(bundle,state),
       reopening_allowance:{limit:planningReopenLimit,used:state.review_cycle?.reopen_count ?? 0},
+      // 这里审查一份下一步可交接的实验设计。已观测行为、审批和执行预算由各自的原账本提供。
       plan_review:currentPlanReady(bundle,state) ? {draft_ref:state.review_cycle!.draft!.ref,draft_digest:state.review_cycle!.draft!.digest,
-        compiler_status:"BOUND_PLAN",semantic_correctness:"NOT_ESTABLISHED",decision_required:"Accept, identify a concrete revision, investigate a remaining gap, or stop; acceptance never executes or passes the candidate."} : null } : {}),
+        compiler_status:"BOUND_PLAN",semantic_correctness:"NOT_ESTABLISHED",experiment_state:"AWAITING_INDEPENDENT_EXECUTION",
+        dispatch_authorized:false,decision_required:"Can this experiment distinguish the selected relationship? Hand off a useful design for independent review. If a design prerequisite is missing, identify it before handoff."} : null } : {}),
     profile: "LOCAL_REACT_REVIEW_V3", review_planning_mode: state.review_planning_mode ?? "DIRECT_DRAFT", review_request: bundle.review_request,
     review_basis: basis, review_cycle: capabilityFirst(state) && selected ? {...cycle,
       selection:{ref:selected.ref,digest:selected.digest,details_ref:"current_selection"}} : cycle,
@@ -390,8 +392,7 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
         purpose: "UPDATE_DIRECTION may update only this existing OPEN hypothesis to cite this observed diff, using the same repair allowance." } } : {}) } : null,
     allowed_actions: allowedActions.map(name=>capabilityFirst(state)?modelActionName(name):name),
     ...(capabilityFirst(state)?{model_action_encoding:modelActionEncoding,
-      action_name_aliases:[{model_name:capabilityGapModelName,ledger_name:capabilityGapLedgerName,
-        meaning:"Declare a concrete missing tool input, observation or stage. Designing a test with an existing interface is PLAN_DRAFT."}]}:{}),
+      action_name_aliases:actionNameAliases.filter(alias=>allowedActions.includes(alias.ledger_name))}:{}),
     epistemic_rules: [
       "Zero/empty is an observation within a query scope, not proof of absence or complete event delivery.",
       "A change request expresses intent; referenced company rules and source facts have separate authority.",
@@ -568,7 +569,7 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
     // 条件分支可引用历史账本名称；本轮实际动作仅展示明确的模型接口名称。
     const branches=(((props.decision_frame as Json).properties as Json).outcome_branches as Json).items as Json;
     const next=(branches.properties as Json).next_action as Json;
-    next.enum=[...(next.enum as string[]),capabilityGapModelName];
+    next.enum=[...(next.enum as string[]),...actionNameAliases.map(alias=>alias.model_name)];
   }
   const draft = (defs.planDraft as Json).properties as Json;
   delete draft.control_comparisons;
@@ -1071,7 +1072,7 @@ working_evidence separates the full ledger from this turn's receipt bodies. OMIT
 For SELECT_CAPABILITY omit outer requirement_refs/hypothesis_refs: Runtime copies your selected references. Omit hypothesis_updates on SELECT_CAPABILITY, PLAN_DRAFT and ACCEPT_PLAN: Runtime supplies the fixed empty array. Use UPDATE_DIRECTION separately when new evidence warrants a hypothesis change. If no hypotheses exist yet, omit outer hypothesis_refs. Selection errors return concrete issue paths and allowed references.
 For changed_fields copy literal anchors from the selected diff's changed_field_anchors. Do not invent a dotted property path to paraphrase a bracket/get expression. Anchors prove only a text reference; they do not establish business relevance.
 After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planning_contracts. Runtime copies the selected capability, requirement, hypothesis, diff, changed_fields, observation and selection identity. Do not repeat or replace those fields. Use plan_semantics_version=2. Choose objective, main/control inputs, rule-backed expected_value and control/change reasons. Include forecast fields only when requested by the schema. requirement_intents comes from the frozen request and is not a model choice. Input overrides are strings. Use the types in the output schema: numeric outputs and string-array forecasts use native JSON values; CONTAINS takes one string member. For a phase capability copy its full ordered phase_stages. Use fixture_inputs to substitute each profile's actual inputs into both changed and surrounding B/C conditions before ordering the profiles. If only one profile exposes the changed relationship, put it in inputs as main and keep the invariant profile as control. Explain the relevant operands and the two effects in change_reason and control_reason. Keep each measurement's registered time, source and identity scope. Equal outcomes may be meaningful if the design tests a required invariant. expected_value is the unchanged rule assertion; predictions can be wrong. forecast_relation compares the B/C forecasts: SAME means equal values; DIFFERENT means different values. A PRESERVE requirement can legitimately have DIFFERENT predictions when you suspect a regression. Do not emit legacy claim.
-A new READ receipt or hypothesis change invalidates the selection and draft. When planning_stage is REVIEW_BOUND_PLAN, review the existing plan instead of generating it again. Compare the actual main/control choices with the fixture inputs and changed conditions before accepting. Accept only if its inputs reach the changed relationship, observations can distinguish it, and assertions follow rules. If a concrete flaw remains, use REOPEN_PLANNING with a current artifact and precise issue_paths; otherwise READ an identified missing source, report a capability gap, clarify or stop. Reopening consumes discovery budget, is capped, and is not new evidence. There is no automatic acceptance. You cannot silently reselect or overwrite a bound plan. ACCEPT_PLAN refers to the current bound draft only; inspect its feedback and remaining obligations. Acceptance is scoped planning, not coverage, business correctness or release permission.
+A new READ receipt or hypothesis change invalidates the selection and draft. When planning_stage is REVIEW_BOUND_PLAN, decide whether this design can test the chosen relationship. Check that the inputs reach the edited behavior, the control isolates the change, the observation distinguishes outcomes, and the assertion follows the read rule. If useful, use ACCEPT_PLAN to hand this exact plan to independent review. Unknown candidate behavior is a reason to measure it with the plan. The proposed B/C values are predictions for that measurement. Handoff leaves all observations, dispatch and release decisions pending. If a concrete design flaw remains, use REOPEN_PLANNING with its issue_paths, read a missing source, declare a specific interface gap, clarify a missing human decision or stop. Reopening consumes discovery budget and adds no evidence.
 When phase_plan_review_scope is present, decide whether that exact planned_observation would test the changed relationship if executed. All requirements still await business verification. The listed sibling obligations and other requirements remain open after accepting this one plan. Evaluate a blocking flaw against the exact observation and the registered execution prerequisites; an untested sibling behavior can be recorded as follow-up in decision_frame. Keep the option to stop if the selected observation cannot test the change under the available evidence and actions.
 CLARIFY follows clarification_policy: name eligible requirement_refs and the specific missing human decision. A recorded authority/material gap or ambiguity in a read rule can need a person. In empirical_scope the selected observation already has an exact rule-bound assertion: asking whether the changed candidate satisfies it is the purpose of an experiment, not a missing requirement. Investigate, plan or review that experiment, or STOP with the unresolved limitation. Other requirements may still be clarified. Neither narrowing clarification nor a BOUND_PLAN compels acceptance, execution or PASS.
 When normative_assertions is present, its expected_value is the unchanged, version-bound rule assertion. A suspected bug can predict false while the rule still requires true. Never relax the assertion to match a suspected failure. A different rule version requires a new trusted binding, not a model override.

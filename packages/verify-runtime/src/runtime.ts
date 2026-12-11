@@ -135,6 +135,7 @@ export class Runtime {
     for (const path of ["planning-capability-registry.js", "profiled-phase-planning.js",
       "business-packs/saas-support-contracts.js", "business-packs/saas-support-planning.js",
       "source-structure-sides.js", "business-packs/saas-usage-source-impact.js", "business-packs/saas-commercial-source-impact.js",
+      "business-packs/saas-commercial-fixture-reachability.js",
       "business-packs/saas-commercial-assertions.js", "business-packs/saas-commercial-decimal.js",
       "business-packs/saas-post-reevaluation-planning.js",
       "business-packs/saas-support-phase-fixtures.js", "business-packs/saas-reevaluation-admission-evidence.js",
