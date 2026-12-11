@@ -269,7 +269,7 @@ async function renderRoute() {
       if (parts[1]) renderRepairReview(main, data, expected); else renderRepairList(main, data.items);
     } else if (kind === 'phase-plans' && state.session.phase_plan_reviews_enabled) {
       const route = parts[1] ? `/phase-plan-reviews/${encodeURIComponent(parts[1])}` : '/phase-plan-reviews';
-      const data = await api(route);
+      const data = await api(route, parts[1] ? { timeoutMs: 35000 } : undefined);
       if (version !== state.routeVersion) return;
       if (parts[1]) renderPhasePlanReview(main, data); else renderPhasePlanList(main, data.items);
     } else if (kind === 'wording' && state.session.wording_reviews_enabled) {
@@ -302,7 +302,7 @@ function renderRepairList(main, items) {
 }
 
 /** 指定范围的审查共用命令日志。路径、人员和摘要决定各自的恢复身份。 */
-function scopedReviewControls({prefix, id, endpoint, route, digestField, reviewDigest, receiptId, decisions, expectedVersion, maxLength}) {
+function scopedReviewControls({prefix, id, endpoint, route, digestField, reviewDigest, receiptId, decisions, expectedVersion, maxLength, timeoutMs}) {
   const session = state.session;
   const key = reviewPendingOwner(prefix, session.actor) + id;
   const box = el('div', {});
@@ -339,7 +339,8 @@ function scopedReviewControls({prefix, id, endpoint, route, digestField, reviewD
       if (old !== null && old !== raw) throw journalFailure('当前还有另一份原审批提交。');
       sessionStorage.setItem(key, raw);
       if (sessionStorage.getItem(key) !== raw) throw journalFailure('浏览器未能保留原审批提交。');
-      const receipt = await api(`${endpoint}/${original.action}`, { method: 'POST', body: original.body });
+      const receipt = await api(`${endpoint}/${original.action}`, { method: 'POST', body: original.body,
+        timeoutMs: original.action === 'decision' ? timeoutMs : undefined });
       if (state.session !== session) return;
       if (receipt.command_id !== original.body.command_id || receipt[receiptId] !== id)
         throw Object.assign(new Error('REVIEW_RECEIPT_MISMATCH'), { network: true });
@@ -397,6 +398,8 @@ function renderPhasePlanReview(main, view) {
     el('a', { href: '#/phase-plans' }, '返回计划列表')),
     panel('候选与计划范围', '', plan ? [factList([
       ['比较基线 B', el('code', {}, plan.baseline_sha)], ['当前候选 C', el('code', {}, plan.candidate_sha)],
+      ...(plan.authority === 'GITHUB_APP_PHASE_PLAN_QA_REVIEW' ? [['GitHub PR', `#${plan.source.pull_request}`],
+        ['目标分支', plan.source.target_ref], ['目标提交', el('code', {}, plan.source.target_commit)]] : []),
       ['审阅对象摘要', el('code', {}, view.binding_digest)], ['计划义务', observation.obligation_ref],
       ['主实验', observation.main_case], ['对照实验', observation.control_case],
       ['观察字段', observation.observation_field],
@@ -411,7 +414,7 @@ function renderPhasePlanReview(main, view) {
       ...(view.revocation ? [['撤回理由', view.revocation.reason], ['撤回时间', date(view.revocation.at)]] : [])]),
       scopedReviewControls({prefix: PHASE_PLAN_PENDING_PREFIX, id: view.id, endpoint: `/phase-plan-reviews/${view.id}`,
         route: `#/phase-plans/${view.id}`, digestField: 'binding_digest', reviewDigest: view.binding_digest,
-        receiptId: 'review_id', decisions: controls, maxLength: 1200})]));
+        receiptId: 'review_id', decisions: controls, maxLength: 1200, timeoutMs: 35000})]));
 }
 
 const wordingStatuses = {AWAITING_QA: '待审查', MEETS_SCOPED_WORDING_RULE: '该阶段用语符合规则',

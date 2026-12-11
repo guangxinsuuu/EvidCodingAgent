@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHmac, randomBytes, randomInt, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -18,7 +18,8 @@ import { GitHubInbox } from "./inbox.js";
 import { refreshNextPullRequest } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
 import { previewNativeR6Evidence } from "./native-evidence-preview.js";
-import { previewCurrentPhasePlan } from "./phase-preview.js";
+import { previewCurrentPhasePlan, readCurrentPhasePlanForQA } from "./phase-preview.js";
+import { createPhaseQAReader } from "./phase-qa-reader.js";
 import { GitHubPublicationStore } from "./publication-store.js";
 import { publishNextAdvisory } from "./publication-worker.js";
 import { GitHubReleaseAssembler,previewPullRequest,type ReviewAssemblyOptions } from "./review-assembly.js";
@@ -411,6 +412,9 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
       assert.equal(phase.execution_authorized, false);
       assert.equal(phase.release_authorized, false);
       assert.doesNotMatch(JSON.stringify(phase), /PRIVATE_PR_TEXT|private-test-model-detail/);
+      await exerciseWorkbenchQA(inbox, phase, admission.profile,
+        async () => (await readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, original.pull_request)).draft,
+        moved => { snapshot = moved ? { ...original, target_sha: newTarget } : original; });
       await assert.rejects(preview(github, { ...assembler.scope, profile_sha256: "0".repeat(64) }), /NO_CURRENT_PLAN/);
       // 内容相同的候选移动到另一个目标提交时，旧计划也不能进入当前 QA 视图。
       let reads = 0;
@@ -494,6 +498,77 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
       await inbox.pool.query("DELETE FROM egap_github_app.installation_removals WHERE delivery_id=$1", [removalId]);
     }
     await runtime.close(); await inbox.close();
+  }
+}
+
+/** 实际 HTTP → Workbench 私有来源 → PG 人审账本。使用主集成用例真实完成的 Graph 计划。 */
+async function exerciseWorkbenchQA(inbox: GitHubInbox, phase: Awaited<ReturnType<typeof previewCurrentPhasePlan>>,
+  project: ProjectReviewAdmission["profile"], readDraft: Parameters<typeof createPhaseQAReader>[0][number]["readDraft"],
+  moveTarget: (moved: boolean) => void) {
+  // 运行已构建的相邻应用，应用间继续通过 HTTP 对接，不让 Workbench 依赖 GitHub App 的凭据或实现。
+  const workbench = (file: string) => import(new URL(`../../review-workbench/dist/${file}`, import.meta.url).href);
+  const { loadGitHubPhasePlanReviewSource } = await workbench("github-phase-plan-source.js");
+  const { PhasePlanReviewStore } = await workbench("phase-plan-reviews.js");
+  const { verifyGitHubPhaseApproval } = await workbench("github-phase-approval-cli.js");
+  const directory = await mkdtemp(join(await realpath(tmpdir()), "egap-workbench-github-qa-"));
+  let id: string | undefined;
+  const token = randomBytes(32).toString("hex");
+  const server = createPhaseQAReader([{ token, readDraft }]);
+  try {
+    const path = "/v1/scoped-phase-plan";
+    assert.equal((await server.inject({ method: "GET", url: path })).statusCode, 403);
+    assert.equal((await server.inject({ method: "GET", url: path + "?pull_request=1", headers: { authorization: `Bearer ${token}` } })).statusCode, 400);
+    assert.equal((await server.inject({ method: "POST", url: path, headers: { authorization: `Bearer ${token}` } })).statusCode, 404);
+    const endpoint = (await server.listen({ host: "127.0.0.1", port: 0 })) + path;
+    await writeFile(join(directory, "token.private"), token, { mode: 0o600 });
+    const filename = join(directory, "source.private.json");
+    const dsn = join(directory, "database.private");
+    await writeFile(dsn, databaseUrl!, { mode: 0o600 });
+    const installation = { schema_version: 1, endpoint, token_file: "token.private", tenant_id: project.tenant_id,
+      project_id: project.project_id, reviewer_actor_id: "test:qa", run_id: phase.review_run_id,
+      plan_binding_sha256: phase.plan_binding_sha256 };
+    await writeFile(filename, JSON.stringify(installation), { mode: 0o600 });
+    const source = await loadGitHubPhasePlanReviewSource(filename), review = new PhasePlanReviewStore(inbox.pool);
+    await review.migrate();
+    id = await review.install(source);
+    const qa = { id: "test:qa", tenant_id: project.tenant_id, role: "QA", display_name: "QA" };
+    const original = await review.view(id, qa);
+    assert.equal(original.draft.binding.source.pull_request, phase.pull_request);
+    assert.equal(original.draft.binding.scope.planned_observation.obligation_ref, phase.obligation_ref);
+    assert.equal(original.draft.execution_authorized, false);
+    await assert.rejects(review.view(id, { ...qa, tenant_id: "another-tenant" }), /PHASE_PLAN_REVIEW_NOT_FOUND/);
+    const command = { command_id: randomUUID(), binding_digest: original.binding_digest,
+      decision: "APPROVE_FOR_ADMISSION", reason: "Primary and control distinguish the R6 behavior." };
+    moveTarget(true);
+    assert.equal((await review.view(id, qa)).draft, null);
+    await assert.rejects(review.command(id, qa, command, "DECISION"), /PHASE_PLAN_REVIEW_SOURCE_UNAVAILABLE/);
+    moveTarget(false);
+    const receipt = await review.command(id, qa, command, "DECISION");
+    assert.equal(receipt.decision, "APPROVE_FOR_ADMISSION");
+    assert.equal(receipt.execution_authorized, false);
+    assert.equal(receipt.release_authorized, false);
+    const verify = () => verifyGitHubPhaseApproval(["--review-config", filename, "--workbench-dsn-file", dsn,
+      "--review-id", id, "--expected-draft-digest", original.binding_digest]);
+    const checked = await verify();
+    assert.equal(checked.status, "GITHUB_PR_PHASE_QA_APPROVAL_CURRENT");
+    assert.equal(checked.source.pull_request, phase.pull_request);
+    assert.equal(checked.execution_authorized, false);
+    moveTarget(true);
+    assert.equal((await review.view(id, qa)).decision.command_id, command.command_id);
+    await assert.rejects(verify(), /PHASE_PLAN_REVIEW_SOURCE_UNAVAILABLE/);
+    const revoked = await review.command(id, qa, { command_id: randomUUID(), binding_digest: original.binding_digest,
+      reason: "The PR target advanced." }, "REVOCATION");
+    assert.equal(revoked.kind, "REVOCATION");
+    moveTarget(false);
+    await assert.rejects(verify(), /PHASE_PLAN_ADMISSION_APPROVAL_INACTIVE/);
+  } finally {
+    moveTarget(false);
+    await server.close();
+    if (id) {
+      await inbox.pool.query("DELETE FROM egap_phase_plan_review.commands WHERE review_id=$1", [id]);
+      await inbox.pool.query("DELETE FROM egap_phase_plan_review.objects WHERE id=$1", [id]);
+    }
+    await rm(directory, { recursive: true, force: true });
   }
 }
 

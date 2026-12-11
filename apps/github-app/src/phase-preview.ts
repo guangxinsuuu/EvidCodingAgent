@@ -20,7 +20,7 @@ interface CurrentPlan {
  * 已登记的 App、仓库与 PR → 实时 PR 核对 → 只读重建 Runtime 中已接受的阶段计划。
  * 只输出范围和摘要供 QA 核对。主图接受计划没有生成执行许可，也不能提升发布资格。
  */
-export async function previewCurrentPhasePlan(inbox: GitHubInbox, github: Pick<GitHubClient, "readPullRequest">,
+export async function readCurrentPhasePlanForQA(inbox: GitHubInbox, github: Pick<GitHubClient, "readPullRequest">,
   project: ProjectReviewAdmission, scope: ReviewScope, pullRequest: number) {
   const repository = project.profile.repository;
   if (repository.kind !== "GITHUB_PULL_REQUEST" || scope.scope_sha256 !== project.scopeDigest)
@@ -82,7 +82,7 @@ export async function previewCurrentPhasePlan(inbox: GitHubInbox, github: Pick<G
   assertSameReview(await currentPlan(inbox.pool));
 
   const { plan, planScope } = preview;
-  return { status: preview.status, installation_id: installation, repository_id: repo, pull_request: pullRequest,
+  const summary = { status: preview.status, installation_id: installation, repository_id: repo, pull_request: pullRequest,
     target_ref: snapshot.target_ref, target_commit: snapshot.target_sha, review_run_id: current.run_id,
     review_revision: current.revision, candidate_sha: snapshot.candidate_sha, baseline_sha: task.comparison.baseline.commit,
     plan_binding_sha256: preview.binding_digest, requirement_ref: plan.requirement_ref, obligation_ref: plan.obligation_ref,
@@ -90,4 +90,17 @@ export async function previewCurrentPhasePlan(inbox: GitHubInbox, github: Pick<G
     requirements_awaiting_business_verification: planScope.requirements_awaiting_business_verification,
     qa_review_authorized: false, business_verification: "NOT_RUN", execution_authorized: false, final_eligible: false,
     release_authorized: false } as const;
+  // 已安装的 QA 通道需要查看完整计划。绑定原 PR 及 Runtime 编译记录，独立于本地实验许可协议。
+  const binding = { authority: "GITHUB_APP_PHASE_PLAN_QA_REVIEW", run_id: current.run_id,
+    tenant_id: task.tenant_id, project_id: task.project_id, source, snapshot_sha256: current.snapshot_sha256,
+    profile_sha256: scope.profile_sha256, plan_binding_sha256: preview.binding_digest, baseline_sha: summary.baseline_sha,
+    candidate_sha: summary.candidate_sha, source_run_status: "PLANNED", plan, scope: planScope };
+  return { summary, draft: { schema_version: 1, status: "BOUND_PHASE_DRAFT_AWAITING_QA", binding, binding_digest: digest(binding),
+    qa_review_authorized: false, execution_authorized: false, release_authorized: false, final_eligible: false,
+    current_candidate_coverage: [] } } as const;
+}
+
+/** 公开给操作员的预览只展示所测范围，完整计划由另一个私有授权通道提供。 */
+export async function previewCurrentPhasePlan(...args: Parameters<typeof readCurrentPhasePlanForQA>) {
+  return (await readCurrentPhasePlanForQA(...args)).summary;
 }

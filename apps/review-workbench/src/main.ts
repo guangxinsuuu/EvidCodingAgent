@@ -11,6 +11,7 @@ import {installLocalRepairReviews} from "./repair-review-installation.js";
 import type {RepairResultReader} from "./repair-review-routes.js";
 import {PhasePlanReviewStore} from "./phase-plan-reviews.js";
 import {loadLocalPhasePlanReviewSource} from "./phase-plan-source.js";
+import {loadGitHubPhasePlanReviewSource} from "./github-phase-plan-source.js";
 import {WordingReviewStore} from "./wording-reviews.js";
 import {loadLocalWordingReviewSource} from "./wording-review-source.js";
 
@@ -24,7 +25,9 @@ export async function main(): Promise<void> {
   const workflow = new WorkflowStore(store.pool);
   const repairs = config.repair_reviews === undefined ? undefined : new RepairApprovalStore(store.pool);
   const repairResults = new Map<string,RepairResultReader>();
-  const phasePlans = config.phase_plan_review_files?.length ? new PhasePlanReviewStore(store.pool) : undefined;
+  const phaseSources = [...(config.phase_plan_review_files ?? []).map(file => ({ file, load: loadLocalPhasePlanReviewSource })),
+    ...(config.github_phase_plan_review_files ?? []).map(file => ({ file, load: loadGitHubPhasePlanReviewSource }))];
+  const phasePlans = phaseSources.length ? new PhasePlanReviewStore(store.pool) : undefined;
   const wordingReviews = config.wording_review_files?.length ? new WordingReviewStore(store.pool) : undefined;
   const origin = `http://127.0.0.1:${config.port}`;
   const app = createReviewServer(store,{origin,identities:config.identities,workflow,...(repairs?{repairs,repairResults}:{}),
@@ -43,8 +46,8 @@ export async function main(): Promise<void> {
     }
     if(phasePlans) {
       await phasePlans.migrate();
-      for(const filename of config.phase_plan_review_files!) {
-        const source=await loadLocalPhasePlanReviewSource(filename);
+      for(const {file,load} of phaseSources) {
+        const source=await load(file);
         if(!config.identities.some(({actor})=>actor.role==="QA"&&actor.tenant_id===source.tenant_id&&actor.id===source.reviewer_actor_id))
           throw new Error("PHASE_PLAN_REVIEW_QA_REQUIRED");
         await phasePlans.install(source);

@@ -20,7 +20,8 @@ import { refreshNextPullRequest, type IntakeProject } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
 import { evidenceWorkbenchOrigin, GitHubNativeR6Checks } from "./native-evidence-check.js";
 import { previewNativeR6Evidence, readNativeR6Audit } from "./native-evidence-preview.js";
-import { previewCurrentPhasePlan } from "./phase-preview.js";
+import { previewCurrentPhasePlan, readCurrentPhasePlanForQA } from "./phase-preview.js";
+import { createPhaseQAReader } from "./phase-qa-reader.js";
 import {auditGitHubFinalChecks,auditGitHubFinalReservation,parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal,
   reconcileGitHubFinalPublication} from "./final-preview.js";
 import { GitHubPublicationStore } from "./publication-store.js";
@@ -60,6 +61,7 @@ interface AppConfig {
   readonly graph_python?: string;
   readonly installed_platform_commit?: string;
   readonly port?: number;
+  readonly qa_phase_reader?: { port: number; grants: readonly { repository_id: string; pull_request: number; token_file: string }[] };
   readonly projects: readonly ProjectConfig[];
 }
 
@@ -105,6 +107,13 @@ async function loadAppConfig(filename:string):Promise<AppConfig> {
     if (typeof project.evidence_workbench_origin !== "string") throw new GitHubAppError("GITHUB_APP_CONFIG_INVALID");
     evidenceWorkbenchOrigin(project.evidence_workbench_origin);
   }
+  const reader = config.qa_phase_reader;
+  if (reader !== undefined && (!reader || !Number.isSafeInteger(reader.port) || reader.port < 1024 || reader.port > 65_535 ||
+    reader.port === (config.port ?? 4180) || !Array.isArray(reader.grants) || reader.grants.length < 1 || reader.grants.length > 16 ||
+    reader.grants.some(grant => !grant || !Number.isSafeInteger(grant.pull_request) || grant.pull_request < 1 ||
+      typeof grant.token_file !== "string" || !grant.token_file.trim() ||
+      config.projects.filter(project => project.repository.repository_id === grant.repository_id && project.phase_planning).length !== 1)))
+    throw new GitHubAppError("GITHUB_QA_READER_CONFIG_INVALID");
   return config;
 }
 
@@ -526,6 +535,8 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   const checkByScope = new Map<string, GitHubClient>();
   const runtimeByScope = new Map<string, Runtime>();
   const runtimeServers: ReturnType<typeof createVerifyServer>[] = [];
+  const qaGrants: Parameters<typeof createPhaseQAReader>[0][number][] = [];
+  let qaReader: ReturnType<typeof createPhaseQAReader> | undefined;
   const workers: Promise<void>[] = [];
   const lifetime = new AbortController();
   const stop = () => lifetime.abort();
@@ -558,9 +569,22 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       planning.set(assembler.scope.profile_sha256, { assembler, github, runtime, graph, limits: project.limits });
       checkByProfile.set(assembler.scope.profile_sha256, github);
       checkByScope.set(assembler.scope.scope_sha256, github);
+      // QA 使用独立回环端口和单 PR 的读凭据，App PEM 和 Runtime token 仍在原进程。
+      for (const grant of config.qa_phase_reader?.grants ?? []) {
+        if (!project.phase_planning || grant.repository_id !== project.repository.repository_id) continue;
+        qaGrants.push({ token: await privateText(configFile(grant.token_file)), async readDraft() {
+          return (await readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, grant.pull_request)).draft;
+        } });
+      }
     }
     const address = await receiver.listen({ host: "127.0.0.1", port: config.port ?? 4180 });
-    process.stdout.write(JSON.stringify({ status: "LISTENING", receiver: address, scope: "ADVISORY_PLANNING" }) + "\n");
+    let qaAddress: string | undefined;
+    if (config.qa_phase_reader) {
+      qaReader = createPhaseQAReader(qaGrants);
+      qaAddress = await qaReader.listen({ host: "127.0.0.1", port: config.qa_phase_reader.port });
+    }
+    process.stdout.write(JSON.stringify({ status: "LISTENING", receiver: address, scope: "ADVISORY_PLANNING",
+      ...(qaAddress ? { qa_phase_reader: qaAddress } : {}) }) + "\n");
     const tokenKey = Buffer.from(runtimeKey, "hex");
     workers.push(workerLoop("pull-request-intake", lifetime.signal, () => refreshNextPullRequest(inbox, reviews, routes)));
     workers.push(workerLoop("review-planning", lifetime.signal, () => planNextReview(reviews, planning, tokenKey, lifetime.signal)));
@@ -571,7 +595,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     lifetime.abort();
     process.removeListener("SIGINT", stop);
     process.removeListener("SIGTERM", stop);
-    await receiver.close();
+    await Promise.allSettled([receiver.close(), qaReader?.close()]);
     await Promise.allSettled(workers);
     // 先等待已接收的 Runtime handler 完成真实用量结算，再关闭数据库连接。
     await Promise.allSettled(runtimeServers.map(server => server.close()));
