@@ -36,8 +36,11 @@ interface EvidenceReviewTask<Target extends EvidenceObjectTarget, Scope extends 
 }
 export type EvidenceReviewInput = EvidenceReviewTask<EvidenceTarget, "LOCAL_ARCHIVED_EVIDENCE">;
 export type ComponentEvidenceReviewInput = EvidenceReviewTask<ComponentEvidenceTarget, "LOCAL_COMPONENT_OBSERVATION">;
-export type ReviewableEvidenceInput = EvidenceReviewInput | ComponentEvidenceReviewInput;
+/** 原生 R6 对照有独立的证据种类，归属仍绑定同一计划及完整试验身份。 */
+export type NativeReplayEvidenceReviewInput = EvidenceReviewTask<ComponentEvidenceTarget, "LOCAL_NATIVE_REPLAY_OBSERVATION">;
+export type ReviewableEvidenceInput = EvidenceReviewInput | ComponentEvidenceReviewInput | NativeReplayEvidenceReviewInput;
 export const componentObservationKind = "COMPONENT_EXPERIMENT_OBSERVATIONS";
+export const nativeReplayObservationKind = "NATIVE_REPLAY_TIMING_COMPARISON";
 export type EvidenceDisposition = "PROVIDED" | "PARTIAL" | "UNAVAILABLE" | "CONFLICTING";
 export type EvidenceUnavailableReason = "NOT_CAPTURED_IN_PINNED_ARCHIVE" | "NOT_FOUND_IN_AUTHORIZED_SOURCES" | "ACCESS_DENIED" | "SOURCE_UNREACHABLE";
 export interface EvidenceLocation { material_ref: string; receipt_ref: string; start_line: number; end_line: number }
@@ -86,8 +89,8 @@ const archiveTarget = { tenant_id: text(), historical_run_id: text(), job_id: te
 const componentTarget = { tenant_id: text(), historical_run_id: text(), experiment_id: { type: "string", pattern: "^[a-z0-9_-]{3,64}$" },
   accepted_binding_sha256: hash, subject_sha256: hash, evidence_sha256: hash };
 function inputSchema(scope: ReviewableEvidenceInput["scope"], target: Record<string, unknown>) {
-  const component = scope === "LOCAL_COMPONENT_OBSERVATION";
-  const kind = component ? { const: componentObservationKind } : text();
+  const exactExperiment = scope !== "LOCAL_ARCHIVED_EVIDENCE";
+  const kind = exactExperiment ? { const: scope === "LOCAL_COMPONENT_OBSERVATION" ? componentObservationKind : nativeReplayObservationKind } : text();
   const schema = object({ schema_version: { const: 2 }, task_mode: { const: "EVIDENCE_REVIEW" }, scope: { const: scope },
     tenant_id: text(), candidate_sha: commit, historical_run_id: text(), request_id: text(), request_spec_revision: revision,
     request_spec_sha256: hash, case_id: text(), case_scope_revision: revision, task_id: text(), obligation_id: text(),
@@ -97,10 +100,10 @@ function inputSchema(scope: ReviewableEvidenceInput["scope"], target: Record<str
     continuation: { anyOf: [{ type: "null" }, object({ predecessor_run_id: text(), predecessor_request_spec_revision: revision,
       read_receipt_refs: { type: "array", maxItems: 32, uniqueItems: true, items: text() },
       remaining_gaps: { type: "array", maxItems: 32, uniqueItems: true, items: text(1500) }, human_answer: text(2000) })] },
-    request_items: { type: "array", minItems: 1, maxItems: component ? 1 : 20, items: object({ item_id: text(), kind, target: object(target),
+    request_items: { type: "array", minItems: 1, maxItems: exactExperiment ? 1 : 20, items: object({ item_id: text(), kind, target: object(target),
       required: { type: "boolean" }, acceptance_criteria: { type: "array", minItems: 1, maxItems: 20, uniqueItems: true, items: text(1500) } }) },
-    materials: { type: "array", minItems: component ? 1 : 0, maxItems: component ? 1 : 100,
-      items: object({ material_ref: text(), kind, title: text(500), sha256: hash, content: { type: "string", maxLength: component ? 40_000 : 300_000 },
+    materials: { type: "array", minItems: exactExperiment ? 1 : 0, maxItems: exactExperiment ? 1 : 100,
+      items: object({ material_ref: text(), kind, title: text(500), sha256: hash, content: { type: "string", maxLength: exactExperiment ? 40_000 : 300_000 },
         provenance: object({ ...target, candidate_sha: commit, source_ref: text(), source_sha256: hash }) }) },
   });
   // 保留旧请求可以省略 continuation 的语义和原始身份。
@@ -110,6 +113,7 @@ function inputSchema(scope: ReviewableEvidenceInput["scope"], target: Record<str
 const ajv = new Ajv2020({ strict: true, allErrors: true, coerceTypes: false, useDefaults: false, removeAdditional: false });
 const validateInput = ajv.compile<EvidenceReviewInput>(inputSchema("LOCAL_ARCHIVED_EVIDENCE", archiveTarget));
 const validateComponentInput = ajv.compile<ComponentEvidenceReviewInput>(inputSchema("LOCAL_COMPONENT_OBSERVATION", componentTarget));
+const validateNativeReplayInput = ajv.compile<NativeReplayEvidenceReviewInput>(inputSchema("LOCAL_NATIVE_REPLAY_OBSERVATION", componentTarget));
 function freezeTree<T>(value: T): T {
   if (value !== null && typeof value === "object") { for (const child of Object.values(value)) freezeTree(child); Object.freeze(value); }
   return value;
@@ -126,6 +130,14 @@ export function parseEvidenceReviewInput(value: unknown): EvidenceReviewInput {
 /** 一次组件续查只读取一份完整对照。运行权限由受信启动器提供，不能由输入包自行声明。 */
 export function parseComponentEvidenceReviewInput(value: unknown): ComponentEvidenceReviewInput {
   if (!validateComponentInput(value)) throw new DecisionProposalError((validateComponentInput.errors ?? []).slice(0, 8).map(e => ({ keyword: e.keyword, path: e.instancePath })));
+  return checkExperimentEvidenceInput(value);
+}
+/** 新原生对照沿用精确归属约束。它不能替换组件结果，也不服从归档补证的宽范围。 */
+export function parseNativeReplayEvidenceReviewInput(value: unknown): NativeReplayEvidenceReviewInput {
+  if (!validateNativeReplayInput(value)) throw new DecisionProposalError((validateNativeReplayInput.errors ?? []).slice(0, 8).map(e => ({ keyword: e.keyword, path: e.instancePath })));
+  return checkExperimentEvidenceInput(value);
+}
+function checkExperimentEvidenceInput<Input extends ComponentEvidenceReviewInput | NativeReplayEvidenceReviewInput>(value: Input): Input {
   const [item] = value.request_items, [material] = value.materials;
   if (!item?.required || !material || value.continuation || value.source_bundle_id !== value.historical_run_id ||
       material.provenance.source_sha256 !== material.sha256 || Object.keys(item.target).some(key =>

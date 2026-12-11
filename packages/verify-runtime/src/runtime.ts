@@ -16,11 +16,13 @@ import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,repairRecheckPrompt,re
   saasFollowUpRecheckPrompt,
   type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
 import { assessReviewBasis } from "./review-planning.js";
-import { buildEvidenceResponse, componentEvidencePrompt, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint, observedComponent } from "./evidence-profile.js";
+import { buildEvidenceResponse, componentEvidencePrompt, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint,
+  observedComponent, observedNativeReplay } from "./evidence-profile.js";
+import { nativeReplayEvidencePrompt } from "./business-packs/saas-native-replay-evidence.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { PoolClient } from "pg";
-import { parseReviewDecisionProposal, reviewDecisionProposalSchema, reviewRequestSchema, reviewTaskSchema, DecisionProposalError, decisionProposalSchema, parseDecisionProposal, type DecisionProposal, parseEvidenceReviewInput, parseComponentEvidenceReviewInput, parseEvidenceDecisionProposal, evidenceDecisionProposalSchema } from "@egap/contracts";
+import { parseReviewDecisionProposal, reviewDecisionProposalSchema, reviewRequestSchema, reviewTaskSchema, DecisionProposalError, decisionProposalSchema, parseDecisionProposal, type DecisionProposal, parseEvidenceReviewInput, parseComponentEvidenceReviewInput, parseNativeReplayEvidenceReviewInput, parseEvidenceDecisionProposal, evidenceDecisionProposalSchema } from "@egap/contracts";
 import { Store, type RunRow } from "./store.js";
 import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequirements, modelBodySchema, modelShapeHint } from "./context.js";
 import {verifiedReadReceipt} from "./working-evidence.js";
@@ -118,6 +120,10 @@ export class Runtime {
     requireThat(!config.componentEvidenceReview || !this.project && config.evidenceReadPort && config.assertEvidenceDispatchAllowed &&
       /^[a-f0-9-]{36}$/.test(config.componentEvidenceReview.runId) && /^[a-f0-9]{64}$/.test(config.componentEvidenceReview.inputSha256),
       "COMPONENT_EVIDENCE_REVIEW_REQUIRES_BOUND_READER",400);
+    requireThat(!config.nativeReplayEvidenceReview || !this.project && !config.componentEvidenceReview &&
+      config.evidenceReadPort && config.assertEvidenceDispatchAllowed &&
+      /^[a-f0-9-]{36}$/.test(config.nativeReplayEvidenceReview.runId) && /^[a-f0-9]{64}$/.test(config.nativeReplayEvidenceReview.inputSha256),
+      "NATIVE_REPLAY_EVIDENCE_REQUIRES_BOUND_READER",400);
     this.store = new Store(config.databaseUrl);
     const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
       "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "phase-assertions.js", "plan-semantics.js", "capability-selection.js", "source-investigation.js", "read-windows.js", "investigation-reading.js", "phase-result-source.js", "paired-inputs.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
@@ -138,6 +144,7 @@ export class Runtime {
       "business-packs/saas-commercial-fixture-reachability.js",
       "business-packs/saas-commercial-assertions.js", "business-packs/saas-commercial-decimal.js",
       "business-packs/saas-post-reevaluation-planning.js",
+      "business-packs/saas-native-replay-evidence.js",
       "business-packs/saas-support-phase-fixtures.js", "business-packs/saas-reevaluation-admission-evidence.js",
       "business-packs/saas-support-admission-effect.js", "business-packs/ml-inference-planning.js",
       "business-packs/ml-lease-recovery-finding.js", "business-packs/ml-lease-settlement-evidence.js",
@@ -157,9 +164,12 @@ export class Runtime {
       model_action_encoding:config.reviewPlanningMode==="DIRECT_DRAFT"?null:modelActionEncoding,
       model_server_profile_sha256:config.model.serverProfileDigest??null,
       review_prompt_sha256: sha(config.reviewPlanningMode === "DIRECT_DRAFT" ? reviewPrompt : capabilityFirstPrompt), review_action_schema_sha256: digest(reviewDecisionProposalSchema), review_request_schema_sha256: digest(reviewRequestSchema),
-      evidence_prompt_sha256: sha(config.componentEvidenceReview ? componentEvidencePrompt : evidenceProfilePrompt),
-      evidence_read_transport: config.componentEvidenceReview ? "MCP_COMPONENT_RESULT" : config.evidenceReadPort ? "MCP_ARCHIVE" : "PINNED_MEMORY",
+      evidence_prompt_sha256: sha(config.nativeReplayEvidenceReview ? nativeReplayEvidencePrompt :
+        config.componentEvidenceReview ? componentEvidencePrompt : evidenceProfilePrompt),
+      evidence_read_transport: config.nativeReplayEvidenceReview ? "MCP_NATIVE_REPLAY_RESULT" :
+        config.componentEvidenceReview ? "MCP_COMPONENT_RESULT" : config.evidenceReadPort ? "MCP_ARCHIVE" : "PINNED_MEMORY",
       ...(config.componentEvidenceReview ? {component_evidence_review: config.componentEvidenceReview} : {}),
+      ...(config.nativeReplayEvidenceReview ? {native_replay_evidence_review: config.nativeReplayEvidenceReview} : {}),
       evidence_dispatch_fence: Boolean(config.assertEvidenceDispatchAllowed),
       phase_result_source:config.phaseResultSource?.identity ?? null,
       phase_result_read_transport:config.phaseResultSource ? "MCP_PHASE_RESULT" : null,
@@ -213,7 +223,8 @@ export class Runtime {
     id: string = randomUUID(), registeredTask?: unknown,executionLease?:string): Promise<string> {
     const envelope = input as {task_mode?:string;scope?:string}|null;
     const bundle = envelope?.task_mode === "EVIDENCE_REVIEW" ? (envelope.scope === "LOCAL_COMPONENT_OBSERVATION"
-      ? parseComponentEvidenceReviewInput(input) : parseEvidenceReviewInput(input)) : validateBundle(input);
+      ? parseComponentEvidenceReviewInput(input) : envelope.scope === "LOCAL_NATIVE_REPLAY_OBSERVATION"
+        ? parseNativeReplayEvidenceReviewInput(input) : parseEvidenceReviewInput(input)) : validateBundle(input);
     if (this.config.githubPhaseResultBinding) {
       requireThat(bundle.task_mode === "RELEASE_VERIFICATION" && bundle.phase_result_source &&
         digest(bundle.phase_result_source) === this.config.githubPhaseResultBinding,
@@ -484,15 +495,19 @@ export class Runtime {
    */
   private async authorizeSources(bundle: RunRow["bundle"],id:string): Promise<Json[]> {
     const component = this.config.componentEvidenceReview;
-    if (bundle.task_mode === "EVIDENCE_REVIEW" && bundle.scope === "LOCAL_COMPONENT_OBSERVATION") {
+    const nativeReplay = this.config.nativeReplayEvidenceReview;
+    if (bundle.task_mode === "EVIDENCE_REVIEW" && bundle.scope !== "LOCAL_ARCHIVED_EVIDENCE") {
+      const native = bundle.scope === "LOCAL_NATIVE_REPLAY_OBSERVATION";
+      const binding = native ? nativeReplay : component;
       // 每次读取投影或消耗模型预算前复核原件；运行中若原件失效，旧回执也不能作为本次依据。
-      requireThat(component?.runId === id && digest(bundle) === component.inputSha256 && this.config.assertEvidenceDispatchAllowed,
-        "COMPONENT_EVIDENCE_REVIEW_SCOPE_DENIED",403);
+      requireThat(binding?.runId === id && digest(bundle) === binding.inputSha256 && this.config.assertEvidenceDispatchAllowed,
+        native ? "NATIVE_REPLAY_EVIDENCE_SCOPE_DENIED" : "COMPONENT_EVIDENCE_REVIEW_SCOPE_DENIED",403);
       try { await this.config.assertEvidenceDispatchAllowed(id); }
-      catch { throw new RuntimeError("SOURCE_COMPONENT_EVIDENCE_UNAVAILABLE",503); }
+      catch { throw new RuntimeError(native ? "SOURCE_NATIVE_REPLAY_UNAVAILABLE" : "SOURCE_COMPONENT_EVIDENCE_UNAVAILABLE",503); }
       return [];
     }
     requireThat(!component,"COMPONENT_EVIDENCE_REVIEW_SCOPE_DENIED",403);
+    requireThat(!nativeReplay,"NATIVE_REPLAY_EVIDENCE_SCOPE_DENIED",403);
     if (bundle.task_mode !== "RELEASE_VERIFICATION") return [];
     const receipts:Json[]=[];
     if(bundle.external_sources) {
@@ -844,8 +859,9 @@ export class Runtime {
           { role: "system", content: recheck ? (recheck.schema_version===6?saasR6DiagnosticPrompt:
             recheck.schema_version===7?saasFollowUpRecheckPrompt:
               isRepairRecheckDiagnostic(recheck.schema_version)?repairRecheckDiagnosticPrompt:repairRecheckPrompt) :
-            (row.bundle.task_mode === "EVIDENCE_REVIEW" ? (row.bundle.scope === "LOCAL_COMPONENT_OBSERVATION"
-              ? componentEvidencePrompt : evidenceProfilePrompt) + "\n" + evidenceShapeHint() :
+            (row.bundle.task_mode === "EVIDENCE_REVIEW" ? (row.bundle.scope === "LOCAL_NATIVE_REPLAY_OBSERVATION"
+              ? nativeReplayEvidencePrompt : row.bundle.scope === "LOCAL_COMPONENT_OBSERVATION"
+                ? componentEvidencePrompt : evidenceProfilePrompt) + "\n" + evidenceShapeHint() :
               row.bundle.schema_version === 2 ? (promptProjection?.text??reviewPrompt) : this.config.plannerPrompt + "\n" + modelShapeHint()) },
           { role: "user", content: JSON.stringify({ context_view: modelView,
             execution_limits: { model_calls_remaining_after_this: s.limits.model_calls - s.model_calls_used,
@@ -1416,8 +1432,10 @@ export class Runtime {
       }
       else if (p.action_kind === "PROPOSE_EVIDENCE_RESPONSE" && row.bundle.task_mode === "EVIDENCE_REVIEW") {
         const observed = observedComponent(row.bundle,s);
+        const pairedReplay = observedNativeReplay(row.bundle,s);
         result = { status: "PROPOSED", evidence_response: buildEvidenceResponse(row.bundle, s, p, opId), trusted_finding: false,
-          ...(observed ? { independent_component_observation:observed } : {}) };
+          ...(observed ? { independent_component_observation:observed } : {}),
+          ...(pairedReplay ? { independent_native_replay_observation:pairedReplay } : {}) };
         s.status = "PLANNED"; s.stop_reason = "EVIDENCE_RESPONSE_PROPOSED";
       }
       else if (p.action_kind === "CHECK_INTENT" && row.bundle.task_mode === "RELEASE_VERIFICATION") {
@@ -1518,10 +1536,12 @@ export class Runtime {
         const phaseRead=bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.phase_result_source&&m.kind==="CURRENT_PHASE_RESULT";
         const recheckRead=bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.repair_recheck_source&&m.kind==="CURRENT_REPAIR_RECHECK";
         const componentRead=bundle.task_mode==="EVIDENCE_REVIEW"&&bundle.scope==="LOCAL_COMPONENT_OBSERVATION";
+        const nativeReplayRead=bundle.task_mode==="EVIDENCE_REVIEW"&&bundle.scope==="LOCAL_NATIVE_REPLAY_OBSERVATION";
         const readPort=recheckRead ? this.config.repairRecheckSource : phaseRead ? this.config.phaseResultSource :
           bundle.task_mode==="EVIDENCE_REVIEW" ? this.config.evidenceReadPort : undefined;
         requireThat(!recheckRead||readPort,"REPAIR_RECHECK_SOURCE_PORT_REQUIRED",403);
         requireThat(!componentRead||readPort,"COMPONENT_EVIDENCE_READER_REQUIRED",403);
+        requireThat(!nativeReplayRead||readPort,"NATIVE_REPLAY_EVIDENCE_READER_REQUIRED",403);
         if (readPort) {
           let timeout: ReturnType<typeof setTimeout> | undefined;
           // Adapter 也可设更短超时；Runtime 自己仍给外部 Promise 加上硬上界。
@@ -1539,10 +1559,12 @@ export class Runtime {
           ...(sourceAuthorization.length ? { source_authorization: sourceAuthorization } : {}),
           source_sha256:m.sha256,fragment_sha256:sha(content),start_line:p.payload.start_line,end_line:p.payload.end_line,content,
           evidence_kind:recheckRead ? "CURRENT_REPAIR_RECHECK_OBSERVATION" : phaseRead ? "CURRENT_PHASE_EXPERIMENT_OBSERVATION" :
-            componentRead ? "CURRENT_COMPONENT_OBSERVATION" : bundle.task_mode === "EVIDENCE_REVIEW" ? "PINNED_ARCHIVED_EVIDENCE" : "PINNED_MATERIAL_EXCERPT",
+            componentRead ? "CURRENT_COMPONENT_OBSERVATION" : nativeReplayRead ? "CURRENT_NATIVE_REPLAY_COMPARISON" :
+            bundle.task_mode === "EVIDENCE_REVIEW" ? "PINNED_ARCHIVED_EVIDENCE" : "PINNED_MATERIAL_EXCERPT",
           transport:recheckRead ? "MCP_REPAIR_RECHECK" : phaseRead ? "MCP_PHASE_RESULT" : componentRead ? "MCP_COMPONENT_RESULT" :
+            nativeReplayRead ? "MCP_NATIVE_REPLAY_RESULT" :
             bundle.task_mode === "EVIDENCE_REVIEW" && this.config.evidenceReadPort ? "MCP_ARCHIVE" : bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.external_sources&&sourceAuthorization.length ? "SOURCE_HTTP_REAUTHORIZED_SNAPSHOT" : "PINNED_MEMORY",
-          ...(recheckRead||phaseRead||componentRead ? {proves_scoped_execution_observations:true,proves_full_business_correctness:false} : {}),
+          ...(recheckRead||phaseRead||componentRead||nativeReplayRead ? {proves_scoped_execution_observations:true,proves_full_business_correctness:false} : {}),
           ...( "provenance" in m ? {provenance:m.provenance} : {git_commit:m.git_commit}),proves_current_business_behavior:false};
         if (!(await this.evidenceAuthorizationValid(id))) {
           status="CANCELLED";result={status,error_code:"EVIDENCE_AUTHORIZATION_REVOKED",discarded_receipt:result};

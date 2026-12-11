@@ -15,8 +15,8 @@ export { reviewTaskSchema, parseReviewTask, parseBusinessPackBinding, ReviewTask
 export type { ReviewTask, ReviewTaskSource, BusinessPackBinding, BusinessAssetRevision, GitRevision } from "./review-task.js";
 export { reviewDecisionProposalSchema, parseReviewDecisionProposal } from "./review-decision.js";
 export type { ReviewDecisionProposal, ReviewAction, DecisionFrame, PlanDraft, CapabilitySelection, CapabilityGapSpec } from "./review-decision.js";
-export { parseEvidenceReviewInput, parseComponentEvidenceReviewInput, componentObservationKind,
+export { parseEvidenceReviewInput, parseComponentEvidenceReviewInput, parseNativeReplayEvidenceReviewInput, componentObservationKind, nativeReplayObservationKind,
   parseEvidenceDecisionProposal, evidenceReviewDigest, evidenceDecisionProposalSchema } from "./evidence-review.js";
-export type { EvidenceReviewInput, ComponentEvidenceReviewInput, ComponentEvidenceTarget, EvidenceObjectTarget, ReviewableEvidenceInput,
+export type { EvidenceReviewInput, ComponentEvidenceReviewInput, NativeReplayEvidenceReviewInput, ComponentEvidenceTarget, EvidenceObjectTarget, ReviewableEvidenceInput,
   EvidenceRequestItem, EvidenceTarget, EvidenceMaterial, EvidenceDecisionProposal,
   EvidenceResponse, EvidenceResponseItem, ValidatedEvidenceResponseItem, EvidenceDisposition, EvidenceUnavailableReason, EvidenceLocation } from "./evidence-review.js";

@@ -11,6 +11,7 @@ export {isSaasAdmissionFollowupProfile,isSaasAdmissionProfile,isSaasPhaseResultR
   requireUnresolvedSaasModelCall,saasAdmissionClosureProfile,saasAdmissionRecoveryProfile,saasAdmissionReviewProfile,saasWordingReviewProfile,
   validateSaasAdmissionClosurePredecessor,validateSaasAdmissionFollowupPredecessor} from "./phase-result-source.js";
 export {projectReevaluationAdmission,saasReevaluationAdmissionPolicyDigest} from "./business-packs/saas-reevaluation-admission-evidence.js";
+export {nativeReplayPairIdentity,projectNativeReplayEvidence} from "./business-packs/saas-native-replay-evidence.js";
 export {mlInvalidImageResultProfile} from "./business-packs/ml-invalid-image-finding.js";
 export {mlQueueCapacityResultProfile,mlQueueCapacityFindingPolicyDigest} from "./business-packs/ml-queue-capacity-finding.js";
 export {SourceReaderSet} from "./source-authority.js";

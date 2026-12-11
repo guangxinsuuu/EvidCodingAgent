@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type { EvidenceReviewInput, EvidenceDecisionProposal } from "@egap/contracts";
+import type { EvidenceReviewInput, EvidenceDecisionProposal, ReviewableEvidenceInput } from "@egap/contracts";
 import { sha, type RunState } from "./types.js";
 
 /** 仅协议与竞态测试的合成档案；不属于真实业务回执。 */
@@ -22,7 +22,7 @@ export function evidenceState(): RunState {
   return {run_id:randomUUID(),status:"ACTIVE",candidate_epoch:1,decision_basis_revision:1,event_seq:0,config_digest:"x",limits:{model_calls:4,reads:3,no_progress:2},
     model_calls_used:0,reads_used:0,no_progress:0,hypotheses:[],read_receipts:[],latest_feedback:null,stop_reason:null};
 }
-export function evidenceProposal(bundle: EvidenceReviewInput, state: RunState): Extract<EvidenceDecisionProposal,{action_kind:"PROPOSE_EVIDENCE_RESPONSE"}> {
+export function evidenceProposal(bundle: ReviewableEvidenceInput, state: RunState): Extract<EvidenceDecisionProposal,{action_kind:"PROPOSE_EVIDENCE_RESPONSE"}> {
   return {schema_version:2,proposal_id:randomUUID(),based_on_decision_revision:state.decision_basis_revision,candidate_epoch:state.candidate_epoch,
     context_view_ref:"context:test",action_kind:"PROPOSE_EVIDENCE_RESPONSE",unresolved_questions:["模型原始响应未归档。"],
     expected_information:"逐项区分原件与缺口。",rationale:"已读真实登记材料，无法用产品草稿反推供应商响应。",payload:{summary:"草稿已引用，模型原始响应缺失。",

@@ -10,6 +10,7 @@ const readScopes={
   repair_recheck:{name:"egap-repair-recheck-results",list:"repair.recheck.list",read:"repair.recheck.read"},
   post_replay:{name:"egap-r6-post-replay-originals",list:"repair.replay.list",read:"repair.replay.read"},
   component_result:{name:"egap-commercial-component-results",list:"component.results.list",read:"component.results.read"},
+  native_replay_result:{name:"egap-r6-native-replay-comparison",list:"native.replay.results.list",read:"native.replay.results.read"},
 } as const;
 type ReadScope=keyof typeof readScopes;
 type ReadTool=(typeof readScopes)[ReadScope]["read"];

@@ -43,6 +43,7 @@
     "review:cli": "node apps/review-workbench/dist/cli.js",
     "review:worker": "pnpm build && node apps/review-workbench/dist/evidence-worker.js",
     "review:phase-results": "pnpm build && node apps/review-workbench/dist/phase-result-cli.js",
+    "review:native-replay-result": "pnpm build && node apps/review-workbench/dist/native-replay-result-review.js",
     "review:github-phase-approval": "pnpm --silent build && node apps/review-workbench/dist/github-phase-approval-cli.js",
     "review:final": "pnpm build && node apps/review-workbench/dist/protected-final-cli.js",
     "review:final-release": "pnpm build && node apps/review-workbench/dist/protected-final-release-cli.js",

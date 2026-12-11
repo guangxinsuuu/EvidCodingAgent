@@ -51,6 +51,8 @@ export interface RuntimeConfig {
   evidenceReadPort?: EvidenceReadPort;
   /** 组件续查的可信 Worker 绑定唯一 Run 和原件任务。HTTP/模型无法从历史审查切换到该范围。 */
   componentEvidenceReview?: { runId: string; inputSha256: string };
+  /** 相同的独立读取边界，绑定原生重放对照的专用 MCP 来源。 */
+  nativeReplayEvidenceReview?: { runId: string; inputSha256: string };
   sourceReader?: SourceReader;
   phaseResultSource?:PhaseResultSourcePort;
   /** 仅 GitHub 结果 Worker 为一份准确结果安装。Runtime 要求同时存在登记 PR 当前修订的事务屏障。 */

@@ -1,10 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { componentObservationKind, evidenceReviewDigest, parseComponentEvidenceReviewInput, parseEvidenceReviewInput, parseEvidenceDecisionProposal } from "@egap/contracts";
+import { componentObservationKind, evidenceReviewDigest, nativeReplayObservationKind, parseComponentEvidenceReviewInput,
+  parseNativeReplayEvidenceReviewInput, parseEvidenceReviewInput, parseEvidenceDecisionProposal } from "@egap/contracts";
 import { buildEvidenceResponse, evidenceProposalError, evidenceModelSchema } from "./evidence-profile.js";
 import { contextView } from "./context.js";
-import { sha } from "./types.js";
+import { digest, sha } from "./types.js";
+import { nativeReplayPairIdentity } from "./business-packs/saas-native-replay-evidence.js";
 import { evidenceFixture, evidenceProposal, evidenceState } from "./evidence-test-fixture.js";
 
 function setup() {
@@ -53,6 +55,47 @@ test("组件证据使用试验身份，只有本轮实际 MCP 原件能支持补
   const response=buildEvidenceResponse(parsed,s,p,"component-op");
   assert.equal(response.qa_acceptance,"NOT_EVALUATED");
   assert.deepEqual(contextView(parsed,s).current_candidate_coverage,[]);
+});
+
+test("原生重放证据保留同一对照、候选预测失配及本 Run 的专用 MCP 读取身份",()=>{
+  const b = evidenceFixture(), state = evidenceState();
+  const side = (commit: string, marker: string, after: boolean) => ({
+    commit,tree:marker.repeat(40),trial_id:"r6-replay-"+marker.repeat(24),originals_sha256:marker.repeat(64),
+    scenario_specs_sha256:"e".repeat(64),recorded_executor_sha256:"f".repeat(64),
+    observations:["late_usage","post_claim_usage"].map(label=>({case:label,before_reevaluation:true,after_reevaluation:after})),
+  });
+  const sides = {baseline:side("b".repeat(40),"c",true),candidate:side(b.candidate_sha,"d",false)};
+  const packet = {schema_version:1,status:"POST_REPLAY_PLAN_COMPARED_WITH_ORIGINALS",run_id:b.historical_run_id,
+    accepted_plan_binding_sha256:"b".repeat(64),baseline_sha:sides.baseline.commit,candidate_sha:b.candidate_sha,sides,
+    scope:"PREEXISTING_NATIVE_TRIALS_FOR_KNOWN_CASE_EVALUATION",before_reevaluation_control_preserved:true,
+    forecast_matched:{baseline:true,candidate:false},candidate_control_forecast_matched:false,scoped_counterexample:true,
+    executed_by_this_plan:false,release_authorized:false,current_candidate_coverage:[],final_eligible:false};
+  const readback = digest(packet);
+  const identity = nativeReplayPairIdentity(sides.baseline,sides.candidate,b.source_bundle_sha256);
+  const target = {tenant_id:b.tenant_id,historical_run_id:b.historical_run_id,...identity,
+    accepted_binding_sha256:packet.accepted_plan_binding_sha256,evidence_sha256:readback};
+  const content = JSON.stringify({...packet,readback_sha256:readback}), hash = sha(content);
+  const material = {material_ref:"native:comparison",kind:nativeReplayObservationKind,title:"原生重放对照",content,sha256:hash,
+    provenance:{...target,candidate_sha:b.candidate_sha,source_ref:"native:comparison",source_sha256:hash}};
+  const input = {...b,scope:"LOCAL_NATIVE_REPLAY_OBSERVATION",source_bundle_id:b.historical_run_id,materials:[material],
+    authorized_manifest:{...b.authorized_manifest,sha256:readback},
+    request_items:[{...b.request_items[0]!,kind:nativeReplayObservationKind,target}]};
+  const task = parseNativeReplayEvidenceReviewInput(input);
+  assert.throws(()=>parseComponentEvidenceReviewInput(input));
+  assert.throws(()=>parseNativeReplayEvidenceReviewInput({...input,materials:[{...material,kind:componentObservationKind}]}));
+  state.read_receipts = [{receipt_ref:"read:native",material_ref:material.material_ref,source_sha256:hash,fragment_sha256:hash,
+    candidate_epoch:1,status:"COMPLETED",start_line:1,end_line:1,content,transport:"MCP_COMPONENT_RESULT"}];
+  const proposal = evidenceProposal(task,state);
+  assert.equal(contextView(task,state).observed_native_replay,undefined);
+  assert.equal(evidenceProposalError(task,state,proposal),"NATIVE_REPLAY_COMPARISON_NOT_READ");
+  state.read_receipts[0]!.transport = "MCP_NATIVE_REPLAY_RESULT";
+  assert.equal(evidenceProposalError(task,state,proposal),null);
+  const observed = contextView(task,state).observed_native_replay as Record<string,unknown>;
+  assert.equal(observed.scoped_counterexample,true);
+  assert.deepEqual(observed.forecast_matched,{baseline:true,candidate:false});
+  assert.deepEqual(observed.observations,{baseline:sides.baseline.observations,candidate:sides.candidate.observations});
+  assert.deepEqual(contextView(task,state).current_candidate_coverage,[]);
+  assert.equal(buildEvidenceResponse(task,state,proposal,"review-op").qa_acceptance,"NOT_EVALUATED");
 });
 test("逐项响应保留缺原件且只成为PROPOSED，关联通过不代替QA语义接受",()=>{
   const {b,s,p}=setup(); assert.equal(evidenceProposalError(b,s,p),null);
