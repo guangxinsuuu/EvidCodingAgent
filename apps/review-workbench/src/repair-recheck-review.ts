@@ -21,7 +21,8 @@ export function repairRecheckReviewRunId(originalRun:string,permitId:string,diag
  * 从原 Finding 建立当前 C1 任务。真实 C1 带 B→C1 / C0→C1 差异，以及独立 QA
  * 或尚未结算的原动作。新 Run 从空覆盖和自己的原件回执开始。
  */
-export async function assembleRepairRecheckReview(parentOriginal:unknown,brief:PhaseRepairBrief,
+export async function assembleRepairRecheckReview(parentOriginal:unknown,
+  brief:Pick<PhaseRepairBrief,"review_run_id"|"review_bundle_digest"|"source"|"finding"|"recheck">,
   binding:RepairRecheckEvidenceBinding,registry:RegisteredRepairRecheckEvidence,
   previous?:RepairRecheckReviewBundle,discovered?:unknown):Promise<RepairRecheckReviewBundle> {
   const original=validateBundle(parentOriginal);

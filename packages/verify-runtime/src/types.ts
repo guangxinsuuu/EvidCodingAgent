@@ -57,6 +57,8 @@ export interface RuntimeConfig {
   phaseResultIntake?:"BOUND_ORIGINALS_V1"|"BOUND_ORIGINALS_AND_RULE_V1";
   phaseResultClosure?:"NATIVE_LEASE_PRESERVATION_V1"|"NATIVE_QUEUE_CAPACITY_PRESERVATION_V1";
   repairRecheckSource?:RepairRecheckSourcePort;
+  /** 只有受信的 GitHub 修复复验启动器可绑定已关闭许可的 C1 原件。运行仍处于只读验收范围。 */
+  githubRepairRecheckBinding?:string;
   /** 由复验启动器选择，使用相同 READ 预算和出箱核对 C1 的执行状态或独立 QA。 */
   repairRecheckIntake?:"BOUND_ORIGINALS_V1";
   /** 受信复验 Worker 可在确定性原件齐备后登记限定收尾。模型、请求和候选不能设置此策略。 */

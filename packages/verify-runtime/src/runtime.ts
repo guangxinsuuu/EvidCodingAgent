@@ -80,6 +80,13 @@ export class Runtime {
     requireThat(githubResult === undefined || config.registeredProject?.repository.kind === "GITHUB_PULL_REQUEST" &&
       config.registeredRunFence && config.phaseResultSource?.identity.binding_digest === githubResult,
     "GITHUB_PHASE_RESULT_REQUIRES_CURRENT_REVIEW_FENCE", 400);
+    const githubRepair = config.githubRepairRecheckBinding;
+    requireThat(githubRepair === undefined || githubResult === undefined &&
+      config.registeredProject?.repository.kind === "GITHUB_PULL_REQUEST" &&
+      config.registeredProject.product_id === "evid-support" && /^[a-f0-9]{64}$/.test(githubRepair) &&
+      config.repairRecheckSource?.identity.binding_digest === githubRepair &&
+      config.repairRecheckClosure === "SCOPED_NATIVE_QA_V1",
+    "GITHUB_REPAIR_RECHECK_REQUIRES_SCOPED_ORIGINALS", 400);
     this.project = config.registeredProject ? new ProjectReviewAdmission(config.registeredProject, githubResult) : undefined;
     const productId = this.project?.profile.product_id;
     verifyCapabilitySource(productId);
@@ -142,6 +149,7 @@ export class Runtime {
       ...(config.repairRecheckSource?{repair_recheck_source:config.repairRecheckSource.identity,
         repair_recheck_read_transport:"MCP_REPAIR_RECHECK",repair_recheck_prompt_sha256:sha(repairRecheckPrompt),
         repair_recheck_diagnostic_prompt_sha256:sha(repairRecheckDiagnosticPrompt)}:{}),
+      ...(githubRepair?{github_repair_recheck_binding:githubRepair}:{}),
       ...(config.repairRecheckSource?.identity.protocol===6?{saas_r6_diagnostic_context:saasR6DiagnosticContextVersion,
         saas_r6_diagnostic_prompt_sha256:sha(saasR6DiagnosticPrompt)}:{}),
       ...(config.repairRecheckSource?.identity.protocol===7?{saas_r6_followup_prompt_sha256:sha(saasFollowUpRecheckPrompt)}:{}),
@@ -194,9 +202,16 @@ export class Runtime {
       requireThat(bundle.phase_result_source.review_run_id===id,"PHASE_RESULT_RUN_IDENTITY_MISMATCH",400);
       requireThat(this.config.reviewPlanningMode!=="DIRECT_DRAFT","PHASE_RESULT_REVIEW_MODE_REQUIRED",400);
     }
-    if(bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.repair_recheck_source) {
-      requireThat(bundle.repair_recheck_source.review_run_id===id&&this.project?.profile.repository.kind==="LOCAL_REGISTERED_GIT"&&
-        this.config.reviewPlanningMode!=="DIRECT_DRAFT"&&(bundle.repair_recheck_source.schema_version!==6||
+    const recheckSource = bundle.task_mode==="RELEASE_VERIFICATION"?bundle.repair_recheck_source:undefined;
+    const githubRepair = this.config.githubRepairRecheckBinding;
+    if(githubRepair) {
+      // 绑定只用于当前 GitHub C1 的独立原件。不能给其他产品或普通 PR 计划打开复验入口。
+      requireThat(recheckSource?.schema_version===5&&digest(recheckSource)===githubRepair,
+        "GITHUB_REPAIR_RECHECK_BINDING_MISMATCH",409);
+    }
+    if(recheckSource) {
+      requireThat(recheckSource.review_run_id===id&&(this.project?.profile.repository.kind==="LOCAL_REGISTERED_GIT"||githubRepair)&&
+        this.config.reviewPlanningMode!=="DIRECT_DRAFT"&&(recheckSource.schema_version!==6||
           this.config.repairRecheckSource?.identity.protocol===6),"REPAIR_RECHECK_RUN_IDENTITY_MISMATCH",400);
     }
     if (bundle.task_mode === "RELEASE_VERIFICATION") {
@@ -350,6 +365,14 @@ export class Runtime {
               findingSource.status==="STOPPED"&&findingSource.stop_reason==="SCOPED_FINDING_REGISTERED"&&findingSource.profile===this.project?.profileDigest&&
               request.revision===old.revision+1,"REPAIR_RECHECK_ORIGINAL_FINDING_MISMATCH",409);
             const parentBundle=validateBundle(findingSource.bundle),originalCandidate=parentBundle.product_binding?.candidate;
+            if(githubRepair) {
+              // 父 Finding 来自 App 已登记的结果审查。以原绑定恢复其任务，逐项匹配 PR 和目标提交。
+              requireThat(original&&this.project&&parentBundle.phase_result_source,
+                "GITHUB_REPAIR_RECHECK_PARENT_SOURCE_REQUIRED",409);
+              const originalProject=new ProjectReviewAdmission(this.project.profile,digest(parentBundle.phase_result_source));
+              requireThat(digest(originalProject.admit(parentBundle,original.review_task).source)===digest(task?.source),
+                "GITHUB_REPAIR_RECHECK_PARENT_SOURCE_CHANGED",409);
+            }
             const repairInput=prior?originalCandidate:recheck.repair_input;
             const finding=(await c.query<{ref:string;requirement_ref:string;obligation_ref:string;
               baseline_sha:string;candidate_sha:string}>(`SELECT result->'finding'->>'ref' AS ref,

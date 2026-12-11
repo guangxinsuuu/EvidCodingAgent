@@ -80,6 +80,33 @@ test("空源码差异只允许登记的复验，并保持三版本与四份原�
   assert.throws(()=>validateBundle(swapped),/REPAIR_RECHECK_MANIFEST_INVALID/);
 });
 
+test("GitHub C1 只能由安装的同一份原生复验来源准入",async()=>{
+  const {bundle}=scope("R6");
+  const pack=installedBusinessPack("saas-support");
+  bundle.catalog_commit=pack.knowledge.revision;
+  bundle.repair_recheck_source.schema_version=5;
+  const source={kind:"GITHUB_PULL_REQUEST",installation_id:"123",repository_id:"456",pull_request:18,
+    target_ref:"refs/heads/main",target_commit:bundle.baseline_sha} as const;
+  const project=new ProjectReviewAdmission({tenant_id:"fixture",project_id:"github-c1",product_id:"evid-support",
+    repository:{kind:source.kind,installation_id:source.installation_id,repository_id:source.repository_id,
+      allowed_target_refs:[source.target_ref]},business_pack:pack,comparison:{basis:"PULL_REQUEST_MERGE_BASE"}});
+  const task=project.freezeTask(bundle,source),run=bundle.repair_recheck_source.review_run_id;
+  const base={databaseUrl:"postgresql://fixture:fixture@127.0.0.1:9/fixture",registeredProject:project.profile,plannerPrompt:"test",
+    model:{name:"unused",endpoint:"http://127.0.0.1:9",digest:sha("unused"),timeoutMs:1000,maxOutputTokens:128}};
+  const without=new Runtime(base);
+  try {
+    await assert.rejects(without.acceptRun(bundle,randomUUID()+randomUUID(),undefined,run,task),/REPAIR_RECHECK_RUN_IDENTITY_MISMATCH/);
+  } finally { await without.close(); }
+  const wrong=sha("different C1");
+  assert.throws(()=>new Runtime({...base,githubRepairRecheckBinding:wrong}),/GITHUB_REPAIR_RECHECK_REQUIRES_SCOPED_ORIGINALS/);
+  const bound=new Runtime({...base,githubRepairRecheckBinding:wrong,repairRecheckIntake:"BOUND_ORIGINALS_V1",
+    repairRecheckClosure:"SCOPED_NATIVE_QA_V1",repairRecheckSource:{identity:{binding_digest:wrong},
+      async authorize(){throw new Error("UNEXPECTED_READ");},async read(){throw new Error("UNEXPECTED_READ");}}});
+  try {
+    await assert.rejects(bound.acceptRun(bundle,randomUUID()+randomUUID(),undefined,run,task),/GITHUB_REPAIR_RECHECK_BINDING_MISMATCH/);
+  } finally { await bound.close(); }
+});
+
 test("复验读完要求当前 Run 的无断点真回执，始终保留覆盖与发布缺口",()=>{
   const {bundle,state}=scope();
   const last=bundle.materials[3]!;
