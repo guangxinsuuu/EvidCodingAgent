@@ -6,7 +6,8 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import pg from "pg";
 import { ProjectReviewAdmission, Runtime, type RegisteredReviewProject, type RuntimeConfig } from "@egap/verify-runtime";
-import { digest, validateBundle, verifyLocalModelIdentity, type Json, type RepairRecheckSourcePort } from "@egap/verify-runtime/review-inputs";
+import { digest, materialReadWindows, readWindowGaps, validateBundle, verifyLocalModelIdentity,
+  type Json, type RepairRecheckSourcePort } from "@egap/verify-runtime/review-inputs";
 import { createVerifyServer } from "@egap/verify-runtime/server";
 import { assertLocalDatabase } from "./config.js";
 import { launchGraph } from "./evidence-worker.js";
@@ -31,7 +32,6 @@ const gitIdentity = (value: unknown) => {
     "GITHUB_RECHECK_GRAPH_INVALID_GIT_OBJECT");
   return { commit: String(commit), tree: String(tree) };
 };
-const limits = Object.freeze({ model_calls: 2, reads: 4, no_progress: 2, plan_repairs: 0 });
 
 async function readApproval(databaseUrl: string, approvalId: string) {
   const client = new pg.Client({ connectionString: databaseUrl, connectionTimeoutMillis: 2500, statement_timeout: 3000 });
@@ -108,6 +108,12 @@ export async function runGitHubRepairRecheckGraph(filename: string, mode: "run" 
       baseline: gitIdentity(e.comparison_baseline), repair_input: gitIdentity(e.repair_input), candidate: gitIdentity(e.candidate) };
     const registry = new RegisteredRepairRecheckEvidence(binding, { async readFresh() { return readOriginal(signal); } }, fence);
     const task = await assembleRepairRecheckReview(parent, brief, binding, registry, undefined, original);
+    // 一份 QA 材料可能超过一个读取窗口。预算按 Runtime 实际窗口计数，完全读不下时在登记前拒绝。
+    const originals = task.materials.filter(row => row.kind === "CURRENT_REPAIR_RECHECK");
+    const reads = originals.reduce((sum, row) => sum + materialReadWindows(task, { read_receipts: [] }, row).length, 0);
+    requireScope(reads >= originals.length && reads <= 8 && originals.every(row => readWindowGaps(row).length === 0),
+      "GITHUB_RECHECK_GRAPH_ORIGINALS_EXCEED_READ_BUDGET");
+    const limits = { model_calls: 2, reads, no_progress: 2, plan_repairs: 0 };
     const registered = project.freezeTask(task, upstream);
     const secret = randomBytes(32).toString("hex");
     mcp = createRepairRecheckMcpServer(registry, secret);
@@ -125,8 +131,10 @@ export async function runGitHubRepairRecheckGraph(filename: string, mode: "run" 
     runtime = new Runtime({ databaseUrl, model, plannerPrompt: "GITHUB_REPAIR_RECHECK_V1",
       registeredProject: project.profile, githubRepairRecheckBinding: source.identity.binding_digest,
       repairRecheckSource: fenced, repairRecheckIntake: "BOUND_ORIGINALS_V1", repairRecheckClosure: "SCOPED_NATIVE_QA_V1" });
-    const directory = join(root, "artifacts/github-repair-recheck-review", runId);
-    const spec = { schema_version: 1, run_id: runId, approval_id: approvalId, config_sha256: sha(configBytes),
+    // 不同隔离数据库可能复用同一源快照。各安装分开保存凭据，数据库仍以 Run 和配置摘要拒绝换预算。
+    const installation = sha(configBytes);
+    const directory = join(root, "artifacts/github-repair-recheck-review", installation, runId);
+    const spec = { schema_version: 1, run_id: runId, approval_id: approvalId, config_sha256: installation,
       task_digest: digest(task), native_evidence_digest: evidenceDigest, worker, limits, runtime_config_digest: runtime.configDigest };
     const credential = await phaseLaunchCredential(directory, runId, spec, mode === "run");
     await fence();
@@ -134,12 +142,14 @@ export async function runGitHubRepairRecheckGraph(filename: string, mode: "run" 
     await runtime.acceptRun(task, credential.identity.token, limits, runId, registered);
     let state = await runtime.reconcileProjection(runId);
     const active = () => state.status === "ACTIVE" && !phaseWorkerSummary(runId, state, false, false).pending_reconciliation;
+    let intake: Json | undefined;
     if (mode === "run" && active() && state.model_calls_used === 0) {
-      await runtime.intakeRepairRecheckOriginals(runId);
+      intake = await runtime.intakeRepairRecheckOriginals(runId);
       state = await runtime.reconcileProjection(runId);
     }
     let graphStarted = false, graphInterrupted = false;
-    if (mode === "run" && active()) {
+    // 本入口取证顺序固定。仍有必读材料的 Run 留给恢复，不能把读取预算或来源故障交给模型猜。
+    if (mode === "run" && active() && fields(state.repair_recheck_read_status).status === "REPAIR_RECHECK_READ_COMPLETE") {
       await fence();
       server = createVerifyServer(runtime);
       const origin = await server.listen({ host: "127.0.0.1", port: 0 });
@@ -152,6 +162,7 @@ export async function runGitHubRepairRecheckGraph(filename: string, mode: "run" 
     }
     return { ...phaseWorkerSummary(runId, state, graphStarted, graphInterrupted), status: "GITHUB_REPAIR_RECHECK_REVIEW_SNAPSHOT",
       candidate_sha: binding.candidate.commit, experiment_run_id: binding.experiment_run_id,
+      ...(intake ? { original_intake_status: intake.status } : {}),
       native_evidence_digest: evidenceDigest, read_status: state.repair_recheck_read_status, final_eligible: false, release_authorized: false };
   } finally {
     try { await server?.close(); } finally { try { await mcp?.close(); } finally {
