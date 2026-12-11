@@ -53,6 +53,21 @@ export function selectableCapabilityDiffs(bundle: ReleaseBundle, contract: Json)
   }))];
 }
 
+/** 主图选取首个未决问题时的业务导航。只投影登记职责和材料引用，READ 仍核对规则原文。 */
+export function capabilityRuleNavigation(bundle:ReleaseBundle,eligible:readonly string[]):Json[] {
+  const entries=planningForBundle(bundle).forTask(bundle).filter(entry=>entry.describeRuleNavigation);
+  return entries.flatMap(entry=>selectableCapabilityDiffs(bundle,entry.contract).flatMap(diffRef=>{
+    const change=bundle.changes.find(row=>row.diff_material_ref===diffRef);
+    const structure=bundle.materials.find(row=>row.material_ref===change?.source_structure_material_ref&&
+      row.kind==="STATIC_SOURCE_STRUCTURE"&&row.path===change?.path&&row.git_commit===bundle.candidate_sha);
+    if(!structure)return [];
+    return (entry.describeRuleNavigation?.(structure)??[]).filter(row=>
+      eligible.includes(row.requirement_ref)&&strings(entry.contract.supported_requirements).includes(row.requirement_ref))
+      .map(row=>({...row,diff_ref:diffRef,structure_ref:structure.material_ref,
+        authority:"REGISTERED_RESPONSIBILITY_HINT_REQUIRES_RULE_READ"}));
+  }));
+}
+
 /** 给 SELECT_CAPABILITY 提供当前源码坐标支持的观察方向。未读、错片、旧 epoch 均无此提示。 */
 export function investigatedCapabilityImpacts(bundle:ReleaseBundle,state:RunState,diffRef:string):Json[] {
   const change=bundle.changes.find(row=>row.diff_material_ref===diffRef);

@@ -3,14 +3,30 @@ import { invocationPolicy } from "../invocation-relevance.js";
 import { observationDefinitionView } from "../observation-definitions.js";
 import { compilePhasePlan } from "../phase-planning.js";
 import { bindPhaseAssertion } from "../phase-assertions.js";
-import { PlanningCapabilityRegistry } from "../planning-capability-registry.js";
+import { PlanningCapabilityRegistry, type SourceRuleNavigation } from "../planning-capability-registry.js";
 import { compilePlanDraft } from "../review-planning.js";
 import { requireThat, sha, type Json } from "../types.js";
 import { capabilityContract, phaseContract } from "./saas-support-contracts.js";
 import { phaseUsageInputsView } from "./saas-support-phase-fixtures.js";
 import { usageClaimEndpointImpact,usageCoverageReturnImpact } from "./saas-usage-source-impact.js";
+import { comparedSource } from "../source-structure-sides.js";
 
 const root = new URL("../../../../", import.meta.url);
+const integrationPath="services/genai-support-sut/src/genai_support/integrations/";
+const ruleResponsibilities:readonly (SourceRuleNavigation & {file:string})[] = [
+  {file:"persistence.py",scope:"IntegrationStore.operation",requirement_ref:"R6",
+    relationship:"Resolves an existing operation key to the original assessment and Job."},
+  {file:"persistence.py",scope:"IntegrationStore.admit",requirement_ref:"R6",
+    relationship:"Chooses reuse or a new assessment and persists its revision, parent and frozen context."},
+  {file:"persistence.py",scope:"assessment_facts_digest",requirement_ref:"R6",
+    relationship:"Defines which stable facts count as a change when determining whether an assessment needs a new revision."},
+  {file:"persistence.py",scope:"ExternalSnapshotTools.collect",requirement_ref:"R6",
+    relationship:"Reads the frozen context for the requested assessment revision."},
+  {file:"workflow.py",scope:"DisputeService.reevaluate",requirement_ref:"R6",
+    relationship:"Resolves the parent and scopes the explicit reevaluation request."},
+  {file:"commercial.py",scope:"_coverage_units",requirement_ref:"R3",
+    relationship:"Determines which events and coverage facts support the claim-scoped usage measurement."},
+];
 
 /** 纯函数只接受固定上下文上的覆写。导航发布默认输入，业务规律和实验结果另由原件提供。 */
 function commercialPlanningView(): Json {
@@ -72,6 +88,18 @@ export const saasSupportPlanning = new PlanningCapabilityRegistry([
       new_job_created: "reevaluate",
       final_eligibility: "observe.j2",
       old_context_unchanged: "observe.old",
+    },
+    describeRuleNavigation(structure) {
+      // 先核对确切模块，再用 AST 的变化范围匹配登记职责。这里只向模型给出查证方向，
+      // 不展开未读原件，也不限制其它适用规则或推断候选已破坏对应行为。
+      const responsibilities=ruleResponsibilities.filter(row=>integrationPath+row.file===structure.path);
+      if(!responsibilities.length)return [];
+      const source=comparedSource(structure);
+      if(!source)return [];
+      const scopes=new Set([...source.base,...source.head].flatMap(row=>
+        typeof row.scope==="string"&&Array.isArray(row.changed_lines)&&row.changed_lines.length>0?[row.scope]:[]));
+      return responsibilities.filter(row=>scopes.has(row.scope))
+        .map(({scope,requirement_ref,relationship})=>({scope,requirement_ref,relationship}));
     },
     describeSourceImpact(structure){
       const impact=usageClaimEndpointImpact(structure);

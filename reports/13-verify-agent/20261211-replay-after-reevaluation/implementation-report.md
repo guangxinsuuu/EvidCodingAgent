@@ -33,3 +33,13 @@ Run `7deb84a1-0549-4240-a60d-2c7355a44d10` 使用未参与前两次运行的新�
 选测前展示登记的实际阶段顺序。多项规则适用时，方向更新可把一个未决问题关联到具体主规则和对应 diff，Runtime 使用同一绑定约束原件读取、能力选择和缺口登记。候选是否违反规则仍需独立观察。
 
 初次提交新增了一段方向提示，未同步提示投影表，触发 CI 的完整政策回退测试失败。提交 `2aa4354` 补齐投影，只在方向更新可用时携带该段。64 项相关单元检查及真实 PostgreSQL 请求回执用例通过。远端完整 CI 已通过。[Project 2 Protocol](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/48767059620)
+
+提交 `4c7e5b7` 给已登记的阶段能力补充实际取值时点。模型可以声明 `after_stage_ref`。Runtime 将它与已选字段的取值顺序比较，过早的观察返回 `SELECTION_OBSERVATION_TOO_EARLY`。确实没有更晚调用时，可用同一修正预算登记带顺序的 `STAGE_MISSING`。真实 PostgreSQL 回归覆盖拒绝、重启、登记缺口和保留既有草案的时序绑定。TypeScript 139 项、Python 46 项和相关 PostgreSQL 62 项通过。原客服 C2 Run 回读仍为 4 份原件、`event_seq=13` 和原证据摘要。[Project 2 Protocol](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/48769704390)
+
+## 第三个样本与业务职责导航
+
+独立候选 `53e1c657a4a9d0baec85252bffc28498f933f79a` 将 `source_observed_at` 放入稳定事实摘要。保持原发票、消息、事实和 J1，只改变采集时间再显式重评。隔离产品组件对照中，基线返回 `NO_NEW_FACTS`，候选返回 `REEVALUATED`。对照证据摘要为 `250f3d66c9d9b5846ad1e1aa6fe073fa8ae99f4649e3c60291094b809118b9ca`。两组原生阶段夹具都增加业务事实，不能隔离这个采集时间条件。
+
+该样本首次模型 Run `b34110fd-27e7-4360-aa63-6f5a959392a8` 在限定投影下仍先选择 R3，读取 R3 和变化函数结构后第四次模型调用超时。确认用量 19,138 输入和 1,193 输出 token，另有一次用量未知。没有形成实验或具体接口缺口，产品组件观察独立保留。
+
+客服业务包追加职责导航。实际变化涉及操作键查找、评估受理、稳定事实摘要、旧快照读取和用量窗口计算时，可给出登记的相关规则引用，优先呈现这些检查方向。规则原文仍需经 READ，其他适用规则仍可选择。63 项 TypeScript 检查和 3 项真实 PostgreSQL 回归通过，覆盖导航的范围、提示投影、时序拒绝和草案续查。

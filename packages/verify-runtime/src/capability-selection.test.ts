@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import {parseReviewDecisionProposal,type ReviewDecisionProposal} from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
-import { assessCapabilitySelection, capabilitySelectionCatalog, completeSourceContrastGaps, knownSourceContrastLimits, selectableCapabilityDiffs, selectionOptions,
+import { assessCapabilitySelection, capabilityRuleNavigation, capabilitySelectionCatalog, completeSourceContrastGaps, knownSourceContrastLimits, selectableCapabilityDiffs, selectionOptions,
   visibleDiffAnchors } from "./capability-selection.js";
 import { digest, sha, type Json, type ReleaseBundle, type RunState } from "./types.js";
 import { sourceInvestigation, validateSourceStructures } from "./source-investigation.js";
@@ -602,4 +602,27 @@ test("能力导航保留真实边界和输出，不暴露fixture答案或让任�
   for (const row of catalog) { assert.equal(row.fixture, undefined); assert.equal(row.expected_value, undefined); assert.equal(row.execution_authorized, false); }
   f.bundle.planning_contracts!.push({ id: "candidate-tool", capability_ref: "arbitrary.shell" });
   assert.equal(capabilitySelectionCatalog(f.bundle).length, 2);
+});
+
+test("源码职责导航只给确切模块的规则引用，不读规则、不输出源码正文",()=>{
+  const f=fixture(), change=f.bundle.changes[0]!;
+  const ref="structure:registered-persistence",path="services/genai-support-sut/src/genai_support/integrations/persistence.py";
+  Object.assign(change,{path,source_structure_material_ref:ref});
+  f.bundle.materials[0]!.path=path;
+  const content=[
+    {schema_version:1}, {side:"baseline"}, {scope:"IntegrationStore.operation",changed_lines:[131]},
+    {side:"candidate"}, {scope:"IntegrationStore.operation",changed_lines:[132]},
+    {kind:"EXPR",expression:"unread_body_marker"},
+  ].map(row=>JSON.stringify(row)).join("\n");
+  const structure={kind:"STATIC_SOURCE_STRUCTURE" as const,material_ref:ref,path,git_commit:f.bundle.candidate_sha,
+    sha256:sha(content),title:"结构",content};
+  f.bundle.materials.push(structure);
+  const rows=capabilityRuleNavigation(f.bundle,["R3","R6"]);
+  assert.equal(rows.length,1);
+  assert.equal(rows[0]?.requirement_ref,"R6");
+  assert.equal(rows[0]?.authority,"REGISTERED_RESPONSIBILITY_HINT_REQUIRES_RULE_READ");
+  assert.doesNotMatch(JSON.stringify(rows),/unread_body_marker/);
+  assert.deepEqual(capabilityRuleNavigation(f.bundle,["R3"]),[],"导航不能复活未确认的要求");
+  structure.path="different/persistence.py";
+  assert.deepEqual(capabilityRuleNavigation(f.bundle,["R3","R6"]),[]);
 });

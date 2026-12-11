@@ -9,6 +9,11 @@ export type CapabilitySourceScope = "FROZEN_ENTRYPOINT_MODULE" | "DECLARED_PHASE
 export interface InstalledExperimentContrast {
   factor_name:string;main_case:string;control_case:string;policy_ref:string;
 }
+export interface SourceRuleNavigation {
+  readonly scope:string;
+  readonly requirement_ref:string;
+  readonly relationship:string;
+}
 
 /** 由受信部署代码装配。声明、导航和编译共用一份合同，调用方不能按模型参数加载模块。 */
 export interface InstalledPlanningCapability {
@@ -21,6 +26,8 @@ export interface InstalledPlanningCapability {
   readonly observationStages?: Readonly<Record<string, string>>;
   verifyInstalledSource(): void;
   describeObservation(): Json;
+  /** 登记的业务职责用于定位应查规则。只返回坐标与规则引用，不能把未读材料当成证据。 */
+  describeRuleNavigation?(structure:Material):readonly SourceRuleNavigation[];
   /** 业务包可从已读结构和安装侧工况报告可区分的来源条件或输入限制，业务结果仍需独立裁决。 */
   describeSourceImpact?(structure:Material):Json|undefined;
   planningView(): Json;
