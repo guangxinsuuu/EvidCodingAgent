@@ -219,14 +219,20 @@ async function delta(repository:string,from:string,to:string) {
 }
 
 /**
- * 独立复验从实际封存 Bundle 构建只含 Git 对象的临时库，重核 B、C0、C1 和批准改动。
+ * prepareLocalRepairRecheck 从原派发的封存 Bundle 导入 B、C0、C1，重核 Git 树和批准改动。
+ * 客服 R6 的 product.py build_context 需要独立仓库根，并从指定 commit 读取 blob。
+ * 因此 R6 对象库带空工作树和批准材料中的产品地址，整个导入过程不检出候选文件。
  * 回退到原 Git 树时，B→C1 可以没有源码差异，C0→C1 仍保留本次修复线索。
- * 返回的库仅供可信复验装配读取，调用方负责清理该临时目录。
+ * 返回的库供可信复验装配使用，调用方负责临时目录的生命周期。
  */
 export async function importRepairCandidate(recheckRoot:string,artifactFolder:string,review:RepairReviewObject,
   result:CandidateProposal,binding:CandidateBinding) {
   const {manifest,bundle}=await readSealedRepairCandidate(artifactFolder,result,binding);
-  const {baseline,candidate:parent}=review.brief.source;
+  const {baseline,candidate:parent,product_id,repository}=review.brief.source;
+  const saasR6=review.brief.recheck.source_result_protocol==="saas-reevaluation-admission-v1";
+  if(saasR6)requireThat(product_id==="evid-support"&&review.brief.finding.requirement_ref==="R6"&&
+    /^https:\/\/github\.com\/[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}\.git$/.test(repository),
+    "REPAIR_RECHECK_PRODUCT_SOURCE_CONFLICT");
   const commit=result.candidate_commit;
   requireThat(manifest.comparison_baseline===baseline.commit&&manifest.repair_input===parent.commit&&
     manifest.repair_input_tree===parent.tree&&Array.isArray(manifest.changed)&&manifest.changed.length>=1&&
@@ -238,7 +244,7 @@ export async function importRepairCandidate(recheckRoot:string,artifactFolder:st
     const file=path.join(directory,"sealed.bundle");
     await mkdir(objects,{mode:0o700});
     await publishPrivateOnce(file,bundle);
-    await git(objects,["init","--bare","--quiet","--template=","--object-format=sha1"]);
+    await git(objects,["init","--quiet","--template=","--object-format=sha1",...(saasR6?[]:["--bare"])]);
     const refs=(await gitText(objects,["bundle","list-heads",file])).split("\n").sort();
     requireThat(refs.length===2&&refs[0]===commit+" HEAD"&&refs[1]===commit+" "+exportBranch,
       "REPAIR_RECHECK_BUNDLE_REFS_CONFLICT");
@@ -270,6 +276,8 @@ export async function importRepairCandidate(recheckRoot:string,artifactFolder:st
       changedPaths.push(name);
     }
     requireThat(repairDelta.length===changedPaths.length*2,"REPAIR_RECHECK_DELTA_CONFLICT");
+    // product.py 还会独立核对 origin 与产品登记。此处只登记本地来源，C1 的身份来自封存 Bundle。
+    if(saasR6)await git(objects,["config","--local","remote.origin.url",repository]);
     const source={comparison_baseline:baseline,repair_input:parent,candidate:{commit,tree:result.candidate_tree},
       candidate_digest:result.candidate_digest,changed_paths:changedPaths.sort(),
       source_tree_matches_baseline:baseline.tree===result.candidate_tree};

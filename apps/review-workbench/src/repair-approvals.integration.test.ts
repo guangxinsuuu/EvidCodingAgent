@@ -4,6 +4,7 @@ import {randomUUID,createHash} from "node:crypto";
 import {mkdtemp,mkdir,readFile,readdir,realpath,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import path from "node:path";
+import {fileURLToPath} from "node:url";
 import {execFileSync} from "node:child_process";
 import {digest,installedBusinessPack,saasR6RecheckVerdict} from "@egap/verify-runtime/review-inputs";
 import {bindRepairReservation,localRepairReservation,RepairApprovalStore,type LocalRepairPolicy} from "./repair-approvals.js";
@@ -13,6 +14,7 @@ import {ReviewError,type Actor} from "./types.js";
 import type {PhaseRepairBrief} from "./repair-brief.js";
 import type {LocalRepairBrief} from "./repair-follow-up.js";
 import {verifyFollowUpCustody} from "./repair-follow-up-custody.js";
+import {verifySaasRepairCustody} from "./repair-saas-custody.js";
 import {runLocalRepair,type CodingProposalPort} from "./repair-worker.js";
 import {prepareLocalRepairRecheck} from "./repair-recheck.js";
 
@@ -46,7 +48,8 @@ async function setup(t:TestContext,ttl=3600,source?:Pick<PhaseRepairBrief,"sourc
   maxRunSeconds=90,provider?:LocalRepairPolicy["provider"],followUp?:LocalRepairBrief["follow_up"]) {
   const webStore=new ReviewStore(databaseUrl!),store=new RepairApprovalStore(webStore.pool);
   const owner:Actor={id:"repair-source:"+randomUUID(),display_name:"协议测试负责人",role:"SOURCE",tenant_id:"repair-test:"+randomUUID()};
-  const policy:LocalRepairPolicy={approver_actor_id:owner.id,allowed_paths:[sourcePath],approval_ttl_seconds:ttl,max_run_seconds:maxRunSeconds,
+  const policy:LocalRepairPolicy={approver_actor_id:owner.id,allowed_paths:source?.proposed_source_paths.map(file=>file.path)??[sourcePath],
+    approval_ttl_seconds:ttl,max_run_seconds:maxRunSeconds,
     ...(provider?{provider}:{})};
   const initial=briefFor(owner.tenant_id);
   const {brief_ref:_ref,brief_digest:_digest,...body}=initial;
@@ -492,12 +495,93 @@ pgTest("单次批准从准确 C0 封存完整 C1，数据库结算中断后只�
   assert.equal(recheck.subject.execution_authorized,false);
   assert.deepEqual(recheck.subject.current_candidate_coverage,[]);
   assert.equal(f.git("--git-dir="+recheck.repository,"rev-parse","HEAD"),result.candidate_commit);
+  assert.equal(f.git("--git-dir="+recheck.repository,"rev-parse","--is-bare-repository"),"true");
   const repeated=await prepareLocalRepairRecheck(afterRestart,f.id,f.artifacts,recheckRoot);
   assert.equal(repeated.subject_digest,recheck.subject_digest);
   assert.deepEqual(await runLocalRepair(afterRestart,f.id,f.source,f.artifacts,provider),recovered);
   f.store.settleDispatch=settle;
   await writeFile(bundle,Buffer.concat([await readFile(bundle),Buffer.from("corrupted artifact")]));
   await assert.rejects(prepareLocalRepairRecheck(afterRestart,f.id,f.artifacts,recheckRoot),/REPAIR_SEALED_CANDIDATE_CONFLICT/);
+});
+
+pgTest("独立客服构建读取已经结算的封存 C1，且仅从准确 Git 树复制",async t=>{
+  const folder=await mkdtemp(path.join(await realpath(tmpdir()),"egap-r6-candidate-build-"));
+  t.after(()=>rm(folder,{recursive:true,force:true}));
+  const source=path.join(folder,"source"),artifacts=path.join(folder,"attempts");
+  const file="src/genai_support/integrations/persistence.py";
+  const repository="https://github.com/guangxinsuuu/EvidSupportSUT.git";
+  const correct="ADMISSION_FINGERPRINT = (claim, native)\n",regression="ADMISSION_FINGERPRINT = claim\n";
+  await mkdir(path.dirname(path.join(source,file)),{recursive:true});
+  const git=(cwd:string,...args:string[])=>execFileSync("/usr/bin/git",["-c","core.hooksPath=/dev/null",
+    "-c","user.name=Repair Fixture","-c","user.email=fixture@localhost","-c","commit.gpgsign=false",...args],
+  {cwd,encoding:"utf8"}).trim();
+  git(source,"init","--quiet","--template=");
+  await writeFile(path.join(source,"Dockerfile"),"FROM scratch\nCOPY src /src\n");
+  await writeFile(path.join(source,file),correct);
+  git(source,"add",".");git(source,"commit","--quiet","-m","B");
+  const baseline={commit:git(source,"rev-parse","HEAD"),tree:git(source,"rev-parse","HEAD^{tree}")};
+  await writeFile(path.join(source,file),regression);
+  git(source,"add",".");git(source,"commit","--quiet","-m","C0");
+  const candidate={commit:git(source,"rev-parse","HEAD"),tree:git(source,"rev-parse","HEAD^{tree}")};
+  const seed=briefFor("fixture");
+  // 编码通道在本测试中返回固定提案，用真实 PG 回执、封存包和产品构建入口检查交接。
+  const provider={adapter:"codex-local-stdio.v10",execution_mode:"live",identity_digest:"a".repeat(64)} as const;
+  const f=await setup(t,3600,{
+    source:{product_id:"evid-support",repository,baseline,candidate},
+    finding:{...seed.finding,requirement_ref:"R6",obligation_ref:"R6:NEW_FACTS_NEW_ASSESSMENT"},
+    recheck:{...seed.recheck,source_result_protocol:"saas-reevaluation-admission-v1"},
+    proposed_source_paths:[{...seed.proposed_source_paths[0]!,path:file,
+      candidate_sha256:createHash("sha256").update(regression).digest("hex")}],
+  },90,provider);
+  await f.store.decide(f.id,f.owner,f.approval());
+  const result=await runLocalRepair(f.store,f.id,source,artifacts,{identity:provider,async propose(input){
+    assert.equal(input.files[0]?.source,regression);
+    return {proposal:{outcome:"PROPOSE_CHANGES",reason:"恢复完整准入事实。",edits:[{path:file,content:correct}]},
+      usage:{input_tokens:20,output_tokens:6}};
+  }});
+  assert.equal(result.state,"SETTLED");
+  assert.ok(result.state==="SETTLED"&&result.receipt.result.status==="CANDIDATE_PROPOSED");
+  const attempt=localRepairReservation(f.store.executionObject(f.id));
+  const attemptDirectory=path.join(artifacts,attempt.attempt_id);
+  const recheck=await prepareLocalRepairRecheck(f.store,f.id,artifacts,path.join(attemptDirectory,"independent-input"));
+  const sealed=recheck.subject.source.candidate;
+  assert.equal(sealed.commit,result.receipt.result.candidate_commit);
+  assert.equal(sealed.tree,baseline.tree);
+  assert.notEqual(sealed.commit,baseline.commit);
+  assert.deepEqual(await readdir(recheck.repository),[".git"]);
+  assert.equal(git(recheck.repository,"rev-parse","--show-toplevel"),recheck.repository);
+  assert.equal(git(recheck.repository,"config","--get","remote.origin.url"),repository);
+
+  const dsnFile=path.join(folder,"db.private"),ticket=path.join(attemptDirectory,"recheck-input.private.json");
+  await writeFile(dsnFile,databaseUrl!,{mode:0o600});
+  await writeFile(ticket,JSON.stringify({classification:"LOCAL_LIVE_CODEX_SAAS_R6_RECHECK",subject:recheck.subject,
+    subject_digest:recheck.subject_digest,verified_git_repository:recheck.repository,workbench_dsn_file:dsnFile}),{mode:0o600});
+  assert.deepEqual(await verifySaasRepairCustody(ticket),
+    {status:"REPAIR_SAAS_CUSTODY_VERIFIED",subject_digest:recheck.subject_digest,release_authorized:false});
+
+  await writeFile(path.join(recheck.repository,"host-only.txt"),"not a committed source file");
+  const context=path.join(folder,"context");
+  await mkdir(context);
+  const cwd=fileURLToPath(new URL("../../../tools/product-boundary/",import.meta.url));
+  const buildContext=()=>JSON.parse(execFileSync("python3",["-c",[
+    "import json, sys",
+    "from pathlib import Path",
+    "from product import build_context, MaterialError",
+    "try:",
+    "    print(json.dumps(build_context(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))))",
+    "except MaterialError as error:",
+    "    print(json.dumps({'error': str(error)}))",
+  ].join("\n"),recheck.repository,sealed.commit,context],{cwd,encoding:"utf8",timeout:10_000}));
+  const built=buildContext();
+  assert.equal(built.commit,sealed.commit);
+  assert.equal(built.tree,sealed.tree);
+  assert.deepEqual(built.files.map((row:{path:string})=>row.path),["Dockerfile",file]);
+  assert.equal(await readFile(path.join(context,file),"utf8"),correct);
+  assert.deepEqual(recheck.subject.current_candidate_coverage,[]);
+  assert.equal(recheck.subject.execution_authorized,false);
+  assert.equal(recheck.subject.release_authorized,false);
+  git(recheck.repository,"config","--local","remote.origin.url","https://github.com/fixture/other.git");
+  assert.deepEqual(buildContext(),{error:"PRODUCT_REPOSITORY_ORIGIN_MISMATCH"});
 });
 
 pgTest("越界提案不会封存 C1，无修改结论保留真实修复输入",async t=>{
