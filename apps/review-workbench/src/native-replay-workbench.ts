@@ -1,0 +1,164 @@
+import { execFile } from "node:child_process";
+import { isAbsolute, join, resolve } from "node:path";
+import { promisify } from "node:util";
+import pg from "pg";
+import { evidenceReviewDigest, parseNativeReplayEvidenceReviewInput, type EvidenceResponse } from "@egap/contracts";
+import { projectNativeReplayEvidence, type Json } from "@egap/verify-runtime/review-inputs";
+import { assertLocalDatabase } from "./config.js";
+import { readPhasePrivateFile } from "./phase-result-mcp.js";
+import { PHASE_WORKER_ROOT as root } from "./phase-result-worker.js";
+
+const execute = promisify(execFile);
+const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const hash = /^[a-f0-9]{64}$/;
+const person = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const record = (value: unknown): value is Json => value !== null && typeof value === "object" && !Array.isArray(value);
+const matches = (value: unknown, pattern: RegExp): value is string => typeof value === "string" && pattern.test(value);
+function requireThat(ok: unknown, code = "NATIVE_REPLAY_REVIEW_ORIGINALS_CHANGED"): asserts ok {
+  if (!ok) throw new Error(code);
+}
+
+interface StoredReview {
+  bundle: unknown;
+  bundle_digest: string;
+  state: Json;
+}
+interface StoredResponse { operation_id: string; response: EvidenceResponse }
+interface GraphSnapshot { run: StoredReview; responses: StoredResponse[] }
+interface ReviewIdentity { run_id: string; readback_sha256: string }
+
+/** 工作台的只读连接只读取一个已安装 Run。单个 MVCC 截面核对材料、MCP 回执和证据响应。 */
+async function readGraphSnapshot(databaseUrl: string, runId: string): Promise<GraphSnapshot> {
+  const client = new pg.Client({ connectionString: databaseUrl, connectionTimeoutMillis: 3000,
+    statement_timeout: 4000, query_timeout: 5000, application_name: "egap_native_replay_review_readonly" });
+  try {
+    await client.connect();
+    await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    const { rows: [run] } = await client.query<StoredReview>(
+      "SELECT bundle,bundle_digest,state FROM verify_runtime.runs WHERE id=$1", [runId]);
+    requireThat(run, "NATIVE_REPLAY_REVIEW_RUN_UNAVAILABLE");
+    const { rows: responses } = await client.query<StoredResponse>(`
+      SELECT id::text AS operation_id,result->'evidence_response' AS response
+      FROM verify_runtime.operations
+      WHERE run_id=$1 AND status='COMPLETED' AND proposal->>'action_kind'='PROPOSE_EVIDENCE_RESPONSE'
+      LIMIT 2`, [runId]);
+    return { run, responses };
+  } finally {
+    await client.end(); // 只读事务随本次连接结束，不推进 Runtime 的状态。
+  }
+}
+
+/** 比对独立重建的原件和真正被子 Run 读取的材料，返回不含客户记录、原文或令牌的审查视图。 */
+export function projectNativeReplayReview(original: Json, graph: GraphSnapshot, identity: ReviewIdentity) {
+  const { run, responses } = graph;
+  const bundle = parseNativeReplayEvidenceReviewInput(run.bundle);
+  const { state } = run;
+  const material = bundle.materials[0]!;
+  requireThat(state.run_id === identity.run_id && original.readback_sha256 === identity.readback_sha256 &&
+    evidenceReviewDigest(bundle) === run.bundle_digest &&
+    evidenceReviewDigest(JSON.parse(material.content)) === evidenceReviewDigest(original));
+  const facts = projectNativeReplayEvidence(original, bundle);
+  requireThat(facts);
+  const sides = original.sides as Record<"baseline" | "candidate", Json>;
+  const subject = (row: Json) => ({ commit: String(row.commit), tree: String(row.tree), trial_id: String(row.trial_id),
+    originals_sha256: String(row.originals_sha256) });
+  const observations = facts.observations as Record<"baseline" | "candidate", Json[]>;
+  const forecast = facts.forecast_matched as Json;
+  const pairedCases = observations.baseline.map((old, index) => {
+    const current = observations.candidate[index]!;
+    const stages = (row: Json) => ({ before_reevaluation: row.before_reevaluation === true,
+      after_reevaluation: row.after_reevaluation === true });
+    return { case: String(old.case), baseline: stages(old), candidate: stages(current) };
+  });
+
+  const hasResponse = state.status === "PLANNED" && state.stop_reason === "EVIDENCE_RESPONSE_PROPOSED";
+  requireThat(responses.length === (hasResponse ? 1 : 0));
+  let graphReview: { status: "NOT_PROPOSED"; qa_acceptance: "NOT_EVALUATED" } |
+    { status: "PROPOSED"; qa_acceptance: "NOT_EVALUATED"; disposition: "PROVIDED" | "PARTIAL"; response_sha256: string; mcp_read_ref: string }
+    = { status: "NOT_PROPOSED", qa_acceptance: "NOT_EVALUATED" };
+  if (hasResponse) {
+    const { operation_id, response } = responses[0]!;
+    requireThat(record(response));
+    const { response_sha256, ...body } = response;
+    const row = response.items?.[0], location = row?.supporting_locations?.[0];
+    const ref = location?.receipt_ref;
+    const receipts = Array.isArray(state.read_receipts) ? state.read_receipts.filter(receipt =>
+      record(receipt) && receipt.receipt_ref === ref && receipt.status === "COMPLETED" && receipt.candidate_epoch === 1 &&
+      receipt.transport === "MCP_NATIVE_REPLAY_RESULT" && receipt.material_ref === material.material_ref &&
+      receipt.source_sha256 === material.sha256 && receipt.fragment_sha256 === material.sha256 &&
+      receipt.content === material.content && receipt.start_line === 1 && receipt.end_line === 1) : [];
+    requireThat(operation_id === response.operation_id && matches(operation_id, uuid) &&
+      matches(response_sha256, hash) && evidenceReviewDigest(body) === response_sha256 &&
+      response.schema_version === 2 && response.status === "PROPOSED" && response.qa_acceptance === "NOT_EVALUATED" &&
+      response.run_id === identity.run_id && response.historical_run_id === bundle.historical_run_id &&
+      response.tenant_id === bundle.tenant_id && response.candidate_sha === bundle.candidate_sha &&
+      response.request_id === bundle.request_id && response.request_spec_sha256 === bundle.request_spec_sha256 &&
+      response.request_spec_revision === bundle.request_spec_revision &&
+      response.source_bundle_id === bundle.source_bundle_id && response.source_bundle_sha256 === bundle.source_bundle_sha256 &&
+      response.obligation_id === bundle.obligation_id && response.items.length === 1 &&
+      row?.item_id === bundle.request_items[0]!.item_id && row.association_status === "BOUND" &&
+      (row.validated_disposition === "PROVIDED" || row.validated_disposition === "PARTIAL") &&
+      row.validated_disposition === row.proposed_disposition && row.semantic_acceptance === "NOT_EVALUATED" &&
+      row.evidence_refs?.length === 1 && row.evidence_refs[0] === material.material_ref &&
+      typeof ref === "string" && /^read:[a-f0-9-]{36}$/.test(ref) && row.read_receipt_refs?.length === 1 &&
+      row.read_receipt_refs[0] === ref && row.supporting_locations.length === 1 &&
+      location?.material_ref === material.material_ref && location.start_line === 1 && location.end_line === 1 && receipts.length === 1);
+    graphReview = { status: "PROPOSED", qa_acceptance: "NOT_EVALUATED", disposition: row.validated_disposition,
+      response_sha256, mcp_read_ref: ref };
+  }
+
+  const execution = facts.executed_by_this_plan === true ?
+    { origin: "THIS_PLAN" as const, permit_id: String(facts.execution_permit_id),
+      permit_binding_sha256: String(facts.execution_permit_binding_sha256) } :
+    { origin: "PREEXISTING_TRIALS" as const };
+
+  return { ...identity, parent_run_id: bundle.historical_run_id, requirement_ref: "R6",
+    plan_binding_sha256: material.provenance.accepted_binding_sha256, execution,
+    baseline: subject(sides.baseline), candidate: subject(sides.candidate), cases: pairedCases,
+    forecast_matched: { baseline: forecast.baseline === true, candidate: forecast.candidate === true },
+    scoped_counterexample: facts.scoped_counterexample === true, graph: graphReview,
+    final_eligible: false, release_authorized: false } as const;
+}
+
+export interface NativeReplayReviewSource extends ReviewIdentity {
+  tenant_id: string;
+  reviewer_actor_id: string;
+  readCurrent(): Promise<ReturnType<typeof projectNativeReplayReview>>;
+}
+
+/** main 的受信安装 → 原生 Python 比较器 → Graph 账本 → QA 路由。浏览器仅传已登记 Run ID。 */
+export async function loadNativeReplayReviewSource(filename: string): Promise<NativeReplayReviewSource> {
+  const installedPath = resolve(root, filename);
+  const installed = await readPhasePrivateFile(installedPath, 16_384);
+  const value: unknown = JSON.parse(installed.toString("utf8"));
+  requireThat(record(value) && Object.keys(value).length === 7 && value.schema_version === 1 &&
+    matches(value.run_id, uuid) && matches(value.readback_sha256, hash) && matches(value.tenant_id, person) &&
+    matches(value.reviewer_actor_id, person) && typeof value.comparison_config_file === "string" &&
+    isAbsolute(value.comparison_config_file) && typeof value.review_reader_dsn_file === "string" &&
+    isAbsolute(value.review_reader_dsn_file), "NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
+  const identity = { run_id: value.run_id, readback_sha256: value.readback_sha256 };
+  const comparisonPath = value.comparison_config_file, readerPath = value.review_reader_dsn_file;
+  const comparison = await readPhasePrivateFile(comparisonPath, 16_384);
+  const reader = await readPhasePrivateFile(readerPath, 16_384);
+  const databaseUrl = reader.toString("utf8").trim();
+  assertLocalDatabase(databaseUrl);
+  const installedFiles = [[installedPath, installed], [comparisonPath, comparison], [readerPath, reader]] as const;
+  const assertInstalled = async () => {
+    for (const [path, bytes] of installedFiles)
+      requireThat(bytes.equals(await readPhasePrivateFile(path, 16_384)), "NATIVE_REPLAY_REVIEW_INSTALLATION_CHANGED");
+  };
+
+  return { ...identity, tenant_id: value.tenant_id, reviewer_actor_id: value.reviewer_actor_id,
+    async readCurrent() {
+      await assertInstalled();
+      const { stdout } = await execute(join(root, "tools/product-boundary/.venv/bin/python"),
+        [join(root, "tools/platform-boundary/saas_r6_plan_comparison.py"), "--config", comparisonPath],
+        { cwd: root, maxBuffer: 32_768, timeout: 20_000, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LANG: "C.UTF-8" } });
+      const original: unknown = JSON.parse(stdout);
+      requireThat(record(original) && original.readback_sha256 === identity.readback_sha256);
+      const view = projectNativeReplayReview(original, await readGraphSnapshot(databaseUrl, identity.run_id), identity);
+      await assertInstalled();
+      return view;
+    },
+  };
+}

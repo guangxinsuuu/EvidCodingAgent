@@ -172,6 +172,8 @@ function apiErrorText(error) {
     RESPONSE_INTEGRITY_ERROR: '响应身份或完整性核对失败，不能接受。', EVIDENCE_INTEGRITY_ERROR: '原件内容与登记摘要不符，已停止展示。',
     INVALID_REQUEST_ITEMS: '请求项不符合登记的证据要求。', UNAUTHORIZED_EVIDENCE_TARGET: '该 Job 或阶段不在授权目录内。',
     CASE_BUDGET_EXHAUSTED: '本案累计预算不足，请核对已消费和待对账额度。', REQUEST_NOT_BLOCKED: '请求当前不处于待澄清状态。',
+    NATIVE_REPLAY_REVIEW_NOT_FOUND: '该对照不存在，或当前身份无权查看。',
+    NATIVE_REPLAY_REVIEW_UNAVAILABLE: '暂时无法核对原件或 Verify Agent 回执。',
   };
   if (workflowMessages[error.code]) return workflowMessages[error.code];
   const messages = { LOGIN_REQUIRED: '登录已失效，请重新登录。', LOGIN_REJECTED: '访问码不正确或暂时受到登录限速。', CSRF_REJECTED: '会话校验失败，请重新登录。', INVALID_LOGIN: '访问码格式不正确。', ORIGIN_REJECTED: '请求来源未通过工作台校验。', UNAUTHORIZED: '登录已失效，请重新登录。', AUTH_REQUIRED: '请先登录工作台。', FORBIDDEN: '当前身份没有操作权限。', NOT_FOUND: '对象不存在，或当前身份无权查看。', CASE_NOT_FOUND: '审查对象不存在，或当前身份无权查看。', EVIDENCE_NOT_FOUND: '证据不存在，或当前身份无权查看。', STALE_REVISION: '材料状态已发生变化。请刷新版本并重新核对后再提交。', STALE_BASIS: '候选或材料版本已变化。请刷新版本并重新核对。', IDEMPOTENCY_CONFLICT: '此提交标识已用于另一份内容，请刷新后重新提交。', INVALID_REQUEST: '提交内容不符合接口要求，请检查必填项。', INVALID_COMMAND: '提交内容不符合接口要求，请检查必填项。', INVALID_CODE: '访问码不正确或已失效。', CSRF_INVALID: '会话校验失败，请重新登录。', CSRF_REQUIRED: '会话校验失败，请重新登录。', INVALID_CSRF: '会话校验失败，请重新登录。' };
@@ -204,6 +206,7 @@ function shell(active, pageTitle) {
   if (state.session.repair_reviews_enabled) navItems.push(['05', '修复审批', '#/repairs', 'repairs']);
   if (state.session.phase_plan_reviews_enabled) navItems.push(['06', '实验计划审查', '#/phase-plans', 'phase-plans']);
   if (state.session.wording_reviews_enabled) navItems.push(['', '客服文案审查', '#/wording', 'wording']);
+  if (state.session.native_replay_reviews_enabled) navItems.push(['', '原键重放对照', '#/native-replay', 'native-replay']);
   const sidebar = el('aside', { class: 'sidebar' }, brand(), el('div', { class: 'sidebar-caption' }, '审查工作流'), el('nav', { 'aria-label': '主导航' }, navItems.map(([number, text, href, key]) => href ? el('a', { class: `nav-link ${active === key ? 'active' : ''}`, href, 'aria-current': active === key ? 'page' : undefined }, el('span', { class: 'nav-index' }, number), text) : el('span', { class: `nav-link ${active === key ? 'active' : 'disabled'}`, 'aria-current': active === key ? 'page' : undefined }, el('span', { class: 'nav-index' }, number), text))), el('div', { class: 'sidebar-footer' }, el('strong', {}, el('span', { class: 'lab-dot' }), '本地实验 · 首版工作台'), el('p', {}, '候选、证据与决定逐项关联。'), el('p', {}, '材料确认不授予修复或发布权限。')));
   const main = el('main', { class: 'main', id: 'main-content', tabIndex: '-1' });
   const top = el('header', { class: 'topbar' }, el('div', { class: 'crumbs' }, el('span', {}, '工程审查'), el('span', { 'aria-hidden': 'true' }, '/'), el('b', {}, pageTitle)), el('div', { class: 'identity' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, actor.role === 'QA' ? 'QA' : actor.role === 'SOURCE' ? '源' : '业'), el('div', { class: 'identity-text' }, actor.display_name, el('small', {}, `${roles[actor.role] || actor.role} · 实验身份`)), button('退出', logout, 'subtle')));
@@ -251,8 +254,8 @@ async function renderRoute() {
   const version = ++state.routeVersion;
   const parts = location.hash.replace(/^#\/?/, '').split('/');
   const kind = parts[0] || 'tasks';
-  const active = ['repairs', 'phase-plans', 'wording'].includes(kind) ? kind : kind === 'cases' || kind === 'history' ? 'history' : kind === 'tasks' && parts[1] ? 'task' : kind === 'evidence' ? 'evidence' : 'tasks';
-  const main = shell(active, kind === 'wording' ? '客服文案审查' : kind === 'phase-plans' ? '实验计划审查' : kind === 'repairs' ? '修复审批' : kind === 'cases' ? '历史审查详情' : kind === 'history' ? '历史材料' : kind === 'evidence' ? '证据详情' : parts[1] ? '任务处理' : '我的任务');
+  const active = ['repairs', 'phase-plans', 'wording', 'native-replay'].includes(kind) ? kind : kind === 'cases' || kind === 'history' ? 'history' : kind === 'tasks' && parts[1] ? 'task' : kind === 'evidence' ? 'evidence' : 'tasks';
+  const main = shell(active, kind === 'native-replay' ? '原键重放对照' : kind === 'wording' ? '客服文案审查' : kind === 'phase-plans' ? '实验计划审查' : kind === 'repairs' ? '修复审批' : kind === 'cases' ? '历史审查详情' : kind === 'history' ? '历史材料' : kind === 'evidence' ? '证据详情' : parts[1] ? '任务处理' : '我的任务');
   loading(main);
   try {
     if (kind === 'repairs' && state.session.repair_reviews_enabled) {
@@ -273,6 +276,11 @@ async function renderRoute() {
       const data = await api(route, parts[1] ? { timeoutMs: 35000 } : undefined);
       if (version !== state.routeVersion) return;
       if (parts[1]) renderPhasePlanReview(main, data); else renderPhasePlanList(main, data.items);
+    } else if (kind === 'native-replay') {
+      const route = parts[1] ? `/native-replay-reviews/${encodeURIComponent(parts[1])}` : '/native-replay-reviews';
+      const data = await api(route, parts[1] ? { timeoutMs: 44000 } : undefined);
+      if (version !== state.routeVersion) return;
+      if (parts[1]) renderNativeReplayReview(main, data); else renderNativeReplayList(main, data.items);
     } else if (kind === 'wording' && state.session.wording_reviews_enabled) {
       const route = parts[1] ? `/wording-reviews/${encodeURIComponent(parts[1])}` : '/wording-reviews';
       const data = await api(route);
@@ -390,6 +398,47 @@ function renderPhasePlanList(main, items) {
     panel('分配给我的计划', '', items.length ? items.map(item => el('div', { class: 'evidence-item' },
       el('a', { href: `#/phase-plans/${item.id}` }, `Run ${short(item.run_id)}`),
       el('p', {}, phasePlanStatuses[item.status] ?? item.status))) : el('p', {}, '当前没有分配给你的实验计划。')));
+}
+
+function renderNativeReplayList(main, items) {
+  main.replaceChildren(pageHeading('', '原键重放对照', '查看已分配给你的 R6 原生试验。'),
+    panel('可查看的证据', '', items.length ? items.map(item => el('div', { class: 'evidence-item' },
+      el('a', { href: `#/native-replay/${item.run_id}` }, `Run ${short(item.run_id)}`),
+      el('p', {}, '原件 ', el('code', {}, item.readback_sha256)))) : el('p', {}, '当前没有分配给你的原生试验。')));
+}
+
+/** 服务端逐项核对原件与 MCP 引用。页面以真实工况并排呈现两个时点，保留版本与读回凭据。 */
+function renderNativeReplayReview(main, view) {
+  const reused = value => value ? '复用 J1' : '未复用 J1';
+  const matched = value => value ? '匹配' : '失配';
+  const labels = { late_usage: '原申请前发生、迟到的用量', post_claim_usage: '原申请后发生的用量' };
+  const grid = el('div', { class: 'table-wrap' }, el('table', { class: 'stage-table', 'aria-label': 'R6 重评前后原请求重放结果' },
+    el('thead', {}, el('tr', {}, ['工况', '基线·重评前', '基线·重评后', '候选·重评前', '候选·重评后']
+      .map(label => el('th', { scope: 'col' }, label)))),
+    el('tbody', {}, view.cases.map(row => el('tr', {}, el('th', { scope: 'row' }, labels[row.case] ?? row.case),
+      ...[row.baseline, row.candidate].flatMap(side => [side.before_reevaluation, side.after_reevaluation])
+        .map(value => el('td', {}, reused(value))))))));
+  const original = view.execution.origin === 'THIS_PLAN';
+  const proposed = view.graph.status === 'PROPOSED';
+  const code = value => el('code', {}, value);
+  main.replaceChildren(pageHeading('', 'R6 原键重放对照', '核对重评产生新 Job 后，原请求键是否仍指向最初的 J1。',
+    el('a', { href: '#/native-replay' }, '返回对照列表')),
+    panel('实际观察', '', [grid, factList([
+      ['本轮工况', view.scoped_counterexample ? '观察到限定反例' : '本次对照未见限定反例'],
+      ['基线预测', matched(view.forecast_matched.baseline)], ['候选预测', matched(view.forecast_matched.candidate)]
+    ])]),
+    panel('来源与范围', '', factList([
+      ['比较基线 B', code(view.baseline.commit)], ['候选 C', code(view.candidate.commit)],
+      ['父计划 Run', code(view.parent_run_id)], ['已接受计划摘要', code(view.plan_binding_sha256)],
+      ['原件摘要', code(view.readback_sha256)], ['基线试验', code(view.baseline.trial_id)], ['候选试验', code(view.candidate.trial_id)],
+      ['执行来源', original ? '由该父计划派发' : '复用已存在的原生试验'],
+      ...(original ? [['执行许可', code(view.execution.permit_id)], ['许可绑定摘要', code(view.execution.permit_binding_sha256)]] : [])
+    ])),
+    panel('Verify Agent 回执', '', factList([
+      ['审查 Run', code(view.run_id)], ['证据响应', proposed ? ({ PROVIDED: '已提供', PARTIAL: '部分提供' }[view.graph.disposition]) : '尚未提交'],
+      ...(proposed ? [['MCP 原件读取', code(view.graph.mcp_read_ref)], ['响应摘要', code(view.graph.response_sha256)]] : []),
+      ['QA', '未裁决']
+    ])));
 }
 function renderPhasePlanReview(main, view) {
   const plan = view.draft?.binding, scope = plan?.scope, observation = scope?.planned_observation;

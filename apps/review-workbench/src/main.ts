@@ -16,6 +16,7 @@ import {loadGitHubPhaseResultReader,type GitHubPhaseResultReader} from "./github
 import {WordingReviewStore} from "./wording-reviews.js";
 import {loadLocalWordingReviewSource} from "./wording-review-source.js";
 import {loadR6PostReplayReaders} from "./r6-post-replay-evidence.js";
+import {loadNativeReplayReviewSource,type NativeReplayReviewSource} from "./native-replay-workbench.js";
 
 /**
  * 启动：私密配置 → v1/v2 审查 schema → 固定历史材料/原件登记 → 同源 HTTP。
@@ -24,6 +25,14 @@ import {loadR6PostReplayReaders} from "./r6-post-replay-evidence.js";
 export async function main(): Promise<void> {
   const config = await loadConfig(process.argv[2]);
   const r6PostReplayReaders = await loadR6PostReplayReaders(config.r6_post_replay_evidence_files ?? []);
+  const nativeReplayReviews = new Map<string, NativeReplayReviewSource>();
+  for (const filename of config.native_replay_review_files ?? []) {
+    const source = await loadNativeReplayReviewSource(filename);
+    if (nativeReplayReviews.has(source.run_id) ||
+        !config.identities.some(({ actor }) => actor.role === "QA" && actor.tenant_id === source.tenant_id && actor.id === source.reviewer_actor_id))
+      throw new Error("NATIVE_REPLAY_REVIEW_ASSIGNMENT_INVALID");
+    nativeReplayReviews.set(source.run_id, source);
+  }
   const store = new ReviewStore(config.database_url);
   const workflow = new WorkflowStore(store.pool);
   const repairs = config.repair_reviews === undefined ? undefined : new RepairApprovalStore(store.pool);
@@ -34,7 +43,7 @@ export async function main(): Promise<void> {
   const phaseResults = new Map<string,GitHubPhaseResultReader>();
   const wordingReviews = config.wording_review_files?.length ? new WordingReviewStore(store.pool) : undefined;
   const origin = `http://127.0.0.1:${config.port}`;
-  const app = createReviewServer(store,{origin,identities:config.identities,workflow,...(repairs?{repairs,repairResults,r6PostReplayReaders}:{}),
+  const app = createReviewServer(store,{origin,identities:config.identities,workflow,nativeReplayReviews,...(repairs?{repairs,repairResults,r6PostReplayReaders}:{}),
     ...(phasePlans?{phasePlans,phaseResults}:{}),...(wordingReviews?{wordingReviews}:{})});
   try {
     await store.migrate();

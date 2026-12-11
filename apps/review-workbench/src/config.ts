@@ -6,6 +6,7 @@ export const DEFAULT_CONFIG = "artifacts/review-workbench/config.private.json";
 export interface ReviewConfig {
   database_url:string;port:number;identities:LocalIdentity[];repair_reviews?:unknown;phase_plan_review_files?:string[];
   github_phase_plan_review_files?:string[];wording_review_files?:string[];r6_post_replay_evidence_files?:string[];
+  native_replay_review_files?:string[];
 }
 
 /** pg 的 query.host 会覆盖 URL hostname；本地版禁用参数/fragment，校验实际连接边界。 */
@@ -39,7 +40,8 @@ export async function loadConfig(path = DEFAULT_CONFIG): Promise<ReviewConfig> {
   for(const [files,code] of [[data.phase_plan_review_files,"PHASE_PLAN_REVIEW_FILES_INVALID"],
     [data.github_phase_plan_review_files,"GITHUB_PHASE_PLAN_REVIEW_FILES_INVALID"],
     [data.wording_review_files,"WORDING_REVIEW_FILES_INVALID"],
-    [data.r6_post_replay_evidence_files,"R6_POST_REPLAY_EVIDENCE_FILES_INVALID"]] as const){
+    [data.r6_post_replay_evidence_files,"R6_POST_REPLAY_EVIDENCE_FILES_INVALID"],
+    [data.native_replay_review_files,"NATIVE_REPLAY_REVIEW_FILES_INVALID"]] as const){
     if(files!==undefined&&(!Array.isArray(files)||files.length>16||
       !files.every(name=>typeof name==="string"&&name.length>=1&&name.length<=1024)||new Set(files).size!==files.length))throw new Error(code);
   }
