@@ -209,7 +209,8 @@ async function preflight(args:string[]) {
     try {projects.push({project_id:entry.project_id,...await entry.client.verifyInstallation()});}
     catch(error) {
       const errorCode=code(error);
-      const scopeEvidence=errorCode==="GITHUB_SOURCE_UNAVAILABLE"?await entry.client.inspectInstallationScope():null;
+      const scopeEvidence=["GITHUB_SOURCE_UNAVAILABLE","GITHUB_PREFLIGHT_APP_CAPABILITY_MISSING"].includes(errorCode)?
+        await entry.client.inspectInstallationScope():null;
       projects.push({project_id:entry.project_id,installation_id:entry.repository.installation_id,
         repository_id:entry.repository.repository_id,error_code:errorCode,...(scopeEvidence?{scope_evidence:scopeEvidence}:{})});
     }

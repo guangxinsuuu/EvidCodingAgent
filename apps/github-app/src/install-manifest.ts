@@ -1,6 +1,6 @@
 import {parseArgs} from "node:util";
 import {GitHubAppError} from "./errors.js";
-import {advisoryAppPermissions,publicWebhookUrl} from "./github.js";
+import {advisoryAppEvents,advisoryAppPermissions,publicWebhookUrl} from "./github.js";
 
 /**
  * CLI 参数 → GitHub App 注册清单。先输出可复核的权限、事件和地址，由管理员
@@ -21,6 +21,6 @@ export function advisoryInstallManifest(args:string[]) {
   return {
     ...(name?{name}:{}),url:publicWebhookUrl(appUrl).href,redirect_url:publicWebhookUrl(redirectUrl).href,
     hook_attributes:{url:publicWebhookUrl(webhookUrl).href,active:true},public:false,
-    default_permissions:{...advisoryAppPermissions},default_events:["pull_request"],
+    default_permissions:{...advisoryAppPermissions},default_events:[...advisoryAppEvents],
   };
 }

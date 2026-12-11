@@ -94,6 +94,20 @@ const permissions = {
 type TokenPurpose=keyof typeof permissions;
 /** 安装清单和真实性预检共用权限需求，短期令牌仍按每种用途缩小。 */
 export const advisoryAppPermissions=Object.freeze({...permissions.source,...permissions.checks});
+export const advisoryAppEvents=Object.freeze(["pull_request"] as const);
+
+/** API 未返回权限时保留未知。向操作者只输出这一安装需要补齐的登记项。 */
+function advisoryGrantGaps(installation:Record<string,unknown>) {
+  const grants=object(installation.permissions)?installation.permissions:undefined;
+  const events=Array.isArray(installation.events)&&installation.events.every(event=>typeof event==="string")?
+    installation.events:undefined;
+  return {missing_events:events?advisoryAppEvents.filter(event=>!events.includes(event)):null,
+    missing_permissions:grants?Object.entries(advisoryAppPermissions).flatMap(([name,required])=>{
+      const observed=grants[name];
+      if(observed===required||required==="read"&&observed==="write")return [];
+      return [{name,required,observed:observed==="read"||observed==="write"?observed:"ABSENT"}];
+    }):null};
+}
 
 function repositoryPath(owner:string,name:string):string {
   if(!/^[A-Za-z0-9-]{1,39}$/.test(owner)||!/^[A-Za-z0-9_.-]{1,100}$/.test(name)||[".",".."].includes(name))
@@ -330,23 +344,23 @@ export class GitHubClient implements ProductGitSource {
         if(!object(value)||githubNumericId(value.id)!==this.#registration.installation_id||
           githubNumericId(value.app_id)!==this.#appId||(value.suspended_at!==null&&typeof value.suspended_at!=="string"))
           throw new GitHubAppError("GITHUB_PREFLIGHT_INSTALLATION_MISMATCH",502);
-        return value.suspended_at===null?"ACTIVE":"SUSPENDED";
+        return {status:value.suspended_at===null?"ACTIVE":"SUSPENDED",grants:advisoryGrantGaps(value)};
       }),
       this.currentRepositoryInstallation(),
     ]);
     const errorCode=(cause:unknown)=>cause instanceof GitHubAppError?cause.code:"GITHUB_PREFLIGHT_UNAVAILABLE";
-    return {registered_installation:registered.status==="fulfilled"?registered.value:errorCode(registered.reason),
-      repository_installation:repository.status==="fulfilled"?"ACTIVE":errorCode(repository.reason)};
+    const grants=repository.status==="fulfilled"?{source:"REPOSITORY_INSTALLATION",...advisoryGrantGaps(repository.value)}:
+      registered.status==="fulfilled"?{source:"ACCOUNT_INSTALLATION",...registered.value.grants}:undefined;
+    return {registered_installation:registered.status==="fulfilled"?registered.value.status:errorCode(registered.reason),
+      repository_installation:repository.status==="fulfilled"?"ACTIVE":errorCode(repository.reason),
+      ...(grants?{advisory_grants:grants}:{})};
   }
 
   /** 咨询 App 核对真实安装和事件，再用窄令牌验证当前仓库的来源读取与检查权限。 */
   async verifyInstallation() {
     const value=await this.currentRepositoryInstallation();
-    if(!Array.isArray(value.events)||!value.events.includes("pull_request")||!object(value.permissions))
-      throw new GitHubAppError("GITHUB_PREFLIGHT_APP_CAPABILITY_MISSING",502);
-    const effective=value.permissions;
-    if(Object.entries(advisoryAppPermissions).some(([name,level])=>effective[name]!==level&&
-      !(level==="read"&&effective[name]==="write")))
+    const gaps=advisoryGrantGaps(value),effective=value.permissions;
+    if(gaps.missing_events?.length!==0||gaps.missing_permissions?.length!==0||!object(effective))
       throw new GitHubAppError("GITHUB_PREFLIGHT_APP_CAPABILITY_MISSING",502);
     const repo=await this.requestJson(this.#repositoryPath,await this.token("source"),"GET");
     const fullName=`${this.#registration.owner}/${this.#registration.name}`;

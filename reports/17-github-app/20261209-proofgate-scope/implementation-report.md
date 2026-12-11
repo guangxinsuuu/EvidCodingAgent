@@ -11,3 +11,5 @@
 咨询 Check 的远端回读和未知请求对账改用仓库限定的 `Checks: read` 令牌。首次派发仍使用独立的 `Checks: write` 令牌。29 项 GitHub App 协议回归通过，包含真实 PostgreSQL、Git 装配和 LangGraph，GitHub 远端响应使用夹具。[检查回读](../../../apps/github-app/src/github.ts)
 
 `github:verify-ping` 读取 GitHub 保存的原始投递与响应。接收器先验证原请求的 HMAC，再返回绑定投递 ID、Hook ID 与原签名指纹的回执。CLI 使用本机私有 Webhook 密钥核验回执，凭此获得该次传输的证据。采用现有公网 HTTPS 隧道和临时监听器测试，无签名请求为 401，正确签名的合成请求为 202，回执 HMAC 核验成功。接收器已关闭。查询的 59 条 GitHub 历史投递里没有 `ping`，原生 PR 投递和 Check 仍待真实验收。[GitHub 原投递 API](https://docs.github.com/en/rest/apps/webhooks#get-a-delivery-for-an-app-webhook)
+
+2026-12-11 的后续只读预检使用同一 App 的账户安装记录与客服仓库安装记录。已确认账户级登记涵盖 Contents 读取、Pull requests 读取、Checks 写入及 `pull_request` 事件。私有客服仓库的安装查询仍返回不可访问。同一次预检还有 Webhook 路径不匹配和未登记密钥两个缺项。现在预检会指出缺项来自哪个安装范围，API 未返回的权限保持未知。只读诊断没有改变应用设置或发布检查。[GitHub 安装 API](https://docs.github.com/en/rest/apps/apps#get-a-repository-installation-for-the-authenticated-app)
