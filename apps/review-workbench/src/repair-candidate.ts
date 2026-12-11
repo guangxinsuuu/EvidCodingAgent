@@ -218,6 +218,13 @@ async function delta(repository:string,from:string,to:string) {
     .split("\0").slice(0,-1);
 }
 
+export interface RepairGitIdentity {commit:string;tree:string}
+interface SealedImportScope {
+  baseline:RepairGitIdentity;parent:RepairGitIdentity;allowedPaths:readonly string[];
+  proposedFiles?:RepairReviewObject["brief"]["proposed_source_paths"];
+  productOrigin?:string;
+}
+
 /**
  * prepareLocalRepairRecheck 从原派发的封存 Bundle 导入 B、C0、C1，重核 Git 树和批准改动。
  * 客服 R6 的 product.py build_context 需要独立仓库根，并从指定 commit 读取 blob。
@@ -227,16 +234,26 @@ async function delta(repository:string,from:string,to:string) {
  */
 export async function importRepairCandidate(recheckRoot:string,artifactFolder:string,review:RepairReviewObject,
   result:CandidateProposal,binding:CandidateBinding) {
-  const {manifest,bundle}=await readSealedRepairCandidate(artifactFolder,result,binding);
   const {baseline,candidate:parent,product_id,repository}=review.brief.source;
   const saasR6=review.brief.recheck.source_result_protocol==="saas-reevaluation-admission-v1";
-  if(saasR6)requireThat(product_id==="evid-support"&&review.brief.finding.requirement_ref==="R6"&&
-    /^https:\/\/github\.com\/[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}\.git$/.test(repository),
+  if(saasR6)requireThat(product_id==="evid-support"&&review.brief.finding.requirement_ref==="R6","REPAIR_RECHECK_PRODUCT_SOURCE_CONFLICT");
+  return importScopedRepairBundle(recheckRoot,artifactFolder,result,binding,{baseline,parent,allowedPaths:review.allowed_paths,
+    proposedFiles:review.brief.proposed_source_paths,...(saasR6?{productOrigin:repository}:{})});
+}
+
+/**
+ * 两个受信调用方先核对各自的批准或原派发，再交出准确 Git 身份和已授权路径。
+ * 老票的 C0 按已核对的树读取原 blob。新导入另外比较批准对象中记录的文件摘要。
+ */
+export async function importScopedRepairBundle(recheckRoot:string,artifactFolder:string,result:CandidateProposal,
+  binding:CandidateBinding,{baseline,parent,allowedPaths,proposedFiles,productOrigin}:SealedImportScope) {
+  const {manifest,bundle}=await readSealedRepairCandidate(artifactFolder,result,binding);
+  if(productOrigin!==undefined)requireThat(/^https:\/\/github\.com\/[A-Za-z0-9-]{1,39}\/[A-Za-z0-9_.-]{1,100}\.git$/.test(productOrigin),
     "REPAIR_RECHECK_PRODUCT_SOURCE_CONFLICT");
   const commit=result.candidate_commit;
   requireThat(manifest.comparison_baseline===baseline.commit&&manifest.repair_input===parent.commit&&
     manifest.repair_input_tree===parent.tree&&Array.isArray(manifest.changed)&&manifest.changed.length>=1&&
-    manifest.changed.length<=review.allowed_paths.length,"REPAIR_RECHECK_SOURCE_BINDING_CONFLICT");
+    manifest.changed.length<=allowedPaths.length,"REPAIR_RECHECK_SOURCE_BINDING_CONFLICT");
   await phasePrivateDirectory(recheckRoot);
   const directory=await mkdtemp(path.join(recheckRoot,".recheck-candidate-"));
   try {
@@ -244,7 +261,7 @@ export async function importRepairCandidate(recheckRoot:string,artifactFolder:st
     const file=path.join(directory,"sealed.bundle");
     await mkdir(objects,{mode:0o700});
     await publishPrivateOnce(file,bundle);
-    await git(objects,["init","--quiet","--template=","--object-format=sha1",...(saasR6?[]:["--bare"])]);
+    await git(objects,["init","--quiet","--template=","--object-format=sha1",...(productOrigin?[]:["--bare"])]);
     const refs=(await gitText(objects,["bundle","list-heads",file])).split("\n").sort();
     requireThat(refs.length===2&&refs[0]===commit+" HEAD"&&refs[1]===commit+" "+exportBranch,
       "REPAIR_RECHECK_BUNDLE_REFS_CONFLICT");
@@ -260,15 +277,15 @@ export async function importRepairCandidate(recheckRoot:string,artifactFolder:st
     const repairDelta=await delta(objects,parent.commit,commit);
     const changedPaths:string[]=[];
     for (const change of manifest.changed) {
-      requireThat(record(change)&&typeof change.path==="string"&&review.allowed_paths.includes(change.path)&&
+      requireThat(record(change)&&typeof change.path==="string"&&allowedPaths.includes(change.path)&&
         !changedPaths.includes(change.path)&&typeof change.blob==="string"&&gitId.test(change.blob)&&
         (change.mode==="100644"||change.mode==="100755"),"REPAIR_RECHECK_FILE_SCOPE_CONFLICT");
       const name=change.path;
       const entry=await gitText(objects,["ls-tree",commit,"--",name]);
       const previous=await gitText(objects,["ls-tree",parent.commit,"--",name]);
-      const original=review.brief.proposed_source_paths.find(source=>source.path===name);
+      const original=proposedFiles?.find(source=>source.path===name);
       requireThat(entry===`${change.mode} blob ${change.blob}\t${name}`&&
-        previous.startsWith(change.mode+" blob ")&&original?.candidate_sha256===change.before_sha256&&
+        previous.startsWith(change.mode+" blob ")&&(!proposedFiles||original?.candidate_sha256===change.before_sha256)&&
         sha(await git(objects,["cat-file","blob",parent.commit+":"+name]))===change.before_sha256&&
         sha(await git(objects,["cat-file","blob",change.blob]))===change.after_sha256,"REPAIR_RECHECK_BLOB_CONFLICT");
       requireThat(repairDelta.some((value,index)=>index%2===0&&value==="M"&&repairDelta[index+1]===name),
@@ -277,7 +294,7 @@ export async function importRepairCandidate(recheckRoot:string,artifactFolder:st
     }
     requireThat(repairDelta.length===changedPaths.length*2,"REPAIR_RECHECK_DELTA_CONFLICT");
     // product.py 还会独立核对 origin 与产品登记。此处只登记本地来源，C1 的身份来自封存 Bundle。
-    if(saasR6)await git(objects,["config","--local","remote.origin.url",repository]);
+    if(productOrigin)await git(objects,["config","--local","remote.origin.url",productOrigin]);
     const source={comparison_baseline:baseline,repair_input:parent,candidate:{commit,tree:result.candidate_tree},
       candidate_digest:result.candidate_digest,changed_paths:changedPaths.sort(),
       source_tree_matches_baseline:baseline.tree===result.candidate_tree};
@@ -292,7 +309,8 @@ export async function importRepairCandidate(recheckRoot:string,artifactFolder:st
  * prepare-recheck 的票据使用首个发布者的路径。重复调用先从原封存包重建临时副本，
  * 再核验票据选中的工作目录。仅容许恢复整个目录已丢失的情况，保留原票据和运行身份。
  */
-export async function reuseFrozenRepairRepository(saved:unknown,fresh:Awaited<ReturnType<typeof importRepairCandidate>>) {
+export async function reuseFrozenRepairRepository(saved:unknown,fresh:Awaited<ReturnType<typeof importScopedRepairBundle>>,
+  productOrigin?:string) {
   const errorCode="REPAIR_CODEX_RECHECK_TICKET_CONFLICT";
   if(saved===fresh.repository)return;
   try {
@@ -313,6 +331,8 @@ export async function reuseFrozenRepairRepository(saved:unknown,fresh:Awaited<Re
     requireThat(await realpath(saved)===saved,errorCode);
     const gitDirectory=await gitText(saved,["rev-parse","--absolute-git-dir"]);
     requireThat([saved,path.join(saved,".git")].includes(gitDirectory)&&await realpath(gitDirectory)===gitDirectory,errorCode);
+    if(productOrigin)requireThat(gitDirectory===path.join(saved,".git")&&
+      await gitText(saved,["config","--local","--get","remote.origin.url"])===productOrigin,errorCode);
     const identity=fresh.source;
     requireThat(await gitText(saved,["rev-parse","--verify","HEAD"])===identity.candidate.commit,errorCode);
     for(const revision of [identity.comparison_baseline,identity.repair_input,identity.candidate])

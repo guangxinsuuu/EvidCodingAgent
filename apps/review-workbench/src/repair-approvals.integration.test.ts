@@ -16,6 +16,7 @@ import type {LocalRepairBrief} from "./repair-follow-up.js";
 import {reuseFrozenRepairRepository} from "./repair-candidate.js";
 import {verifyFollowUpCustody} from "./repair-follow-up-custody.js";
 import {verifySaasRepairCustody} from "./repair-saas-custody.js";
+import {prepareSaasRepairProductSource} from "./repair-saas-build-source.js";
 import {runLocalRepair,type CodingProposalPort} from "./repair-worker.js";
 import {prepareLocalRepairRecheck} from "./repair-recheck.js";
 
@@ -54,7 +55,9 @@ async function setup(t:TestContext,ttl=3600,source?:Pick<PhaseRepairBrief,"sourc
     ...(provider?{provider}:{})};
   const initial=briefFor(owner.tenant_id);
   const {brief_ref:_ref,brief_digest:_digest,...body}=initial;
-  const exact={...body,...source,...(followUp?{follow_up:followUp}:{})},fingerprint=digest(exact);
+  const project=source?.source.product_id==="evid-support"?{...body.project,business_pack:installedBusinessPack("saas-support")}:
+    body.project;
+  const exact={...body,project,...source,...(followUp?{follow_up:followUp}:{})},fingerprint=digest(exact);
   const brief={...exact,brief_ref:"repair-brief:"+fingerprint,brief_digest:fingerprint};
   let original=brief,available=true;
   const read=async()=>{if(!available)throw new Error("ORIGINAL_SOURCE_UNAVAILABLE");return original;};
@@ -573,7 +576,7 @@ pgTest("独立客服构建读取已经结算的封存 C1，且仅从准确 Git �
   const context=path.join(folder,"context");
   await mkdir(context);
   const cwd=fileURLToPath(new URL("../../../tools/product-boundary/",import.meta.url));
-  const buildContext=()=>JSON.parse(execFileSync("python3",["-c",[
+  const buildContext=(repo=recheck.repository)=>JSON.parse(execFileSync("python3",["-c",[
     "import json, sys",
     "from pathlib import Path",
     "from product import build_context, MaterialError",
@@ -581,7 +584,7 @@ pgTest("独立客服构建读取已经结算的封存 C1，且仅从准确 Git �
     "    print(json.dumps(build_context(Path(sys.argv[1]), sys.argv[2], Path(sys.argv[3]))))",
     "except MaterialError as error:",
     "    print(json.dumps({'error': str(error)}))",
-  ].join("\n"),recheck.repository,sealed.commit,context],{cwd,encoding:"utf8",timeout:10_000}));
+  ].join("\n"),repo,sealed.commit,context],{cwd,encoding:"utf8",timeout:10_000}));
   const built=buildContext();
   assert.equal(built.commit,sealed.commit);
   assert.equal(built.tree,sealed.tree);
@@ -590,6 +593,31 @@ pgTest("独立客服构建读取已经结算的封存 C1，且仅从准确 Git �
   assert.deepEqual(recheck.subject.current_candidate_coverage,[]);
   assert.equal(recheck.subject.execution_authorized,false);
   assert.equal(recheck.subject.release_authorized,false);
+
+  // 旧票引用真正的裸仓库。从同一结算的 Git Bundle 导入产品专用输入，保留原票和原仓库。
+  const legacyRepo=path.join(folder,"legacy.git");
+  const bundle=path.join(attemptDirectory,recheck.subject.source.candidate_digest,"candidate.bundle");
+  git(source,"clone","--quiet","--bare",bundle,legacyRepo);
+  const legacy=path.join(attemptDirectory,"legacy-ticket.private.json");
+  const oldTicket=Buffer.from(JSON.stringify({...JSON.parse(originalTicket.toString("utf8")),verified_git_repository:legacyRepo}));
+  await writeFile(legacy,oldTicket,{mode:0o600});
+  assert.deepEqual(buildContext(legacyRepo),{error:"SOURCE_OBJECT_UNAVAILABLE"});
+  const [productSource,replayed]=await Promise.all([prepareSaasRepairProductSource(legacy),prepareSaasRepairProductSource(legacy)]);
+  assert.deepEqual(replayed,productSource);
+  const sourceCli=fileURLToPath(new URL("./repair-saas-build-source.js",import.meta.url));
+  const cliResult=execFileSync(process.execPath,[sourceCli,"--ticket",legacy],{encoding:"utf8",timeout:5000});
+  assert.deepEqual(JSON.parse(cliResult),productSource);
+  assert.deepEqual(await readFile(legacy),oldTicket);
+  assert.equal(git(legacyRepo,"rev-parse","--is-bare-repository"),"true");
+  assert.deepEqual(productSource.candidate,sealed);
+  assert.equal(productSource.execution_authorized,false);
+  assert.equal(productSource.release_authorized,false);
+  assert.deepEqual(await readdir(productSource.repository),[".git"]);
+  assert.deepEqual(buildContext(productSource.repository),built);
+  const tampered={...recheck.subject,source:{...recheck.subject.source,candidate:baseline}};
+  await writeFile(legacy,JSON.stringify({...JSON.parse(oldTicket.toString("utf8")),subject:tampered,subject_digest:digest(tampered)}));
+  await assert.rejects(prepareSaasRepairProductSource(legacy),/REPAIR_SAAS_CANDIDATE_CONFLICT/);
+
   git(recheck.repository,"config","--local","remote.origin.url","https://github.com/fixture/other.git");
   assert.deepEqual(buildContext(),{error:"PRODUCT_REPOSITORY_ORIGIN_MISMATCH"});
   git(recheck.repository,"update-ref","HEAD",baseline.commit);

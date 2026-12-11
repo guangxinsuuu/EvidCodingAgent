@@ -47,6 +47,7 @@
     "review:final-release": "pnpm build && node apps/review-workbench/dist/protected-final-release-cli.js",
     "review:repair-codex": "pnpm build && node apps/review-workbench/dist/codex-local-repair-cli.js",
     "review:repair-recheck": "pnpm build && node apps/review-workbench/dist/repair-recheck-worker.js",
+    "review:repair-product-source": "pnpm build && node apps/review-workbench/dist/repair-saas-build-source.js",
     "test:review": "pnpm build && node --test apps/review-workbench/dist/*.test.js",
     "test:github-app": "pnpm build && node --test --test-concurrency=1 apps/github-app/dist/*.test.js",
     "github:serve": "pnpm build && node apps/github-app/dist/main.js",
