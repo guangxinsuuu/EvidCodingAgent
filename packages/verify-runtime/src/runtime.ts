@@ -76,7 +76,11 @@ export class Runtime {
   private readonly project: ProjectReviewAdmission | undefined;
   constructor(readonly config: RuntimeConfig) {
     validateModelConfig(config.model);
-    this.project = config.registeredProject ? new ProjectReviewAdmission(config.registeredProject) : undefined;
+    const githubResult = config.githubPhaseResultBinding;
+    requireThat(githubResult === undefined || config.registeredProject?.repository.kind === "GITHUB_PULL_REQUEST" &&
+      config.registeredRunFence && config.phaseResultSource?.identity.binding_digest === githubResult,
+    "GITHUB_PHASE_RESULT_REQUIRES_CURRENT_REVIEW_FENCE", 400);
+    this.project = config.registeredProject ? new ProjectReviewAdmission(config.registeredProject, githubResult) : undefined;
     const productId = this.project?.profile.product_id;
     verifyCapabilitySource(productId);
     validatePhaseAssertionPolicy(phaseContract);
@@ -177,6 +181,11 @@ export class Runtime {
   async acceptRun(input: unknown, token: string, limits: Limits = { model_calls: 6, reads: 4, no_progress: 2 },
     id: string = randomUUID(), registeredTask?: unknown,executionLease?:string): Promise<string> {
     const bundle = (input as {task_mode?:string})?.task_mode === "EVIDENCE_REVIEW" ? parseEvidenceReviewInput(input) : validateBundle(input);
+    if (this.config.githubPhaseResultBinding) {
+      requireThat(bundle.task_mode === "RELEASE_VERIFICATION" && bundle.phase_result_source &&
+        digest(bundle.phase_result_source) === this.config.githubPhaseResultBinding,
+      "GITHUB_PHASE_RESULT_BINDING_MISMATCH", 409);
+    }
     requireThat(Boolean(this.project) === (registeredTask !== undefined) &&
       (!this.project || bundle.task_mode === "RELEASE_VERIFICATION"), "REGISTERED_REVIEW_TASK_REQUIRED", 400);
     const task = this.project?.admit(bundle as ReleaseBundle, registeredTask);
@@ -493,9 +502,9 @@ export class Runtime {
   async reconcileProjection(id: string): Promise<Json> { return this.projection(id, { dispatchReads: false }); }
 
   /** 配对实验 Worker 核对原件，v5 也会核对已接受计划绑定的唯一规则。 */
-  async intakePhaseResultOriginals(id:string):Promise<Json> {
+  async intakePhaseResultOriginals(id:string,executionLease?:string):Promise<Json> {
     requireThat(this.config.phaseResultIntake,"PHASE_INTAKE_NOT_INSTALLED",403);
-    return this.intakeBoundOriginals(id,"PHASE_RESULT_INTAKE");
+    return this.intakeBoundOriginals(id,"PHASE_RESULT_INTAKE",executionLease);
   }
   /** C1 Worker 从新许可读取三份状态或四份 QA 原件，各自保留原来的来源权威。 */
   async intakeRepairRecheckOriginals(id:string):Promise<Json> {
@@ -506,13 +515,14 @@ export class Runtime {
    * Worker → 已绑定材料 → 正常 READ 预算、出箱与回执 → 同一 Graph。
    * 入口只接 Run ID。每次预留并结算一个读取，避免累加多个 MCP 请求的派发期限。
    */
-  private async intakeBoundOriginals(id:string,origin:IntakeRead["origin"]):Promise<Json> {
+  private async intakeBoundOriginals(id:string,origin:IntakeRead["origin"],executionLease?:string):Promise<Json> {
     const phase=origin==="PHASE_RESULT_INTAKE";
     const manifest=(bundle:RunRow["bundle"])=>bundle.task_mode==="RELEASE_VERIFICATION"?
       (phase?bundle.phase_result_source:bundle.repair_recheck_source):undefined;
     const phaseRule=phase&&this.config.phaseResultIntake==="BOUND_ORIGINALS_AND_RULE_V1";
     await this.sourceAccess(id);
     const beforeModel=await this.store.transaction(async client=>{
+      await this.assertExecutionLease(client,id,executionLease);
       const row=await this.store.lock(client,id);
       requireThat(row.state.config_digest===this.configDigest&&manifest(row.bundle)?.review_run_id===id,
         phase?"PHASE_INTAKE_RUN_NOT_BOUND":"REPAIR_RECHECK_INTAKE_RUN_NOT_BOUND",403);
@@ -520,10 +530,10 @@ export class Runtime {
     });
     if(!beforeModel)return {status:"INTAKE_NOT_ADMITTED"};
     await this.reconcile(id);
-    await this.drainReads(id);
+    await this.drainReads(id,executionLease);
     for(;;){
       const next=await this.store.transaction(async client=>{
-        const allowed=await this.registeredReviewCurrent(client,id);
+        const allowed=await this.registeredReviewCurrent(client,id,executionLease);
         const row=await this.store.lock(client,id),state=row.state,bundle=row.bundle;
         if(!allowed)await this.cancelActiveRun(client,state,"REGISTERED_REVIEW_SUPERSEDED");
         if(state.status!=="ACTIVE"||state.model_calls_used>0)
@@ -566,7 +576,7 @@ export class Runtime {
         return {status:"INTAKE_READ_QUEUED",operationId} as const;
       });
       if(next.status!=="INTAKE_READ_QUEUED")return next;
-      await this.drainReads(id);
+      await this.drainReads(id,executionLease);
       const operation=await this.operation(id,next.operationId);
       if(operation.status!=="COMPLETED")return {status:"INTAKE_ORIGINAL_NOT_CONFIRMED",operation_id:next.operationId};
     }

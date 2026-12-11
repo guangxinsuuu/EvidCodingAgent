@@ -11,6 +11,7 @@
   "include": ["src/**/*.ts"],
   "references": [
     { "path": "../../packages/contracts" },
-    { "path": "../../packages/verify-runtime" }
+    { "path": "../../packages/verify-runtime" },
+    { "path": "../review-workbench" }
   ]
 }

@@ -50,3 +50,20 @@ App 安装方可在单 PR 的 `qa_phase_reader` 授权中登记 `native_result`�
 - 无令牌、请求指定其他许可、旧 PR 分别得到 HTTP 403、400 和 409。
 - 页面截图与浏览器回执保存在上述私有实验目录。
 - 原许可恢复提交 `c274751` 的远端检查成功。[Project 2 Protocol](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/48731271393)
+
+## 同一 PR 的 Agent 结果续查
+
+新增操作员命令 `review-native-phase-result intake` 与 `review-native-phase-result investigate`。命令按原 PR、计划、许可、Git 比较和证据摘要重验父 Run。子 Run 的身份稳定绑定同一许可，单独记录工具和模型预算。App 在权限行和 PR 当前指针的事务锁内登记子 Run，并在 READ 和模型派发前重查范围和租约。读取期间观察到 PR 换版会封停已领取的子 Run。既有本机续查沿用原入口。
+
+真实原件首先进入通用结果续查。四份 MCP 材料和规则共读取 5 次，通用检查给出 `PRECONDITION_OR_OTHER_FAILURE`。原 Checker 同时报告多项后续事实与文案异常，通用检查没有把复合失败直接登记成 R6 反例。专项通道在只读角色下重新核对原动作、Checker 使用的输入和 R6 受理次序，独立确认首次 Job 完成、事件封存、普通重试复用及显式重评的实际返回。规则版本与原身份随见证进入结果材料，其他 QA 项保留。
+
+在初始快照恢复出的隔离库，专项 Run `618786cd-6a3b-57fc-b1a9-82efe81c0675` 完成 7 次有界读取，证据门禁给出 `SCOPED_FAILURE_SUPPORTED`。只有原件读取时，已登记的 Finding 引用为空。重复读取复用同一 Run 和预算。模拟换版后继续进入当前续查被拒绝。该过程没有重跑客服业务，也没有打开 Final 或发布权限。
+
+| 续查验收 | 模型调用 | 原件读取 | 确认结果 |
+| --- | --- | --- | --- |
+| 实际本机 `qwen2.5:14b` | 第一次完成并选择补读，第二次达到 180 秒超时 | 8 次 | `BLOCKED / MODEL_EXECUTION_UNCERTAIN`。保留第一次的 13,486 输入 token 与 452 输出 token，第二次费用未知。Finding 为空。 |
+| 固定模型响应 | 1 次 | 7 次 | 独立门禁登记 `finding:545960dc-c37c-4d40-a391-a515b0815255`，Run 以 `SCOPED_FINDING_REGISTERED` 停止。 |
+
+两次验收由同一原始快照分别建立隔离数据库。固定响应验收使用实际 R6 原件、MCP、Graph、Runtime 和 PostgreSQL。它验证了一条结构化提案从模型接口到证据门禁的协议，回放维持同一 Finding 和预算，模拟换版后拒绝使用旧结果。真实模型验收记录了未知结果并保留原调用，无自动重发。两个私有数据库归档和状态回执随实验保存在本机。两次验收均使用已知回归范围。
+
+本地独立运行完整 Node 协议回归，773 项通过，1 项因临时工作区缺历史私有归档跳过。归档查验覆盖的业务只读入口使用原来各自的权限，当前续查没有扩大其范围。

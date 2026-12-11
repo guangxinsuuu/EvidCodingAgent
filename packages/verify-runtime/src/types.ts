@@ -51,6 +51,8 @@ export interface RuntimeConfig {
   evidenceReadPort?: EvidenceReadPort;
   sourceReader?: SourceReader;
   phaseResultSource?:PhaseResultSourcePort;
+  /** 仅 GitHub 结果 Worker 为一份准确结果安装。Runtime 要求同时存在登记 PR 当前修订的事务屏障。 */
+  githubPhaseResultBinding?:string;
   /** 仅结果 Worker 可开启。先从 MCP 核对本轮必需原件，再让 Graph 选择新调查。 */
   phaseResultIntake?:"BOUND_ORIGINALS_V1"|"BOUND_ORIGINALS_AND_RULE_V1";
   phaseResultClosure?:"NATIVE_LEASE_PRESERVATION_V1"|"NATIVE_QUEUE_CAPACITY_PRESERVATION_V1";

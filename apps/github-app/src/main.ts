@@ -23,6 +23,7 @@ import { previewNativeR6Evidence, readNativeR6Audit } from "./native-evidence-pr
 import { previewGitHubNativePhaseResult, readGitHubNativePhaseResult } from "./native-phase-result.js";
 import { previewCurrentPhasePlan, readCurrentPhasePlanForQA } from "./phase-preview.js";
 import { createPhaseQAReader } from "./phase-qa-reader.js";
+import { runGitHubPhaseResultReview } from "./phase-result-review.js";
 import {auditGitHubFinalChecks,auditGitHubFinalReservation,parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal,
   reconcileGitHubFinalPublication} from "./final-preview.js";
 import { GitHubPublicationStore } from "./publication-store.js";
@@ -196,6 +197,40 @@ async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"|"native-
       process.stdout.write(JSON.stringify(await previewCurrentPhasePlan(inbox,github,admission,assembler.scope,pullRequest))+"\n");
     } finally {await inbox.close();}
   } finally {await rm(scratchDirectory,{recursive:true,force:true});}
+}
+
+/** 操作员从当前 PR 选择一次已结算的原许可。结果审查独立记账，与 Check 发布入口分离。 */
+async function reviewNativePhaseResult(args: string[]) {
+  const [mode, ...rest] = args;
+  const usage = () => new GitHubAppError("GITHUB_PHASE_RESULT_REVIEW_USAGE", 400);
+  if (mode !== "intake" && mode !== "investigate") throw usage();
+  let values;
+  try {
+    values = parseArgs({ args: rest, strict: true, allowPositionals: false, options: {
+      config: { type: "string" }, "pull-request": { type: "string" }, "native-config": { type: "string" },
+      "permit-id": { type: "string" }, "permit-reader-dsn-file": { type: "string" } } }).values;
+  } catch { throw usage(); }
+  const { config: configPath, "pull-request": selector, "native-config": nativeConfig,
+    "permit-id": permitId, "permit-reader-dsn-file": readerFile } = values;
+  if (!configPath || !selector || !nativeConfig || !permitId || !readerFile) throw usage();
+  const { filename, config, project, pullRequest, github } = await openPrCommand(configPath, selector);
+  if (!project.phase_planning || project.product_id !== "evid-support") throw usage();
+  const installationFile = resolve(nativeConfig), reader = resolve(readerFile);
+  const databaseUrl = await privateText(resolve(dirname(filename), config.database_url_file));
+  const inbox = new GitHubInbox(databaseUrl);
+  const scratch = await mkdtemp(join(tmpdir(), "egap-github-result-review-"));
+  try {
+    const { admission, assembler } = await buildAssembler(config, filename, project, github, scratch);
+    const value = await runGitHubPhaseResultReview({ inbox, databaseUrl, project: admission, scope: assembler.scope,
+      installationFile, permitId, model: config.model,
+      graphPython: config.graph_python ?? join(root, "services", "verify-agent", ".venv", "bin", "python"),
+      readPlan: () => readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, pullRequest),
+      readOriginal: () => readGitHubNativePhaseResult(installationFile, permitId, reader, true) }, mode);
+    process.stdout.write(JSON.stringify(value) + "\n");
+  } finally {
+    await inbox.close();
+    await rm(scratch, { recursive: true, force: true });
+  }
 }
 
 /** 仅操作员命令可触发 R6 Check，Webhook 与模型均无法提供批准摘要或提交 Check 内容。 */
@@ -524,6 +559,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if(argv[0]==="preview-qa")return previewPr(argv.slice(1),"qa");
   if(argv[0]==="preview-r6-evidence")return previewPr(argv.slice(1),"r6-evidence");
   if(argv[0]==="preview-native-phase-result")return previewPr(argv.slice(1),"native-phase-result");
+  if(argv[0]==="review-native-phase-result")return reviewNativePhaseResult(argv.slice(1));
   if(argv[0]==="r6-evidence-check")return nativeR6Check(argv.slice(1));
   if(argv[0]==="final-preview")return finalPreview(argv.slice(1));
   if(argv[0]==="final-qualification")return finalPreview(argv.slice(1),"qualify");

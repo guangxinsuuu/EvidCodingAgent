@@ -16,11 +16,13 @@ const object = (value: unknown): Json => value && typeof value === "object" && !
 type PhasePlan = Awaited<ReturnType<typeof readCurrentPhasePlanForQA>>;
 
 /** App 调用固定的读取入口，每次用 SELECT 角色重建许可和 QA 原件。 */
-export async function readGitHubNativePhaseResult(config: string, permit: string, permitReader: string): Promise<Json> {
+export async function readGitHubNativePhaseResult(config: string, permit: string, permitReader: string,
+  admissionWitness = false): Promise<Json> {
   if (!uuid.test(permit)) throw new GitHubAppError("GITHUB_NATIVE_PHASE_PERMIT_INVALID", 400);
   try {
     const { stdout } = await exec(python,
-      [reader, "--config", config, "--permit-id", permit, "--permit-reader-dsn-file", permitReader],
+      [reader, "--config", config, "--permit-id", permit, "--permit-reader-dsn-file", permitReader,
+        ...(admissionWitness ? ["--admission-witness"] : [])],
       { cwd: root, env: { PATH: process.env.PATH, LANG: "C.UTF-8" }, timeout: 60_000, maxBuffer: 524_288 });
     return object(JSON.parse(stdout));
   } catch {
@@ -84,6 +86,7 @@ export async function previewGitHubNativePhaseResult(readPlan: () => Promise<Pha
     throw new GitHubAppError("GITHUB_NATIVE_PHASE_RESULT_REVIEW_CHANGED", 409);
   return { status: "GITHUB_CURRENT_PHASE_RESULT_MATCHED", source: draft.binding.source,
     comparison: originalBasis.task.comparison, review_run_id: summary.review_run_id, evidence_digest: result.evidence_digest,
+    plan_binding_sha256: summary.plan_binding_sha256, snapshot_sha256: draft.binding.snapshot_sha256,
     requirement_ref: summary.requirement_ref, obligation_ref: summary.obligation_ref, main_case: summary.main_case,
     control_case: summary.control_case, observation_field: summary.observation_field, observation_status: comparison.status,
     baseline, candidate, current_candidate_coverage_updated: false, check_published: false,

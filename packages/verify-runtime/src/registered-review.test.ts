@@ -101,6 +101,33 @@ test("GitHub 来源绑定安装、仓库和目标分支，不能用数字相同�
   assert.throws(() => admission.freezeTask(input, { ...source, target_ref: "refs/heads/unregistered" }), /REVIEW_PROJECT_SOURCE_MISMATCH/);
 });
 
+test("GitHub 原生结果续查需要准确结果绑定和 Runtime 当前修订屏障", () => {
+  const source = { kind: "GITHUB_PULL_REQUEST", installation_id: "100", repository_id: "200",
+    pull_request: 18, target_commit: "2".repeat(40), target_ref: "refs/heads/main" } as const;
+  const registered: RegisteredReviewProject = { ...project("tenant-a"), repository: {
+    kind: source.kind, installation_id: source.installation_id, repository_id: source.repository_id,
+    allowed_target_refs: [source.target_ref], },
+    comparison: { basis: "PULL_REQUEST_MERGE_BASE" } };
+  const initial = bundle();
+  const result: ReleaseBundle = { ...initial, phase_result_source: {
+    schema_version: 1, kind: "PAIRED_PHASE_RESULT_REVIEW", review_run_id: randomUUID(), parent_run_id: randomUUID(),
+    parent_bundle_digest: digest(initial), permit_id: randomUUID(), permit_binding_digest: "1".repeat(64),
+    plan_binding_digest: "2".repeat(64), evidence_digest: "3".repeat(64), baseline_sha: initial.baseline_sha,
+    candidate_sha: initial.candidate_sha, materials: [], authority: "LOCAL_TRUSTED_CONTROLLER_ORIGINAL_COMPLETIONS",
+    business_execution_authorized: false, inherits_parent_coverage: false, release_authorized: false,
+  } };
+  const binding = digest(result.phase_result_source);
+  assert.throws(() => new ProjectReviewAdmission(registered).freezeTask(result, source), /REGISTERED_REVIEW_BUNDLE_SCOPE_MISMATCH/);
+  assert.throws(() => new ProjectReviewAdmission(registered, "0".repeat(64)).freezeTask(result, source),
+    /REGISTERED_REVIEW_BUNDLE_SCOPE_MISMATCH/);
+  const authorized = new ProjectReviewAdmission(registered, binding);
+  assert.equal(authorized.freezeTask(result, source).bundle_sha256, digest(result));
+  const config: RuntimeConfig = { databaseUrl: "postgresql://localhost/test", plannerPrompt: "phase result",
+    registeredProject: registered, githubPhaseResultBinding: binding,
+    model: { endpoint: "http://127.0.0.1:1", name: "unused-test-model", digest: "1".repeat(64), timeoutMs: 1000, maxOutputTokens: 512 } };
+  assert.throws(() => new Runtime(config), /GITHUB_PHASE_RESULT_REQUIRES_CURRENT_REVIEW_FENCE/);
+});
+
 test("安装侧检查实际文件并拒绝用同一实物覆盖执行和验收资产", () => {
   const folder = mkdtempSync(join(tmpdir(), "egap-pack-lock-"));
   try {

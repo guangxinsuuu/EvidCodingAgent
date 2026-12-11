@@ -63,7 +63,7 @@ export class ProjectReviewAdmission {
   readonly scopeDigest: string;
   readonly profileDigest: string;
 
-  constructor(profile: RegisteredReviewProject) {
+  constructor(profile: RegisteredReviewProject, private readonly githubPhaseResultBinding?: string) {
     const frozen = freezeInstalledContract(structuredClone(profile));
     const { tenant_id, project_id, product_id, repository, comparison } = frozen;
     requireThat([tenant_id, project_id, product_id].every(id => typeof id === "string" && ref.test(id)),
@@ -87,6 +87,9 @@ export class ProjectReviewAdmission {
         repository.allowed_target_refs.every(target => typeof target === "string" && /^refs\/heads\/[^\s]+$/.test(target) && target.length <= 256),
       "REVIEW_PROJECT_REPOSITORY_INVALID", 400);
     }
+    requireThat(githubPhaseResultBinding === undefined || repository.kind === "GITHUB_PULL_REQUEST" &&
+      product_id === "evid-support" && /^[a-f0-9]{64}$/.test(githubPhaseResultBinding),
+    "REVIEW_PROJECT_GITHUB_RESULT_BINDING_INVALID", 400);
     this.profile = frozen;
     const origin = repository.kind === "LOCAL_REGISTERED_GIT"
       ? { kind: repository.kind, repository_ref: repository.repository_ref }
@@ -98,9 +101,12 @@ export class ProjectReviewAdmission {
   /** 已验证的 Git 快照 → 任务身份。GitHub 来源须先由 App 读回真实 PR，不能直接带入 Webhook 声明。 */
   freezeTask(bundle: ReleaseBundle, source: ReviewTaskSource): ReviewTask {
     const { tenant_id, project_id, repository, comparison, business_pack, product_id } = this.profile;
-    // 续查只进入已有只读审查协议。真实 PR 的执行及结果续查需要自己的当前修订 fence。
+    // 本机续查沿用既有入口。GitHub 续查须由可信启动器为同一份结果安装绑定，Runtime 还会核对当前修订租约。
+    const phaseResult = bundle.phase_result_source;
+    const resultAdmitted = !phaseResult || repository.kind === "LOCAL_REGISTERED_GIT" ||
+      this.githubPhaseResultBinding === digest(phaseResult);
     requireThat(bundle.schema_version === 2 && bundle.product_binding?.product_id === product_id &&
-      bundle.review_request && (!bundle.phase_result_source || repository.kind === "LOCAL_REGISTERED_GIT") &&
+      bundle.review_request && resultAdmitted &&
       bundle.catalog_commit === business_pack.knowledge.revision,
     "REGISTERED_REVIEW_BUNDLE_SCOPE_MISMATCH", 400);
     requireThat(source.kind === "LOCAL_REGISTERED_GIT" && repository.kind === "LOCAL_REGISTERED_GIT" &&

@@ -19,12 +19,13 @@ import { refreshNextPullRequest } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
 import { previewNativeR6Evidence } from "./native-evidence-preview.js";
 import { previewGitHubNativePhaseResult } from "./native-phase-result.js";
+import { GitHubPhaseResultReviewStore } from "./phase-result-review-store.js";
 import { previewCurrentPhasePlan, readCurrentPhasePlanForQA } from "./phase-preview.js";
 import { createPhaseQAReader } from "./phase-qa-reader.js";
 import { GitHubPublicationStore } from "./publication-store.js";
 import { publishNextAdvisory } from "./publication-worker.js";
 import { GitHubReleaseAssembler,previewPullRequest,type ReviewAssemblyOptions } from "./review-assembly.js";
-import { GitHubReviewStore } from "./review-store.js";
+import { GitHubReviewStore, type ReviewScope } from "./review-store.js";
 import { cancelSupersededReview, planNextReview } from "./review-worker.js";
 import { createGitHubApp } from "./server.js";
 import {deliverySignatureDigest} from "./webhook.js";
@@ -418,6 +419,8 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
         moved => { snapshot = moved ? { ...original, target_sha: newTarget } : original; });
       await exerciseNativePhasePreview(() => readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, original.pull_request),
         moved => { snapshot = moved ? { ...original, target_sha: newTarget } : original; });
+      await exerciseNativeResultFence(inbox, assembler.scope,
+        await readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, original.pull_request));
       await assert.rejects(preview(github, { ...assembler.scope, profile_sha256: "0".repeat(64) }), /NO_CURRENT_PLAN/);
       // 内容相同的候选移动到另一个目标提交时，旧计划也不能进入当前 QA 视图。
       let reads = 0;
@@ -501,6 +504,43 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
       await inbox.pool.query("DELETE FROM egap_github_app.installation_removals WHERE delivery_id=$1", [removalId]);
     }
     await runtime.close(); await inbox.close();
+  }
+}
+
+/** 当前 PR 父记录真实锁定。子结果只允许同一绑定领取，撤销后即使父指针还未消费新投递也停止派发。 */
+async function exerciseNativeResultFence(inbox: GitHubInbox, scope: ReviewScope,
+  plan: Awaited<ReturnType<typeof readCurrentPhasePlanForQA>>) {
+  const store = new GitHubPhaseResultReviewStore(inbox);
+  await store.migrate();
+  const basis = plan.draft.native_source.plan_basis;
+  const registration = { run_id: randomUUID(), parent_run_id: plan.summary.review_run_id, permit_id: randomUUID(),
+    scope_sha256: scope.scope_sha256, profile_sha256: scope.profile_sha256, snapshot_sha256: plan.draft.binding.snapshot_sha256,
+    parent_bundle_digest: basis.bundle_digest, native_evidence_digest: "7".repeat(64), task: basis.task };
+  const first = await store.claim(registration);
+  try {
+    const { run_id: id, task } = registration, scopeId = scope.scope_sha256;
+    const old = store.fence(first);
+    await assert.rejects(store.claim(registration), /GITHUB_RESULT_REVIEW_LEASE_UNAVAILABLE/);
+    await inbox.transaction(async client => {
+      assert.equal(await old.admit(client, id, scopeId, task, randomUUID()), false);
+      assert.equal(await old.admit(client, id, scopeId, task, first.lease_id), true);
+      assert.equal(await old.mayDispatch(client, id, scopeId), true);
+    });
+    await store.release(first);
+    await assert.rejects(store.claim({ ...registration, native_evidence_digest: "8".repeat(64) }),
+      /GITHUB_RESULT_REVIEW_LEASE_UNAVAILABLE/);
+    const next = await store.claim(registration);
+    const current = store.fence(next);
+    await inbox.transaction(async client => {
+      assert.equal(await old.leaseCurrent(client, id, scopeId, first.lease_id), false);
+      assert.equal(await current.leaseCurrent(client, id, scopeId, next.lease_id), true);
+    });
+    await store.supersede(next);
+    assert.equal(await inbox.transaction(client => current.mayDispatch(client, id, scopeId)), false);
+    await store.release(next);
+    await assert.rejects(store.claim(registration), /GITHUB_RESULT_REVIEW_LEASE_UNAVAILABLE/);
+  } finally {
+    await inbox.pool.query("DELETE FROM egap_github_app.phase_result_reviews WHERE run_id=$1", [registration.run_id]);
   }
 }
 
