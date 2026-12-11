@@ -155,6 +155,26 @@ test("读取前提与选择门禁一致：任一相关结构完整后恢复自�
   assert.ok(allowedReviewActions(f.bundle,f.state,f.grounded).includes("UPDATE_DIRECTION"));
 });
 
+test("当前方向优先读取自己引用的规则，同时保留其他规则和真实阶段顺序",()=>{
+  const f=fixture();
+  f.state.read_receipts=[];
+  f.grounded=[];
+  f.state.review_cycle!.directions[0]!.requirement_refs=["R6","R-unregistered"];
+  const focus=investigationReadingFocus(f.bundle,f.state,f.grounded);
+  assert.deepEqual(focus.preferred_material_refs,["rule:R6"]);
+  assert.deepEqual(investigationReadCatalog(f.bundle,f.state,f.grounded).map(row=>row.material_ref),["rule:R6","rule:R3"]);
+  const view=contextView(f.bundle,f.state);
+  const phases=(view.capability_catalog as Json[]).find(row=>row.capability_ref===phaseContract.capability_ref)!;
+  assert.deepEqual(phases.registered_stage_order,phaseContract.stages);
+  assert.equal(f.state.read_receipts.length,0);
+  assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("SELECT_CAPABILITY"));
+
+  // 历史方向或没有明确关联当前开放假设的方向不影响读取顺序。
+  f.state.hypotheses=[];
+  assert.equal(investigationReadingFocus(f.bundle,f.state,f.grounded).preferred_material_refs,undefined);
+  assert.deepEqual(investigationReadCatalog(f.bundle,f.state,f.grounded).map(row=>row.material_ref),["rule:R3","rule:R6"]);
+});
+
 test("只有未安装或不支持的能力时不伪造必读结构，历史无结构包仍保留调查出口",()=>{
   const f=fixture();
   assert.equal(investigationReadingFocus(f.bundle,f.state,f.grounded).status,"RULE_GROUNDED");

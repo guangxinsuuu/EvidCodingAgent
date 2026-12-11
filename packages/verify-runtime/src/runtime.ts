@@ -1146,7 +1146,10 @@ export class Runtime {
         const cycle = s.review_cycle!;
         // 有新依据/实质假设变化才算进展；重复解释不会无限刷新 no_progress。
         reviewProgress = p.hypothesis_updates.some(h => digest(s.hypotheses.find(old => old.id === h.id) ?? null) !== digest(h));
-        cycle.directions = [...cycle.directions, { proposal_id: p.proposal_id, focus: p.payload.focus, evidence_refs: p.evidence_refs, observation_basis_digest: reviewObservationBasis(row.bundle, s) }].slice(-8);
+        // 保留 Agent 为当前调查方向声明的规则引用。它只帮助排序取证，业务规则仍要通过 READ 核对。
+        cycle.directions = [...cycle.directions, { proposal_id: p.proposal_id, focus: p.payload.focus,
+          evidence_refs: p.evidence_refs, requirement_refs: p.requirement_refs,
+          observation_basis_digest: reviewObservationBasis(row.bundle, s) }].slice(-8);
         // 定向补齐假设只消费本次已预留的修正调用；不返还次数，也不把选择问题标成已解决。
         // 后面的统一假设更新会改变 basis，旧 selection/draft 随即失效；需用剩余额度重新选择。
         if (s.review_repair?.status === "PENDING") delete s.review_repair.hypothesis_grounding;

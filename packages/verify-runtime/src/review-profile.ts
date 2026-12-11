@@ -323,7 +323,8 @@ export function reviewContext(bundle: ReleaseBundle, state: RunState, base: Json
     ...(capabilityFirst(state) ? { capability_catalog: selected ? capabilitySelectionCatalog(bundle).map(c=>({
       capability_ref:c.capability_ref,contract_ref:c.contract_ref,
       details_ref:c.capability_ref === selected.capability_ref ? "planning_contracts" : "Available after reopening capability selection",
-      execution_authorized:false})) : capabilitySelectionCatalog(bundle).map(c=>c.source_scope==="FROZEN_ENTRYPOINT_MODULE" &&
+      execution_authorized:false})) : capabilitySelectionCatalog(bundle,
+        state.review_cycle?.directions.at(-1)?.requirement_refs !== undefined).map(c=>c.source_scope==="FROZEN_ENTRYPOINT_MODULE" &&
         !bundle.changes.some(change=>change.path===(c.entrypoint as Json).path) ? {
           capability_ref:c.capability_ref,contract_ref:c.contract_ref,source_scope:c.source_scope,
           selection_status:"NO_CHANGED_ENTRYPOINT_IN_THIS_TASK",execution_authorized:false} : c), current_selection: selected ? cycle.selection : null,

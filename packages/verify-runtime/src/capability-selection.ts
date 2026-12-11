@@ -225,11 +225,12 @@ export function visibleDiffAnchors(bundle: ReleaseBundle,state: RunState,ref: st
  * reviewContext → 本导航 → SELECT_CAPABILITY。先给工具观察边界，选择成功后再展开完整输入 Schema。
  * 导航来自安装侧合同，不带 fixture 正解、候选评价或执行授权；目录中存在工具不等于适合当前变化。
  */
-export function capabilitySelectionCatalog(bundle: ReleaseBundle): Json[] {
+export function capabilitySelectionCatalog(bundle: ReleaseBundle, includeStageOrder = false): Json[] {
   return planningForBundle(bundle).forTask(bundle).map(entry => {
     const { contract } = entry;
     // 安装侧定义实际测量范围。导航可以带调用前提或指标定义，均无执行与裁决权限。
     const { observation_scope, ...measurement } = entry.describeObservation();
+    const stages = includeStageOrder ? strings(contract.stages) : [];
     return {
       capability_ref: contract.capability_ref, contract_ref: contract.id, contract_digest: digest(contract),
       execution_mode: contract.execution_mode, supported_requirements: strings(contract.supported_requirements),
@@ -240,6 +241,8 @@ export function capabilitySelectionCatalog(bundle: ReleaseBundle): Json[] {
       source_scope: entry.sourceScope,
       ...(contract.change_paths ? { change_paths: contract.change_paths } : {}),
       preconditions: contract.preconditions ?? contract.stage_prerequisites,
+      // 选择能力前已能检查时序。例如名称相同的重试观察不能覆盖合同中缺失的后续阶段。
+      ...(stages.length ? { registered_stage_order: stages } : {}),
       ...(contract.operation_semantics ? { operation_semantics: contract.operation_semantics } : {}),
       ...measurement,
       ...(contract.limitations ? { limitations: contract.limitations } : {}),

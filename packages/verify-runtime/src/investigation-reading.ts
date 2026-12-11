@@ -77,8 +77,16 @@ export function investigationReadingFocus(bundle:ReleaseBundle,state:RunState,gr
     .flatMap(row=>bundle.materials.some(m=>m.material_ref===row.material_ref) ? [String(row.material_ref)] : []))];
   if(!refs.length)return {status:"RULE_SOURCE_GAP",restricted_material_refs:null,
     next_question:"No eligible rule material is available; investigate the authority gap or clarify. Do not invent acceptance criteria."};
+  // 只在最近的方向同时引用当前 diff 且仍有对应开放假设时提示优先规则。优先级不改变可读集合。
+  const direction=state.review_cycle?.directions.at(-1);
+  const linked=direction?.evidence_refs.some(ref=>bundle.changes.some(change=>change.diff_material_ref===ref)&&
+    state.hypotheses.some(h=>h.status==="OPEN"&&h.evidence_refs.includes(ref)));
+  const preferred=linked?requirements.filter(row=>refs.includes(String(row.material_ref))&&
+    direction?.requirement_refs?.includes(String(row.id))).map(row=>String(row.material_ref)):[];
   return {status:"RULE_GROUNDING_REQUIRED",restricted_material_refs:refs,
-    next_question:"Read one applicable version-bound requirement before spending investigation budget on implementation. It establishes what must remain correct, not which test or prediction to select."};
+    ...(preferred.length?{preferred_material_refs:[...new Set(preferred)],
+      next_question:"Read a rule in preferred_material_refs when it answers the current question. That order comes from your last recorded direction; another eligible rule remains available."}:{
+      next_question:"Read one applicable version-bound requirement before spending investigation budget on implementation. Use the rule to determine what must remain correct."})};
 }
 
 /** 按主图焦点收窄读工具的可选材料；不会更改冻结材料或已读证据。 */
@@ -109,7 +117,9 @@ function windowLabel(material:Material,window:ReadWindow):string {
  */
 export function investigationReadCatalog(bundle:ReleaseBundle,state:RunState,grounded:readonly string[]):
   (ReadWindow&{material_ref:string;window_ref:string;receipt_ref?:string})[] {
-  const restricted=investigationReadingFocus(bundle,state,grounded).restricted_material_refs as string[]|null;
+  const focus=investigationReadingFocus(bundle,state,grounded);
+  const restricted=focus.restricted_material_refs as string[]|null;
+  const preferred=new Set(focus.preferred_material_refs as string[]|undefined);
   // 精确回看由 Runtime 重新授权并命中原操作，保留已读回执与计划依据。
   const recall=reviewWorkingEvidence(bundle,state,sourceSummaryForPlanning(bundle,state)).recall_windows
     .filter(w=>!restricted||restricted.includes(w.material_ref));
@@ -129,7 +139,9 @@ export function investigationReadCatalog(bundle:ReleaseBundle,state:RunState,gro
         baseline:bundle.baseline_sha,candidate:bundle.candidate_sha,material_ref:material.material_ref,
         git_commit:material.git_commit,source_sha256:material.sha256,window}).slice(0,32)}`,
     })));
-  return [...fresh,...recall];
+  // 稳定排序只影响模型先看见的窗口，窗口指纹、回看与接收端的权限校验仍来自同一目录。
+  return [...fresh.filter(window=>preferred.has(window.material_ref)),
+    ...fresh.filter(window=>!preferred.has(window.material_ref)),...recall];
 }
 
 /**
