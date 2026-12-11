@@ -20,6 +20,8 @@ const sections:Section[]=[
   {id:"authority",prefix:"You are EGAP's evidence-driven Test Agent.",include:always},
   {id:"evidence_boundaries",prefix:"Use the actual B/C diff,",include:always},
   {id:"impact",prefix:"Start UPDATE_DIRECTION:",include:action("UPDATE_DIRECTION")},
+  // 选择主规则只发生在方向更新。后续轮次从已保存的方向读取，不重复发送填写说明。
+  {id:"direction_rule_focus",prefix:"When UPDATE_DIRECTION asks for focus_requirement_ref,",include:action("UPDATE_DIRECTION")},
   {id:"investigation_prerequisites",prefix:"READ the applicable rule fully.",include:always},
   {id:"select_capability",prefix:"After grounding a rule, SELECT_CAPABILITY:",include:action("SELECT_CAPABILITY")},
   {id:"capability_gap",prefix:"NOVEL_CHECK requires gap_spec",include:action("NOVEL_CHECK")},

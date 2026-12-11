@@ -26,6 +26,7 @@ function project(input:Json) {
 test("决策提示：初始方向只携带当前接口说明且保留全部核心约束",()=>{
   const p=project(view(["UPDATE_DIRECTION","STOP"]));
   assert.ok(p.receipt.included_sections.includes("impact"));
+  assert.ok(p.receipt.included_sections.includes("direction_rule_focus"));
   for(const id of ["select_capability","capability_gap","read_window","plan_draft","pure_fixture_inputs"])
     assert.ok(p.receipt.omitted_sections.includes(id));
   assert.ok(Buffer.byteLength(p.text)<Buffer.byteLength(capabilityFirstPrompt)*0.4);
@@ -34,6 +35,7 @@ test("决策提示：初始方向只携带当前接口说明且保留全部核�
 test("决策提示：读取模式按实际编码、回看及调用分析提供解释",()=>{
   const plain=project(view(["READ","STOP"]));
   assert.ok(plain.receipt.included_sections.includes("read_window"));
+  assert.ok(plain.receipt.omitted_sections.includes("direction_rule_focus"));
   assert.ok(plain.receipt.omitted_sections.includes("structure_encoding"));
   assert.ok(plain.receipt.omitted_sections.includes("working_evidence"));
   assert.ok(plain.receipt.omitted_sections.includes("invocation_relevance"));
