@@ -81,8 +81,10 @@ function full(f: Fixture, value: Json): ReviewDecisionProposal {
     proposal_id: "22222222-2222-4222-8222-222222222222", based_on_decision_revision: f.state.decision_basis_revision,
     candidate_epoch: f.state.candidate_epoch, context_view_ref: contextRef(f.bundle, f.state) });
 }
-function select(f: Fixture, pure = false): void {
-  const proposal = full(f, selectionBody(pure)) as SelectionProposal;
+function select(f: Fixture, pure = false, observation?: string): void {
+  const wire = selectionBody(pure);
+  if (observation) ((wire.payload as Json).selection as Json).observation_field = observation;
+  const proposal = full(f, wire) as SelectionProposal;
   const contract = pure ? capabilityContract : phaseContract;
   const value = proposal.payload.selection;
   f.state.review_cycle!.selection = { ref: "selection:first", digest: digest(value), basis_digest: reviewPlanBasis(f.bundle, f.state),
@@ -469,6 +471,44 @@ test("纯函数生成类型跟随已选观察，准确空值断言与存在性�
   assert.equal(check(nullable),true,JSON.stringify(check.errors));
   const view=contextView(f.bundle,f.state),contract=(view.planning_contracts as Json[])[0]!;
   assert.equal((contract.input_semantics as Json).mode,"OVERRIDES_ON_TWO_INDEPENDENT_FROZEN_FIXTURE_COPIES");
+});
+
+test("纯函数数组与数值用原生 JSON；只机械序列化已选输出，保留旧草案和规范语义", () => {
+  const arrayFixture = fixture(true);
+  select(arrayFixture, true, "decision.missing_evidence");
+  const wire = planBody(true), values = (wire.payload as Json).draft as Json;
+  Object.assign(values, { operator: "CONTAINS", expected_value: "RENEWAL_INVOICE_MAPPING",
+    expected_baseline: ["RENEWAL_INVOICE_MAPPING"], expected_candidate: [] });
+  const check = validate(arrayFixture);
+  assert.equal(check(wire), true, JSON.stringify(check.errors));
+  const arrayPlan = (full(arrayFixture, wire) as PlanProposal).payload.draft;
+  assert.equal(arrayPlan.expected_baseline, '["RENEWAL_INVOICE_MAPPING"]');
+  assert.equal(arrayPlan.expected_candidate, "[]");
+  assert.equal(arrayPlan.expected_value, "RENEWAL_INVOICE_MAPPING");
+  assert.deepEqual(values.expected_candidate, []);
+  values.expected_value = [];
+  assert.equal(check(wire), false);
+  assert.throws(() => full(arrayFixture, wire));
+  Object.assign(values, { operator: "EQUALS", expected_value: ["RENEWAL_INVOICE_MAPPING"] });
+  assert.equal(check(wire), true, JSON.stringify(check.errors));
+  assert.equal((full(arrayFixture, wire) as PlanProposal).payload.draft.expected_value, '["RENEWAL_INVOICE_MAPPING"]');
+  const stored = structuredClone(wire);
+  Object.assign((stored.payload as Json).draft as Json, { expected_baseline: arrayPlan.expected_baseline,
+    expected_candidate: arrayPlan.expected_candidate, expected_value: arrayPlan.expected_baseline });
+  assert.equal((full(arrayFixture, stored) as PlanProposal).payload.draft.expected_candidate, "[]");
+
+  const numeric = fixture(true);
+  select(numeric, true, "decision.elapsed_seconds");
+  const numericWire = planBody(true), numericValues = (numericWire.payload as Json).draft as Json;
+  Object.assign(numericValues, { operator: "EQUALS", expected_value: null, expected_baseline: 1.25, expected_candidate: null });
+  const numericCheck = validate(numeric);
+  assert.equal(numericCheck(numericWire), true, JSON.stringify(numericCheck.errors));
+  const numericPlan = (full(numeric, numericWire) as PlanProposal).payload.draft;
+  assert.equal(numericPlan.expected_baseline, "1.25");
+  assert.equal(numericPlan.expected_candidate, "null");
+  Object.assign(numericValues, { operator: "LESS_THAN", expected_value: null });
+  assert.equal(numericCheck(numericWire), false);
+  assert.throws(() => full(numeric, numericWire));
 });
 
 test("原生成对因素绑定真实输入类型；不支持的字段和混合两种编码不能生成",()=>{

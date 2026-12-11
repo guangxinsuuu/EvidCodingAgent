@@ -631,14 +631,14 @@ pgTest("选测实质PG：观察与主对照必须触及变化，拒绝、原提�
     const item = (view.material_index as Json[]).find(row => row.material_ref === ref)!;
     return decision("READ", { window_ref: (item.read_windows as Json[])[0]!.window_ref });
   };
-  const choose = select({ changed_fields: ["native_invoice_kind"] });
+  const choose = select({ changed_fields: ["native_invoice_kind"], observation_field: "decision.missing_evidence" });
   const plan = (main: string, varyOther: boolean) => draft({
     objective: "核对终止账单能否进入续期资格",
     inputs: [{ name: invoiceKindInput, value: main }],
     control_inputs: [{ name: invoiceKindInput, value: "RENEWAL" },
       ...(varyOther ? [{ name: "billing.total_amount_cents", value: "101" }] : [])],
-    expected_value: "NEEDS_MORE_EVIDENCE", forecast_relation: varyOther ? "SAME" : "DIFFERENT",
-    expected_baseline: varyOther ? "ELIGIBLE" : "NEEDS_MORE_EVIDENCE", expected_candidate: "ELIGIBLE",
+    operator: "CONTAINS", expected_value: "RENEWAL_INVOICE_MAPPING", forecast_relation: varyOther ? "SAME" : "DIFFERENT",
+    expected_baseline: varyOther ? [] : ["RENEWAL_INVOICE_MAPPING"], expected_candidate: [],
     change_reason: "变化点是续期账单类型的集合，不是原申请时间。",
     control_reason: "用登记的续期账单作为两版可接受的发票映射对照。",
   });
@@ -660,6 +660,7 @@ pgTest("选测实质PG：观察与主对照必须触及变化，拒绝、原提�
   const revised = await step(resumed, h.runId);
   assert.equal(revised.result.status, "BOUND_PLAN");
   assert.equal(revised.result.execution_authorized, false);
+  assert.equal((((revised.result.compiled_check as Json).check_spec as Json).change_relation as Json).expected_candidate, "[]");
   assert.equal((await step(resumed, h.runId)).result.status, "PLAN_ACCEPTED_FOR_REVIEW");
   const final = await resumed.projection(h.runId);
   assert.equal(final.model_calls_used, 7);
@@ -668,6 +669,8 @@ pgTest("选测实质PG：观察与主对照必须触及变化，拒绝、原提�
     [h.runId])).rows;
   assert.equal(captured.length, 7);
   assert.ok(captured[4]!.raw_response.includes("INITIAL"));
+  const received = JSON.parse(JSON.parse(captured[5]!.raw_response).message.content);
+  assert.deepEqual(received.payload.draft.expected_baseline, ["RENEWAL_INVOICE_MAPPING"]);
   assert.ok(captured[4]!.usage.output_tokens > 0);
   assert.deepEqual(final.current_candidate_coverage, []);
   assert.equal((final.final_eligibility as Json).eligible, false);

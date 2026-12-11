@@ -510,8 +510,10 @@ function outputValueSchema(output: Json): Json {
   const nullable=output.nullable === true;
   if(output.type==="boolean") return {type:"string",enum:["true","false",...(nullable ? ["null"] : [])]};
   if(Array.isArray(output.enum)) return {type:"string",enum:[...output.enum.map(String),...(nullable ? ["null"] : [])]};
-  if(output.type==="number") return {type:"string",pattern:nullable ? "^(?:null|-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)$" : "^-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$",maxLength:100};
-  if(output.type==="string[]") return {type:"string",pattern:"^\\[[\\s\\S]*\\]$",maxLength:2000};
+  // Provider 的语法生成直接采用 JSON 值。字符串内再套数组或数值正则会导致已安装
+  // Ollama 的采样器拒绝请求。接收端展开到原计划格式后仍完整执行同一类型和断言校验。
+  if(output.type==="number") return nullable ? {oneOf:[{type:"number"},{type:"null"}]} : {type:"number"};
+  if(output.type==="string[]") return {type:"array",items:{type:"string",maxLength:2000}};
   return {type:"string",maxLength:2000};
 }
 
@@ -837,6 +839,25 @@ export function expandReviewModelBody(body: Json, bundle?: ReleaseBundle, state?
   if (!selected && "requirement_refs" in body) return body;
   const selectedContract = bundle?.planning_contracts?.find(contract => contract.capability_ref === selected?.capability_ref);
   const expanded={...(selectedContract?.execution_mode === "PURE_FIXTURE" ? expandPairedInputs(draft as Json) : draft as Json)};
+  if (selected && selectedContract?.execution_mode === "PURE_FIXTURE" &&
+      (expanded.observation_field === undefined || expanded.observation_field === selected.observation_field)) {
+    const output = (selectedContract.outputs as Json[]).find(row => row.field === selected.observation_field);
+    // 只按已选输出机械序列化，不改变任何预测。旧字符串输入保持兼容，原模型响应仍存
+    // 在 calls。CONTAINS 的值是数组成员，PRESENT/ABSENT 的值为空串，均不接受数组转换。
+    for (const key of ["expected_baseline", "expected_candidate", "expected_value"]) {
+      const value = expanded[key], operator = expanded.operator;
+      if (key === "expected_value" && ["PRESENT", "ABSENT"].includes(String(operator))) continue;
+      if (output?.type === "string[]" && (key !== "expected_value" || operator !== "CONTAINS") &&
+          Array.isArray(value) && value.every(item => typeof item === "string")) {
+        expanded[key] = JSON.stringify(value);
+      }
+      if (output?.type === "number" && (typeof value === "number" && Number.isFinite(value) ||
+          value === null && output.nullable === true &&
+          (key !== "expected_value" || !["GREATER_THAN", "LESS_THAN"].includes(String(operator))))) {
+        expanded[key] = String(value);
+      }
+    }
+  }
   const legacySource="source_forecast_ref" in expanded;
   const versionedSource="source_forecast_axes_ref" in expanded;
   if(legacySource||versionedSource) {
@@ -965,7 +986,7 @@ For READ, select exactly one window_ref from material_index.read_windows. Use th
 working_evidence separates the full ledger from this turn's receipt bodies. OMITTED_RECALL_AVAILABLE is only a provenance/coordinate record, not a content summary. To inspect omitted detail, READ its exact RECALL_RECEIPT window. It reauthorizes access and returns the original observation, preserving selection/plan basis when hypotheses are unchanged; it consumes a decision and no-progress allowance, not a new READ reservation. New source reads still invalidate selection. Rules and business observations stay pinned; a soft byte limit is not a token-window guarantee. Do not infer absent facts from an omitted body.
 For SELECT_CAPABILITY omit outer requirement_refs/hypothesis_refs: Runtime copies your selected references. Omit hypothesis_updates on SELECT_CAPABILITY, PLAN_DRAFT and ACCEPT_PLAN: Runtime supplies the fixed empty array. Use UPDATE_DIRECTION separately when new evidence warrants a hypothesis change. If no hypotheses exist yet, omit outer hypothesis_refs. Selection errors return concrete issue paths and allowed references.
 For changed_fields copy literal anchors from the selected diff's changed_field_anchors. Do not invent a dotted property path to paraphrase a bracket/get expression. Anchors prove only a text reference; they do not establish business relevance.
-After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planning_contracts. Runtime copies the selected capability, requirement, hypothesis, diff, changed_fields, observation and selection identity. Do not repeat or replace those fields. Use plan_semantics_version=2. Choose objective, main/control inputs, rule-backed expected_value and control/change reasons. Include forecast fields only when requested by the schema. requirement_intents comes from the frozen request and is not a model choice. Values are strings. For a phase capability copy its full ordered phase_stages. Use fixture_inputs to substitute each profile's actual inputs into both changed and surrounding B/C conditions before ordering the profiles. If only one profile exposes the changed relationship, put it in inputs as main and keep the invariant profile as control. Explain the relevant operands and the two effects in change_reason and control_reason. Keep each measurement's registered time, source and identity scope. Equal outcomes may be meaningful if the design tests a required invariant. expected_value is the unchanged rule assertion; predictions can be wrong. forecast_relation compares the B/C forecasts: SAME means equal values; DIFFERENT means different values. A PRESERVE requirement can legitimately have DIFFERENT predictions when you suspect a regression. Do not emit legacy claim.
+After CAPABILITY_SELECTED, PLAN_DRAFT uses only current_selection and its planning_contracts. Runtime copies the selected capability, requirement, hypothesis, diff, changed_fields, observation and selection identity. Do not repeat or replace those fields. Use plan_semantics_version=2. Choose objective, main/control inputs, rule-backed expected_value and control/change reasons. Include forecast fields only when requested by the schema. requirement_intents comes from the frozen request and is not a model choice. Input overrides are strings. Use the types in the output schema: numeric outputs and string-array forecasts use native JSON values; CONTAINS takes one string member. For a phase capability copy its full ordered phase_stages. Use fixture_inputs to substitute each profile's actual inputs into both changed and surrounding B/C conditions before ordering the profiles. If only one profile exposes the changed relationship, put it in inputs as main and keep the invariant profile as control. Explain the relevant operands and the two effects in change_reason and control_reason. Keep each measurement's registered time, source and identity scope. Equal outcomes may be meaningful if the design tests a required invariant. expected_value is the unchanged rule assertion; predictions can be wrong. forecast_relation compares the B/C forecasts: SAME means equal values; DIFFERENT means different values. A PRESERVE requirement can legitimately have DIFFERENT predictions when you suspect a regression. Do not emit legacy claim.
 A new READ receipt or hypothesis change invalidates the selection and draft. When planning_stage is REVIEW_BOUND_PLAN, review the existing plan instead of generating it again. Compare the actual main/control choices with the fixture inputs and changed conditions before accepting. Accept only if its inputs reach the changed relationship, observations can distinguish it, and assertions follow rules. If a concrete flaw remains, use REOPEN_PLANNING with a current artifact and precise issue_paths; otherwise READ an identified missing source, report a capability gap, clarify or stop. Reopening consumes discovery budget, is capped, and is not new evidence. There is no automatic acceptance. You cannot silently reselect or overwrite a bound plan. ACCEPT_PLAN refers to the current bound draft only; inspect its feedback and remaining obligations. Acceptance is scoped planning, not coverage, business correctness or release permission.
 When phase_plan_review_scope is present, decide whether that exact planned_observation would test the changed relationship if executed. All requirements still await business verification. The listed sibling obligations and other requirements remain open after accepting this one plan. Evaluate a blocking flaw against the exact observation and the registered execution prerequisites; an untested sibling behavior can be recorded as follow-up in decision_frame. Keep the option to stop if the selected observation cannot test the change under the available evidence and actions.
 CLARIFY follows clarification_policy: name eligible requirement_refs and the specific missing human decision. A recorded authority/material gap or ambiguity in a read rule can need a person. In empirical_scope the selected observation already has an exact rule-bound assertion: asking whether the changed candidate satisfies it is the purpose of an experiment, not a missing requirement. Investigate, plan or review that experiment, or STOP with the unresolved limitation. Other requirements may still be clarified. Neither narrowing clarification nor a BOUND_PLAN compels acceptance, execution or PASS.
