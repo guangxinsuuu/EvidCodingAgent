@@ -36,6 +36,34 @@ function stageGapLine(inputs:FrozenReviewInputs,projection:Record<string,unknown
   return `Proposed check for \`${requirement}\` requires \`${stage}\` after \`${after}\`. The registered phase order lacks that occurrence.`;
 }
 
+/** 模型超时后可公开已有的接口限制。保留业务规则和能力 ID，原源码与缺少的输入值留在私有 Run。 */
+function registeredContrastLines(inputs:FrozenReviewInputs,projection:Record<string,unknown>):string[] {
+  if(!Array.isArray(projection.registered_contrast_limitations))return [];
+  const {bundle}=inputs;
+  const lines=new Set<string>();
+  for(const raw of projection.registered_contrast_limitations) {
+    const gap=object(raw),requirement=gap.requirement_ref;
+    if(gap.baseline_sha!==bundle.baseline_sha||gap.candidate_sha!==bundle.candidate_sha||
+      gap.business_outcome_observed!==false||typeof requirement!=="string"||
+      !publicId.test(requirement)||!bundle.requirement_refs.includes(requirement)||
+      !Array.isArray(gap.registered_interface_limits)||!gap.registered_interface_limits.length)continue;
+    const change=bundle.changes.find(row=>row.diff_material_ref===gap.diff_ref);
+    const source=bundle.materials.find(m=>m.kind==="STATIC_SOURCE_STRUCTURE"&&m.material_ref===change?.source_structure_material_ref);
+    if(!source)continue;
+    const ids=gap.registered_interface_limits.map(raw=>{
+      const limit=object(raw),id=limit.capability_ref;
+      if(typeof id!=="string"||!publicId.test(id)||limit.requirement_ref!==requirement||
+        limit.required_contrast!==gap.required_contrast||limit.material_ref!==source.material_ref||
+        limit.source_sha256!==source.sha256||!["INPUT_FIELD_MISSING","INPUT_VALUE_UNSUPPORTED"].includes(String(limit.kind)))return null;
+      const contract=bundle.planning_contracts?.find(c=>c.capability_ref===id&&digest(c)===limit.contract_digest);
+      return Array.isArray(contract?.supported_requirements)&&contract.supported_requirements.includes(requirement)?id:null;
+    });
+    if(ids.some(id=>id===null)||new Set(ids).size!==ids.length)continue;
+    lines.add(`Registered capabilities ${ids.map(id=>`\`${id}\``).join(", ")} cannot express the required comparison for \`${requirement}\` in this review.`);
+  }
+  return [...lines];
+}
+
 /**
  * Runtime 投影 → GitHub 咨询摘要。只公开绑定身份、状态与低敏业务标识符，
  * 严禁把模型原文、源文件、凭据、工具载荷或上游证据直接写到 PR。
@@ -77,8 +105,11 @@ export function advisoryReport(review: RegisteredPullRequestReview, inputs: Froz
     if (selection.every(value => typeof value === "string" && publicId.test(value)))
       lines.push(`Planned main \`${selection[0]}\`, control \`${selection[1]}\`, observation \`${selection[2]}\``);
   } else if (status === "BLOCKED") {
-    // 人员知道要补的工具阶段，其余原因按 Run 回读原材料。
-    lines.push(stageGapLine(inputs,projection)??"Review could not complete under the registered scope.");
+    // 缺阶段和输入限制都有可验证的来源。超时仍是未完成状态，Check 只附已有材料支持的范围。
+    if(projection.stop_reason==="MODEL_EXECUTION_UNCERTAIN"||projection.stop_reason==="MODEL_RECONCILIATION_UNAVAILABLE")
+      lines.push("The model decision could not be confirmed.");
+    const stageGap=stageGapLine(inputs,projection),contrast=registeredContrastLines(inputs,projection);
+    lines.push(...(stageGap?[stageGap]:contrast.length?contrast:["Review could not complete under the registered scope."]));
   }
   const summary = lines.join("\n\n");
   return { candidate_sha: review.snapshot.candidate_sha, title: accepted ? "Review plan retained" : "Review needs follow-up",

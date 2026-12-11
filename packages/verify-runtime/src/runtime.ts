@@ -755,6 +755,7 @@ export class Runtime {
         if(missingContrast.length&&bundle.task_mode==="RELEASE_VERIFICATION"){
           // 即使模型在探索预算内没登记缺口，也应保留已验证的具体接口限制。其他义务仍待审查。
           s.status="BLOCKED";s.stop_reason="REGISTERED_CONTRAST_UNAVAILABLE";
+          s.registered_contrast_limitations=missingContrast;
           s.latest_feedback={status:s.stop_reason,limitations:missingContrast,
             other_requirement_refs:bundle.requirement_refs.filter(ref=>!missingContrast.some(item=>item.requirement_ref===ref)),
             business_executed:false,release_authorized:false};
@@ -1038,13 +1039,24 @@ export class Runtime {
   }
   private async markUnknown(id: string, callId: string, reason: string): Promise<void> {
     await this.store.transaction(async c => {
-      const { state } = await this.store.lock(c, id);
+      const { state,bundle } = await this.store.lock(c, id);
       const changed = await c.query("UPDATE verify_runtime.calls SET status='UNKNOWN',error_code=$2 WHERE id=$1 AND status='DISPATCHED'", [callId, reason]);
       // reconciliation 读到过期后，回执可能先提交；已完成调用不能再被迟到扫描降级。
       if (changed.rowCount === 0) return;
       await c.query("UPDATE verify_runtime.outbox SET status='UNKNOWN' WHERE id=$1 AND status='DISPATCHED'", [callId]);
-      if (state.status === "ACTIVE") { state.status = "BLOCKED"; state.stop_reason = reason; }
-      await this.store.event(c, state, "MODEL_UNKNOWN", { model_call_id: callId, reason }); await this.store.save(c, state);
+      let limitations:Json[]=[];
+      if (state.status === "ACTIVE") {
+        state.status = "BLOCKED"; state.stop_reason = reason;
+        // 只重新核验此前收到的当前规则和结构原件。模型是否执行、费用及原回执仍然未知。
+        // 新 Runtime 不能用更新后的 Business Pack 为旧 Run 补写业务材料，撤权也不得触发此步。
+        if(state.config_digest===this.configDigest&&bundle.task_mode==="RELEASE_VERIFICATION"&&
+          (reason==="MODEL_EXECUTION_UNCERTAIN"||reason==="MODEL_RECONCILIATION_UNAVAILABLE")){
+          limitations=completeSourceContrastGaps(bundle,state,groundedRequirements(bundle,state));
+          if(limitations.length)state.registered_contrast_limitations=limitations;
+        }
+      }
+      await this.store.event(c, state, "MODEL_UNKNOWN", { model_call_id: callId, reason,
+        ...(limitations.length?{registered_contrast_limitations:limitations}:{}) }); await this.store.save(c, state);
     });
   }
   private async reconcile(id: string): Promise<void> {

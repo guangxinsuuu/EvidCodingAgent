@@ -501,6 +501,25 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
         assert.match(rejected.summary,/could not complete under the registered scope/);
         assert.doesNotMatch(rejected.summary,/requires|private-stage-name|private-test-model-detail/);
       }
+      const structure=inputs.bundle.materials.find(m=>m.material_ref===inputs.bundle.changes[0]!.source_structure_material_ref)!;
+      const registeredGap={requirement_ref:"R6",baseline_sha:inputs.bundle.baseline_sha,candidate_sha:inputs.bundle.candidate_sha,
+        business_outcome_observed:false,diff_ref:inputs.bundle.changes[0]!.diff_material_ref,required_contrast:"private-input-example",
+        registered_interface_limits:[{kind:"INPUT_VALUE_UNSUPPORTED",capability_ref:contract.capability_ref,contract_digest:digest(contract),
+          material_ref:structure.material_ref,source_sha256:structure.sha256,requirement_ref:"R6",required_contrast:"private-input-example",
+          proof:"private-source-expression",required_value:"private-case",input_name:"case"}]};
+      const timeoutReport=(gap:Json)=>advisoryReport(frozen,inputs,{...end,status:"BLOCKED",stop_reason:"MODEL_EXECUTION_UNCERTAIN",
+        registered_contrast_limitations:[gap]});
+      const limited=timeoutReport(registeredGap);
+      assert.match(limited.summary,/decision could not be confirmed/);
+      assert.match(limited.summary,/experiment\.usage_reassessment.*required comparison.*R6/);
+      assert.match(limited.summary,/Business verification `NOT_RUN`/);
+      assert.doesNotMatch(limited.summary,/private-input-example|private-source-expression|private-case/);
+      for(const invalid of [{...registeredGap,business_outcome_observed:true},{...registeredGap,baseline_sha:"a".repeat(40)},
+        {...registeredGap,registered_interface_limits:[{...registeredGap.registered_interface_limits[0],source_sha256:"0".repeat(64)}]},
+        {...registeredGap,registered_interface_limits:[{...registeredGap.registered_interface_limits[0],contract_digest:"0".repeat(64)}]}]){
+        assert.match(timeoutReport(invalid).summary,/could not complete under the registered scope/);
+        assert.doesNotMatch(timeoutReport(invalid).summary,/required comparison/);
+      }
       const phase = await preview();
       assert.equal(phase.status, "GITHUB_PHASE_PLAN_READY_FOR_QA_PREVIEW");
       assert.equal(phase.review_run_id, first.run_id);

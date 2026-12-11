@@ -21,7 +21,7 @@ import { sha, type Json, type Limits, type ReleaseBundle, type RuntimeConfig, ty
 const databaseUrl = process.env["EGAP_VERIFY_TEST_DATABASE_URL"];
 const pgTest = (name: string, fn: (t: TestContext) => Promise<void>) => test(name, { skip: !databaseUrl, timeout: 20_000 }, fn);
 type ReviewBundle = ReleaseBundle & { review_request: ReviewRequest };
-type Reply = Json | ((context: Json) => Json);
+type Reply = Json | ((context: Json) => Json) | null;
 
 /**
  * 真实 PostgreSQL + 本机 Provider stub → Runtime。只证明选择、绑定和恢复协议，
@@ -157,6 +157,7 @@ async function harness(t: TestContext, responses: Reply[], limits: Limits = { mo
     const request = JSON.parse(bytes) as Json, index = requests.length; requests.push(request);
     const context = JSON.parse((request.messages as Json[])[1]!.content as string).context_view as Json;
     const reply = responses[index];
+    if(reply===null){res.destroy();return;}
     const body = typeof reply === "function" ? reply(context) : reply ?? { action_kind: "UNEXPECTED_EXTRA_CALL" };
     res.end(JSON.stringify({ model: "capability-cycle-stub", done: true, message: { content: JSON.stringify(body) }, prompt_eval_count: 100, eval_count: 40 }));
   });
@@ -465,12 +466,12 @@ pgTest("能力缺口PG：拒绝附带的假设改写，避免失败提案通过�
   assert.equal(after.status,"ACTIVE");assert.equal((after.review_repair as Json).attempts_used,0);
 });
 
-function withStructure() {
-  const input=bundle(),change=input.changes[0]!,path=String(change.path);
+function withStructure(input=bundle(),rows:Json[]=[{purpose:"protocol fixture only; no business conclusion"}]) {
+  const change=input.changes[0]!,path=String(change.path);
   const originals=["baseline","candidate"].map(side=>input.materials.find(m=>m.material_ref===side+":commercial.py")!);
   const content=JSON.stringify({schema_version:1,parser:"python-ast-structure.v1",authority:"STATIC_SYNTAX_NOT_EXECUTION_OR_BUSINESS_PROOF",
     derived_sources:originals.map((m,i)=>({side:i?"candidate":"baseline",material_ref:m.material_ref,git_commit:m.git_commit,sha256:m.sha256}))})+
-    '\n'+JSON.stringify({purpose:"protocol fixture only; no business conclusion"});
+    '\n'+rows.map(row=>JSON.stringify(row)).join("\n");
   const structure={material_ref:"structure:commercial.py",kind:"STATIC_SOURCE_STRUCTURE",title:"协议结构夹具",path,
     git_commit:input.candidate_sha,content,sha256:sha(content)};
   Object.assign(change,{baseline_material_ref:originals[0]!.material_ref,candidate_material_ref:originals[1]!.material_ref,
@@ -576,6 +577,57 @@ pgTest("唯一前置READ：多窗口交回Agent，读取不足时保留剩余原
   assert.equal(current.model_calls_used,2);assert.equal(current.reads_used,1);
   assert.equal((contextView(input,current as unknown as RunState).investigation_focus as Json).status,"FOCUSED_RULE_READ_REQUIRED");
   assert.deepEqual(current.current_candidate_coverage,[]);
+});
+
+pgTest("模型 UNKNOWN 保留经真实READ核对的接口限制，重启不补发和不授予业务结论",async t=>{
+  const input=bundle();
+  const baseline=input.materials.find(m=>m.material_ref==="baseline:commercial.py")!;
+  const head=input.materials.find(m=>m.material_ref==="candidate:commercial.py")!;
+  const match='start <= instant(row["occurred_at"]) <= end';
+  const changed=match.replace("<= end","< end");
+  assert.equal(baseline.content.split(match).length,2);
+  head.content=baseline.content.replace(match,changed);head.sha256=sha(head.content);
+  const diff=input.materials.find(m=>m.material_ref==="diff:commercial.py")!;
+  diff.content=`-${match}\n+${changed}`;diff.sha256=sha(diff.content);
+  const rule=input.materials.find(m=>m.material_ref==="rule:R4")!;
+  Object.assign(rule,{material_ref:"rule:R3",content:"保留经核对的用量明细范围，原申请时点的事件也计入。"});
+  rule.sha256=sha(rule.content);
+  input.requirement_refs=["R3"];
+  input.catalog.requirements=[{id:"R3",material_ref:rule.material_ref,source_ref:"rules"}];
+  input.review_request={...input.review_request,requirements:[{...input.review_request.requirements[0]!,
+    id:"R3",material_ref:rule.material_ref,statement:rule.content}]};
+  input.planning_contracts=[capabilityContract,phaseContract];
+  const line=baseline.content.split("\n").findIndex(body=>body.includes(match))+1;
+  const rawRange=(side:string,source:string)=>[{side,changes_truncated:false,changed_source_lines:[line]},
+    {scope:"_coverage_units",start_line:line-5,end_line:line+18},
+    {kind:"ASSIGN",line,expression:`selected = sum((number(row['units']) for row in expected if ${source.replaceAll('"',"'")}), Decimal(0))`,
+      expression_truncated:false,enclosing:[]}];
+  const {structure}=withStructure(input,[...rawRange("baseline",match),...rawRange("candidate",changed)]);
+  const focus={...direction("原申请时点的用量可能被排除。"),requirement_refs:["R3"]};
+  const read={...decision("READ",{material_ref:rule.material_ref,start_line:1,end_line:1}),requirement_refs:["R3"]};
+  const h=await harness(t,[focus,read,null],{model_calls:6,reads:3,no_progress:3,plan_repairs:1},input,
+    {planningPrerequisiteReads:"SINGLE_WINDOW_V1"});
+  await step(h.runtime,h.runId);await step(h.runtime,h.runId);
+  const structureRead=await h.runtime.decide(h.runId,command(await h.runtime.projection(h.runId)));
+  assert.equal(structureRead.status,"PLANNING_PREREQUISITE_READ");
+  assert.equal(structureRead.operation_status,"COMPLETED");
+  const decisionCommand=command(await h.runtime.projection(h.runId));
+  const interruption=await h.runtime.decide(h.runId,decisionCommand);
+  assert.equal(interruption.status,"UNKNOWN");
+  await h.close(h.runtime);const resumed=await h.open();
+  const after=await resumed.projection(h.runId),gaps=after.registered_contrast_limitations as Json[];
+  assert.equal(after.stop_reason,"MODEL_EXECUTION_UNCERTAIN");
+  assert.equal(gaps.length,1);assert.equal(gaps[0]!.requirement_ref,"R3");
+  assert.equal(gaps[0]!.business_outcome_observed,false);
+  const limits=gaps[0]!.registered_interface_limits as Json[];
+  assert.equal(limits.length,2);
+  assert.ok(limits.every(row=>row.source_sha256===structure.sha256));
+  assert.equal((await resumed.decide(h.runId,decisionCommand)).model_call_id,interruption.model_call_id);
+  assert.equal(h.requests.length,3);
+  assert.deepEqual(after.current_candidate_coverage,[]);
+  assert.equal((after.final_eligibility as Json).eligible,false);
+  const e=(await resumed.store.pool.query(`SELECT payload FROM verify_runtime.events WHERE run_id=$1 AND kind='MODEL_UNKNOWN'`,[h.runId])).rows;
+  assert.equal(e.length,1);assert.deepEqual(e[0]!.payload.registered_contrast_limitations,gaps);
 });
 
 pgTest("能力优先PG：结构错误以原调用为根跨重启修正，与后续计划错误共用额度",async t=>{

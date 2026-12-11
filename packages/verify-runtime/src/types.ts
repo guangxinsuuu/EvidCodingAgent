@@ -112,6 +112,8 @@ export interface RunState {
   identities?: Json;
   planning_confirmation?: PlanningConfirmation;
   review_planning_mode?: "CAPABILITY_FIRST" | "DIRECT_DRAFT";
+  /** 终止时已核实的工具输入限制，独立于模型请求结果和当前候选业务覆盖。 */
+  registered_contrast_limitations?: Json[];
   /** 与 latest_feedback 分开持久化：后续 READ 回执不能抹掉待补缺项或重置次数。 */
   check_repair?: CheckRepair;
   /** 主图工作产物：原提案仍在 operations，投影只保留最新草案与有界方向历史。 */
