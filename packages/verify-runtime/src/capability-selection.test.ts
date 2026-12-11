@@ -131,6 +131,36 @@ function gap(f:ReturnType<typeof fixture>,details:Json) {
 }
 const assessGap=(f:ReturnType<typeof fixture>,p:ReturnType<typeof gap>)=>assessCapabilityGap(f.bundle,f.state,p,f.grounded,f.observed);
 
+test("阶段观察：同名的重放字段不能测量 J2 可见后的行为",()=>{
+  const f=fixture(),original=f.proposal.payload.selection;
+  const pick=(observation_field:string,after_stage_ref:string)=>assessCapabilitySelection(
+    f.bundle,f.state,{...f.proposal,payload:{selection:{...original,observation_field,after_stage_ref}}},f.grounded,f.observed);
+  const catalog=capabilitySelectionCatalog(f.bundle,true).find(row=>row.capability_ref===phaseContract.capability_ref);
+  const observations=catalog!.observations as Json[];
+  assert.equal(observations.find(row=>row.field==="retry_reused")?.capture_stage,"retry");
+  assert.equal(observations.find(row=>row.field==="old_context_unchanged")?.capture_stage,"observe.old");
+  assert.equal(pick("retry_reused","observe.j2").issues[0]?.code,"SELECTION_OBSERVATION_TOO_EARLY");
+  assert.equal(pick("retry_reused","retry").issues[0]?.code,"SELECTION_OBSERVATION_TOO_EARLY");
+  assert.equal(pick("retry_reused","invented").issues[0]?.code,"SELECTION_OBSERVATION_STAGE_UNBOUND");
+  assert.deepEqual(pick("old_context_unchanged","observe.j2").binding?.observation_timing,
+    {capture_stage:"observe.old",after_stage_ref:"observe.j2"});
+  assert.equal(pick("retry_reused","seal").status,"BOUND_CAPABILITY");
+  assert.equal(assess(f).status,"BOUND_CAPABILITY","历史提案允许不声明时点");
+});
+
+test("阶段缺口：已登记阶段仍可能缺少一个更晚的实际调用",()=>{
+  const f=fixture(),detail={kind:"STAGE_MISSING",stage_ref:"retry"};
+  const proposal=gap(f,{...detail,after_stage_ref:"observe.j2"});
+  assert.doesNotThrow(()=>parseReviewDecisionProposal(proposal));
+  const accepted=assessGap(f,proposal);
+  assert.equal(accepted.status,"INTERFACE_LIMIT_IDENTIFIED");
+  assert.deepEqual(accepted.binding?.stage_scope,{stage_ref:"retry",after_stage_ref:"observe.j2",
+    registered_stage_order:phaseContract.stages});
+  assert.equal(accepted.execution_authorized,false);
+  assert.equal(assessGap(f,gap(f,{...detail,after_stage_ref:"seal"})).issues[0]?.code,"CAPABILITY_GAP_STAGE_ALREADY_SUPPORTED");
+  assert.equal(assessGap(f,gap(f,{...detail,after_stage_ref:"invented"})).issues[0]?.code,"CAPABILITY_GAP_STAGE_ORDER_UNBOUND");
+});
+
 test("能力缺口：未知结果不能代替具体接口缺项，已有字段、取值、阶段均返回确定性反证",()=>{
   const f=fixture();
   const vague=gap(f,{kind:"OBSERVATION_MISSING",observation_field:"new_job_created"});delete (vague.payload as Json).gap_spec;

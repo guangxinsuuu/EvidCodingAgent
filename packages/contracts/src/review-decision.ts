@@ -23,6 +23,8 @@ export interface CapabilitySelection {
   readonly diff_ref: string;
   readonly changed_fields: readonly string[];
   readonly observation_field: string;
+  /** 当前假设要求测量发生在此登记阶段完成之后。历史选择和非时序能力可省略。 */
+  readonly after_stage_ref?: string;
   readonly reachability_reason: string;
   readonly discrimination_reason: string;
 }
@@ -41,7 +43,7 @@ export type CapabilityGapSpec = {
     | {readonly kind:"INPUT_FIELD_MISSING";readonly input_name:string}
     | {readonly kind:"INPUT_VALUE_UNSUPPORTED";readonly input_name:string;readonly required_value:string}
     | {readonly kind:"OBSERVATION_MISSING";readonly observation_field:string}
-    | {readonly kind:"STAGE_MISSING";readonly stage_ref:string}
+    | {readonly kind:"STAGE_MISSING";readonly stage_ref:string;readonly after_stage_ref?:string}
     | {readonly kind:"INVOCATION_MASKS_CHANGE";readonly observation_field:string}
   ))
 );

@@ -432,6 +432,9 @@
         "observation_field": {
           "$ref": "#/$defs/reference"
         },
+        "after_stage_ref": {
+          "$ref": "#/$defs/reference"
+        },
         "reachability_reason": {
           "$ref": "#/$defs/text"
         },
@@ -621,6 +624,9 @@
               "$ref": "#/$defs/reference"
             },
             "stage_ref": {
+              "$ref": "#/$defs/reference"
+            },
+            "after_stage_ref": {
               "$ref": "#/$defs/reference"
             }
           }

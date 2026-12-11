@@ -1177,11 +1177,13 @@ export class Runtime {
               : "Submit a complete capability selection using an existing OPEN hypothesis, a fully-read eligible rule, observed diff and actual capability output. Fix the reported paths; do not invent inputs, tools or authority."};
         } else {
           const binding=assessment.binding!,basis=reviewPlanBasis(row.bundle,s);
+          const timing=binding.observation_timing?{observation_timing:binding.observation_timing}:{};
           const selectionDigest=digest({basis,selection:p.payload.selection,contract_digest:binding.contract_digest});
           const previous=s.review_cycle!.selection;
           const selection={ref:"selection:"+opId,digest:selectionDigest,basis_digest:basis,status:"BOUND_CAPABILITY" as const,
             proposal:structuredClone(p),capability_ref:binding.capability_ref,requirement_ref:binding.requirement_ref,
-            hypothesis_ref:binding.hypothesis_ref,diff_ref:binding.diff_ref,observation_field:binding.observation_field,contract_digest:binding.contract_digest};
+            hypothesis_ref:binding.hypothesis_ref,diff_ref:binding.diff_ref,observation_field:binding.observation_field,
+            contract_digest:binding.contract_digest,...timing};
           s.review_cycle!.selection=selection;
           if(s.review_repair){
             if(s.review_repair.status!=="PENDING"||!s.review_repair.pending_action||s.review_repair.pending_action==="SELECT_CAPABILITY") {

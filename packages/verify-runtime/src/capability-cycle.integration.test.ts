@@ -754,6 +754,32 @@ function boundPhaseFixture() {
   return { input, read, selection, plan, phase };
 }
 
+pgTest("阶段时序PG：提前取值的重放被拒绝，跨重启登记实际缺少的调用",async t=>{
+  const { input, read, phase }=boundPhaseFixture();
+  const selection=phase(select({capability_ref:phaseContract.capability_ref,
+    observation_field:"retry_reused",after_stage_ref:"observe.j2"}));
+  const missing=phase(novel({kind:"STAGE_MISSING",capability_ref:phaseContract.capability_ref,
+    stage_ref:"retry",after_stage_ref:"observe.j2"}));
+  missing.action_kind="DECLARE_CAPABILITY_GAP";
+  const h=await harness(t,[phase(direction("创建 J2 后原键可能返回另一个 Job。")),read,selection,missing],
+    {model_calls:7,reads:2,no_progress:3,plan_repairs:1},input);
+  await step(h.runtime,h.runId);await step(h.runtime,h.runId);
+  const rejected=await step(h.runtime,h.runId);
+  assert.equal(rejected.result.status,"NEEDS_REVISION");
+  assert.equal((rejected.result.issues as Json[])[0]?.code,"SELECTION_OBSERVATION_TOO_EARLY");
+  assert.match(JSON.stringify(h.requests[2]!.format),/after_stage_ref/);
+  await h.close(h.runtime);const renewed=await h.open();
+  const recorded=await step(renewed,h.runId);
+  assert.equal(recorded.result.status,"PROPOSED_ONLY");
+  const binding=(recorded.result.capability_gap_assessment as Json).binding as Json;
+  assert.deepEqual(binding.stage_scope,{stage_ref:"retry",after_stage_ref:"observe.j2",registered_stage_order:phaseContract.stages});
+  const final=await renewed.projection(h.runId);
+  assert.equal(final.stop_reason,"CAPABILITY_GAP");
+  assert.equal((final.review_repair as Json).attempts_used,1);
+  assert.equal(final.model_calls_used,4);
+  assert.deepEqual(final.current_candidate_coverage,[]);
+});
+
 pgTest("澄清范围PG：准确断言与草案不代替实测，拒绝泛泛澄清后可跨重启停止",async t=>{
   const { input, read, selection, plan, phase } = boundPhaseFixture();
   const h=await harness(t,[phase(direction()),read,selection,plan,
@@ -780,11 +806,13 @@ pgTest("澄清范围PG：准确断言与草案不代替实测，拒绝泛泛澄�
 
 pgTest("收口投影PG：保留同一草案和身份，跨重启只消费已结算调用", async t => {
   const { input, read, selection, plan, phase } = boundPhaseFixture();
+  ((selection.payload as Json).selection as Json).after_stage_ref="seal";
   const h = await harness(t, [phase(direction()), read, selection, plan, view => phase(accept(view))],
     { model_calls: 7, reads: 2, no_progress: 3, plan_repairs: 2 }, input);
   for (let i = 0; i < 4; i++) await step(h.runtime, h.runId);
 
   const before = await h.runtime.projection(h.runId);
+  assert.deepEqual((cycle(before).selection as Json).observation_timing,{capture_stage:"reevaluate",after_stage_ref:"seal"});
   const full = contextView(h.input, before as unknown as RunState);
   const call = await h.runtime.decide(h.runId, command(before));
   assert.equal(call.status, "COMPLETED");

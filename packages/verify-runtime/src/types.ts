@@ -126,7 +126,8 @@ export interface RunState {
     selection?: { ref: string; digest: string; basis_digest: string; status: "BOUND_CAPABILITY" | "REOPENED";
       proposal: Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
       capability_ref: string; requirement_ref: string; hypothesis_ref: string; diff_ref: string;
-      observation_field: string; contract_digest: string };
+      observation_field: string; contract_digest: string;
+      observation_timing?: {capture_stage:string;after_stage_ref:string} };
     draft?: { ref: string; digest: string; basis_digest: string; status: "NEEDS_REVISION" | "BOUND_PLAN" | "REOPENED";
       proposal: Extract<ReviewDecisionProposal, { action_kind: "PLAN_DRAFT" }>;
       compiled: DecisionProposal | null; phase_plan?: Json; planning_semantics?: Json; progress_fingerprint?: string; issues: readonly unknown[] };

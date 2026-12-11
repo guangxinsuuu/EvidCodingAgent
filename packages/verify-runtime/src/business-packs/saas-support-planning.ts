@@ -64,6 +64,15 @@ export const saasSupportPlanning = new PlanningCapabilityRegistry([
   {
     contract: phaseContract,
     sourceScope: "DECLARED_PHASE_RELATION",
+    // PhaseExecution.run_case → project_case。字段的测量时点由最后一个取值动作决定。
+    // retry_reused 读取的是 reevaluate 之前的 retry，不能代表 J2 已存在后的原键重放。
+    observationStages: {
+      initial_eligibility: "observe.j1",
+      retry_reused: "retry",
+      new_job_created: "reevaluate",
+      final_eligibility: "observe.j2",
+      old_context_unchanged: "observe.old",
+    },
     describeSourceImpact(structure){
       const impact=usageClaimEndpointImpact(structure);
       if(!impact)return usageCoverageReturnImpact(structure);

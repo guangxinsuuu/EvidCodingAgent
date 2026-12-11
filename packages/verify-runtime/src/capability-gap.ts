@@ -57,6 +57,7 @@ export function assessCapabilityGap(bundle:ReleaseBundle,state:RunState,p:GapPro
   const spec=p.payload.gap_spec;
   let binding:Json|undefined;
   let registered_observation:Json|undefined;
+  let stageScope:Json|undefined;
   const finish=()=>({status:issues.length ? "NEEDS_REVISION" as const : "INTERFACE_LIMIT_IDENTIFIED" as const,issues,
     ...(binding&&!issues.length?{binding}:{}),semantic_correctness:"NOT_ESTABLISHED",global_capability_gap_confirmed:false,
     ...(registered_observation?{registered_observation}:{}),
@@ -123,9 +124,22 @@ export function assessCapabilityGap(bundle:ReleaseBundle,state:RunState,p:GapPro
       }
       break;
     }
-    case "STAGE_MISSING":
-      if([...strings(contract.stages),contract.stage_ref].includes(spec.stage_ref))add("CAPABILITY_GAP_STAGE_ALREADY_SUPPORTED","/stage_ref","该阶段已经登记；尚未执行、前提尚未满足或缺少执行授权不是阶段能力缺口。");
+    case "STAGE_MISSING": {
+      const stages=strings(contract.stages), requiredIndex=stages.indexOf(spec.stage_ref);
+      if(spec.after_stage_ref===undefined) {
+        if(requiredIndex>=0||contract.stage_ref===spec.stage_ref)
+          add("CAPABILITY_GAP_STAGE_ALREADY_SUPPORTED","/stage_ref","该阶段已经登记；尚未执行、前提尚未满足或缺少执行授权不是阶段能力缺口。");
+        break;
+      }
+      // 同名阶段的早期调用不能代替所需的后续调用。原合同顺序比模型给出的描述优先。
+      const afterIndex=stages.indexOf(spec.after_stage_ref);
+      if(afterIndex<0||requiredIndex<0&&contract.stage_ref===spec.stage_ref)
+        add("CAPABILITY_GAP_STAGE_ORDER_UNBOUND","/after_stage_ref","引用有明确顺序的已登记前置阶段。无法核对先后关系时保留为待调查。");
+      else if(requiredIndex>afterIndex)
+        add("CAPABILITY_GAP_STAGE_ALREADY_SUPPORTED","/stage_ref","该阶段已登记且晚于所引用的前置阶段。");
+      else stageScope={stage_ref:spec.stage_ref,after_stage_ref:spec.after_stage_ref,registered_stage_order:stages};
       break;
+    }
     case "INVOCATION_MASKS_CHANGE": {
       const relevance=source.invocation_relevance as Json|undefined;
       if(!outputs.some(o=>o.field===spec.observation_field)||relevance?.capability_ref!==spec.capability_ref||
@@ -140,6 +154,7 @@ export function assessCapabilityGap(bundle:ReleaseBundle,state:RunState,p:GapPro
     (spec.kind!=="INPUT_VALUE_UNSUPPORTED"||row.required_value===spec.required_value));
   binding={kind:spec.kind,capability_ref:spec.capability_ref,contract_ref:contract.id,contract_digest:digest(contract),
     requirement_ref:spec.requirement_ref,diff_ref:spec.diff_ref,baseline_sha:bundle.baseline_sha,candidate_sha:bundle.candidate_sha,
+    ...(stageScope?{stage_scope:stageScope}:{}),
     alternatives_to_assess:applicable.filter(c=>c.capability_ref!==spec.capability_ref).map(c=>c.capability_ref),
     ...(contrast?{current_source_contrast_limit:contrast}:{}),
     limitation:"Interface limitation only; business necessity and alternative tools remain unverified."};
@@ -177,6 +192,11 @@ export function capabilityGapModelSchema(bundle:ReleaseBundle,state:RunState,gro
       if(kind==="INVOCATION_MASKS_CHANGE") {
         if(!scope.excluded.length)return [];
         props.observation_field={enum:scope.excluded};
+      }
+      if(kind==="STAGE_MISSING") {
+        const stages=strings(scope.contract?.stages);
+        if(stages.length)props.after_stage_ref={type:"string",enum:stages};
+        else delete props.after_stage_ref;
       }
       return [branch];
     });

@@ -16,6 +16,7 @@ export interface CapabilitySelectionAssessment {
     requirement_ref: string; hypothesis_ref: string; diff_ref: string; observation_field: string;
     baseline_sha: string; candidate_sha: string;
     source_scope: "FROZEN_ENTRYPOINT_MODULE" | "DECLARED_PHASE_RELATION";
+    observation_timing?: {capture_stage:string;after_stage_ref:string};
   };
   semantic_correctness: "NOT_ESTABLISHED";
   execution_ready: false;
@@ -171,7 +172,8 @@ export function selectionOptions(bundle: ReleaseBundle, state: RunState, grounde
   if (!eligible.length || !state.hypotheses.some(h => h.status === "OPEN")) return [];
   const sole=bundle.changes.length===1?bundle.changes[0]?.diff_material_ref:undefined;
   const first=typeof sole==="string"?primarySourceImpact(bundle,state,sole,allowed):undefined;
-  return registeredContracts(bundle).flatMap(contract => {
+  return planningForBundle(bundle).forTask(bundle).flatMap(entry => {
+    const {contract}=entry;
     if(first&&first.capability_ref!==contract.capability_ref)return [];
     const supported = strings(contract.supported_requirements).filter(ref => eligible.includes(ref));
     if (!supported.length) return [];
@@ -196,7 +198,8 @@ export function selectionOptions(bundle: ReleaseBundle, state: RunState, grounde
         group.fields.push(output.field);
         groups.set(key, group);
       }
-      return [...groups.values()].map(group => ({ ...group, capability_ref: String(contract.capability_ref), diff_ref: diffRef }));
+      return [...groups.values()].map(group => ({ ...group, capability_ref: String(contract.capability_ref), diff_ref: diffRef,
+        after_stages:group.fields.some(field=>Object.hasOwn(entry.observationStages??{},field))?strings(contract.stages):[] }));
     });
   });
 }
@@ -236,7 +239,9 @@ export function capabilitySelectionCatalog(bundle: ReleaseBundle, includeStageOr
       capability_ref: contract.capability_ref, contract_ref: contract.id, contract_digest: digest(contract),
       execution_mode: contract.execution_mode, supported_requirements: strings(contract.supported_requirements),
       observations: objects(contract.outputs).map(({ field, type, requirement_refs, obligation_ref, observation_meaning }) =>
-        ({ field, type, ...(requirement_refs ? { requirement_refs, obligation_ref, observation_meaning } : {}) })),
+        ({ field, type, ...(requirement_refs ? { requirement_refs, obligation_ref, observation_meaning } : {}),
+          ...(stages.length&&typeof field==="string"&&entry.observationStages?.[field]
+            ? {capture_stage:entry.observationStages[field]} : {}) })),
       entrypoint: contract.entrypoint,
       observation_scope,
       source_scope: entry.sourceScope,
@@ -333,6 +338,17 @@ export function assessCapabilitySelection(bundle: ReleaseBundle, state: RunState
   // 不能借其布尔结果宣称已核实用量；纯函数旧合同没有此细分，不推造映射。
   if (output?.requirement_refs && !strings(output.requirement_refs).includes(selection.requirement_ref))
     add("SELECTION_OBSERVATION_REQUIREMENT_MISMATCH", "observation_field", "该观察不支持所选规则；按目录中的 requirement_refs 与 obligation_ref 重新关联。");
+  const captureStage=entry?.observationStages?.[selection.observation_field];
+  const afterStage=selection.after_stage_ref;
+  if(afterStage!==undefined&&contract&&output) {
+    // 假设中的时间前提和安装侧真正取数的阶段分别核对；不从观察名推断它覆盖更晚的状态。
+    const stages=strings(contract.stages);
+    if(!captureStage||!stages.includes(afterStage))
+      add("SELECTION_OBSERVATION_STAGE_UNBOUND","after_stage_ref","只有真实测量时点与所需前置阶段均已登记，才能绑定有顺序要求的观察。");
+    else if(stages.indexOf(captureStage)<=stages.indexOf(afterStage))
+      add("SELECTION_OBSERVATION_TOO_EARLY","after_stage_ref",
+        `字段 ${selection.observation_field} 在 ${captureStage} 取值，不能测量 ${afterStage} 完成后的行为。换一个实际晚于该阶段的观察，或说明缺少哪个阶段及其顺序。`);
+  }
   for (const field of ["reachability_reason", "discrimination_reason"] as const)
     if (selection[field].trim().length < 12)
       add("SELECTION_RELATION_EXPLANATION_REQUIRED", field, "简述修改如何到达该工具，以及什么不同观察能区分假设；文字本身不是验证证据。");
@@ -346,5 +362,6 @@ export function assessCapabilitySelection(bundle: ReleaseBundle, state: RunState
   return finish({ capability_ref: selection.capability_ref, contract_ref: String(contract.id), contract_digest: digest(contract),
     requirement_ref: selection.requirement_ref, hypothesis_ref: selection.hypothesis_ref, diff_ref: selection.diff_ref,
     observation_field: selection.observation_field, baseline_sha: bundle.baseline_sha, candidate_sha: bundle.candidate_sha,
-    source_scope: entry.sourceScope });
+    source_scope: entry.sourceScope,
+    ...(afterStage&&captureStage?{observation_timing:{capture_stage:captureStage,after_stage_ref:afterStage}}:{}) });
 }

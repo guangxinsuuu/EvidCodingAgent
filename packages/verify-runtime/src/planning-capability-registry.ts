@@ -17,6 +17,8 @@ export interface InstalledPlanningCapability {
   readonly legacyDefault?: true;
   /** 新能力只能用于实际装配它的知识版本，旧候选或旧项目不能靠替换合同启用。 */
   readonly catalogRevision?:string;
+  /** 各观察最后取值的真实阶段，由安装侧从执行器和结果投影登记。纯函数无需声明。 */
+  readonly observationStages?: Readonly<Record<string, string>>;
   verifyInstalledSource(): void;
   describeObservation(): Json;
   /** 业务包可从已读结构和安装侧工况报告可区分的来源条件或输入限制，业务结果仍需独立裁决。 */
@@ -55,11 +57,22 @@ export class PlanningCapabilityRegistry {
       entries.filter(entry => entry.legacyDefault).length <= 1, "PLANNING_CAPABILITY_REGISTRY_INVALID");
     this.#entries = entries.map(entry => Object.freeze({
       ...entry, contract: freezeInstalledContract(structuredClone(entry.contract)),
+      ...(entry.observationStages ? { observationStages: Object.freeze({ ...entry.observationStages }) } : {}),
     }));
+    for(const entry of this.#entries) {
+      if(!entry.observationStages)continue;
+      const stages=entry.contract.stages, outputs=entry.contract.outputs;
+      requireThat(Array.isArray(stages)&&stages.every(stage=>typeof stage==="string")&&
+        new Set(stages).size===stages.length&&Array.isArray(outputs)&&
+        Object.keys(entry.observationStages).length>0&&Object.entries(entry.observationStages).every(([field,stage])=>
+          stages.includes(stage)&&outputs.some(output=>(output as Json).field===field)),
+        "PLANNING_OBSERVATION_STAGE_MAPPING_INVALID");
+    }
     // 模块字节由 Runtime 单独固定。这里记录会改变能力选择与旧协议兼容分支的登记项。
     this.identity = digest(this.#entries.map(entry => ({
       contract_digest: digest(entry.contract), source_scope: entry.sourceScope, legacy_default: entry.legacyDefault === true,
       ...(entry.catalogRevision?{catalog_revision:entry.catalogRevision}:{}),
+      ...(entry.observationStages?{observation_stages:entry.observationStages}:{}),
     })));
   }
 
