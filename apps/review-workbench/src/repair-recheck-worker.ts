@@ -20,6 +20,7 @@ import {saasFollowUpTicket} from "./repair-follow-up-custody.js";
 import {createRepairRecheckMcpServer,LocalRepairRecheckOriginalPort,McpRepairRecheckReader,
   RegisteredRepairRecheckEvidence,type RepairRecheckEvidenceBinding} from "./repair-recheck-mcp.js";
 import {assembleRepairRecheckReview,McpRepairRecheckSource,repairRecheckReviewRunId} from "./repair-recheck-review.js";
+import {projectRepairQaEvidence} from "./repair-recheck-evidence.js";
 
 const hash=/^[a-f0-9]{64}$/;
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -280,11 +281,15 @@ export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMod
       }
       await fence();
       const unsettled=[...snapshot.calls,...snapshot.operations].some(row=>["DISPATCHED","QUEUED","RESERVED","UNKNOWN"].includes(row.status));
+      const auditScope=summarizeRepairRecheckAudit(task,state,unsettled);
+      const qaEvidence=auditScope.status===saasR6RecheckVerdict.preserved||auditScope.status===saasR6RecheckVerdict.needsReview?
+        projectRepairQaEvidence(task):undefined;
       return {status:"HISTORICAL_REPAIR_RECHECK_AUDITED",run_status:state.status,
         pending_reconciliation:unsettled,model_decisions:snapshot.modelDecisions,
         ...(diagnostic?{native_unsettled_action_ids:nativeUnsettled}:{}),
         ...(installation.saasDispatch?{repair_dispatch:installation.saasDispatch}:{}),
-        scope:summarizeRepairRecheckAudit(task,state,unsettled),business_executed:false,final_eligible:false,release_authorized:false};
+        ...(qaEvidence?{qa_observations:qaEvidence}:{}),
+        scope:auditScope,business_executed:false,final_eligible:false,release_authorized:false};
     }
     const mcpToken=randomBytes(32).toString("hex");
     mcp=createRepairRecheckMcpServer(registry,mcpToken);

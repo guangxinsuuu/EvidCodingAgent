@@ -1,6 +1,7 @@
 import type {FastifyInstance,FastifyReply,FastifyRequest} from "fastify";
 import {digest,saasR6RecheckVerdict,type Json} from "@egap/verify-runtime/review-inputs";
 import {repairApprovalId,type RepairApprovalStore} from "./repair-approvals.js";
+import {readRepairQaEvidence} from "./repair-recheck-evidence.js";
 import {ReviewError,type Actor} from "./types.js";
 
 export type RepairResultReader=(signal:AbortSignal)=>Promise<Json>;
@@ -45,9 +46,13 @@ function candidateReadback(view:RepairView,audit:Json) {
   const followUp=complete&&scope.status===saasR6RecheckVerdict.needsReview&&scope.verdict===saasR6RecheckVerdict.needsReview;
   const status=recorded?saasR6RecheckVerdict.preserved:followUp?saasR6RecheckVerdict.needsReview:
     unsettled.length?"REPAIR_RECHECK_RECONCILIATION_REQUIRED":"REPAIR_RECHECK_PENDING";
+  const qa=(recorded||followUp)&&audit.qa_observations!==undefined?readRepairQaEvidence(audit.qa_observations,scope,{
+    baseline:brief.source.baseline.commit,candidate:result.candidate_commit,
+    main_case:brief.recheck.main_case,control_case:brief.recheck.control_case,preserved:recorded}):undefined;
   return {status,...(unsettled.length?{unsettled_action_count:unsettled.length,unsettled_action_ids:unsettled.slice(0,8)}:{}),
     candidate_sha:result.candidate_commit,requirement_ref:brief.finding.requirement_ref,obligation_ref:brief.finding.obligation_ref,
-    review_run_id:scope.review_run_id,evidence_digest:scope.evidence_digest,final_eligible:false,release_authorized:false};
+    review_run_id:scope.review_run_id,evidence_digest:scope.evidence_digest,...(qa?{qa_observations:qa}:{}),
+    final_eligible:false,release_authorized:false};
 }
 
 function actor(request:FastifyRequest):Actor {

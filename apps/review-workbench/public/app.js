@@ -448,6 +448,23 @@ function renderWordingReview(main, view) {
         receiptId: 'review_id', decisions: controls, maxLength: 1200})]));
 }
 
+/** 两侧 QA 各占一行。未取得观察与观测到未创建新 Job 有不同的业务含义。 */
+function repairQaComparison(qa) {
+  const cases = { late_usage: '申请前用量迟到', post_claim_usage: '申请后用量' };
+  const results = { PASS_SCOPED_DETERMINISTIC_CHECKS: '限定检查通过', FAIL: '限定检查失败', INCOMPLETE: '检查未完成' };
+  const observed = value => value === true ? '创建新评估 Job' : value === false ? '未创建新评估 Job' : '未获得观察';
+  return el('div', {}, el('div', { class: 'table-wrap' }, el('table', { class: 'stage-table' },
+    el('caption', {}, '独立 QA 的两侧业务观察'),
+    el('thead', {}, el('tr', {}, ['版本', `主组 · ${cases[qa.main_case]}`, `对照 · ${cases[qa.control_case]}`, 'QA 结果']
+      .map(text => el('th', { scope: 'col' }, text)))),
+    el('tbody', {}, qa.rows.map(row => el('tr', {}, el('th', { scope: 'row' }, row.side === 'baseline' ? '比较基线' : '当前候选'),
+      el('td', {}, observed(row.main_new_job)), el('td', {}, observed(row.control_new_job)), el('td', {}, results[row.qa_status])))))),
+  technicalDetails('查看两侧 QA 原件引用', qa.rows.map(row => ({
+    版本: row.side === 'baseline' ? '比较基线' : '当前候选', 提交: row.candidate_sha, 原检查回执: row.qa_ref,
+    回执摘要: row.qa_output_sha256, 读取材料: row.material_ref, 材料摘要: row.material_sha256,
+  }))));
+}
+
 /** 只有该审批登记过独立复验入口才显示。点击后由后端复核原件权限及派发。 */
 function repairResultPanel(view) {
   const output = el('div', {'aria-live': 'polite'});
@@ -468,7 +485,7 @@ function repairResultPanel(view) {
         ['原件摘要', el('code', {}, result.evidence_digest)],
         ...(unsettled.length ? [[`待对账动作（${result.unsettled_action_count}）`,
           el('ul', {}, unsettled.map(id => el('li', {}, el('code', {}, id))))]] : []),
-      ]));
+      ]), ...(result.qa_observations ? [repairQaComparison(result.qa_observations)] : []));
     } catch {
       output.replaceChildren(notice('当前无法核对复验原件，可以稍后重试。', 'warn'));
     } finally { read.disabled = false; }

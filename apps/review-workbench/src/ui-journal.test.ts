@@ -105,6 +105,18 @@ test("复验面板点击后读取当前批准的原件，等待完整服务端�
   assert.equal(run("delays.at(-1)"),15000);
 });
 
+test("复验对照把观察缺失与观测到未建 Job 分开，并保留两侧原件引用", () => {
+  const { run } = browserHarness();
+  run(`globalThis.walk=node=>[node,...(node.children||[]).flatMap(walk)];
+    globalThis.paired=repairQaComparison({main_case:'late_usage',control_case:'post_claim_usage',rows:[
+      {side:'baseline',main_new_job:true,control_new_job:true,qa_status:'PASS_SCOPED_DETERMINISTIC_CHECKS',qa_ref:'qa:baseline'},
+      {side:'candidate',main_new_job:false,control_new_job:null,qa_status:'INCOMPLETE',qa_ref:'qa:candidate'}]});`);
+  for (const text of ["主组 · 申请前用量迟到","对照 · 申请后用量","未创建新评估 Job","未获得观察","查看两侧 QA 原件引用"]) {
+    assert.equal(run(`walk(paired).some(node=>node.text===${JSON.stringify(text)})`),true);
+  }
+  assert.equal(run("walk(paired).some(node=>node.text?.includes('qa:baseline')&&node.text?.includes('qa:candidate'))"),true);
+});
+
 /** 用真正的服务端模板绘制表单，防止测试与前端一起沿用已经失效的旧枚举。 */
 function requestFormHarness(templates = ITEM_TEMPLATES) {
   const harness = browserHarness();

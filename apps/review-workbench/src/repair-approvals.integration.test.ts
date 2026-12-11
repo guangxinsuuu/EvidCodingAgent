@@ -137,16 +137,22 @@ pgTest("工作台只对原审批负责人展示同一派发的 R6 复验，缺�
   const seed=briefFor("fixture"),provider={adapter:"codex-local-stdio.v10",execution_mode:"live",identity_digest:"a".repeat(64)} as const;
   const f=await setup(t,3600,{source:{...seed.source,product_id:"evid-support"},proposed_source_paths:seed.proposed_source_paths,
     finding:{...seed.finding,requirement_ref:"R6",obligation_ref:"R6:NEW_FACTS_NEW_ASSESSMENT"},
-    recheck:{...seed.recheck,source_result_protocol:"saas-reevaluation-admission-v1"}},90,provider);
+    recheck:{...seed.recheck,source_result_protocol:"saas-reevaluation-admission-v1",observation_field:"new_job_created",
+      main_case:"post_claim_usage",control_case:"late_usage"}},90,provider);
   const other={...f.owner,id:"foreign-source",tenant_id:"foreign-tenant"};
   const actors=[f.owner,other],codes=actors.map(()=>randomUUID()+randomUUID());
   const host="127.0.0.1:4199",origin="http://"+host;
   const candidate={commit:"c".repeat(40),tree:"c".repeat(40)},reviewRun=randomUUID(),permitId=randomUUID();
   const verdict=saasR6RecheckVerdict.preserved,evidenceDigest="d".repeat(64);
+  const rows=(["baseline","candidate"] as const).map((side,i)=>({side,candidate_sha:i===0?f.brief.source.baseline.commit:candidate.commit,
+    main_new_job:true,control_new_job:true,qa_status:"PASS_SCOPED_DETERMINISTIC_CHECKS",qa_ref:"qa:"+String(i).repeat(32),
+    qa_output_sha256:"e".repeat(64),material_ref:`repair-recheck:${evidenceDigest}:${side}-qa`,material_sha256:"a".repeat(64)}));
+  const qa={main_case:f.brief.recheck.main_case,control_case:f.brief.recheck.control_case,rows};
   const scope={schema_version:1,status:String(verdict),verdict,source_finding_ref:f.brief.finding.ref,requirement_ref:"R6",
     obligation_ref:f.brief.finding.obligation_ref,baseline:f.brief.source.baseline,previous_repair_input:f.brief.source.candidate,
     current_candidate:candidate,review_run_id:reviewRun,permit_id:permitId,evidence_digest:evidenceDigest,
     read_status:"REPAIR_RECHECK_READ_COMPLETE",remaining_materials:0,full_coverage:false,final_eligible:false,release_authorized:false,
+    materials:rows.map(row=>({material_ref:row.material_ref,sha256:row.material_sha256})),
     closure:{business_verdict:verdict,candidate_sha:candidate.commit,permit_id:permitId,evidence_digest:evidenceDigest,release_authorized:false}};
   const audit={status:"HISTORICAL_REPAIR_RECHECK_AUDITED",run_status:"STOPPED",pending_reconciliation:false,scope,
     repair_dispatch:{reviewed_object_digest:f.id,attempt_id:"",dispatch_id:""},model_decisions:["private coding dialogue"],
@@ -184,11 +190,21 @@ pgTest("工作台只对原审批负责人展示同一派发的 R6 复验，缺�
   assert.deepEqual(confirmed.json(),{status:verdict,candidate_sha:candidate.commit,requirement_ref:"R6",
     obligation_ref:"R6:NEW_FACTS_NEW_ASSESSMENT",review_run_id:reviewRun,evidence_digest:evidenceDigest,
     final_eligible:false,release_authorized:false});
+  resultView={...audit,qa_observations:{...qa,rows:rows.map(row=>({...row,private_trace:"hidden"}))}};
+  assert.deepEqual((await read()).json().qa_observations,qa);
+  const forged={...qa,rows:[rows[0],{...rows[1],material_sha256:"0".repeat(64)}]};
+  resultView={...audit,qa_observations:forged};
+  const invalid=await read();
+  assert.equal(invalid.statusCode,409);
+  assert.equal(invalid.json().error_code,"REPAIR_RECHECK_QA_EVIDENCE_MISMATCH");
+  resultView={...audit,qa_observations:qa};
   audit.repair_dispatch.dispatch_id=randomUUID();
   assert.equal((await read()).json().error_code,"REPAIR_RECHECK_CURRENT_CANDIDATE_MISMATCH");
   audit.repair_dispatch.dispatch_id=dispatch.dispatch_id;
   scope.remaining_materials=1;
-  assert.equal((await read()).json().status,"REPAIR_RECHECK_PENDING");
+  const pending=(await read()).json();
+  assert.equal(pending.status,"REPAIR_RECHECK_PENDING");
+  assert.equal(pending.qa_observations,undefined);
   const action=randomUUID();
   resultView={...audit,native_unsettled_action_ids:[action],scope:{...scope,purpose:"EXECUTION_DIAGNOSTIC",
     status:"OPERATION_RECONCILIATION_REQUIRED",verdict:"NOT_EVALUATED",closure:undefined}};
