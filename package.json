@@ -61,6 +61,7 @@
     "github:preview-qa": "pnpm --silent build && node apps/github-app/dist/main.js preview-qa",
     "github:preview-r6-evidence": "pnpm --silent build && node apps/github-app/dist/main.js preview-r6-evidence",
     "github:preview-r6-replay-result": "pnpm --silent build && node apps/github-app/dist/main.js preview-r6-replay-result",
+    "github:preview-r6-replay-finding": "pnpm --silent build && node apps/github-app/dist/main.js preview-r6-replay-finding",
     "github:r6-evidence-check": "pnpm --silent build && node apps/github-app/dist/main.js r6-evidence-check",
     "github:final-preview": "pnpm build && node apps/github-app/dist/main.js final-preview",
     "github:final-qualification": "pnpm build && node apps/github-app/dist/main.js final-qualification",

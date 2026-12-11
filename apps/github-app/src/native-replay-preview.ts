@@ -3,6 +3,8 @@ import { GitHubAppError } from "./errors.js";
 import type { readCurrentPhasePlanForQA } from "./phase-preview.js";
 
 type CurrentPlan = Awaited<ReturnType<typeof readCurrentPhasePlanForQA>>;
+type ReadCurrent = () => Promise<CurrentPlan>;
+type ReadComparison = () => Promise<{ result: Json; parent_bundle_sha256: string }>;
 const hash = /^[a-f0-9]{64}$/;
 const trial = /^r6-replay-[a-f0-9]{24}$/;
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -14,9 +16,8 @@ function requireThat(value: unknown, code = "GITHUB_R6_REPLAY_RESULT_SCOPE_MISMA
   if (!value) throw new GitHubAppError(code, 409);
 }
 
-/** 当前 PR → 独立读回原两侧试验与 QA → 再查当前 PR。这个入口只展示限定原件。 */
-export async function previewGitHubReplayResult(readPlan: () => Promise<CurrentPlan>, readComparison: () =>
-  Promise<{ result: Json; parent_bundle_sha256: string }>) {
+/** 将原生对照与本轮 App 已复验的 PR 和接受计划配对。返回内部原件供限定 Finding 复核。 */
+async function readBoundGitHubReplay(readPlan: ReadCurrent, readComparison: ReadComparison) {
   const current = await readPlan();
   const { summary, draft } = current;
   requireThat(summary.observation_field === "original_job_reused" &&
@@ -56,14 +57,28 @@ export async function previewGitHubReplayResult(readPlan: () => Promise<CurrentP
   requireThat(earlyPreserved === result.before_reevaluation_control_preserved && counterexample === result.scoped_counterexample &&
     record(forecasts) && typeof forecasts.baseline === "boolean" && typeof forecasts.candidate === "boolean" &&
     baseline.trial_id !== candidate.trial_id);
-  const latest = await readPlan();
-  requireThat(digest(latest) === digest(current), "GITHUB_R6_REPLAY_CURRENT_PLAN_CHANGED");
-
-  return { status: "GITHUB_CURRENT_R6_REPLAY_MATCHED", production_check_published: false, release_authorized: false,
+  const view = { status: "GITHUB_CURRENT_R6_REPLAY_MATCHED", production_check_published: false, release_authorized: false,
     current_candidate_coverage: [], final_eligible: false, source: draft.binding.source, review_run_id: summary.review_run_id,
     snapshot_sha256: draft.binding.snapshot_sha256, plan_binding_sha256: summary.plan_binding_sha256,
     approval_binding_sha256: String(approved.approval_binding_sha256), execution_permit_id: String(result.execution_permit_id),
     execution_permit_binding_sha256: String(result.execution_permit_binding_sha256),
     readback_sha256: String(readback_sha256), obligation_ref: String(summary.obligation_ref), baseline, candidate,
     scoped_counterexample: counterexample, forecast_matched: { baseline: forecasts.baseline, candidate: forecasts.candidate } } as const;
+  return { current, original: result, view };
+}
+
+export type BoundGitHubReplay = Awaited<ReturnType<typeof readBoundGitHubReplay>>;
+
+/** 原 QA 两侧对照 → 只读投影 → 再核对当前 PR。装配候选源码期间换版，结果一并失效。 */
+export async function withCurrentGitHubReplay<T>(readPlan: ReadCurrent, readComparison: ReadComparison,
+  project: (bound: BoundGitHubReplay) => T | Promise<T>): Promise<T> {
+  const bound = await readBoundGitHubReplay(readPlan, readComparison);
+  const result = await project(bound);
+  requireThat(digest(await readPlan()) === digest(bound.current), "GITHUB_R6_REPLAY_CURRENT_PLAN_CHANGED");
+  return result;
+}
+
+/** 面向操作员的限定原件预览。不会暴露客户记录、模型上下文或底层回执。 */
+export function previewGitHubReplayResult(readPlan: ReadCurrent, readComparison: ReadComparison) {
+  return withCurrentGitHubReplay(readPlan, readComparison, ({ view }) => view);
 }

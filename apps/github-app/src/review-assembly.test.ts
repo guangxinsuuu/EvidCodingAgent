@@ -21,6 +21,7 @@ import {auditLiveAdvisory} from "./live-audit.js";
 import { previewNativeR6Evidence } from "./native-evidence-preview.js";
 import { previewGitHubNativePhaseResult } from "./native-phase-result.js";
 import { previewGitHubReplayResult } from "./native-replay-preview.js";
+import { previewGitHubReplayFinding } from "./native-replay-finding.js";
 import { GitHubPhaseResultReviewStore } from "./phase-result-review-store.js";
 import { previewCurrentPhasePlan, readCurrentPhasePlanForQA } from "./phase-preview.js";
 import { createPhaseQAReader } from "./phase-qa-reader.js";
@@ -581,8 +582,11 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
       const subject = result.draft.native_source.plan_basis.task.comparison;
       const side = (label: "baseline" | "candidate", marker: string, preserved: boolean) => ({ ...subject[label],
         trial_id: "r6-replay-" + marker.repeat(24), originals_sha256: marker.repeat(64),
+        scenario_specs_sha256: "4".repeat(64), recorded_executor_sha256: "5".repeat(64),
         observations: ["late_usage", "post_claim_usage"].map(label =>
-          ({ case: label, before_reevaluation: true, after_reevaluation: preserved })) });
+          ({ case: label, before_reevaluation: true, after_reevaluation: preserved,
+            early_operation_ref: randomUUID(), early_receipt_sha256: "6".repeat(64),
+            late_operation_ref: randomUUID(), late_receipt_sha256: "7".repeat(64) })) });
       const packet = { schema_version: 1, status: "POST_REPLAY_PLAN_COMPARED_WITH_ORIGINALS", run_id: phase.review_run_id,
         baseline_sha: phase.baseline_sha, candidate_sha: phase.candidate_sha, scope: "GUARDED_NATIVE_TRIALS_FOR_ACCEPTED_PLAN",
         executed_by_this_plan: true, final_eligible: false, release_authorized: false, current_candidate_coverage: [],
@@ -597,6 +601,22 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
       const returned = await previewGitHubReplayResult(readCurrent, async () => witness(packet));
       assert.equal(returned.scoped_counterexample,true);
       assert.equal(returned.production_check_published,false);
+      const finding = await previewGitHubReplayFinding(inbox, readCurrent, async () => witness(packet));
+      assert.equal(finding.status, "GITHUB_R6_REPLAY_FINDING_READY_FOR_REVIEW");
+      assert.equal(finding.finding.root_cause, "NOT_ESTABLISHED");
+      assert.deepEqual(finding.finding.regression_cases, ["late_usage", "post_claim_usage"]);
+      assert.equal(finding.finding.proposed_source_paths.length, 1);
+      assert.equal(finding.finding.repair_authorized, false);
+      const noRegression = { ...packet, scoped_counterexample: false,
+        sides: { ...packet.sides, candidate: side("candidate", "b", true) },
+        forecast_matched: { baseline: false, candidate: false } };
+      assert.equal((await previewGitHubReplayFinding(inbox, readCurrent, async () => witness(noRegression))).status,
+        "GITHUB_R6_REPLAY_NO_SCOPED_FINDING", "模型预测失配不能当成业务反例");
+      const reusedOperation = { ...packet, sides: { ...packet.sides, candidate: { ...packet.sides.candidate,
+        observations: packet.sides.candidate.observations.map(row =>
+          ({ ...row, early_operation_ref: packet.sides.baseline.observations[0]!.early_operation_ref })) } } };
+      await assert.rejects(previewGitHubReplayFinding(inbox, readCurrent, async () => witness(reusedOperation)),
+        /GITHUB_R6_REPLAY_FINDING_EVIDENCE_MISMATCH/);
       await assert.rejects(previewGitHubReplayResult(readCurrent, async () => witness({ ...packet,
         github_approval: { ...packet.github_approval, source: { ...packet.github_approval.source, pull_request: original.pull_request+1 } } })),
       /GITHUB_R6_REPLAY_RESULT_SCOPE_MISMATCH/);
