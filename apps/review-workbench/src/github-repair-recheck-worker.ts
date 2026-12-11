@@ -151,7 +151,8 @@ export async function runGitHubRepairRecheckGraph(filename: string, mode: "run" 
         state.run_id === runId && digest(state.review_task) === digest(registered), "GITHUB_RECHECK_GRAPH_SNAPSHOT_CHANGED");
       const result = snapshot(state, false, false);
       await fence();
-      return { ...result, pending_reconciliation: result.pending_reconciliation === true ||
+      return { ...result, read_status: repairRecheckReadStatus(task, state as unknown as RunState),
+        pending_reconciliation: result.pending_reconciliation === true ||
         [...saved.calls, ...saved.operations].some(row => unsettled.has(row.status)) };
     }
     // 一份 QA 材料可能超过一个读取窗口。预算按 Runtime 实际窗口计数，完全读不下时在登记前拒绝。
