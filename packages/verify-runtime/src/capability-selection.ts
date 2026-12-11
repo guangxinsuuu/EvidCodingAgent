@@ -96,6 +96,7 @@ export function investigatedCapabilityImpacts(bundle:ReleaseBundle,state:RunStat
 
 interface RegisteredInputContrast {
   readonly input_name: string;
+  readonly input_kind?: "date-time";
   readonly distinguishing_values: readonly string[];
   readonly stable_control_values: readonly string[];
   readonly observation_fields: readonly string[];
@@ -144,11 +145,15 @@ export function assessDraftSourceContrast(bundle: ReleaseBundle, state: RunState
   const mainValue = main.find(input => input.name === name)?.value;
   const controlValue = control.find(input => input.name === name)?.value;
   const issues: CheckQualityIssue[] = [];
-  if (!mainValues.includes(mainValue ?? "")) issues.push({
+  // 绑定器已独立校验时间语法。同一 UTC 瞬间使用不同偏移表示仍是同一工况。
+  const matches = (value: string | undefined, expected: readonly string[]) => contrast.input_kind==="date-time"
+    ? value!==undefined && expected.some(instant=>Date.parse(instant)===Date.parse(value))
+    : expected.includes(value ?? "");
+  if (!matches(mainValue,mainValues)) issues.push({
     code: "PLAN_MAIN_MISSES_EDITED_GUARD", path: "/payload/draft/inputs",
     message: "主组应使用能区分两版条件的 " + name + "。可选 " + mainValues.join(", ") + "。",
   });
-  if (!controlValues.includes(controlValue ?? "")) issues.push({
+  if (!matches(controlValue,controlValues)) issues.push({
     code: "PLAN_CONTROL_NOT_SHARED_ADMITTED_MEMBER", path: "/payload/draft/control_inputs",
     message: "对照应使用两版在已核对条件上行为一致的 " + name + "。可选 " + controlValues.join(", ") + "。",
   });

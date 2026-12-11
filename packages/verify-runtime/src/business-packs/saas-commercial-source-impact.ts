@@ -73,6 +73,39 @@ const windowChain = 'within_window=0 <= elapsed <= terms["window_seconds"],';
 const windowConjunction = 'within_window=(0 <= elapsed and elapsed <= terms["window_seconds"]),';
 const invoiceAmount = 'context["billing"]["total_amount_cents"]';
 const paidAmount = 'payment["amount_minor"]';
+const paymentTimeInput = "commercial_source.payment.paid_at";
+
+/** 付款比较边界来自两个已读版本，主工况固定原申请时间。该检查只绑定观测关系，合同期望另外核验。 */
+export function paymentTimeBoundaryImpact(structure: Material, bundle: ReleaseBundle): Json | undefined {
+  const source = alignedCommercialSources(structure,bundle);
+  if (!source || source.baseMarker.changes_truncated !== false || source.headMarker.changes_truncated !== false) return;
+  const {originalLines,changedLines}=source;
+  const clause='            and bool(payment.get("receipt_ref")) and instant(payment["paid_at"])';
+  const index=originalLines.findIndex(line=>line===clause+" <= claimed):");
+  if (index<0 || changedLines[index]!==clause+" < claimed):" ||
+      !originalLines.every((line,i)=>i===index || line===changedLines[i]) ||
+      originalLines[index+1]!=='        missing.append("SIMULATED_PAYMENT_FACT")') return;
+  const line=index+1;
+  if (![source.base,source.head].every(rows=>rows.some(row=>
+    row.scope==="_assess" && Number(row.start_line)<line && line<=Number(row.end_line)))) return;
+
+  const fixture=capabilityContract.fixture as {context:{commercial_source:{claim:{claimed_at:string}}}};
+  const claim=fixture.context.commercial_source.claim.claimed_at, claimInstant=Date.parse(claim);
+  if (!Number.isFinite(claimInstant) || !(capabilityContract.inputs as Json[]).some(input=>
+    input.name===paymentTimeInput && input.format==="date-time")) return;
+  return {kind:"PAYMENT_TIME_AT_ORIGINAL_CLAIM_BOUNDARY",scope:"_assess",requirement_ref:"R4",line,
+    observation_field:"decision.payment_simulated",authority:"READ_SOURCE_SYNTAX_ONLY",
+    source_body_recallable:true,business_outcome_observed:false,
+    plan_input_contrast:{
+      input_name:paymentTimeInput,input_kind:"date-time",distinguishing_values:[claim],
+      stable_control_values:[new Date(claimInstant-1000).toISOString()],preserve_fixture_defaults:true,
+      observation_fields:["decision.payment_simulated","decision.billing_paid","decision.missing_evidence"],
+      observation_member_enums:missingEvidenceVocabulary(originalLines),
+      prerequisite:"Keep the registered original claim, invoice and payment identity fixed. Vary only the receipt timestamp.",
+      source_branch:{baseline_keeps_equality:true,candidate_keeps_equality:false,
+        observation:"Equal and one second earlier distinguish the changed boundary. Verify the actual observed results and any policy on whether equality is allowed."},
+    }};
+}
 
 /**
  * 仅确认冻结商业函数中两个普通整数的等式保持。必须有原有类型前提，

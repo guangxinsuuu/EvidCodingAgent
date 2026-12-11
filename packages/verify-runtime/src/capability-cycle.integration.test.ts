@@ -12,9 +12,10 @@ import { parseReviewDecisionProposal, type ReviewRequest } from "@egap/contracts
 import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { commercialBaselineReview } from "./business-packs/saas-support-contracts.js";
 import { assessCommercialFixtureReachability } from "./business-packs/saas-commercial-fixture-reachability.js";
-import { contractBooleanGuardImpact, coverageStatusMembershipImpact, invoiceKindMembershipImpact, paymentAmountComparisonPreservation, paymentStatusMembershipImpact, reconciliationGuardImpact } from "./business-packs/saas-commercial-source-impact.js";
+import { contractBooleanGuardImpact, coverageStatusMembershipImpact, invoiceKindMembershipImpact, paymentAmountComparisonPreservation,
+  paymentStatusMembershipImpact, paymentTimeBoundaryImpact, reconciliationGuardImpact } from "./business-packs/saas-commercial-source-impact.js";
 import { bindCommercialContrastAssertion } from "./business-packs/saas-commercial-assertions.js";
-import { selectionOptions } from "./capability-selection.js";
+import { selectionOptions, sourceContrastAssertion } from "./capability-selection.js";
 import { assessCapabilityGap } from "./capability-gap.js";
 import { buildCommercialPlanHandoff } from "./commercial-plan-handoff.js";
 import { readPhasePreviewSnapshot } from "./phase-plan-preview.js";
@@ -836,6 +837,53 @@ pgTest("装配可达性PG：共同覆盖订阅会提前返回，修正时保留�
     "SELECT proposal->'payload'->'draft'->'inputs'->1->>'value' AS stored FROM verify_runtime.operations WHERE id=$1",
     [rejected.operation.operation_id])).rows[0]!;
   assert.equal(persisted.stored, unsupportedSubscription.value);
+});
+
+pgTest("付款时点PG：固定原申请并覆盖付款时间，规范断言仍须独立依据", async t => {
+  const input = bundle();
+  const [, baseline, candidate, diff] = input.materials;
+  const previous = 'instant(payment["paid_at"]) <= claimed';
+  const lines = baseline!.content.split("\n");
+  const index = lines.findIndex(text=>text.includes(previous));
+  assert.ok(index >= 0);
+  const line=index+1, before=lines[index]!, after=before.replace(previous,'instant(payment["paid_at"]) < claimed');
+  candidate!.content=baseline!.content.replace(before,after); candidate!.sha256=sha(candidate!.content);
+  diff!.content=`--- a/${baseline!.path}\n+++ b/${baseline!.path}\n@@ -${line} +${line} @@\n-${before}\n+${after}\n`;
+  diff!.sha256=sha(diff!.content);
+  const start_line=lines.findIndex(text=>text.startsWith("def _assess("))+1;
+  const {structure}=withStructure(input,["baseline","candidate"].flatMap(side=>[
+    {side,changed_source_lines:[line],changes_truncated:false},
+    {scope:"_assess",start_line,end_line:lines.length},
+  ]));
+  const impact=paymentTimeBoundaryImpact(structure,input)!;
+  assert.equal(impact.business_outcome_observed,false);
+  const contrast=impact.plan_input_contrast as Json;
+  const main=new Date(String((contrast.distinguishing_values as string[])[0])).toISOString();
+  const earlier=(contrast.stable_control_values as string[])[0]!;
+  const makeDraft=(name: string)=>draft({
+    objective:"核对付款与原始申请的等时点及更早付款。",
+    inputs:[{name,value:main}],control_inputs:[{name,value:earlier}],
+    observation_field:"decision.payment_simulated", expected_value:"true",
+    expected_baseline:"true",expected_candidate:"false",forecast_relation:"DIFFERENT",control_relation:"DIFFERENT",
+    change_reason:"候选将允许的等时点改成严格早于。",control_reason:"早一秒的付款满足两版时间条件。",
+  });
+  const readStructure:Reply=view=>{
+    const material=(view.material_index as Json[]).find(row=>row.material_ref===structure.material_ref)!;
+    return decision("READ",{window_ref:(material.read_windows as Json[])[0]!.window_ref});
+  };
+  const h=await harness(t,[direction("付款时间等于原申请时间时，两版可能给出不同结果。"),
+    readRule(),readStructure,select({changed_fields:["claimed"],observation_field:"decision.payment_simulated"}),
+    makeDraft("commercial_source.claim.claimed_at"),makeDraft("commercial_source.payment.paid_at"),accept],
+  {model_calls:8,reads:3,no_progress:3,plan_repairs:1},input);
+  for (let i=0;i<4;i++) await step(h.runtime,h.runId);
+  const invalid=await step(h.runtime,h.runId);
+  assert.equal(invalid.result.status,"NEEDS_REVISION");
+  assert.ok((invalid.result.issues as Json[]).some(issue=>issue.code==="PLAN_MAIN_MISSES_EDITED_GUARD"));
+  assert.equal((await step(h.runtime,h.runId)).result.status,"BOUND_PLAN");
+  const projection=await h.runtime.projection(h.runId);
+  assert.equal(sourceContrastAssertion(input,projectionState(projection),"diff:commercial.py",String(capabilityContract.capability_ref),
+    "R4","decision.payment_simulated"),undefined);
+  assert.equal((await step(h.runtime,h.runId)).result.status,"PLAN_ACCEPTED_FOR_REVIEW");
 });
 
 function specialContractFixture(condition: string) {
