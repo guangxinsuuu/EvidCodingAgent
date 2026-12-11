@@ -84,7 +84,7 @@ export function registerRepairReviewRoutes(app:FastifyInstance,store:RepairAppro
     const disconnected=new AbortController();
     const onClose=()=>{if(!reply.raw.writableEnded)disconnected.abort();};
     reply.raw.once("close",onClose);
-    reply.raw.setTimeout(28_000);
+    reply.raw.socket?.setTimeout?.(28_000);
     try {
       const signal=AbortSignal.any([AbortSignal.timeout(25_000),disconnected.signal]);
       const audit=await read(signal).catch(()=>{throw new ReviewError("REPAIR_RECHECK_ORIGINALS_UNAVAILABLE",503);});
