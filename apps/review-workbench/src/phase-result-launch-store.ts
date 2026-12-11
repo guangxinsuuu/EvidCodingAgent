@@ -50,6 +50,18 @@ export class PhaseResultLease {
       "SELECT bundle,bundle_digest,state FROM verify_runtime.runs WHERE id=$1",[runId])).rows[0];
     requireThat(row,"PHASE_WORKER_PARENT_NOT_FOUND");return row!;
   }
+  /** 只读取前驱已结束的同一账本截面。后续复验另由原生只读端口核验许可和 QA。 */
+  async settledParent(runId:string):Promise<{bundle:unknown;bundle_digest:string;state:Json}> {
+    await this.assertHeld();
+    const row=(await this.client.query<{bundle:unknown;bundle_digest:string;state:Json}>(`
+      SELECT r.bundle,r.bundle_digest,r.state FROM verify_runtime.runs r
+      WHERE r.id=$1 AND r.state->>'status'='STOPPED'
+        AND NOT EXISTS (SELECT 1 FROM verify_runtime.calls c WHERE c.run_id=r.id AND c.status IN ('RESERVED','QUEUED','DISPATCHED','UNKNOWN'))
+        AND NOT EXISTS (SELECT 1 FROM verify_runtime.operations o WHERE o.run_id=r.id AND o.status IN ('RESERVED','QUEUED','DISPATCHED','UNKNOWN'))
+    `,[runId])).rows[0];
+    requireThat(row,"REPAIR_RECHECK_WORKER_FOLLOWUP_PREDECESSOR_UNSETTLED");
+    return row!;
+  }
   async exists():Promise<boolean> {
     await this.assertHeld();
     return (await this.client.query("SELECT 1 FROM verify_runtime.runs WHERE id=$1",[this.runId])).rowCount===1;

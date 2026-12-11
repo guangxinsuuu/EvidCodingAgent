@@ -205,11 +205,12 @@ export class RegisteredRepairRecheckEvidence implements BoundedReadRegistry {
     this.binding=Object.freeze({...binding,baseline:Object.freeze({...binding.baseline}),
       repair_input:Object.freeze({...binding.repair_input}),candidate:Object.freeze({...binding.candidate})});
   }
-  async snapshot(runId:string):Promise<RepairRecheckMaterial[]> {
+  /** 装配可消费刚由同一受信端口读取的原件。MCP 请求和最终复核仍各自重新取原件。 */
+  async snapshot(runId:string,discovered?:unknown):Promise<RepairRecheckMaterial[]> {
     const binding=this.binding;
     requireThat(runId===binding.review_run_id,"REPAIR_RECHECK_SCOPE_DENIED");
     await this.assertReadAllowed(binding);
-    const original=await this.port.readFresh(binding);
+    const original=discovered??await this.port.readFresh(binding);
     // 原生重验可能耗时。期间撤权也必须有效，不能把刚读完的回执交给失权会话。
     await this.assertReadAllowed(binding);
     const diagnostic=isRepairRecheckDiagnostic(binding.protocol);

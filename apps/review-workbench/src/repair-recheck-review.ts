@@ -23,7 +23,7 @@ export function repairRecheckReviewRunId(originalRun:string,permitId:string,diag
  */
 export async function assembleRepairRecheckReview(parentOriginal:unknown,brief:PhaseRepairBrief,
   binding:RepairRecheckEvidenceBinding,registry:RegisteredRepairRecheckEvidence,
-  previous?:RepairRecheckReviewBundle):Promise<RepairRecheckReviewBundle> {
+  previous?:RepairRecheckReviewBundle,discovered?:unknown):Promise<RepairRecheckReviewBundle> {
   const original=validateBundle(parentOriginal);
   const parent=previous?.review_request??original.review_request,product=original.product_binding;
   const prior=previous?.repair_recheck_source;
@@ -44,7 +44,7 @@ export async function assembleRepairRecheckReview(parentOriginal:unknown,brief:P
     digest(product.baseline)===digest(binding.baseline)&&digest(product.candidate)===digest(brief.source.candidate)&&
     (followed||digest(product.candidate)===digest(binding.repair_input))&&
     (hasNativeDiff||binding.candidate.tree===binding.baseline.tree),"REPAIR_RECHECK_ASSEMBLY_SOURCE_CONFLICT");
-  const originals=await registry.snapshot(binding.review_run_id);
+  const originals=await registry.snapshot(binding.review_run_id,discovered);
   requireThat(originals.length===(diagnostic?3:4)&&originals.every(item=>item.provenance.candidate_sha===binding.candidate.commit&&
     item.provenance.experiment_run_id===binding.experiment_run_id&&item.provenance.permit_id===binding.permit_id&&
     item.provenance.evidence_digest===binding.evidence_digest),"REPAIR_RECHECK_ASSEMBLY_ORIGINAL_CONFLICT");

@@ -30,6 +30,11 @@ for(const protocol of [1,3] as const)test("C1 MCP 只读取绑定后的独立 QA
   }},async()=>{if(!allow)throw new Error("REPAIR_RECHECK_SCOPE_DENIED");});
   await assert.rejects(registry.list(randomUUID()),/REPAIR_RECHECK_SCOPE_DENIED/);
   assert.equal(nativeReads,0);
+  const discovered=await registry.snapshot(binding.review_run_id,original);
+  assert.equal(discovered.length,4);
+  assert.equal(nativeReads,0);
+  await assert.rejects(registry.snapshot(binding.review_run_id,{...original,evidence_digest:"0".repeat(64)}),
+    /REPAIR_RECHECK_ORIGINAL_REQUIRED/);
   const token=randomUUID()+randomUUID(),app=createRepairRecheckMcpServer(registry,token);
   t.after(()=>app.close());
   await app.listen({host:"127.0.0.1",port:0});
