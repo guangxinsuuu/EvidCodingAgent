@@ -155,6 +155,17 @@ function diagnosticParts(evidence:Json,binding:Readonly<RepairRecheckEvidenceBin
       const needed=typeof row.pool==="string"&&Object.hasOwn(actionEvidenceNeeded,row.pool)&&actionEvidenceNeeded[row.pool];
       requireThat(needed&&typeof row.operation==="string"&&/^[A-Za-z0-9_.:-]{1,160}$/.test(row.operation),
         "REPAIR_RECHECK_DIAGNOSTIC_ACTION_TYPE_INVALID");
+      if(row.pool==="reconciliation"){
+        // 原生快照已验证该 GET/HEAD/SELECT 的目标。保留查找和被查操作的两个身份，避免把一次读回当成业务已结算。
+        const receipts=bySide[side].reconciliations;
+        const matches=Array.isArray(receipts)?receipts.filter(item=>record(item)&&item.action_id===row.action_id):[];
+        const original=matches[0];
+        requireThat(matches.length===1&&record(original)&&original.status===row.status&&original.operation===row.operation&&
+          original.pool===row.pool&&typeof original.target_action_id==="string"&&uuid.test(original.target_action_id)&&
+          original.target_action_id!==row.action_id,"REPAIR_RECHECK_DIAGNOSTIC_RECONCILIATION_TARGET_INVALID");
+        return {side,action_id:row.action_id,operation:row.operation,status:row.status,evidence_needed:needed,
+          target_action_id:original.target_action_id};
+      }
       return {side,action_id:row.action_id,operation:row.operation,status:row.status,evidence_needed:needed};
     }));
     const qa=sides.map(side=>{

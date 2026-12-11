@@ -163,8 +163,11 @@ test("C1 结算上下文保留完整原件、差异和失败回执，仍有调�
 
 test("客服诊断只在读齐当前 C1 原件后出示原动作；完整证据留在运行时",()=>{
   const {bundle,state}=scope("R6",true),source=bundle.repair_recheck_source,material=bundle.materials[0]!;
-  const focus={open_actions:[{side:"candidate",action_id:randomUUID(),operation:"late_usage.receive",status:"UNKNOWN",
-    evidence_needed:"ORIGINAL_BILLING_SOURCE_RECEIPT"}],qa:[{side:"candidate",status:"NOT_STARTED",original:"UNAVAILABLE"}]};
+  const action={side:"candidate",action_id:randomUUID(),operation:"late_usage.receive",status:"UNKNOWN",
+    evidence_needed:"ORIGINAL_BILLING_SOURCE_RECEIPT"};
+  const lookup={side:"candidate",action_id:randomUUID(),operation:"late_usage.reconcile.1",status:"DISPATCHED",
+    target_action_id:action.action_id,evidence_needed:"ORIGINAL_READ_ONLY_RECONCILIATION_RECEIPT"};
+  const focus={open_actions:[action,lookup],qa:[{side:"candidate",status:"NOT_STARTED",original:"UNAVAILABLE"}]};
   const comparison={main_case:"late_usage",control_case:"post_claim_usage"};
   material.content=JSON.stringify({subject_digest:source.subject_digest,permit_state:"ACTIVE",business_verdict:"NOT_EVALUATED",
     obligation:{obligation_ref:source.obligation_ref,...comparison},native_execution_focus:focus});
@@ -176,7 +179,7 @@ test("客服诊断只在读齐当前 C1 原件后出示原动作；完整证据�
   assert.equal(saasDiagnosticModelSchema(bundle,state),undefined);
   state.read_receipts.push(receipt(bundle.materials[2]!,1,3));
   const status=repairRecheckReadStatus(bundle,state);
-  assert.deepEqual(status.execution_diagnostic,{scope_material_ref:material.material_ref,permit_state:"ACTIVE",open_action_count:1,
+  assert.deepEqual(status.execution_diagnostic,{scope_material_ref:material.material_ref,permit_state:"ACTIVE",open_action_count:2,
     comparison,...focus});
   assert.equal(status.business_verdict,"NOT_EVALUATED");
   const context=projectRepairRecheckContext({allowed_actions:["STOP"],candidate_recheck:{candidate_sha:bundle.candidate_sha},
@@ -185,9 +188,8 @@ test("客服诊断只在读齐当前 C1 原件后出示原动作；完整证据�
   assert.deepEqual(context.view.execution_diagnostic,status.execution_diagnostic);
   assert.ok((context.view.read_receipts as Json[]).every(row=>!Object.hasOwn(row,"content")));
   assert.ok(state.read_receipts.every(row=>typeof row.content==="string"));
-  const action=focus.open_actions[0]!;
   const schema=saasDiagnosticModelSchema(bundle,state)!;
-  assert.deepEqual((schema.properties as Json).original_action_id,{enum:[action.action_id]});
+  assert.deepEqual((schema.properties as Json).original_action_id,{enum:[action.action_id,lookup.action_id]});
   const proposal={action_kind:"STOP",original_action_id:action.action_id,unresolved_question:"收到原用量凭证了吗？",
     evidence_request:"只查同一许可和操作键在计费源留下的接收回执。",
     if_original_is_confirmed:"对账原动作并保留独立 QA 缺项。",
@@ -195,7 +197,12 @@ test("客服诊断只在读齐当前 C1 原件后出示原动作；完整证据�
   const expanded=expandSaasDiagnosticDecision(proposal,bundle,state)!;
   assert.deepEqual(expanded.evidence_refs,[material.material_ref]);
   assert.match(String((expanded.payload as Json).reason),new RegExp(action.action_id+".*UNKNOWN"));
+  assert.match(String(expanded.expected_information),new RegExp(lookup.action_id+".*"+action.action_id));
   assert.equal((expanded.decision_frame as Json).selected_question_id,action.action_id);
+  const pendingLookup=expandSaasDiagnosticDecision({...proposal,original_action_id:lookup.action_id},bundle,state)!;
+  assert.deepEqual(pendingLookup.evidence_refs,[material.material_ref]);
+  assert.match(String((pendingLookup.payload as Json).reason),new RegExp(lookup.action_id+".*DISPATCHED.*"+action.action_id));
+  assert.equal((pendingLookup.decision_frame as Json).selected_question_id,lookup.action_id);
   assert.throws(()=>expandSaasDiagnosticDecision({...proposal,original_action_id:randomUUID()},bundle,state),
     /SAAS_RECHECK_DIAGNOSTIC_PROPOSAL_INVALID/);
   assert.throws(()=>expandSaasDiagnosticDecision({...proposal,expected_information:"replace official status"},bundle,state),

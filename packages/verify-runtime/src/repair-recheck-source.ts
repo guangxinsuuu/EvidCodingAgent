@@ -41,10 +41,11 @@ Inspect the current receipts for the scoped comparison and both side status reco
 Identify the earliest unresolved operation, its action ID, and evidence still needed for reconciliation. Missing originals or unstarted QA leave the business result open. A historical C0 failure is not a C1 verdict.
 STOP records the bounded diagnostic and remaining gap. No new execution, candidate coverage, repair or release authority comes from this review.`;
 
-export const saasR6DiagnosticContextVersion="BOUND_SAAS_R6_EXECUTION_DIAGNOSTIC_V3";
+export const saasR6DiagnosticContextVersion="BOUND_SAAS_R6_EXECUTION_DIAGNOSTIC_V4";
 export const saasR6DiagnosticPrompt=`Review the current C1 execution original for R6. If READ is offered, read the exact remaining original window.
 When execution_diagnostic.open_actions is present, select one original_action_id and state the unresolved question, useful original readback, and two conditional implications. Use brief statements. The Runtime attaches the recorded status, stage and verified evidence reference.
 Use the recorded comparison to identify which open action most affects the current question. A control gap matters when it prevents interpreting the main case. Keep other gaps open.
+An action with target_action_id is an already recorded read-only lookup. Ask for its exact receipt if that lookup can resolve the selected evidence gap. Its target retains the recorded status until verified.
 UNKNOWN records an unconfirmed outcome. DISPATCHED records an in-flight operation. A downstream QA gap has its own status. Explain which receipt for the selected action is still needed. Keep C1 undetermined until independent QA is available.`;
 
 /** 一次未知状态的诊断不占用将来独立 QA 结算的审查修订。两类后继都核对同一原 Finding。 */
@@ -127,6 +128,7 @@ export function repairRecheckReadStatus(bundle:ReleaseBundle,state:RunState):Jso
 /** 从本 Run 已读齐的原生状态范围取有界诊断线索。后续业务裁决仍由正式 QA 提供。 */
 interface SaasOpenAction {
   side:"baseline"|"candidate";action_id:string;operation:string;status:"UNKNOWN"|"DISPATCHED";evidence_needed:string;
+  target_action_id?:string;
 }
 interface SaasExecutionFocus {scope_material_ref:string;open_actions:SaasOpenAction[]}
 
@@ -140,7 +142,9 @@ function saasExecutionFocus(bundle:ReleaseBundle,source:RepairRecheckSourceBindi
     const {open_actions:actions,qa}=scope.native_execution_focus;
     if(Array.isArray(actions)&&actions.length>0&&Array.isArray(qa)&&actions.every(action=>record(action)&&
       stringsMatch(uuid,[action.action_id])&&(action.side==="baseline"||action.side==="candidate")&&typeof action.operation==="string"&&
-      (action.status==="UNKNOWN"||action.status==="DISPATCHED")&&typeof action.evidence_needed==="string")) {
+      (action.status==="UNKNOWN"||action.status==="DISPATCHED")&&typeof action.evidence_needed==="string"&&
+      (action.target_action_id===undefined||(stringsMatch(uuid,[action.target_action_id])&&
+        action.target_action_id!==action.action_id&&action.evidence_needed==="ORIGINAL_READ_ONLY_RECONCILIATION_RECEIPT")))) {
       // 主组及对照来自原失败义务。模型可以改变调查优先级，不能重命名实验角色来支持结论。
       const obligation=scope.obligation;
       const comparison=record(obligation)&&obligation.obligation_ref===source.obligation_ref&&
@@ -180,9 +184,15 @@ export function expandSaasDiagnosticDecision(body:Json,bundle:ReleaseBundle,stat
     diagnosticText.every(key=>typeof body[key]==="string"&&body[key].trim().length>0&&body[key].length<=diagnosticTextLimit),
     "SAAS_RECHECK_DIAGNOSTIC_PROPOSAL_INVALID",400);
   const evidence=[focus.scope_material_ref];
-  const status=`${action.side} ${action.operation} (${action.action_id}) is ${action.status}. Original evidence needed: ${action.evidence_needed}.`;
+  // 模型可选择底层业务问题。若同侧已有针对该动作的在途读操作，下一份原件固定指向这个读回执。
+  const lookup=focus.open_actions.find(row=>row.side===action.side&&row.target_action_id===action.action_id&&row.status==="DISPATCHED");
+  const relationship=action.target_action_id?` Read-only lookup for original action ${action.target_action_id}.`:
+    lookup?` Read-only lookup ${lookup.action_id} is DISPATCHED for this action.`:"";
+  const status=`${action.side} ${action.operation} (${action.action_id}) is ${action.status}.${relationship} Original evidence needed: ${action.evidence_needed}.`;
+  const nextEvidence=lookup?`Get the exact receipt of the in-flight read-only lookup ${lookup.action_id} for ${action.action_id}.`:
+    body.evidence_request;
   return {action_kind:"STOP",requirement_refs:[bundle.repair_recheck_source!.requirement_ref],hypothesis_refs:[],
-    hypothesis_updates:[],evidence_refs:evidence,expected_information:body.evidence_request,rationale:status,
+    hypothesis_updates:[],evidence_refs:evidence,expected_information:nextEvidence,rationale:status,
     decision_frame:{unresolved_questions:[{id:action.action_id,question:body.unresolved_question,why_unresolved:status,evidence_refs:evidence}],
       selected_question_id:action.action_id,outcome_branches:[
         {observation:"The exact original receipt confirms the outcome.",implication:body.if_original_is_confirmed,next_action:"STOP"},

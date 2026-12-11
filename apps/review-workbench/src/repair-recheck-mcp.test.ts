@@ -115,10 +115,15 @@ for(const protocol of [2,6] as const)test(`C1 状态诊断 v${protocol} 保留�
     candidate:{commit:"c".repeat(40),tree:"3".repeat(40)}};
   const actionId=randomUUID(),action={operation:saas?"post_claim_usage.reevaluate":"ml.abandon",action_id:actionId,
     status:"UNKNOWN",original:"UNAVAILABLE",...(saas?{pool:"product_requests"}:{})};
+  const lookup={operation:"post_claim_usage.reconcile.1",action_id:randomUUID(),status:"DISPATCHED",
+    pool:"reconciliation",target_action_id:actionId};
+  const lookupReceipt={...lookup};
   const baselineStatus={candidate_sha:binding.baseline.commit,qa:{status:"NOT_STARTED"},
     ...(saas?{scenarios:{post_claim_usage:[],late_usage:[]},unsettled:[]}:{})};
   const candidateStatus={candidate_sha:binding.candidate.commit,qa:{status:"NOT_STARTED"},
-    ...(saas?{scenarios:{post_claim_usage:[action],late_usage:[]},unsettled:[action]}:{stages:[action]})};
+    ...(saas?{scenarios:{post_claim_usage:[action],late_usage:[]},unsettled:[action,lookup],
+      reconciliations:[lookupReceipt]}:{stages:[action]})};
+  const openActionIds=saas?[actionId,lookup.action_id]:[actionId];
   const original={status:"LOCAL_RECHECK_DIAGNOSTIC_ORIGINALS_READY",evidence_digest:binding.evidence_digest,evidence:{
     schema_version:saas?2:1,kind:saas?"SAAS_R6_RECHECK_DIAGNOSTIC":"ML_LOCAL_REPAIR_RECHECK_DIAGNOSTIC",
     authority:saas?"ORIGINAL_EXECUTION_LEDGER_FROM_LOCAL_CODEX_SAAS_R6_RECHECK":"ORIGINAL_EXECUTION_LEDGER_FROM_LOCAL_CODEX_RECHECK",
@@ -128,7 +133,7 @@ for(const protocol of [2,6] as const)test(`C1 状态诊断 v${protocol} 保留�
     file:saas?"src/genai_support/integrations/persistence.py":"src/inference_service/worker/queue.py",
     deltas:{baseline:"-original\n+candidate\n",repair_input:"-previous\n+candidate\n"},
     execution:{status:"RECHECK_EXECUTION_SNAPSHOT",recheck_subject_digest:binding.subject_digest,run_id:binding.experiment_run_id,
-      permit_id:binding.permit_id,permit_state:"REVOKED",unsettled_actions:[actionId],business_verdict:"NOT_EVALUATED_IN_STATUS",
+      permit_id:binding.permit_id,permit_state:"REVOKED",unsettled_actions:openActionIds,business_verdict:"NOT_EVALUATED_IN_STATUS",
       independent_pair_qa_available:false,final_eligible:false,release_authorized:false,
       sides:{baseline:baselineStatus,candidate:candidateStatus}},
     current_candidate_coverage:[],business_execution_authorized:false,final_eligible:false,release_authorized:false}};
@@ -147,10 +152,15 @@ for(const protocol of [2,6] as const)test(`C1 状态诊断 v${protocol} 保留�
   if(saas){
     const projected=JSON.parse((await registry.snapshot(binding.review_run_id))[0]!.content);
     assert.deepEqual(projected.native_execution_focus.open_actions,[{side:"candidate",
-      action_id:actionId,operation:action.operation,status:"UNKNOWN",evidence_needed:"ORIGINAL_PRODUCT_RESPONSE_AND_JOB_READBACK"}]);
+      action_id:actionId,operation:action.operation,status:"UNKNOWN",evidence_needed:"ORIGINAL_PRODUCT_RESPONSE_AND_JOB_READBACK"},
+    {side:"candidate",action_id:lookup.action_id,operation:lookup.operation,status:"DISPATCHED",
+      target_action_id:actionId,evidence_needed:"ORIGINAL_READ_ONLY_RECONCILIATION_RECEIPT"}]);
     original.evidence.execution.unsettled_actions=[randomUUID()];
     await assert.rejects(registry.list(binding.review_run_id),/REPAIR_RECHECK_DIAGNOSTIC_ACTIONS_CHANGED/);
-    original.evidence.execution.unsettled_actions=[actionId];
+    original.evidence.execution.unsettled_actions=openActionIds;
+    lookupReceipt.target_action_id=lookup.action_id;
+    await assert.rejects(registry.list(binding.review_run_id),/REPAIR_RECHECK_DIAGNOSTIC_RECONCILIATION_TARGET_INVALID/);
+    lookupReceipt.target_action_id=actionId;
   }
   original.evidence.execution.independent_pair_qa_available=true;
   await assert.rejects(reader.read(request),/MCP_READ_REJECTED/);
