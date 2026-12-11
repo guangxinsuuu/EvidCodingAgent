@@ -23,7 +23,7 @@ import { previewNativeR6Evidence, readNativeR6Audit } from "./native-evidence-pr
 import { previewGitHubNativePhaseResult, readGitHubNativePhaseResult } from "./native-phase-result.js";
 import { previewCurrentPhasePlan, readCurrentPhasePlanForQA } from "./phase-preview.js";
 import { createPhaseQAReader } from "./phase-qa-reader.js";
-import { createGitHubPhaseFindingReader } from "./phase-result-finding.js";
+import { createGitHubPhaseFindingReader, previewGitHubRepairDraft } from "./phase-result-finding.js";
 import { runGitHubPhaseResultReview } from "./phase-result-review.js";
 import {auditGitHubFinalChecks,auditGitHubFinalReservation,parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal,
   reconcileGitHubFinalPublication} from "./final-preview.js";
@@ -164,9 +164,12 @@ async function openPrCommand(configFile: string, selector: string) {
 }
 
 /** 预览共用登记仓库和只读 App 令牌，原生结果还需操作员提供固定许可和审计配置。 */
-async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"|"native-phase-result"="inputs") {
+async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"|"native-phase-result"|"native-repair-draft"="inputs") {
+  const readsNative = kind === "native-phase-result" || kind === "native-repair-draft";
   const argsValid=kind==="r6-evidence"?args.length===6&&args[4]==="--result-config"&&Boolean(args[5]):
-    kind==="native-phase-result"?args.length===10&&args[4]==="--native-config"&&Boolean(args[5])&&
+    readsNative ? (kind === "native-repair-draft" ? args.length === 12 && args[10] === "--finding-ref" &&
+      /^finding:[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(args[11] ?? "") : args.length === 10) &&
+      args[4]==="--native-config"&&Boolean(args[5])&&
       args[6]==="--permit-id"&&Boolean(args[7])&&args[8]==="--permit-reader-dsn-file"&&Boolean(args[9]):
     args.length===4;
   if(!argsValid||args[0]!=="--config"||!args[1]||args[2]!=="--pull-request"||!args[3])
@@ -188,10 +191,13 @@ async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"|"native-
     // QA 读取现有 App/Runtime 账本。查询不迁移数据库、创建审查、启动模型或写 Check。
     const inbox=new GitHubInbox(await privateText(resolve(dirname(filename),config.database_url_file)));
     try {
-      if(kind==="native-phase-result") {
-        const result=await previewGitHubNativePhaseResult(
-          ()=>readCurrentPhasePlanForQA(inbox,github,admission,assembler.scope,pullRequest),
-          ()=>readGitHubNativePhaseResult(resolve(args[5]!),args[7]!,resolve(args[9]!)));
+      if (readsNative) {
+        const readPlan = () => readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, pullRequest);
+        const readOriginal = () => readGitHubNativePhaseResult(resolve(args[5]!), args[7]!, resolve(args[9]!));
+        // 草案只投影同一份当前证据和已登记 Finding，无修复授权副作用。
+        const result = kind === "native-repair-draft" ?
+          await previewGitHubRepairDraft(inbox, admission, assembler.scope, args[11]!, readPlan, readOriginal) :
+          await previewGitHubNativePhaseResult(readPlan, readOriginal);
         process.stdout.write(JSON.stringify(result)+"\n");
         return;
       }
@@ -563,6 +569,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if(argv[0]==="preview-qa")return previewPr(argv.slice(1),"qa");
   if(argv[0]==="preview-r6-evidence")return previewPr(argv.slice(1),"r6-evidence");
   if(argv[0]==="preview-native-phase-result")return previewPr(argv.slice(1),"native-phase-result");
+  if (argv[0] === "preview-native-repair-draft") return previewPr(argv.slice(1), "native-repair-draft");
   if(argv[0]==="review-native-phase-result")return reviewNativePhaseResult(argv.slice(1));
   if(argv[0]==="r6-evidence-check")return nativeR6Check(argv.slice(1));
   if(argv[0]==="final-preview")return finalPreview(argv.slice(1));

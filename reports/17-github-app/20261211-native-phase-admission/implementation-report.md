@@ -85,3 +85,9 @@ App 安装方可在单 PR 的 `qa_phase_reader` 授权中登记 `native_result`�
 沿用 `GET /v1/scoped-phase-plan/result` 和现有成员权限。原生结果合法且许可关闭后，App 在只读 PostgreSQL 截面读取同一候选、同一计划、同一许可的实际 Finding。App 安装摘要与 Runtime 项目摘要分别核对，再用确定性规则重建原 Finding 的依据。返回前再次核对当前 PR。工作台校验候选、原生结果和材料摘要后，显示可展开的规则、差异及两侧 QA 引用。
 
 以实际模型补评的 `finding:f72011cf-9023-482f-a75b-a9f93531c297` 完成 Chrome 验收。QA 登录后主动读取并展开六个原件引用。篡改 Finding 候选被后端拒绝，模拟 PR 换版后页面撤下已展示的材料，另一租户返回 404。前后模型调用数和工具操作数一致。浏览器截图与回执留在同一私有实验目录。
+
+## 从实际 Finding 准备源码负责人审查
+
+操作员命令 `preview-native-repair-draft` 指定 PR、已关闭的原许可和 Finding。App 复核原模型已消费提案、独立裁决、当前 PR 和两侧 Git 树。草案只给出该反例绑定的候选文件和 diff 摘要，以及新候选需要复验的 R6 主组和对照。根因保持待核实。
+
+在实际模型原件的只读验收中，草案 `github-repair-brief:5532e09f67446e5418401bda0751e5b35260c75e86af8c0ef85b4f8afc48954a` 提议审查 `src/genai_support/integrations/persistence.py`。实际 B 与 C0 观察、规则和六项原件摘要随草案返回。重复装配得到同一摘要，错误 Finding、仍开放的测试许可和 PR 换版均被拒绝。模型、工具和结果 Run 计数未增加。该草案处于 `PENDING_SOURCE_OWNER_REVIEW`，修复和发布权限为 false。
