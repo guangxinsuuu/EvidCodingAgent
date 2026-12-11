@@ -10,6 +10,32 @@ function object(value: unknown): Record<string, unknown> {
 
 const publicId = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,99}$/;
 
+/** 只取已结算的结构化阶段缺口，并与本次 B/C 和冻结合同重验。模型解释保留在私有 Run。 */
+function stageGapLine(inputs:FrozenReviewInputs,projection:Record<string,unknown>):string|undefined {
+  if(projection.stop_reason!=="CAPABILITY_GAP"||!Array.isArray(projection.operations))return;
+  const completed=projection.operations.map(object).filter(op=>op.status==="COMPLETED"&&op.action_kind==="NOVEL_CHECK");
+  if(completed.length!==1)return;
+  const result=object(completed[0]!.result),assessment=object(result.capability_gap_assessment);
+  const binding=object(assessment.binding),scope=object(binding.stage_scope);
+  const requirement=binding.requirement_ref,stage=scope.stage_ref,after=scope.after_stage_ref;
+  if(result.status!=="PROPOSED_ONLY"||result.trusted_capability_gap!==false||
+    assessment.status!=="INTERFACE_LIMIT_IDENTIFIED"||assessment.execution_authorized!==false||
+    binding.kind!=="STAGE_MISSING"||binding.baseline_sha!==inputs.bundle.baseline_sha||
+    binding.candidate_sha!==inputs.bundle.candidate_sha||
+    !inputs.bundle.changes.some(change=>change.diff_material_ref===binding.diff_ref)||
+    typeof requirement!=="string"||!publicId.test(requirement)||!inputs.bundle.requirement_refs.includes(requirement)||
+    typeof stage!=="string"||!publicId.test(stage)||typeof after!=="string"||!publicId.test(after))return;
+  const contract=inputs.bundle.planning_contracts?.find(row=>row.id===binding.contract_ref&&
+    row.capability_ref===binding.capability_ref&&digest(row)===binding.contract_digest);
+  if(!contract||!Array.isArray(contract.supported_requirements)||!contract.supported_requirements.includes(requirement)||
+    !Array.isArray(contract.stages)||!Array.isArray(scope.registered_stage_order)||
+    digest(contract.stages)!==digest(scope.registered_stage_order))return;
+  const stageIndex=contract.stages.indexOf(stage),afterIndex=contract.stages.indexOf(after);
+  // 仅公开安装合同里已经登记的阶段名。模型新造的名字和未知字段不进入 PR。
+  if(stageIndex<0||afterIndex<0||stageIndex>afterIndex)return;
+  return `Proposed check for \`${requirement}\` requires \`${stage}\` after \`${after}\`. The registered phase order lacks that occurrence.`;
+}
+
 /**
  * Runtime 投影 → GitHub 咨询摘要。只公开绑定身份、状态与低敏业务标识符，
  * 严禁把模型原文、源文件、凭据、工具载荷或上游证据直接写到 PR。
@@ -38,6 +64,7 @@ export function advisoryReport(review: RegisteredPullRequestReview, inputs: Froz
     "Business verification `NOT_RUN`",
     `Review run \`${review.run_id}\``,
   ];
+  if(review.snapshot.draft)lines.push("Draft pull request advisory.");
   if (inputs.change_intent === "REGISTERED") lines.push("Change-specific review intent registered for this comparison.");
   if (inputs.change_intent === "MISSING_FOR_SNAPSHOT") lines.push("Change-specific review intent is missing for this comparison.");
   const accepted = status === "PLANNED" && typeof cycle["accepted_plan_ref"] === "string" &&
@@ -50,8 +77,8 @@ export function advisoryReport(review: RegisteredPullRequestReview, inputs: Froz
     if (selection.every(value => typeof value === "string" && publicId.test(value)))
       lines.push(`Planned main \`${selection[0]}\`, control \`${selection[1]}\`, observation \`${selection[2]}\``);
   } else if (status === "BLOCKED") {
-    // STOP 的 reason 来自模型；在公开摘要中只保留状态，帮助有权限的人按 Run 回读。
-    lines.push("Review could not complete under the registered scope.");
+    // 人员知道要补的工具阶段，其余原因按 Run 回读原材料。
+    lines.push(stageGapLine(inputs,projection)??"Review could not complete under the registered scope.");
   }
   const summary = lines.join("\n\n");
   return { candidate_sha: review.snapshot.candidate_sha, title: accepted ? "Review plan retained" : "Review needs follow-up",

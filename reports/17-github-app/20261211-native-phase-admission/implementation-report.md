@@ -155,3 +155,13 @@ App 以单 PR 的专用读取凭据提供已重验的修复对象。工作台安
 C2 创建验证 Run `4d7025b1-2c1d-532f-bb2a-52d1b4414de3`，直接前驱为 C1 验证 Run `4d795310-a7f1-5247-888b-53fb8ca2b3ea`。LangGraph 经 MCP 读取范围、限定结论和两侧 QA，共四个窗口。Runtime 从这些原件登记 `SCOPED_REEVALUATION_ADMISSION_PRESERVED` 后停止。账本含四个 `COMPLETED` 操作和零模型调用，无在途对账。只读状态重新计算相同结论，候选完整覆盖、Final 和发布仍单独管理。前驱、MCP 和审批回归通过 37 项。[Project 2 Protocol](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/48761124115)
 
 同一份 C2 证据还完成签名投递与 Check 联调。签名验证及发布账本使用独立 PostgreSQL，GitHub API 由本机替身提供。并发请求使用同一批准指纹，实际只向替身提交一次 `action_required` Check。替身接收后丢弃响应，重启后的读取从同一提交找回原 Check。随后模拟 PR 换版，结果降为历史记录。公开托管的 ProofGateAgent 尚待完成独立安装验收。
+
+## Draft 咨询 Check 与阶段缺口摘要
+
+登记项目可以显式设置 `allow_draft_advisory: true`。验签收件 Worker 接受同仓库 Draft，装配器重验准确版本并运行咨询规划。开关进入 App 调度身份，原默认部署仍在 PR 就绪后领取。Draft 的签名投递和 Check 使用相同 PostgreSQL 与原操作对账。PR 就绪事件分配新 Run，Draft 上的阶段计划继续受 QA 就绪检查限制。
+
+咨询报告可以展示已登记阶段顺序的缺项，例如需要在 `observe.j2` 后再执行 `retry`。摘要重新核对已结算提案、B/C、实际 diff、规则和冻结合同。公开内容只使用登记标识符。原模型解释、未知阶段、版本错配或顺序声明无依据时均留在私有审查或使用通用摘要。
+
+GitHub App 测试 36 项全部通过。新增用例实际完成本机签名 HTTP、Git 装配、PostgreSQL、LangGraph 及丢响应后的原 Check 查询，GitHub 与模型回复采用替身。Draft 产生咨询 Check，QA 拒绝该草稿的计划入口，随后的就绪投递建立新审查并使原报告成为历史。
+
+真实只读检查确认私有客服仓库 `main` 仍是 `76076dd17368a8cf5627e45758db25300b2a2bd2`，没有开放 PR。ProofGateAgent 的账号安装有效，针对客服仓库的授权、Webhook URL 和签名密钥仍未核验通过。实际托管 PR 的配置和投递验收仍待授权。

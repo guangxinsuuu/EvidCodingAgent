@@ -50,6 +50,7 @@ interface ProjectConfig {
   readonly change_intents_file?: string;
   readonly evidence_workbench_origin?: string;
   readonly phase_planning: boolean;
+  readonly allow_draft_advisory?: boolean;
   readonly limits: Limits;
 }
 
@@ -109,8 +110,9 @@ async function workerLoop(name: string, signal: AbortSignal, step: () => Promise
 async function loadAppConfig(filename:string):Promise<AppConfig> {
   const config=JSON.parse(await privateText(filename)) as AppConfig;
   if(!config||!Array.isArray(config.projects)||config.projects.length<1||
-    config.projects.some(project=>!project||project.change_intents_file!==undefined&&
-      (typeof project.change_intents_file!=="string"||!project.change_intents_file.trim()))||
+    config.projects.some(project=>!project||
+      (project.change_intents_file!==undefined&&(typeof project.change_intents_file!=="string"||!project.change_intents_file.trim()))||
+      (project.allow_draft_advisory!==undefined&&typeof project.allow_draft_advisory!=="boolean"))||
     (config.installed_platform_commit!==undefined&&(typeof config.installed_platform_commit!=="string"||
       !/^[a-f0-9]{40}$/.test(config.installed_platform_commit)||config.installed_platform_commit==="0".repeat(40)))||
     (config.port!==undefined&&(!Number.isInteger(config.port)||config.port<0||config.port>65_535)))
@@ -156,7 +158,8 @@ async function buildAssembler(config:AppConfig,configFilename:string,project:Pro
     JSON.parse(await privateText(resolve(dirname(configFilename),project.change_intents_file)));
   const admission=projectAdmission(project,github.repositoryUrl);
   const assembler=new GitHubReleaseAssembler({admission,source:github,request:project.request,phasePlanning:project.phase_planning,
-    python,scratchDirectory,changeIntents,...(config.installed_platform_commit?{installedPlatformCommit:config.installed_platform_commit}:{})});
+    python,scratchDirectory,changeIntents,...(project.allow_draft_advisory===true?{allowDraftAdvisory:true}:{}),
+    ...(config.installed_platform_commit?{installedPlatformCommit:config.installed_platform_commit}:{})});
   return {admission,assembler};
 }
 

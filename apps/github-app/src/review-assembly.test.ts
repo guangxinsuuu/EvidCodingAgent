@@ -25,7 +25,7 @@ import { createPhaseQAReader } from "./phase-qa-reader.js";
 import type { GitHubPhaseFindingReader } from "./phase-result-finding.js";
 import { GitHubPublicationStore } from "./publication-store.js";
 import { publishNextAdvisory } from "./publication-worker.js";
-import { GitHubReleaseAssembler,previewPullRequest,type ReviewAssemblyOptions } from "./review-assembly.js";
+import { GitHubReleaseAssembler,previewPullRequest,type FrozenReviewInputs,type ReviewAssemblyOptions } from "./review-assembly.js";
 import { GitHubReviewStore, type ReviewScope } from "./review-store.js";
 import { cancelSupersededReview, planNextReview } from "./review-worker.js";
 import { createGitHubApp } from "./server.js";
@@ -195,6 +195,10 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
       assert.doesNotMatch(JSON.stringify(observed), /raw private response/);
       const draft = { ...snapshot, draft: true };
       await assert.rejects(prepare(first, draft), /GITHUB_REVIEW_SNAPSHOT_NOT_ADMISSIBLE/);
+      const draftAdvisory=new GitHubReleaseAssembler({...options, request, changeIntents:catalog, allowDraftAdvisory:true});
+      assert.equal(draftAdvisory.scope.scope_sha256,first.scope.scope_sha256);
+      assert.notEqual(draftAdvisory.scope.profile_sha256,first.scope.profile_sha256);
+      assert.equal((await prepare(draftAdvisory,draft)).inputs.task.comparison.candidate.commit,candidate);
       const draftEvidence = await match(audit, { async readPullRequest() { return draft; } });
       assert.equal(draftEvidence.evidence_digest, evidence);
       assert.notEqual(draftEvidence.snapshot_sha256, observed.snapshot_sha256);
@@ -282,17 +286,18 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
         state: "open", draft: false, candidate_sha: candidate, target_sha: target,
         target_ref: "refs/heads/main", source_repository_id: profile.repo }, baseline, () => fetchCount - callsBefore);
     });
-    if (profile.product === "evid-support") await t.test("原 PR 阶段计划通过只读 QA 预览，版本和安装变化失效",
+    if (profile.product === "evid-support") for(const draft of [false,true]) await t.test(
+      draft ? "显式启用 Draft 咨询 Check，阶段计划仍等待 PR 就绪" : "原 PR 阶段计划通过只读 QA 预览，版本和安装变化失效",
       { skip: !databaseUrl || !graphPython }, async () => {
       const installation = String(randomInt(1000, 2 ** 31 - 1));
       const installed = new ProjectReviewAdmission({ ...admission.profile, repository: { kind: "GITHUB_PULL_REQUEST",
         installation_id: installation, repository_id: profile.repo, repository_url: url, allowed_target_refs: ["refs/heads/main"] } });
-      const planned = new GitHubReleaseAssembler({ ...options, admission: installed, phasePlanning: true, request: { ...options.request,
+      const planned = new GitHubReleaseAssembler({ ...options, admission: installed, phasePlanning: true, allowDraftAdvisory:draft, request: { ...options.request,
         requirements: [{ id: "R6", kind: "PRESERVE", statement: "Preserve explicit reassessment when facts change.",
           material_ref: "rule:R6", authority: "LOCAL_CALIBRATION", status: "CONFIRMED_LOCAL", owner_ref: "test-owner" }] } });
       const callsBefore = fetchCount;
       await runLocalReview(planned, installed, { installation_id: installation, repository_id: profile.repo,
-        pull_request: randomInt(1000, 2 ** 31 - 1), source_repository_id: profile.repo, state: "open", draft: false,
+        pull_request: randomInt(1000, 2 ** 31 - 1), source_repository_id: profile.repo, state: "open", draft,
         candidate_sha: candidate, target_sha: target, target_ref: "refs/heads/main" }, baseline, () => fetchCount - callsBefore, true);
     });
   } finally { await rm(directory, { recursive: true, force: true }); }
@@ -360,10 +365,10 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
   const key = `${route}:${original.pull_request}`;
   const sent: string[] = [];
   const signatures=new Map<string,string>();
-  const enqueue = async () => {
+  const enqueue = async (action:"synchronize"|"ready_for_review"="synchronize") => {
     const id = randomUUID();
     sent.push(id);
-    const payload = JSON.stringify({ action: "synchronize", number: original.pull_request,
+    const payload = JSON.stringify({ action, number: original.pull_request,
       installation: { id: original.installation_id }, repository: { id: original.repository_id },
       pull_request: { number: original.pull_request, body: "PRIVATE_PR_TEXT" } });
     const signature="sha256="+createHmac("sha256",secret).update(payload).digest("hex");
@@ -420,6 +425,7 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
     assert(await publish());
     assert(published);
     assert.match(published.summary, /Business verification `NOT_RUN`/);
+    if(original.draft)assert.match(published.summary,/Draft pull request advisory/);
     assert.doesNotMatch(published.summary, /PRIVATE_PR_TEXT|No rule was supplied|no approved verification requirements|eligible\(usage\)/);
     const lookup = "SELECT state,check_id,result_code FROM egap_github_app.advisory_outbox WHERE run_id=$1";
     assert.equal((await inbox.pool.query(lookup, [first.run_id])).rows[0].state, "UNKNOWN");
@@ -446,6 +452,43 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
     const preview = (reader = github, reviewScope = assembler.scope) =>
       previewCurrentPhasePlan(inbox, reader, admission, reviewScope, original.pull_request);
     if (planPhase) {
+      if(original.draft) {
+        await assert.rejects(preview(),/GITHUB_PHASE_PREVIEW_SNAPSHOT_MISMATCH/);
+        snapshot={...original,draft:false};
+        const ready=await enqueue("ready_for_review");
+        assert.equal(ready.revision,first.revision+1);
+        assert.notEqual(ready.run_id,first.run_id,"就绪之后使用新审查身份，不能继承草稿计划");
+        assert.equal((await auditLiveAdvisory(inbox,github,scope,proof)).status,"GITHUB_REVIEW_SUPERSEDED");
+        assert.equal(modelRequests,6);
+        assert.equal(postCount,1);
+        return;
+      }
+      const frozen=(await reviews.currentReview(key,scope))!;
+      const saved=await inbox.pool.query<{inputs:FrozenReviewInputs}>(
+        "SELECT inputs FROM egap_github_app.review_runs WHERE run_id=$1",[frozen.run_id]);
+      const inputs=saved.rows[0]!.inputs;
+      const contract=inputs.bundle.planning_contracts!.find(row=>row.capability_ref==="experiment.usage_reassessment")!;
+      // 使用这次真实装配的身份，模拟受信 Runtime 的阶段缺口回执；不发起第二次远端发布。
+      const binding={kind:"STAGE_MISSING",requirement_ref:"R6",baseline_sha:inputs.bundle.baseline_sha,
+        candidate_sha:inputs.bundle.candidate_sha,diff_ref:inputs.bundle.changes[0]!.diff_material_ref,
+        contract_ref:contract.id,contract_digest:digest(contract),capability_ref:contract.capability_ref,
+        stage_scope:{stage_ref:"retry",after_stage_ref:"observe.j2",registered_stage_order:contract.stages}};
+      const reportGap=(details:Json)=>advisoryReport(frozen,inputs,{...end,status:"BLOCKED",stop_reason:"CAPABILITY_GAP",
+        operations:[{status:"COMPLETED",action_kind:"NOVEL_CHECK",result:{status:"PROPOSED_ONLY",trusted_capability_gap:false,
+          proposal:{objective:"private-test-model-detail"},
+          capability_gap_assessment:{status:"INTERFACE_LIMIT_IDENTIFIED",execution_authorized:false,binding:details}}}]});
+      const scoped=reportGap(binding);
+      assert.match(scoped.summary,/R6.*retry.*observe\.j2/);
+      assert.match(scoped.summary,/Business verification `NOT_RUN`/);
+      assert.doesNotMatch(scoped.summary,/private-test-model-detail/);
+      for(const drift of [{candidate_sha:"f".repeat(40)},
+        {stage_scope:{...binding.stage_scope,stage_ref:"private-stage-name"}},
+        {stage_scope:{...binding.stage_scope,after_stage_ref:"seal"}},
+        {stage_scope:{stage_ref:"retry",after_stage_ref:"observe.j2"}}]){
+        const rejected=reportGap({...binding,...drift});
+        assert.match(rejected.summary,/could not complete under the registered scope/);
+        assert.doesNotMatch(rejected.summary,/requires|private-stage-name|private-test-model-detail/);
+      }
       const phase = await preview();
       assert.equal(phase.status, "GITHUB_PHASE_PLAN_READY_FOR_QA_PREVIEW");
       assert.equal(phase.review_run_id, first.run_id);

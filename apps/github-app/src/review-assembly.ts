@@ -27,6 +27,7 @@ export interface ReviewAssemblyOptions {
   readonly admission: ProjectReviewAdmission;
   readonly request: ReviewRequestTemplate;
   readonly phasePlanning: boolean;
+  readonly allowDraftAdvisory?: boolean;
   readonly python: string;
   readonly scratchDirectory: string;
   readonly changeIntents?: unknown;
@@ -48,9 +49,10 @@ export class GitHubReleaseAssembler {
   get projectProfileSha256() { return this.options.admission.profileDigest; }
 
   constructor(private readonly options: ReviewAssemblyOptions) {
-    const { source, admission, request, phasePlanning, installedPlatformCommit } = options;
+    const { source, admission, request, phasePlanning, installedPlatformCommit, allowDraftAdvisory } = options;
     const repository = admission.profile.repository;
     if (repository.kind !== "GITHUB_PULL_REQUEST" || request.goal.trim() !== request.goal ||
+        allowDraftAdvisory !== undefined && typeof allowDraftAdvisory !== "boolean" ||
         repository.repository_url !== undefined && repository.repository_url !== source.repositoryUrl ||
         installedPlatformCommit !== undefined && (!repository.repository_url || !/^[a-f0-9]{40}$/.test(installedPlatformCommit) ||
           installedPlatformCommit === "0".repeat(40)))
@@ -64,13 +66,16 @@ export class GitHubReleaseAssembler {
     if (options.changeIntents !== undefined)
       this.#changeIntents = new GitHubChangeIntents(options.changeIntents, repository, this.#template);
     // 配置目录本身属于受信安装修订。同 SHA 的意图更新在下一次有效 PR 观察中会登记新 Run。
-    this.scope = Object.freeze({ scope_sha256: admission.scopeDigest, target_refs: repository.allowed_target_refs,
+    // 草稿开关参与调度身份。关闭后，新配置无法领取旧草稿的派发，只能按原操作对账。
+    const draftPolicy = allowDraftAdvisory ? {allow_draft_advisory:true as const} : {};
+    this.scope = Object.freeze({ scope_sha256: admission.scopeDigest, target_refs: repository.allowed_target_refs, ...draftPolicy,
       profile_sha256: digest({ profile: admission.profileDigest, request: this.#template, phasePlanning,
+        ...draftPolicy,
         ...(installedPlatformCommit ? { installed_platform_commit: installedPlatformCommit } : {}),
         ...(this.#changeIntents ? { change_intents: this.#changeIntents.catalogDigest } : {}) }) });
   }
 
-  /** 部署预览和生产 Worker 共用同一装配。原生证据核对可读取同仓库 Draft，常规 Worker 仍等 PR 就绪。 */
+  /** 同仓库 Draft 只按显式咨询设置或原生证据预览装配；QA 准入另查 PR 就绪状态。 */
   async prepare(review: Pick<RegisteredPullRequestReview,"revision"|"scope_sha256"|"profile_sha256"|"snapshot">,
     predecessorRunId: string | null, purpose?: "GITHUB_NATIVE_EVIDENCE_PREVIEW"): Promise<FrozenReviewInputs> {
     const { source, admission, phasePlanning, python, scratchDirectory, installedPlatformCommit } = this.options;
@@ -79,7 +84,7 @@ export class GitHubReleaseAssembler {
     if (registered.kind !== "GITHUB_PULL_REQUEST" || review.scope_sha256 !== this.scope.scope_sha256 ||
         review.profile_sha256 !== this.scope.profile_sha256 || registered.installation_id !== snapshot.installation_id ||
         registered.repository_id !== snapshot.repository_id || !registered.allowed_target_refs.includes(snapshot.target_ref) ||
-        snapshot.state !== "open" || (snapshot.draft && purpose !== "GITHUB_NATIVE_EVIDENCE_PREVIEW") ||
+        snapshot.state !== "open" || (snapshot.draft && purpose !== "GITHUB_NATIVE_EVIDENCE_PREVIEW" && !this.scope.allow_draft_advisory) ||
         snapshot.source_repository_id !== snapshot.repository_id) {
       throw new GitHubAppError("GITHUB_REVIEW_SNAPSHOT_NOT_ADMISSIBLE", 409);
     }

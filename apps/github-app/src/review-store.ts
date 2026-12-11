@@ -12,6 +12,8 @@ export interface ReviewScope {
   readonly scope_sha256: string;
   readonly profile_sha256: string;
   readonly target_refs: readonly string[];
+  /** 受信项目设置，仅开放 Draft 的咨询规划和 Check。 */
+  readonly allow_draft_advisory?: true;
 }
 
 export interface RegisteredPullRequestReview {
@@ -42,11 +44,11 @@ const maxReviewAttempts = 5;
 const reviewColumns = "run_id::text,pr_key,revision,scope_sha256,profile_sha256,snapshot";
 interface InstallationAccessObservation {generation:string;blocked:boolean}
 
-function reviewExclusion(snapshot: GitHubPullRequestSnapshot, targetRefs: readonly string[]): ReviewExclusion | null {
+function reviewExclusion(snapshot: GitHubPullRequestSnapshot, scope: ReviewScope): ReviewExclusion | null {
   if (snapshot.state === "closed") return "PR_CLOSED";
-  if (snapshot.draft) return "PR_DRAFT";
+  if (snapshot.draft && scope.allow_draft_advisory !== true) return "PR_DRAFT";
   if (snapshot.source_repository_id !== snapshot.repository_id) return "PR_FORK_UNSUPPORTED";
-  if (!targetRefs.includes(snapshot.target_ref)) return "PR_TARGET_NOT_REGISTERED";
+  if (!scope.target_refs.includes(snapshot.target_ref)) return "PR_TARGET_NOT_REGISTERED";
   return null;
 }
 
@@ -185,7 +187,7 @@ export class GitHubReviewStore {
       throw new GitHubAppError("GITHUB_REVIEW_SCOPE_MISMATCH", 409);
     }
     const key = `${snapshot.installation_id}:${snapshot.repository_id}:${snapshot.pull_request}`;
-    const exclusion = reviewExclusion(snapshot, scope.target_refs);
+    const exclusion = reviewExclusion(snapshot, scope);
     // 只哈希受信 GET 投影。PR 正文、Webhook 时间和请求头均不会改变版本身份。
     const snapshotSha = snapshotDigest(snapshot);
     return this.inbox.transaction(async client => {
