@@ -20,6 +20,7 @@ import { refreshNextPullRequest, type IntakeProject } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
 import { evidenceWorkbenchOrigin, GitHubNativeR6Checks } from "./native-evidence-check.js";
 import { previewNativeR6Evidence, readNativeR6Audit } from "./native-evidence-preview.js";
+import { previewGitHubNativePhaseResult, readGitHubNativePhaseResult } from "./native-phase-result.js";
 import { previewCurrentPhasePlan, readCurrentPhasePlanForQA } from "./phase-preview.js";
 import { createPhaseQAReader } from "./phase-qa-reader.js";
 import {auditGitHubFinalChecks,auditGitHubFinalReservation,parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal,
@@ -146,9 +147,11 @@ async function openPrCommand(configFile: string, selector: string) {
   return { filename, config, project, pullRequest: Number(match[2]), github: new GitHubClient(config.app_id, pem, project.repository) };
 }
 
-/** 三类预览共用同一登记仓库和只读 App 令牌，原生结果还需操作员提供专用审计配置。 */
-async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"="inputs") {
+/** 预览共用登记仓库和只读 App 令牌，原生结果还需操作员提供固定许可和审计配置。 */
+async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"|"native-phase-result"="inputs") {
   const argsValid=kind==="r6-evidence"?args.length===6&&args[4]==="--result-config"&&Boolean(args[5]):
+    kind==="native-phase-result"?args.length===10&&args[4]==="--native-config"&&Boolean(args[5])&&
+      args[6]==="--permit-id"&&Boolean(args[7])&&args[8]==="--permit-reader-dsn-file"&&Boolean(args[9]):
     args.length===4;
   if(!argsValid||args[0]!=="--config"||!args[1]||args[2]!=="--pull-request"||!args[3])
     throw new GitHubAppError("GITHUB_PREVIEW_PR_USAGE",400);
@@ -169,6 +172,13 @@ async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"="inputs"
     // QA 读取现有 App/Runtime 账本。查询不迁移数据库、创建审查、启动模型或写 Check。
     const inbox=new GitHubInbox(await privateText(resolve(dirname(filename),config.database_url_file)));
     try {
+      if(kind==="native-phase-result") {
+        const result=await previewGitHubNativePhaseResult(
+          ()=>readCurrentPhasePlanForQA(inbox,github,admission,assembler.scope,pullRequest),
+          ()=>readGitHubNativePhaseResult(resolve(args[5]!),args[7]!,resolve(args[9]!)));
+        process.stdout.write(JSON.stringify(result)+"\n");
+        return;
+      }
       process.stdout.write(JSON.stringify(await previewCurrentPhasePlan(inbox,github,admission,assembler.scope,pullRequest))+"\n");
     } finally {await inbox.close();}
   } finally {await rm(scratchDirectory,{recursive:true,force:true});}
@@ -499,6 +509,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if(argv[0]==="preview-pr")return previewPr(argv.slice(1));
   if(argv[0]==="preview-qa")return previewPr(argv.slice(1),"qa");
   if(argv[0]==="preview-r6-evidence")return previewPr(argv.slice(1),"r6-evidence");
+  if(argv[0]==="preview-native-phase-result")return previewPr(argv.slice(1),"native-phase-result");
   if(argv[0]==="r6-evidence-check")return nativeR6Check(argv.slice(1));
   if(argv[0]==="final-preview")return finalPreview(argv.slice(1));
   if(argv[0]==="final-qualification")return finalPreview(argv.slice(1),"qualify");

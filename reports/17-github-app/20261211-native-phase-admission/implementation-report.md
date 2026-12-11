@@ -1,0 +1,35 @@
+# ProofGateAgent 原生 R6 实验准入与结果回流
+
+本轮将 PR 上获 QA 同意的 R6 计划接入客服产品的原生执行器。先核对当前 PR、原计划与 QA 决定，再绑定 B/C 两侧的实际 Git 树、部署、业务对象、固定规则和独立 Checker。技术准入单独签发许可，限制实际请求、来源动作、观察和 QA 检查的次数。每个新动作在进入派发前再次核对 PR 与 QA 决定。
+
+| 入口 | 调用关系和保留的证据 |
+| --- | --- |
+| QA 授权 | `readCurrentPhasePlanForQA()` 返回绑定 Git 对象与已接受计划的私有草案。工作台使用 `github-phase-approval-cli.ts` 核对本人决定、草案摘要与当前来源，附上原 QA 命令和稳定绑定。 |
+| 实物准入 | `github_approved_phase.py admit` 复用原有双侧部署预检，核实 Git commit 和 tree、首次提交空态、业务对象与身份隔离。先封存授权绑定，再登记预算许可。 |
+| 派发 | `GitHubPhasePermits.begin_dispatch()` 核对最新 PR 与批准，原许可账本记录预留、派发和完成。PR 与本地账本之间存在网络窗口，已经派发的操作保留原回执。 |
+| 复验 | `check` 读取已完成的原操作，按原许可运行受保护 Checker。历史读取需重新核对仓库访问权，保留原候选和批准状态。 |
+| 回流 | `preview-native-phase-result` 通过独立 SELECT 身份重建实物回执，按原 Run、父输入摘要、PR、B/C 和接受计划匹配结果，返回前再次核对当前计划。只呈现已登记的限定观察、QA 状态和证据摘要。 |
+
+## 验证范围
+
+- App 本地集成测试 34 项通过。测试实际执行 PostgreSQL 账本、Git 装配、LangGraph 和本地 HTTP，GitHub 与验证模型在集成测试中使用固定替身。新的回流测试保留真实 `false`、用 `null` 表示缺失，拒绝父输入错配和读取期间的目标换版。
+- 原生准入按专用 PostgreSQL 测试覆盖派发前换版、QA 决定失效和撤回后的原回执结算。准入提交 `24e39f6` 的远端检查成功。[Project 2 Protocol](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/48728658009)
+- 私有客服仓库仍待 ProofGateAgent 获得选定仓库访问与正确签名 Webhook。真实远端 PR/Check 接入和发布资格继续按各自门槛执行。
+
+## 真实客服实验
+
+隔离环境通过本地模拟的签名 GitHub 投递创建审查，LangGraph 按固定模型响应完成调查和方案编译。App、Runtime、工作台 QA 账本和原生许可均在真实 PostgreSQL 上运行。实际业务环境使用全新的合成客户、工单、账单及订阅，两侧运行准确的 B `76076dd` 和 C0 `8b84c03` 镜像，通过 Chatwoot、Lago、Keycloak 和产品原生 Job 链路完成实验。为控制本机 Docker 内存，先后启动两侧并保持各自的容器和数据身份。
+
+| 工况或裁决 | B | C0 |
+| --- | --- | --- |
+| 主实验 `post_claim_usage` 创建新评估 Job | 是 | 否 |
+| 对照 `late_usage` 创建新评估 Job | 是 | 是 |
+| 独立 QA 检查 | `PASS_SCOPED_DETERMINISTIC_CHECKS` | `FAIL` |
+
+独立 QA 发现 C0 主实验在来源已封存后仍返回旧 Job，未满足新评估与父 Job 关联的要求。两侧共完成 48 个原生动作，包括 12 次产品请求、16 次来源动作和 20 次观察，另消耗两次独立 QA 额度。模拟 PR 换版在准入前拒绝旧批准，双侧完成后再次换版也拒绝新执行，动作数保持 48。QA 撤回并关闭技术许可后，只读角色重建了两侧原件。
+
+App 使用重建的原件返回 `GITHUB_CURRENT_PHASE_RESULT_MATCHED`，并在实际重建期间模拟换版重验拒绝分支。该结果保留限定 R6 断言的失败，候选覆盖、Final 与 Check 发布均未获得授权。本次使用的是已知回归样本。与真实远端 GitHub 的 PR 投递和 Check 回写属于后续接入验收。
+
+- 实验 Run `830be9a9-e0bb-469e-8091-07ea5edeb339`
+- 结果摘要 `0cc6636f32e5147bc7370020cba4dabe8dedf4d3e231da7254af0bdc02134ac6`
+- 本机私有记录位于 `artifacts/phase-experiments/20261211-r6-native-pair-5a772d8788/`。两侧实验容器验收后暂停，数据库和 QA 原件已保留。

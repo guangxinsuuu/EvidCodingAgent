@@ -18,6 +18,7 @@ import { GitHubInbox } from "./inbox.js";
 import { refreshNextPullRequest } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
 import { previewNativeR6Evidence } from "./native-evidence-preview.js";
+import { previewGitHubNativePhaseResult } from "./native-phase-result.js";
 import { previewCurrentPhasePlan, readCurrentPhasePlanForQA } from "./phase-preview.js";
 import { createPhaseQAReader } from "./phase-qa-reader.js";
 import { GitHubPublicationStore } from "./publication-store.js";
@@ -415,6 +416,8 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
       await exerciseWorkbenchQA(inbox, phase, admission.profile,
         async () => (await readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, original.pull_request)).draft,
         moved => { snapshot = moved ? { ...original, target_sha: newTarget } : original; });
+      await exerciseNativePhasePreview(() => readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, original.pull_request),
+        moved => { snapshot = moved ? { ...original, target_sha: newTarget } : original; });
       await assert.rejects(preview(github, { ...assembler.scope, profile_sha256: "0".repeat(64) }), /NO_CURRENT_PLAN/);
       // 内容相同的候选移动到另一个目标提交时，旧计划也不能进入当前 QA 视图。
       let reads = 0;
@@ -499,6 +502,48 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
     }
     await runtime.close(); await inbox.close();
   }
+}
+
+/** 原生端口的受控替身 → 同一个真实 App Runtime 计划。检查缺失/false 观测和返回前的换版。 */
+async function exerciseNativePhasePreview(readPlan: () => ReturnType<typeof readCurrentPhasePlanForQA>,
+  moveTarget: (moved: boolean) => void) {
+  const { draft, summary } = await readPlan();
+  const permit = randomUUID(), binding = "1".repeat(64);
+  const side = (name: "baseline" | "candidate", main: boolean) => ({
+    side: name, candidate_sha: name === "baseline" ? summary.baseline_sha : summary.candidate_sha,
+    run_id: summary.review_run_id, permit_id: permit, plan_binding_digest: binding,
+    scoped_result: main ? "PASS_SCOPED_DETERMINISTIC_CHECKS" : "FAIL", qa_receipt: { output_sha256: "2".repeat(64) },
+    plan_observations: { status: "OBSERVED", actual: { main, control: true },
+      assertion: { satisfied: main, authority: "VERSION_BOUND_RULE_ASSERTION", obligation_ref: summary.obligation_ref } }
+  });
+  const result = { status: "GITHUB_NATIVE_PHASE_RESULT_HANDOFF_READY", original_qa_receipts_revalidated: true,
+    fresh_business_execution: false, release_authorized: false, final_eligible: false, evidence_digest: "3".repeat(64),
+    evidence: { authority: "GITHUB_QA_REVIEWED_NATIVE_PHASE_V1", kind: "PAIRED_PHASE_OBSERVATIONS",
+      business_reexecuted: false, agent_coverage_updated: false, run_id: summary.review_run_id,
+      parent_bundle_digest: draft.native_source.plan_basis.bundle_digest, baseline_sha: summary.baseline_sha,
+      candidate_sha: summary.candidate_sha, github_source: draft.binding.source, plan: draft.binding.plan,
+      plan_binding_digest: binding, permit_id: permit, sides: { baseline: side("baseline", true), candidate: side("candidate", false) },
+      comparison: { status: "OBSERVED_PAIR", actual: { baseline: { main: true, control: true }, candidate: { main: false, control: true } } },
+      private_body: "PRIVATE_NATIVE_QA" } };
+  const preview = await previewGitHubNativePhaseResult(readPlan, async () => result);
+  assert.equal(preview.status, "GITHUB_CURRENT_PHASE_RESULT_MATCHED");
+  assert.equal(preview.candidate.assertion_satisfied, false);
+  assert.equal(preview.baseline.assertion_satisfied, true);
+  assert.equal(preview.final_eligible, false);
+  assert.doesNotMatch(JSON.stringify(preview), /PRIVATE_NATIVE_QA|private-test-model-detail/);
+  const missing = { ...result, evidence: { ...result.evidence,
+    sides: { ...result.evidence.sides, candidate: { ...result.evidence.sides.candidate, scoped_result: "INCOMPLETE",
+      plan_observations: { status: "INCOMPLETE", actual: null, assertion: null } } },
+    comparison: { status: "INCOMPLETE_PAIR", actual: { baseline: { main: true, control: true }, candidate: null } } } };
+  assert.equal((await previewGitHubNativePhaseResult(readPlan, async () => missing)).candidate.assertion_satisfied, null);
+  await assert.rejects(previewGitHubNativePhaseResult(readPlan,
+    async () => ({ ...result, evidence: { ...result.evidence, parent_bundle_digest: "4".repeat(64) } })), /RESULT_SCOPE_MISMATCH/);
+  try {
+    await assert.rejects(previewGitHubNativePhaseResult(readPlan, async () => {
+      moveTarget(true);
+      return result;
+    }), /GITHUB_PHASE_PREVIEW_PR_CHANGED/);
+  } finally { moveTarget(false); }
 }
 
 /** 实际 HTTP → Workbench 私有来源 → PG 人审账本。使用主集成用例真实完成的 Graph 计划。 */
