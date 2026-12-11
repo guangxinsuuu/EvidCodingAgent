@@ -40,3 +40,13 @@ App 使用重建的原件返回 `GITHUB_CURRENT_PHASE_RESULT_MATCHED`，并在�
 `github_phase_completion_recovery.py` 接收固定许可和原动作 ID，使用 GitHub 历史审批核对与共用结算器。独立 SELECT 身份先验证原许可、动作与实验账本。原生业务动作已提交且结果原件完整时，按原动作补登记同一完成回执。缺少已完成原件时保留未确认状态。恢复入口只结算本地账本，派发和 QA 额度随原许可保留。
 
 18 项 Python 准入、回流及结算测试全部通过。隔离 PostgreSQL 验证了许可撤回、原件变化、结算前中断和幂等回放。另对上述真实 C0 的重新评估动作重复调用恢复入口。模拟 PR 换版与许可撤回后仍能核对原回执，业务动作、QA 检查、许可事件数与额度均保持原值。
+
+## Workbench 查看当前计划的独立 QA 结果
+
+App 安装方可在单 PR 的 `qa_phase_reader` 授权中登记 `native_result`，指定原生配置、许可 ID 和独立只读连接文件。App 单独提供 `GET /v1/scoped-phase-plan/result`。该端点使用同一 PR 的读取令牌和安装方固定许可，拒绝调用方传入其他许可或 PR。Workbench 使用当前计划的会话权限，并复核结果 Run、PR、Git 比较对象、义务和回执摘要。
+
+203 项 App 与 Workbench 回归均通过。独立 Chrome 会话登录实际工作台，点击读取并展开两侧 QA 回执摘要。B 和 C0 显示原实验的四个观察值，点击前原件调用数为零。模拟换版后再点击，页面撤下旧结果。另一租户访问相同结果返回 404。浏览器、隔离 PostgreSQL、工作台和独立 QA 原件均为真实组件，远端 GitHub 由测试替身提供。
+
+- 无令牌、请求指定其他许可、旧 PR 分别得到 HTTP 403、400 和 409。
+- 页面截图与浏览器回执保存在上述私有实验目录。
+- 原许可恢复提交 `c274751` 的远端检查成功。[Project 2 Protocol](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/48731271393)

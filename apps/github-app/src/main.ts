@@ -51,6 +51,13 @@ interface ProjectConfig {
   readonly limits: Limits;
 }
 
+interface PhaseQAReaderGrantConfig {
+  readonly repository_id: string;
+  readonly pull_request: number;
+  readonly token_file: string;
+  readonly native_result?: { config_file: string; permit_id: string; permit_reader_dsn_file: string };
+}
+
 interface AppConfig {
   readonly app_id: string;
   readonly app_private_key_file: string;
@@ -62,7 +69,7 @@ interface AppConfig {
   readonly graph_python?: string;
   readonly installed_platform_commit?: string;
   readonly port?: number;
-  readonly qa_phase_reader?: { port: number; grants: readonly { repository_id: string; pull_request: number; token_file: string }[] };
+  readonly qa_phase_reader?: { port: number; grants: readonly PhaseQAReaderGrantConfig[] };
   readonly projects: readonly ProjectConfig[];
 }
 
@@ -111,9 +118,16 @@ async function loadAppConfig(filename:string):Promise<AppConfig> {
   const reader = config.qa_phase_reader;
   if (reader !== undefined && (!reader || !Number.isSafeInteger(reader.port) || reader.port < 1024 || reader.port > 65_535 ||
     reader.port === (config.port ?? 4180) || !Array.isArray(reader.grants) || reader.grants.length < 1 || reader.grants.length > 16 ||
-    reader.grants.some(grant => !grant || !Number.isSafeInteger(grant.pull_request) || grant.pull_request < 1 ||
-      typeof grant.token_file !== "string" || !grant.token_file.trim() ||
-      config.projects.filter(project => project.repository.repository_id === grant.repository_id && project.phase_planning).length !== 1)))
+    reader.grants.some(grant => {
+      if (!grant || !Number.isSafeInteger(grant.pull_request) || grant.pull_request < 1 ||
+          typeof grant.token_file !== "string" || !grant.token_file.trim()) return true;
+      const projects = config.projects.filter(project => project.repository.repository_id === grant.repository_id && project.phase_planning);
+      if (projects.length !== 1) return true;
+      const result = grant.native_result;
+      return result !== undefined && (projects[0]!.product_id !== "evid-support" || !result || Object.keys(result).length !== 3 ||
+        [result.config_file, result.permit_reader_dsn_file].some(value => typeof value !== "string" || !value.trim()) ||
+        typeof result.permit_id !== "string" || !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(result.permit_id));
+    })))
     throw new GitHubAppError("GITHUB_QA_READER_CONFIG_INVALID");
   return config;
 }
@@ -584,9 +598,14 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       for (const grant of config.qa_phase_reader?.grants ?? []) {
         if (!project.phase_planning || grant.repository_id !== project.repository.repository_id) continue;
         const { installation_id: installation, repository_id: repository } = project.repository;
+        const readPlan = () => readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, grant.pull_request);
+        const result = grant.native_result;
+        // 安装方登记一份固定许可。读取结果使用单独端点，草案字节与已封存的审批身份保持稳定。
         qaGrants.push({ token: await privateText(configFile(grant.token_file)), async readDraft() {
-          return (await readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, grant.pull_request)).draft;
-        }, async readAccess() {
+          return (await readPlan()).draft;
+        }, ...(result ? { readResult: () => previewGitHubNativePhaseResult(readPlan,
+          () => readGitHubNativePhaseResult(configFile(result.config_file), result.permit_id, configFile(result.permit_reader_dsn_file))) } : {}),
+        async readAccess() {
           const before = await reviews.installationAccess(installation, repository);
           if (before.blocked) throw new GitHubAppError("GITHUB_QA_READER_ACCESS_DENIED", 403);
           await github.readPullRequest(grant.pull_request);

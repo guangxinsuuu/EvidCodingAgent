@@ -394,7 +394,7 @@ function renderPhasePlanReview(main, view) {
   const controls = !view.decision
     ? [...(plan ? [['同意提交实验准入', 'decision', 'APPROVE_FOR_ADMISSION', true]] : []), ['要求补充或修订', 'decision', 'NEEDS_REVISION']]
     : view.status === 'APPROVE_FOR_ADMISSION' ? [['撤回同意', 'revoke', undefined, true]] : [];
-  main.replaceChildren(pageHeading('', '限定实验计划审查', '执行准入将单独核对候选、环境、权限和预算。',
+  main.replaceChildren(pageHeading('', '限定实验计划审查', '实验准入核对候选、环境、权限和预算。',
     el('a', { href: '#/phase-plans' }, '返回计划列表')),
     panel('候选与计划范围', '', plan ? [factList([
       ['比较基线 B', el('code', {}, plan.baseline_sha)], ['当前候选 C', el('code', {}, plan.candidate_sha)],
@@ -403,18 +403,48 @@ function renderPhasePlanReview(main, view) {
       ['审阅对象摘要', el('code', {}, view.binding_digest)], ['计划义务', observation.obligation_ref],
       ['主实验', observation.main_case], ['对照实验', observation.control_case],
       ['观察字段', observation.observation_field],
-      ...(plan.source_run_status === 'PLANNED' ? [['Agent 计划状态', '已接受，待独立准入']] : [['Agent 停止原因', plan.stop_reason]]),
+      ...(plan.source_run_status === 'PLANNED' ? [['Agent 计划状态', '已接受']] : [['Agent 停止原因', plan.stop_reason]]),
       ['仍需验证的要求', listText(scope.requirements_awaiting_business_verification)],
       ['同规则中未有计划的义务', listText(scope.sibling_obligations_without_a_plan.map(row => row.obligation_ref))],
       ['其他未有计划的要求', listText(scope.other_requirements_without_a_plan)],
     ]), technicalDetails('完整实验计划和阶段', plan.plan)]
       : notice('当前无法核对原草案。可以查看已登记的决定。', 'warn')),
+    ...(plan && view.native_result_enabled ? [githubPhaseResultPanel(view)] : []),
     panel('QA 决定', '', [factList([['状态', phasePlanStatuses[view.status] ?? view.status],
       ...(view.decision ? [['决定理由', view.decision.reason], ['登记时间', date(view.decision.at)]] : []),
       ...(view.revocation ? [['撤回理由', view.revocation.reason], ['撤回时间', date(view.revocation.at)]] : [])]),
       scopedReviewControls({prefix: PHASE_PLAN_PENDING_PREFIX, id: view.id, endpoint: `/phase-plan-reviews/${view.id}`,
         route: `#/phase-plans/${view.id}`, digestField: 'binding_digest', reviewDigest: view.binding_digest,
         receiptId: 'review_id', decisions: controls, maxLength: 1200, timeoutMs: 35000})]));
+}
+
+/** 由 QA 点击读取同一计划的实验证据，页面加载与审批不触发原件回读。 */
+function githubPhaseResultPanel(view) {
+  const output = el('div', { 'aria-live': 'polite' });
+  const read = button('读取独立 QA 结果', async () => {
+    read.disabled = true;
+    output.replaceChildren(el('p', {}, '正在核对原许可与独立 QA 回执。'));
+    try {
+      const { result } = await api(`/phase-plan-reviews/${encodeURIComponent(view.id)}/native-result`, { timeoutMs: 75000 });
+      if (!result) {
+        output.replaceChildren(el('p', {}, '当前计划暂未登记实验结果。'));
+        return;
+      }
+      const rows = ['baseline', 'candidate'].map(side => ({
+        side, qa_status: result[side].qa_status, main_new_job: result[side].job_created?.main,
+        control_new_job: result[side].job_created?.control,
+      }));
+      output.replaceChildren(qaComparisonTable({ ...result, rows }), factList([
+        ['业务义务', result.obligation_ref], ['结果摘要', el('code', {}, result.evidence_digest)],
+      ]), technicalDetails('查看 QA 回执摘要', {
+        比较基线: result.baseline.qa_output_sha256, 当前候选: result.candidate.qa_output_sha256,
+      }));
+    } catch (error) {
+      const message = error.status === 409 ? '计划或候选版本已变化。请刷新计划后核对。' : '当前无法读取原生结果，可以稍后重试。';
+      output.replaceChildren(notice(message, 'warn'));
+    } finally { read.disabled = false; }
+  });
+  return panel('原生实验结果', '', [read, output]);
 }
 
 const wordingStatuses = {AWAITING_QA: '待审查', MEETS_SCOPED_WORDING_RULE: '该阶段用语符合规则',
@@ -459,17 +489,19 @@ function renderWordingReview(main, view) {
 }
 
 /** 两侧 QA 各占一行。未取得观察与观测到未创建新 Job 有不同的业务含义。 */
-function repairQaComparison(qa) {
+function qaComparisonTable(qa) {
   const cases = { late_usage: '申请前用量迟到', post_claim_usage: '申请后用量' };
   const results = { PASS_SCOPED_DETERMINISTIC_CHECKS: '限定检查通过', FAIL: '限定检查失败', INCOMPLETE: '检查未完成' };
   const observed = value => value === true ? '创建新评估 Job' : value === false ? '未创建新评估 Job' : '未获得观察';
-  return el('div', {}, el('div', { class: 'table-wrap' }, el('table', { class: 'stage-table' },
+  return el('div', { class: 'table-wrap' }, el('table', { class: 'stage-table' },
     el('caption', {}, '独立 QA 的两侧业务观察'),
     el('thead', {}, el('tr', {}, ['版本', `主组 · ${cases[qa.main_case]}`, `对照 · ${cases[qa.control_case]}`, 'QA 结果']
       .map(text => el('th', { scope: 'col' }, text)))),
     el('tbody', {}, qa.rows.map(row => el('tr', {}, el('th', { scope: 'row' }, row.side === 'baseline' ? '比较基线' : '当前候选'),
-      el('td', {}, observed(row.main_new_job)), el('td', {}, observed(row.control_new_job)), el('td', {}, results[row.qa_status])))))),
-  technicalDetails('查看两侧 QA 原件引用', qa.rows.map(row => ({
+      el('td', {}, observed(row.main_new_job)), el('td', {}, observed(row.control_new_job)), el('td', {}, results[row.qa_status]))))));
+}
+function repairQaComparison(qa) {
+  return el('div', {}, qaComparisonTable(qa), technicalDetails('查看两侧 QA 原件引用', qa.rows.map(row => ({
     版本: row.side === 'baseline' ? '比较基线' : '当前候选', 提交: row.candidate_sha, 原检查回执: row.qa_ref,
     回执摘要: row.qa_output_sha256, 读取材料: row.material_ref, 材料摘要: row.material_sha256,
   }))));

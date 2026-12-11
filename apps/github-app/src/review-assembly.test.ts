@@ -531,6 +531,22 @@ async function exerciseNativePhasePreview(readPlan: () => ReturnType<typeof read
   assert.equal(preview.baseline.assertion_satisfied, true);
   assert.equal(preview.final_eligible, false);
   assert.doesNotMatch(JSON.stringify(preview), /PRIVATE_NATIVE_QA|private-test-model-detail/);
+  const resultToken = randomBytes(32).toString("hex"), planOnlyToken = randomBytes(32).toString("hex");
+  const readDraft = async () => (await readPlan()).draft;
+  const readAccess = async () => ({ installation_id: summary.installation_id, repository_id: summary.repository_id, pull_request: summary.pull_request });
+  const reader = createPhaseQAReader([{ token: resultToken, readDraft, readAccess,
+    readResult: () => previewGitHubNativePhaseResult(readPlan, async () => result) },
+  { token: planOnlyToken, readDraft, readAccess }]);
+  try {
+    const url = "/v1/scoped-phase-plan/result";
+    const headers = { authorization: `Bearer ${resultToken}` };
+    assert.equal((await reader.inject({ url })).statusCode, 403);
+    assert.equal((await reader.inject({ url, headers: { authorization: `Bearer ${planOnlyToken}` } })).statusCode, 404);
+    assert.equal((await reader.inject({ url: url + "?permit_id=other", headers })).statusCode, 400);
+    assert.equal((await reader.inject({ method: "POST", url, headers })).statusCode, 404);
+    assert.deepEqual((await reader.inject({ url, headers })).json(), preview);
+    assert.deepEqual((await reader.inject({ url: "/v1/scoped-phase-plan", headers })).json(), draft);
+  } finally { await reader.close(); }
   const missing = { ...result, evidence: { ...result.evidence,
     sides: { ...result.evidence.sides, candidate: { ...result.evidence.sides.candidate, scoped_result: "INCOMPLETE",
       plan_observations: { status: "INCOMPLETE", actual: null, assertion: null } } },

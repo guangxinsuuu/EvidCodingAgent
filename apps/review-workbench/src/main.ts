@@ -12,6 +12,7 @@ import type {RepairResultReader} from "./repair-review-routes.js";
 import {PhasePlanReviewStore} from "./phase-plan-reviews.js";
 import {loadLocalPhasePlanReviewSource} from "./phase-plan-source.js";
 import {loadGitHubPhasePlanReviewSource} from "./github-phase-plan-source.js";
+import {loadGitHubPhaseResultReader,type GitHubPhaseResultReader} from "./github-phase-result-source.js";
 import {WordingReviewStore} from "./wording-reviews.js";
 import {loadLocalWordingReviewSource} from "./wording-review-source.js";
 
@@ -28,10 +29,11 @@ export async function main(): Promise<void> {
   const phaseSources = [...(config.phase_plan_review_files ?? []).map(file => ({ file, load: loadLocalPhasePlanReviewSource })),
     ...(config.github_phase_plan_review_files ?? []).map(file => ({ file, load: loadGitHubPhasePlanReviewSource }))];
   const phasePlans = phaseSources.length ? new PhasePlanReviewStore(store.pool) : undefined;
+  const phaseResults = new Map<string,GitHubPhaseResultReader>();
   const wordingReviews = config.wording_review_files?.length ? new WordingReviewStore(store.pool) : undefined;
   const origin = `http://127.0.0.1:${config.port}`;
   const app = createReviewServer(store,{origin,identities:config.identities,workflow,...(repairs?{repairs,repairResults}:{}),
-    ...(phasePlans?{phasePlans}:{}),...(wordingReviews?{wordingReviews}:{})});
+    ...(phasePlans?{phasePlans,phaseResults}:{}),...(wordingReviews?{wordingReviews}:{})});
   try {
     await store.migrate();
     await workflow.migrate();
@@ -50,7 +52,8 @@ export async function main(): Promise<void> {
         const source=await load(file);
         if(!config.identities.some(({actor})=>actor.role==="QA"&&actor.tenant_id===source.tenant_id&&actor.id===source.reviewer_actor_id))
           throw new Error("PHASE_PLAN_REVIEW_QA_REQUIRED");
-        await phasePlans.install(source);
+        const id=await phasePlans.install(source);
+        if(load===loadGitHubPhasePlanReviewSource)phaseResults.set(id,await loadGitHubPhaseResultReader(file,source));
       }
     }
     if(wordingReviews) {

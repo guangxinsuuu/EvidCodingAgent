@@ -9,11 +9,13 @@ import type {RepairApprovalStore} from "./repair-approvals.js";
 import {registerRepairReviewRoutes,type RepairResultReader} from "./repair-review-routes.js";
 import type {PhasePlanReviewStore} from "./phase-plan-reviews.js";
 import {registerPhasePlanReviewRoutes} from "./phase-plan-review-routes.js";
+import type {GitHubPhaseResultReader} from "./github-phase-result-source.js";
 import type {WordingReviewStore} from "./wording-reviews.js";
 import {registerWordingReviewRoutes} from "./wording-review-routes.js";
 
 export interface WebOptions {
   origin:string;identities:LocalIdentity[];assets?:URL;workflow?:WorkflowStore;repairs?:RepairApprovalStore;phasePlans?:PhasePlanReviewStore;
+  phaseResults?:ReadonlyMap<string,GitHubPhaseResultReader>;
   wordingReviews?:WordingReviewStore;
   repairResults?:ReadonlyMap<string,RepairResultReader>;
 }
@@ -88,7 +90,7 @@ export function createReviewServer(store: ReviewStore, options: WebOptions): Fas
   registerReviewRoutes(app, store);
   if (options.workflow) registerWorkflowRoutes(app, options.workflow);
   if (options.repairs) registerRepairReviewRoutes(app,options.repairs,options.repairResults);
-  if (options.phasePlans) registerPhasePlanReviewRoutes(app,options.phasePlans);
+  if (options.phasePlans) registerPhasePlanReviewRoutes(app,options.phasePlans,options.phaseResults);
   if (options.wordingReviews) registerWordingReviewRoutes(app,options.wordingReviews);
   app.setErrorHandler((error, _request, reply) => {
     const status = typeof (error as { statusCode?: unknown }).statusCode === "number" ? (error as { statusCode: number }).statusCode : 500;

@@ -30,7 +30,13 @@ test("QA 只决定当前绑定的阶段草案，原提交幂等且来源中断�
       async readCurrent(){if(!available)throw new Error("SOURCE_UNAVAILABLE");return makeDraft();}};
     const first=makeDraft(),id=await plans.install(source);
     const origin="http://127.0.0.1:4197",path="/api/v1/phase-plan-reviews/"+id;
-    const app=createReviewServer(ledger,{origin,identities,phasePlans:plans});
+    let resultReads=0;
+    const scopedResult={review_run_id:runId,candidate:{qa_status:"FAIL",assertion_satisfied:false}};
+    const app=createReviewServer(ledger,{origin,identities,phasePlans:plans,phaseResults:new Map([[id,async draft=>{
+      resultReads++;
+      assert.equal(draft.binding_digest,first.binding_digest);
+      return scopedResult;
+    }]])});
     t.after(async()=>{
       await app.close();
       await ledger.pool.query("DELETE FROM egap_phase_plan_review.commands WHERE review_id=$1",[id]);
@@ -47,9 +53,17 @@ test("QA 只决定当前绑定的阶段草案，原提交幂等且来源中断�
         cookie:String(response.headers["set-cookie"]).split(";")[0]!};
     }
     const mine=await login(0),other=await login(1),wrongRole=await login(2);
-    for(const headers of [other,wrongRole])assert.equal((await app.inject({url:path,headers})).statusCode,404);
+    for(const headers of [other,wrongRole]) {
+      assert.equal((await app.inject({url:path,headers})).statusCode,404);
+      assert.equal((await app.inject({url:path+"/native-result",headers})).statusCode,404);
+    }
     const view=await app.inject({url:path,headers:mine});
     assert.equal(view.json().draft.status,"BOUND_PHASE_DRAFT_AWAITING_QA");
+    assert.equal(view.json().native_result_enabled,true);
+    assert.equal(resultReads,0,"默认计划浏览和无权访问均不调用独立结果端口");
+    assert.equal((await app.inject({url:path+"/native-result?permit=other",headers:mine})).statusCode,400);
+    assert.deepEqual((await app.inject({url:path+"/native-result",headers:mine})).json(),{result:scopedResult});
+    assert.equal(resultReads,1);
     const body={command_id:randomUUID(),binding_digest:first.binding_digest,decision:"APPROVE_FOR_ADMISSION",reason:"观察仅涉及新 Job 分配"};
     const submit=(payload:Json)=>app.inject({method:"POST",url:path+"/decision",headers:mine,payload});
     assert.equal((await submit({...body,binding_digest:"0".repeat(64)})).json().error_code,"PHASE_PLAN_REVIEW_BINDING_CONFLICT");
@@ -65,6 +79,8 @@ test("QA 只决定当前绑定的阶段草案，原提交幂等且来源中断�
     assert.equal(acceptedOrigin.execution_authorized,false);
     assert.equal((await submit({...body,reason:"另一份内容"})).json().error_code,"PHASE_PLAN_REVIEW_COMMAND_CONFLICT");
     available=false;
+    assert.equal((await app.inject({url:path+"/native-result",headers:mine})).statusCode,409);
+    assert.equal(resultReads,1,"草案已过期时不能从当前计划入口回读历史结果");
     const restarted=new PhasePlanReviewStore(ledger.pool);
     assert.equal(await restarted.install(source),id);
     const stale=await restarted.view(id,qa);
