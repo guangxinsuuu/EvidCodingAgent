@@ -114,7 +114,7 @@ for(const protocol of [2,6] as const)test(`C1 状态诊断 v${protocol} 保留�
     baseline:{commit:"a".repeat(40),tree:"1".repeat(40)},repair_input:{commit:"b".repeat(40),tree:"2".repeat(40)},
     candidate:{commit:"c".repeat(40),tree:"3".repeat(40)}};
   const actionId=randomUUID(),action={operation:saas?"post_claim_usage.reevaluate":"ml.abandon",action_id:actionId,
-    status:"UNKNOWN",original:"UNAVAILABLE"};
+    status:"UNKNOWN",original:"UNAVAILABLE",...(saas?{pool:"product_requests"}:{})};
   const baselineStatus={candidate_sha:binding.baseline.commit,qa:{status:"NOT_STARTED"},
     ...(saas?{scenarios:{post_claim_usage:[],late_usage:[]},unsettled:[]}:{})};
   const candidateStatus={candidate_sha:binding.candidate.commit,qa:{status:"NOT_STARTED"},
@@ -145,6 +145,9 @@ for(const protocol of [2,6] as const)test(`C1 状态诊断 v${protocol} 保留�
     material_ref:selected.material_ref,sha256:selected.sha256,start_line:1,end_line:selected.line_count};
   assert.deepEqual(JSON.parse((await reader.read(request)).content),candidateStatus);
   if(saas){
+    const projected=JSON.parse((await registry.snapshot(binding.review_run_id))[0]!.content);
+    assert.deepEqual(projected.native_execution_focus.open_actions,[{side:"candidate",
+      action_id:actionId,operation:action.operation,status:"UNKNOWN",evidence_needed:"ORIGINAL_PRODUCT_RESPONSE_AND_JOB_READBACK"}]);
     original.evidence.execution.unsettled_actions=[randomUUID()];
     await assert.rejects(registry.list(binding.review_run_id),/REPAIR_RECHECK_DIAGNOSTIC_ACTIONS_CHANGED/);
     original.evidence.execution.unsettled_actions=[actionId];

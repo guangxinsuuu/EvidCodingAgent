@@ -102,6 +102,13 @@ function matchesCommit(value:unknown,expected:CommitIdentity) {
   return record(value)&&value.commit===expected.commit&&value.tree===expected.tree;
 }
 type MaterialPart=[key:string,title:string,value:unknown];
+const actionEvidenceNeeded:Readonly<Record<string,string>>=Object.freeze({
+  product_requests:"ORIGINAL_PRODUCT_RESPONSE_AND_JOB_READBACK",
+  source_steps:"ORIGINAL_BILLING_SOURCE_RECEIPT",
+  observations:"ORIGINAL_OBSERVER_READ_RESULT",
+  qa_checks:"ORIGINAL_INDEPENDENT_QA_COMPLETION",
+  reconciliation:"ORIGINAL_READ_ONLY_RECONCILIATION_RECEIPT",
+});
 
 /** 真实 C1 即使与 B 树一致，也必须保留修复输入到 C1 的原始差异。 */
 function diffScope(evidence:Json,binding:Readonly<RepairRecheckEvidenceBinding>) {
@@ -131,6 +138,7 @@ function diagnosticParts(evidence:Json,binding:Readonly<RepairRecheckEvidenceBin
   const baseline=execution.sides.baseline,candidate=execution.sides.candidate;
   requireThat(record(baseline)&&baseline.candidate_sha===binding.baseline.commit&&record(candidate)&&
     candidate.candidate_sha===binding.candidate.commit,"REPAIR_RECHECK_DIAGNOSTIC_SIDE_MISMATCH");
+  let nativeFocus:Json|undefined;
   if(saas){
     requireThat(record(evidence.original_obligation)&&evidence.original_obligation.requirement_ref==="R6"&&
       evidence.original_obligation.obligation_ref==="R6:NEW_FACTS_NEW_ASSESSMENT"&&[baseline,candidate].every(side=>
@@ -141,11 +149,25 @@ function diagnosticParts(evidence:Json,binding:Readonly<RepairRecheckEvidenceBin
     requireThat(unsettled.every(row=>record(row)&&["DISPATCHED","UNKNOWN"].includes(String(row.status)))&&
       JSON.stringify(unsettled.map(row=>(row as Json).action_id))===JSON.stringify(execution.unsettled_actions),
       "REPAIR_RECHECK_DIAGNOSTIC_ACTIONS_CHANGED");
+    // 同一原始快照生成精简导航。模型拿到准确动作和需要的原件类型，不必在所有成功尝试中猜测。
+    const bySide={baseline,candidate};
+    const openActions=sides.flatMap(side=>(bySide[side].unsettled as Json[]).map(row=>{
+      const needed=typeof row.pool==="string"&&Object.hasOwn(actionEvidenceNeeded,row.pool)&&actionEvidenceNeeded[row.pool];
+      requireThat(needed&&typeof row.operation==="string"&&/^[A-Za-z0-9_.:-]{1,160}$/.test(row.operation),
+        "REPAIR_RECHECK_DIAGNOSTIC_ACTION_TYPE_INVALID");
+      return {side,action_id:row.action_id,operation:row.operation,status:row.status,evidence_needed:needed};
+    }));
+    const qa=sides.map(side=>{
+      const row=bySide[side].qa as Json;
+      return {side,status:row.status,original:row.original};
+    });
+    nativeFocus={open_actions:openActions,qa};
   }
   return [
     ["scope","当前 C1 复验诊断范围及实际差异",{baseline:binding.baseline,repair_input:binding.repair_input,candidate:binding.candidate,
       subject_digest:binding.subject_digest,obligation:evidence.original_obligation,...diffScope(evidence,binding),
       permit_state:execution.permit_state,unsettled_actions:execution.unsettled_actions,
+      ...(nativeFocus?{native_execution_focus:nativeFocus}:{}),
       business_verdict:"NOT_EVALUATED",final_eligible:false,release_authorized:false}],
     ["baseline-status","基线复验动作和 QA 确认状态",baseline],
     ["candidate-status","当前 C1 复验动作和 QA 确认状态",candidate],

@@ -11,7 +11,7 @@ import {isSaasAdmissionProfile,isSaasPhaseResultReviewProfile,phaseResultRequest
   validatePhaseResultParent,validateSaasAdmissionClosurePredecessor,
   type PhaseResultReviewBundle} from "./phase-result-source.js";
 import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,repairRecheckPrompt,repairRecheckDiagnosticPrompt,repairRecheckReadStatus,
-  repairRecheckDiagnosticRequestId,isRepairRecheckDiagnostic,
+  repairRecheckDiagnosticRequestId,isRepairRecheckDiagnostic,saasR6DiagnosticContextVersion,saasR6DiagnosticPrompt,
   type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { buildEvidenceResponse, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint } from "./evidence-profile.js";
@@ -136,6 +136,8 @@ export class Runtime {
       ...(config.repairRecheckSource?{repair_recheck_source:config.repairRecheckSource.identity,
         repair_recheck_read_transport:"MCP_REPAIR_RECHECK",repair_recheck_prompt_sha256:sha(repairRecheckPrompt),
         repair_recheck_diagnostic_prompt_sha256:sha(repairRecheckDiagnosticPrompt)}:{}),
+      ...(config.repairRecheckSource?.identity.protocol===6?{saas_r6_diagnostic_context:saasR6DiagnosticContextVersion,
+        saas_r6_diagnostic_prompt_sha256:sha(saasR6DiagnosticPrompt)}:{}),
       ...(config.repairRecheckIntake?{repair_recheck_intake:config.repairRecheckIntake,repair_recheck_context:repairRecheckContextVersion}:{}),
       ...(config.repairRecheckClosure?{repair_recheck_closure:config.repairRecheckClosure}:{}),
       capability_contract_sha256: capabilityContractDigest,
@@ -182,7 +184,8 @@ export class Runtime {
     }
     if(bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.repair_recheck_source) {
       requireThat(bundle.repair_recheck_source.review_run_id===id&&this.project?.profile.repository.kind==="LOCAL_REGISTERED_GIT"&&
-        this.config.reviewPlanningMode!=="DIRECT_DRAFT","REPAIR_RECHECK_RUN_IDENTITY_MISMATCH",400);
+        this.config.reviewPlanningMode!=="DIRECT_DRAFT"&&(bundle.repair_recheck_source.schema_version!==6||
+          this.config.repairRecheckSource?.identity.protocol===6),"REPAIR_RECHECK_RUN_IDENTITY_MISMATCH",400);
     }
     if (bundle.task_mode === "RELEASE_VERIFICATION") {
       const declaredProduct = bundle.product_binding?.product_id;
@@ -675,7 +678,8 @@ export class Runtime {
       const request = { model: this.config.model.name, stream: false, format: modelBodySchema(row.bundle, s),
         options: { temperature: 0, seed: this.config.model.seed ?? 19, num_ctx: 16384, num_predict: this.config.model.maxOutputTokens },
         keep_alive: "5m", messages: [
-          { role: "system", content: recheck ? (isRepairRecheckDiagnostic(recheck.schema_version) ? repairRecheckDiagnosticPrompt : repairRecheckPrompt) :
+          { role: "system", content: recheck ? (recheck.schema_version===6?saasR6DiagnosticPrompt:
+            isRepairRecheckDiagnostic(recheck.schema_version)?repairRecheckDiagnosticPrompt:repairRecheckPrompt) :
             (row.bundle.task_mode === "EVIDENCE_REVIEW" ? evidenceProfilePrompt + "\n" + evidenceShapeHint() :
               row.bundle.schema_version === 2 ? (promptProjection?.text??reviewPrompt) : this.config.plannerPrompt + "\n" + modelShapeHint()) },
           { role: "user", content: JSON.stringify({ context_view: modelView,

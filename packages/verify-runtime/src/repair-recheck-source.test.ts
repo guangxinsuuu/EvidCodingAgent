@@ -6,6 +6,7 @@ import {projectRepairRecheckContext,repairRecheckContextVersion} from "./decisio
 import {installedBusinessPack,ProjectReviewAdmission} from "./registered-review.js";
 import {allowedReviewActions} from "./review-profile.js";
 import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,repairRecheckDiagnosticRequestId,repairRecheckReadStatus,
+  expandSaasDiagnosticDecision,saasDiagnosticModelSchema,saasR6DiagnosticContextVersion,
   type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
 import {Runtime} from "./runtime.js";
 import {digest,sha,validateBundle,type Json,type Material,type ReleaseBundle,type RunState} from "./types.js";
@@ -160,6 +161,45 @@ test("C1 结算上下文保留完整原件、差异和失败回执，仍有调�
   assert.equal("capability_catalog" in projected.view,false);
 });
 
+test("客服诊断只在读齐当前 C1 原件后出示原动作；完整证据留在运行时",()=>{
+  const {bundle,state}=scope("R6",true),source=bundle.repair_recheck_source,material=bundle.materials[0]!;
+  const focus={open_actions:[{side:"candidate",action_id:randomUUID(),operation:"late_usage.receive",status:"UNKNOWN",
+    evidence_needed:"ORIGINAL_BILLING_SOURCE_RECEIPT"}],qa:[{side:"candidate",status:"NOT_STARTED",original:"UNAVAILABLE"}]};
+  material.content=JSON.stringify({subject_digest:source.subject_digest,permit_state:"ACTIVE",business_verdict:"NOT_EVALUATED",
+    native_execution_focus:focus});
+  material.sha256=sha(material.content);
+  source.materials[0]!.sha256=material.sha256;
+  validateBundle(bundle);
+  state.read_receipts=bundle.materials.slice(0,2).map(m=>receipt(m,1,m.content.split("\n").length));
+  assert.equal(repairRecheckReadStatus(bundle,state).execution_diagnostic,undefined);
+  assert.equal(saasDiagnosticModelSchema(bundle,state),undefined);
+  state.read_receipts.push(receipt(bundle.materials[2]!,1,3));
+  const status=repairRecheckReadStatus(bundle,state);
+  assert.deepEqual(status.execution_diagnostic,{scope_material_ref:material.material_ref,permit_state:"ACTIVE",open_action_count:1,...focus});
+  assert.equal(status.business_verdict,"NOT_EVALUATED");
+  const context=projectRepairRecheckContext({allowed_actions:["STOP"],candidate_recheck:{candidate_sha:bundle.candidate_sha},
+    repair_recheck_read_status:status,read_receipts:state.read_receipts,unused:"z".repeat(10000)})!;
+  assert.equal(context.receipt.version,saasR6DiagnosticContextVersion);
+  assert.deepEqual(context.view.execution_diagnostic,status.execution_diagnostic);
+  assert.ok((context.view.read_receipts as Json[]).every(row=>!Object.hasOwn(row,"content")));
+  assert.ok(state.read_receipts.every(row=>typeof row.content==="string"));
+  const action=focus.open_actions[0]!;
+  const schema=saasDiagnosticModelSchema(bundle,state)!;
+  assert.deepEqual((schema.properties as Json).original_action_id,{enum:[action.action_id]});
+  const proposal={action_kind:"STOP",original_action_id:action.action_id,unresolved_question:"收到原用量凭证了吗？",
+    evidence_request:"只查同一许可和操作键在计费源留下的接收回执。",
+    if_original_is_confirmed:"对账原动作并保留独立 QA 缺项。",
+    if_original_is_missing:"保持 UNKNOWN，保留待查回执。"};
+  const expanded=expandSaasDiagnosticDecision(proposal,bundle,state)!;
+  assert.deepEqual(expanded.evidence_refs,[material.material_ref]);
+  assert.match(String((expanded.payload as Json).reason),new RegExp(action.action_id+".*UNKNOWN"));
+  assert.equal((expanded.decision_frame as Json).selected_question_id,action.action_id);
+  assert.throws(()=>expandSaasDiagnosticDecision({...proposal,original_action_id:randomUUID()},bundle,state),
+    /SAAS_RECHECK_DIAGNOSTIC_PROPOSAL_INVALID/);
+  assert.throws(()=>expandSaasDiagnosticDecision({...proposal,expected_information:"replace official status"},bundle,state),
+    /SAAS_RECHECK_DIAGNOSTIC_PROPOSAL_INVALID/);
+});
+
 const databaseUrl=process.env.EGAP_VERIFY_TEST_DATABASE_URL;
 for(const scenario of ["complete","unknown","budget","native-closure","saas-r6-closure","saas-r6-diagnostic"] as const)test("PG 原件入库先于 C1 审查: "+scenario,
   {skip:!databaseUrl,timeout:15_000},async t=>{
@@ -199,7 +239,7 @@ for(const scenario of ["complete","unknown","budget","native-closure","saas-r6-c
     const runtime=new Runtime({databaseUrl:databaseUrl!,registeredProject:project.profile,plannerPrompt:"fixture",
       model:{name:"unused",endpoint:"http://127.0.0.1:9",digest:sha("unused"),timeoutMs:1000,maxOutputTokens:128},
       repairRecheckIntake:"BOUND_ORIGINALS_V1",...(native?{repairRecheckClosure:"SCOPED_NATIVE_QA_V1" as const}:{}),
-      repairRecheckSource:{identity:{fixture:true},async authorize(){return {fixture:true};},
+      repairRecheckSource:{identity:{fixture:true,...(diagnostic?{protocol:6}:{})},async authorize(){return {fixture:true};},
         async read(request){
           calls.push(request.operation_id);
           if(scenario==="unknown")throw new Error("FIXTURE_SOCKET_CLOSED");

@@ -19,7 +19,7 @@ UNSETTLED = {"DISPATCHED", "UNKNOWN"}
 def action_ref(row):
     """只输出动作身份及账本状态。账本 COMPLETED 只说明该步已结算。"""
     return {"action_id": str(row["id"]), "operation": row["operation_key"], "status": row["status"],
-            "was_unknown": row["unknown_receipt"] is not None}
+            "pool": row["pool"], "was_unknown": row["unknown_receipt"] is not None}
 
 
 def phase_stage(key, descriptor, row, expected, groups):

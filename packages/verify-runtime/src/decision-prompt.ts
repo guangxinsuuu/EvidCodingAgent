@@ -1,6 +1,7 @@
 import {projectReevaluationAdmission} from "./business-packs/saas-reevaluation-admission-evidence.js";
 import {sha,type Json} from "./types.js";
 import {modelActionEncoding,capabilityGapModelName,capabilityGapLedgerName,runtimeActionName} from "./model-action-names.js";
+import {saasR6DiagnosticContextVersion} from "./repair-recheck-source.js";
 
 interface PromptScope {
   actions:ReadonlySet<string>; mode:string|null; selected:boolean; tables:boolean; recall:boolean; invocation:boolean;
@@ -186,15 +187,21 @@ export function projectRepairRecheckContext(view:Json) {
   const {allowed_actions:actions,repair_recheck_read_status:status,candidate_recheck:scope,read_receipts:reads}=view;
   if(!Array.isArray(actions)||actions.length!==1||actions[0]!=="STOP"||
     (status as Json|undefined)?.status!=="REPAIR_RECHECK_READ_COMPLETE"||!scope||!Array.isArray(reads))return null;
-  const projected={model_context_projection:repairRecheckContextVersion,task:view.task,candidate_recheck:scope,
-    repair_recheck_read_status:status,allowed_actions:actions,requirement_refs:view.requirement_refs,
-    known_gaps:view.known_gaps,changes:view.changes,read_receipts:reads,allowed_evidence_refs:view.allowed_evidence_refs,
+  const {execution_diagnostic:diagnostic,...readStatus}=status as Json;
+  const version=diagnostic?saasR6DiagnosticContextVersion:repairRecheckContextVersion;
+  // 原件都留在 Runtime 账本。C1 的在途问题已有结构化指向，精简发送视图只需原件引用。
+  const receiptContext=diagnostic?reads.map(({receipt_ref,material_ref,start_line,end_line,status})=>
+    ({receipt_ref,material_ref,start_line,end_line,status})):reads;
+  const projected={model_context_projection:version,task:view.task,candidate_recheck:scope,
+    repair_recheck_read_status:readStatus,allowed_actions:actions,requirement_refs:view.requirement_refs,
+    ...(diagnostic?{execution_diagnostic:diagnostic}:{}),
+    known_gaps:view.known_gaps,changes:view.changes,read_receipts:receiptContext,allowed_evidence_refs:view.allowed_evidence_refs,
     latest_feedback:view.latest_feedback,current_candidate_coverage:view.current_candidate_coverage,
     final_eligibility:view.final_eligibility};
   const fullBytes=Buffer.byteLength(JSON.stringify(view)),projectedBytes=Buffer.byteLength(JSON.stringify(projected));
   if(projectedBytes>=fullBytes)return null;
-  return {view:projected,receipt:{version:repairRecheckContextVersion,full_bytes:fullBytes,projected_bytes:projectedBytes,
-    recheck_originals_retained:true}};
+  return {view:projected,receipt:{version,full_bytes:fullBytes,projected_bytes:projectedBytes,
+    recheck_originals_retained:!diagnostic,...(diagnostic?{diagnostic_status_refs_retained:true}:{})}};
 }
 
 /** 给模型保留可提交的精确 basis 及双侧 QA 身份。大体积原完成回执仍按材料/READ 引用回看。 */

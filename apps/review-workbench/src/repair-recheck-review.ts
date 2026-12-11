@@ -84,7 +84,8 @@ export class McpRepairRecheckSource implements RepairRecheckSourcePort {
   constructor(private readonly registry:RegisteredRepairRecheckEvidence,private readonly reader:McpRepairRecheckReader,
     task:RepairRecheckReviewBundle) {
     this.taskDigest=digest(task);
-    this.identity={kind:"LOCAL_REPAIR_RECHECK_MCP",binding_digest:digest(task.repair_recheck_source),task_digest:this.taskDigest};
+    this.identity={kind:"LOCAL_REPAIR_RECHECK_MCP",binding_digest:digest(task.repair_recheck_source),task_digest:this.taskDigest,
+      ...(task.repair_recheck_source.schema_version===6?{protocol:6}:{})};
   }
   async authorize(bundle:RepairRecheckReviewBundle) {
     requireThat(digest(bundle)===this.taskDigest,"REPAIR_RECHECK_AUTHORIZATION_TASK_MISMATCH");

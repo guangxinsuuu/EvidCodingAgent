@@ -8,7 +8,7 @@ import { sourceInvestigation } from "./source-investigation.js";
 import { admissionControlForecast, admissionForecastFields, primaryAdmissionEffect, uniqueAdmissionContrast } from "./business-packs/saas-support-admission-effect.js";
 import { investigationReadingFocus, investigationReadCatalog, modelReadWindows } from "./investigation-reading.js";
 import {phaseResultReadStatus,saasAdmissionClosureProfile,saasWordingReviewProfile} from "./phase-result-source.js";
-import {repairRecheckReadStatus} from "./repair-recheck-source.js";
+import {expandSaasDiagnosticDecision,repairRecheckReadStatus,saasDiagnosticModelSchema} from "./repair-recheck-source.js";
 import {assessPhaseFinding} from "./phase-finding.js";
 import {modelActionEncoding,modelActionName,expandModelActionNames,capabilityGapModelName,capabilityGapLedgerName} from "./model-action-names.js";
 import {canDeclareCapabilityGap,capabilityGapModelSchema} from "./capability-gap.js";
@@ -504,6 +504,8 @@ function outputValueSchema(output: Json): Json {
 }
 
 export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, grounded: readonly string[] = []): Json {
+  const diagnostic=saasDiagnosticModelSchema(bundle,state);
+  if(diagnostic)return diagnostic;
   const schema = structuredClone(reviewDecisionProposalSchema) as Json;
   const props = schema.properties as Json;
   const identity = ["schema_version", "proposal_id", "based_on_decision_revision", "candidate_epoch", "context_view_ref"];
@@ -769,6 +771,8 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
  * 执行结果和独立断言仍由各自的受信校验提供。HTTP 提案照常经过共享协议与准入检查。
  */
 export function expandReviewModelBody(body: Json, bundle?: ReleaseBundle, state?: RunState, grounded:readonly string[]=[]): Json {
+  const diagnostic=bundle&&state?expandSaasDiagnosticDecision(body,bundle,state):undefined;
+  if(diagnostic)return diagnostic;
   if(state&&capabilityFirst(state))body=expandModelActionNames(body);
   if (state && capabilityFirst(state)) body = {...body,
     ...(!("hypothesis_updates" in body) && ["SELECT_CAPABILITY","PLAN_DRAFT","ACCEPT_PLAN","REOPEN_PLANNING","NOVEL_CHECK","REPORT_FINDING"].includes(String(body.action_kind)) ? {hypothesis_updates:[]} : {}),

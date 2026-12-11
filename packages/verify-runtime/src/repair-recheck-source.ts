@@ -41,6 +41,11 @@ Inspect the current receipts for the scoped comparison and both side status reco
 Identify the earliest unresolved operation, its action ID, and evidence still needed for reconciliation. Missing originals or unstarted QA leave the business result open. A historical C0 failure is not a C1 verdict.
 STOP records the bounded diagnostic and remaining gap. No new execution, candidate coverage, repair or release authority comes from this review.`;
 
+export const saasR6DiagnosticContextVersion="BOUND_SAAS_R6_EXECUTION_DIAGNOSTIC_V2";
+export const saasR6DiagnosticPrompt=`Review the current C1 execution original for R6. If READ is offered, read the exact remaining original window.
+When execution_diagnostic.open_actions is present, select one original_action_id and state the unresolved question, useful original readback, and two conditional implications. Use brief statements. The Runtime attaches the recorded status, stage and verified evidence reference.
+UNKNOWN records an unconfirmed outcome. DISPATCHED records an in-flight operation. A downstream QA gap has its own status. Explain which receipt for the selected action is still needed. Keep C1 undetermined until independent QA is available.`;
+
 /** 一次未知状态的诊断不占用将来独立 QA 结算的审查修订。两类后继都核对同一原 Finding。 */
 export function repairRecheckDiagnosticRequestId(originalRequestId:string,permitId:string):string {
   return "review:recheck-diagnostic:"+digest({original_request_id:originalRequestId,permit_id:permitId});
@@ -109,11 +114,74 @@ export function repairRecheckReadStatus(bundle:ReleaseBundle,state:RunState):Jso
     return !material||end<material.content.split("\n").length;
   }).map(entry=>entry.material_ref);
   const diagnostic=isRepairRecheckDiagnostic(source.schema_version);
+  const focus=source.schema_version===6&&!unread.length?saasExecutionFocus(bundle,source):undefined;
   return {status:unread.length?"REPAIR_RECHECK_READ_REQUIRED":"REPAIR_RECHECK_READ_COMPLETE",unread_material_refs:unread,
     ...(diagnostic?{purpose:"EXECUTION_DIAGNOSTIC",business_verdict:"NOT_EVALUATED"}:{}),
+    ...(focus?{execution_diagnostic:focus}:{}),
     ...(!diagnostic&&source.schema_version>=3?{purpose:"CURRENT_CANDIDATE_RECHECK",
       ...(!unread.length?liveRepairQaVerdict(bundle,source):{business_verdict:"NOT_EVALUATED"})}:{}),
     current_candidate_coverage:[],final_eligible:false};
+}
+
+/** 从本 Run 已读齐的原生状态范围取有界诊断线索。后续业务裁决仍由正式 QA 提供。 */
+interface SaasOpenAction {
+  side:"baseline"|"candidate";action_id:string;operation:string;status:"UNKNOWN"|"DISPATCHED";evidence_needed:string;
+}
+interface SaasExecutionFocus {scope_material_ref:string;open_actions:SaasOpenAction[]}
+
+function saasExecutionFocus(bundle:ReleaseBundle,source:RepairRecheckSourceBinding):Json|undefined {
+  const entry=source.materials[0]!;
+  const material=bundle.materials.find(row=>row.material_ref===entry.material_ref&&row.sha256===entry.sha256);
+  try {
+    const scope:unknown=material&&JSON.parse(material.content);
+    if(!record(scope)||scope.subject_digest!==source.subject_digest||scope.business_verdict!=="NOT_EVALUATED"||
+      !record(scope.native_execution_focus))return;
+    const {open_actions:actions,qa}=scope.native_execution_focus;
+    if(Array.isArray(actions)&&actions.length>0&&Array.isArray(qa)&&actions.every(action=>record(action)&&
+      stringsMatch(uuid,[action.action_id])&&(action.side==="baseline"||action.side==="candidate")&&typeof action.operation==="string"&&
+      (action.status==="UNKNOWN"||action.status==="DISPATCHED")&&typeof action.evidence_needed==="string")) {
+      return {scope_material_ref:entry.material_ref,permit_state:scope.permit_state,open_action_count:actions.length,
+        open_actions:actions.slice(0,8),qa};
+    }
+  } catch { /* 保留完整读回执，由 Graph 按原件说明缺项。 */ }
+}
+
+const diagnosticText=["unresolved_question","evidence_request","if_original_is_confirmed","if_original_is_missing"] as const;
+const diagnosticTextLimit=240;
+function currentSaasFocus(bundle:ReleaseBundle,state:RunState):SaasExecutionFocus|undefined {
+  if(bundle.repair_recheck_source?.schema_version===6)
+    return repairRecheckReadStatus(bundle,state).execution_diagnostic as SaasExecutionFocus|undefined;
+}
+
+/** 已读齐后只让模型选择准确原动作，并给出可区分结果的观察。固定引用和状态由 Runtime 补齐。 */
+export function saasDiagnosticModelSchema(bundle:ReleaseBundle,state:RunState):Json|undefined {
+  const focus=currentSaasFocus(bundle,state);
+  if(!focus)return;
+  const text={type:"string",minLength:1,maxLength:diagnosticTextLimit};
+  return {type:"object",additionalProperties:false,required:["action_kind","original_action_id",...diagnosticText],
+    properties:{action_kind:{const:"STOP"},unresolved_question:text,
+      original_action_id:{enum:focus.open_actions.map(action=>action.action_id)},evidence_request:text,
+      if_original_is_confirmed:text,if_original_is_missing:text}};
+}
+
+/** 生成端约束不被当作信任边界。向既有 STOP 协议扩展时，从当前原件重新解析所选动作。 */
+export function expandSaasDiagnosticDecision(body:Json,bundle:ReleaseBundle,state:RunState):Json|undefined {
+  const focus=currentSaasFocus(bundle,state);
+  if(!focus)return;
+  const action=focus.open_actions.find(row=>row.action_id===body.original_action_id);
+  requireThat(body.action_kind==="STOP"&&action&&Object.keys(body).length===diagnosticText.length+2&&
+    diagnosticText.every(key=>typeof body[key]==="string"&&body[key].trim().length>0&&body[key].length<=diagnosticTextLimit),
+    "SAAS_RECHECK_DIAGNOSTIC_PROPOSAL_INVALID",400);
+  const evidence=[focus.scope_material_ref];
+  const status=`${action.side} ${action.operation} (${action.action_id}) is ${action.status}. Original evidence needed: ${action.evidence_needed}.`;
+  return {action_kind:"STOP",requirement_refs:[bundle.repair_recheck_source!.requirement_ref],hypothesis_refs:[],
+    hypothesis_updates:[],evidence_refs:evidence,expected_information:body.evidence_request,rationale:status,
+    decision_frame:{unresolved_questions:[{id:action.action_id,question:body.unresolved_question,why_unresolved:status,evidence_refs:evidence}],
+      selected_question_id:action.action_id,outcome_branches:[
+        {observation:"The exact original receipt confirms the outcome.",implication:body.if_original_is_confirmed,next_action:"STOP"},
+        {observation:"The exact original receipt does not establish the outcome.",implication:body.if_original_is_missing,next_action:"STOP"},
+      ]},
+    payload:{reason:status}};
 }
 
 /** 四份当前原件读齐后，显示原 QA 的范围性结论。模型 STOP 只提供调查意见。 */
