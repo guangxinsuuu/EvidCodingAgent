@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -121,6 +122,72 @@ class PermitPostgresTests(unittest.TestCase):
             self.store.admit(different, actor_ref="lab:test", limits=self.limits, ttl_seconds=300)
         self.store.revoke(self.id, actor_ref="lab:test")
         self.assertEqual(self.store.admit(self.binding, actor_ref="lab:test", limits=self.limits, ttl_seconds=300)["status"], "REVOKED")
+
+    def replay_trial(self):
+        """只替换业务端口。两层事务与回执写盘均使用实际 PostgreSQL。"""
+        from psycopg import sql
+        from experiment_ledger import ExperimentLedger
+        from saas_r6_guarded_replay import GuardedPostReplay
+
+        directory = tempfile.TemporaryDirectory(prefix="r6-guarded-replay-")
+        self.addCleanup(directory.cleanup)
+        schema = "guarded_replay_test_" + uuid4().hex[:12]
+        ledger = ExperimentLedger(self.dsn, Path(directory.name), schema=schema)
+
+        def remove_schema():
+            with self.store.connect() as conn:
+                conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(schema)))
+
+        self.addCleanup(remove_schema)
+        phase = SimpleNamespace(ledger=ledger, experiment="fixture_candidate", args=object(), check_basis=Mock(),
+                                basis={"candidate": {"sut_commit": "d" * 40}}, permits=self.store, permit_id=self.id)
+        return GuardedPostReplay(phase, "1" * 64)
+
+    def test_guarded_post_replay_reuses_original_receipt_after_revocation(self):
+        from experiment_ledger import LedgerError
+
+        trial = self.replay_trial()
+        subject = {"original_request_sha256": "2" * 64, "j1": "fixture-job-1"}
+
+        def send(dispatch):
+            receipt = {"status": 202, "response": {"reused": True, "job_id": "fixture-job-1"}}
+            dispatch.record_sent(receipt)
+            return receipt
+
+        callback = Mock(side_effect=send)
+        stage = "late_usage.retry_after_reevaluation"
+        with patch("saas_r6_guarded_replay.bind_candidate"):
+            first = trial.step(stage, "REPLAY_ORIGINAL_REQUEST", "WRITE", subject, callback)
+            self.store.revoke(self.id, actor_ref="lab:test")
+            self.assertEqual(trial.step(stage, "REPLAY_ORIGINAL_REQUEST", "WRITE", subject, callback), first)
+            with self.assertRaisesRegex(LedgerError, "FAILED_NOT_SENT"):
+                trial.step("post_claim_usage.retry_after_reevaluation", "REPLAY_ORIGINAL_REQUEST", "WRITE", subject, callback)
+        callback.assert_called_once()
+        action = self.store.action(self.id, "fixture_candidate", "post-replay." + stage)
+        original = trial.ledger.get_operation(trial.identity, stage)
+        self.assertEqual(action["receipt"]["phase_operation_id"], original["operation_id"])
+        self.assertEqual(action["receipt"]["result_digest"], digest(first))
+        self.assertEqual(self.store.snapshot(self.id)["permit"]["used"]["product_requests"], 1)
+
+    def test_guarded_post_replay_unknown_never_dispatches_a_second_time(self):
+        from experiment_ledger import OperationUnknown
+
+        trial = self.replay_trial()
+        stage = "late_usage.retry_after_reevaluation"
+        subject = {"original_request_sha256": "3" * 64}
+        callback = Mock(side_effect=TimeoutError)
+        with patch("saas_r6_guarded_replay.bind_candidate"):
+            for _ in range(2):
+                with self.assertRaisesRegex(OperationUnknown, "RECONCILE_REQUIRED"):
+                    trial.step(stage, "REPLAY_ORIGINAL_REQUEST", "WRITE", subject, callback)
+            with self.assertRaisesRegex(PermitError, "STEP_UNKNOWN"):
+                trial.step(stage, "REPLAY_ORIGINAL_REQUEST", "READ", subject, callback)
+        callback.assert_called_once()
+        action = self.store.action(self.id, "fixture_candidate", "post-replay." + stage)
+        self.assertEqual(action["status"], "UNKNOWN")
+        self.assertEqual(action["unknown_receipt"]["trial_id"], trial.identity)
+        self.assertEqual(trial.ledger.get_operation(trial.identity, stage)["dispatch_count"], 1)
+        self.assertEqual(self.store.snapshot(self.id)["permit"]["used"]["product_requests"], 1)
 
     def test_github_recheck_cannot_replace_pair_or_refill_budget_for_same_candidate_run(self):
         from github_r6_repair_recheck import GitHubRepairRecheckPermits
