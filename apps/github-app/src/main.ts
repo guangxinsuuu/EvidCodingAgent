@@ -273,15 +273,16 @@ async function nativeR6Check(args: string[]) {
   try {
     values = parseArgs({ args: rest, strict: true, allowPositionals: false, options: {
       config: { type: "string" }, "pull-request": { type: "string" }, "result-config": { type: "string" },
-      "github-result-config": { type: "string" },
+      "github-result-config": { type: "string" }, "post-replay-config": { type: "string" },
       "approval-sha256": { type: "string" }, "webhook-url": { type: "string" }, delivery: { type: "string" },
     } }).values;
   } catch { throw usage(); }
   const { config: path, "pull-request": selector, "result-config": resultFile, "approval-sha256": approval,
-    "github-result-config": githubResultFile, "webhook-url": webhookUrl, delivery } = values;
+    "github-result-config": githubResultFile, "post-replay-config": replayFile, "webhook-url": webhookUrl, delivery } = values;
   const evidenceFile = githubResultFile ?? resultFile;
   if (!path || !selector || (readback ? evidenceFile !== undefined : !evidenceFile ||
       (githubResultFile !== undefined && resultFile !== undefined)) ||
+      (replayFile !== undefined && (!replayFile || readback || !githubResultFile)) ||
       (mode === "prepare" ? approval !== undefined : !approval || !/^[a-f0-9]{64}$/.test(approval))) throw usage();
   if (mode === "audit" ? !webhookUrl || !delivery || !/^[1-9][0-9]{0,19}$/.test(delivery) :
     webhookUrl !== undefined || delivery !== undefined) throw usage();
@@ -306,8 +307,10 @@ async function nativeR6Check(args: string[]) {
     const scratch = await mkdtemp(join(tmpdir(), "egap-r6-check-"));
     try {
       const { assembler } = await buildAssembler(config, filename, project, github, scratch);
+      // prepare 和 publish 都重读准确原件。reconcile/audit 只使用派发时冻结的身份与 Check 请求。
+      const replay = replayFile ? (await loadR6PostReplayReaders([resolve(replayFile)])).values().next().value : undefined;
       const evidence = await previewNativeR6Evidence(assembler, github, pullRequest,
-        () => readNativeR6Audit(resolve(evidenceFile!), githubResultFile ? "github" : "local"));
+        () => readNativeR6Audit(resolve(evidenceFile!), githubResultFile ? "github" : "local"), replay);
       const result = mode === "prepare" ? await checks.prepare(evidence) : await checks.publish(evidence, approval!);
       process.stdout.write(JSON.stringify(result) + "\n");
       if (mode === "publish" && !result.check_published) process.exitCode = 2;

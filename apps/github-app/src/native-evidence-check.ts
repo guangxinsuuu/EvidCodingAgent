@@ -23,6 +23,7 @@ interface CheckIntent {
   readonly access_generation: string;
   readonly delivery_id: string;
   readonly evidence_digest: string;
+  readonly post_replay_evidence_digest?: string;
   readonly check_name: typeof r6EvidenceCheckName;
   readonly conclusion: "action_required";
   readonly request: AdvisoryCheck;
@@ -74,10 +75,14 @@ export class GitHubNativeR6Checks {
       throw new GitHubAppError("GITHUB_NATIVE_R6_CURRENT_DELIVERY_REQUIRED", 409);
 
     const { baseline, candidate } = evidence.comparison;
+    const replay = evidence.post_reevaluation_replay;
     if (this.#workbenchOrigin && !evidence.repair_review_ref)
       throw new GitHubAppError("GITHUB_NATIVE_R6_WORKBENCH_REVIEW_UNBOUND", 409);
+    // 两条义务来自同一审批和候选。链接固定各自的摘要，页面按摘要核对读回内容。
     const details = this.#workbenchOrigin ? { details_url: `${this.#workbenchOrigin}/#/repairs/${evidence.repair_review_ref}` +
-      `/recheck/${candidate.commit}/${evidence.evidence_digest}` } : {};
+      `/recheck/${candidate.commit}/${evidence.evidence_digest}` +
+      (replay ? `/post-replay/${replay.evidence_sha256}` : "") } : {};
+    // 保留原派发身份。补充证据改变待批准的内容，但不能为同一受理证据再创建一条 Check。
     const operationSha = digest(["github-r6-evidence-check.v1", this.target, candidate.commit, evidence.evidence_digest]);
     const title = evidence.scoped_verdict === saasR6RecheckVerdict.preserved ?
       "Reevaluation admission preserved" : "Reevaluation admission needs review";
@@ -87,11 +92,16 @@ export class GitHubNativeR6Checks {
       `Scoped observation: \`${evidence.scoped_verdict}\`. Human review is required.`,
       `Baseline \`${baseline.commit}\` · Candidate \`${candidate.commit}\` · Target \`${source.target_commit}\`.`,
       `Rule SHA-256 \`${evidence.rule_sha256}\` · Evidence SHA-256 \`${evidence.evidence_digest}\`.`,
+      ...(replay ? [
+        `Post-reevaluation replay for \`${replay.obligation_ref}\`: \`${replay.status}\`.`,
+        `Observed replay job: ${replay.cases.map(row => `\`${row.case}=${row.returned_job}\``).join(" · ")}.`,
+        `Replay evidence SHA-256 \`${replay.evidence_sha256}\`.`,
+      ] : []),
       "Release authorization: none.",
     ].join("\n\n");
     const intent: CheckIntent = { target: this.target, profile_sha256: evidence.profile_sha256,
       snapshot_sha256: evidence.snapshot_sha256, access_generation: observed.generation, delivery_id: observed.delivery_id,
-      evidence_digest: evidence.evidence_digest,
+      evidence_digest: evidence.evidence_digest, ...(replay ? { post_replay_evidence_digest: replay.evidence_sha256 } : {}),
       check_name: r6EvidenceCheckName, conclusion: "action_required",
       request: { kind: "R6_EVIDENCE", external_id: `egap-r6-evidence:${operationSha}`, candidate_sha: candidate.commit,
         title: `R6 evidence for PR #${source.pull_request} · ${title}`, summary, ...details } };
@@ -125,6 +135,11 @@ export class GitHubNativeR6Checks {
         VALUES($1,$2,$3) ON CONFLICT(operation_sha256) DO NOTHING
       `, [operation, approval, intent]);
       if (inserted.rowCount === 1) return null;
+      const registered = (await client.query<{ approval_sha256: string }>(`
+        SELECT approval_sha256 FROM egap_github_app.r6_evidence_checks WHERE operation_sha256=$1
+      `, [operation])).rows[0];
+      if (registered?.approval_sha256 !== approval)
+        throw new GitHubAppError("GITHUB_NATIVE_R6_CHECK_SLOT_ALREADY_DISPATCHED", 409);
       return this.read(approval, client);
     });
     if (previous) return this.view(previous, "NOT_REQUESTED");
@@ -215,7 +230,9 @@ export class GitHubNativeR6Checks {
     return { status: row.state === "CONFIRMED" ? "GITHUB_R6_CHECK_CONFIRMED" : "GITHUB_R6_CHECK_RECEIPT_PENDING",
       dispatch_state: row.state, approval_sha256: row.approval_sha256, external_id: row.intent.request.external_id,
       check_id: row.check_id, check_name: row.intent.check_name, candidate_sha: row.intent.request.candidate_sha,
-      evidence_digest: row.intent.evidence_digest, remote_observation: remote, check_published: row.state === "CONFIRMED",
+      evidence_digest: row.intent.evidence_digest,
+      ...(row.intent.post_replay_evidence_digest ? { post_replay_evidence_digest: row.intent.post_replay_evidence_digest } : {}),
+      remote_observation: remote, check_published: row.state === "CONFIRMED",
       final_eligible: false, release_authorized: false } as const;
   }
 }

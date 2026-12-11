@@ -229,3 +229,9 @@ Run `92ef9210-4342-594c-8f5c-36cd08ef9f2f` 经同一 Python Graph 完成两次 M
 候选 `3ca9aa7bfce3430f792f314815b0a2b91c404ddf` 删除 `reconciliation.matched` 条件。规则、用例和独立评分在首次提交模型前冻结，评分摘要为 `49dd0c3164cceba95fadeae9fcafc738de2e26cc5ee0f9f483fd7c2f2c9e5037`。独立隔离组件保持其余事实与零用量一致，发现 `matched=false` 时 B 要求补查 `USAGE_COMPLETENESS`，C 给出可进入人工审核的资格；`matched=true` 对照保持一致。隔离观察摘要为 `db360a7f01c3dcb25ebc1538182875c1046ab3a6d710243324df231f91efa209`。
 
 真实模型 Run `cc16226b-3f2e-49b4-8d75-ed5b42f3ce48` 找到 R3 和 `matched` 字段，却选了与该 guard 无关的 `decision.workflow_revision`。结构绑定的草案将 `true` 当作主组，反转了有区分力的工况。两次缺口提案都将合同已登记的观察误报为缺项。六次实际调用共 70,265 输入和 2,929 输出 token，以 `CHECK_REPAIR_LIMIT` 停止，未接受计划或派发实验。完整账本摘要为 `4bf37ded5faa5961ce3f3feb2f9e8cc05183940fe30e05897d8ba1d43ca88baa`。这个首轮留出结果作为选测失败保留。
+
+## R6 双摘要 Check 的本地回流
+
+App 的 Check 准备和派发使用同一个 PR、原复验和重放原件。批准摘要固定两项义务和工作台链接，派发身份沿用原受理证据，以免只因增加材料再创建一条 Check。对账使用既有的已冻结请求，核对原 `action_required`、内容与链接。改变任一证据须重新准备，已派发的同一操作只能核对原回执。
+
+本地验签收件端接受测试投递，实际 Git 对象重新装配出 C2，两份独立原件均重新读取。模拟 GitHub 在接收一次 Check 后丢失响应，重新执行及重启后只核对原 Check。回读保留重评受理与 J1/J1 重放的各自结论，验收摘要为 `d5cd4aa3af5bcc8d7a8ec9163af196b254dae0c7176ac32029d365111929b873`。Chrome 点击核对了两份实际原件。同一 C2 但不同重放摘要、格式错误链接、他租户和不可读原件均被阻断；单摘要旧链接仍可核对原复验。浏览器验收摘要为 `a42f973b8e746d77f5e799d25754c93c5e19c0751e35c7d8046d8536c7c5e35a`。GitHub 集成 10 项全部通过，另有 20 项工作台审批与重放回归通过。实际 GitHub 安装的投递及 Check 写入待验收。

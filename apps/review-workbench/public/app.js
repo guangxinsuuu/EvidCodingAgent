@@ -256,9 +256,10 @@ async function renderRoute() {
   loading(main);
   try {
     if (kind === 'repairs' && state.session.repair_reviews_enabled) {
-      const expected = parts.length === 5 && parts[2] === 'recheck' && /^[a-f0-9]{64}$/.test(parts[1]) &&
+      const postReplay = parts.length === 7 && parts[5] === 'post-replay' && /^[a-f0-9]{64}$/.test(parts[6]) ? parts[6] : undefined;
+      const expected = (parts.length === 5 || postReplay) && parts[2] === 'recheck' && /^[a-f0-9]{64}$/.test(parts[1]) &&
         /^[a-f0-9]{40}$/.test(parts[3]) && /^[a-f0-9]{64}$/.test(parts[4]) ?
-        { candidate_sha: parts[3], evidence_digest: parts[4] } : undefined;
+        { candidate_sha: parts[3], evidence_digest: parts[4], replay_sha256: postReplay } : undefined;
       if (parts.length > 2 && !expected) {
         replaceContent(main, notice('无法识别此复验证据链接。', 'warn'));
         return;
@@ -548,7 +549,8 @@ function repairResultPanel(view, expected) {
   return panel('独立复验', '', [read, output]);
 }
 
-function r6PostReplayPanel(view) {
+/** PR 链接固定补充来源摘要。同候选的新试验结果只有从审批页主动选择时才展示。 */
+function r6PostReplayPanel(view, expected) {
   const output = el('div', {'aria-live': 'polite'});
   const read = button('核对重评后的原请求回执', async () => {
     read.disabled = true;
@@ -557,6 +559,11 @@ function r6PostReplayPanel(view) {
       // 页面只发审批 ID。服务端从登记的只读来源重建证据，查询不会重发客服请求。
       const result = await api(`/repair-approvals/${encodeURIComponent(view.approval_id)}/post-reevaluation-replay`,
         {timeoutMs: 18000});
+      if (expected?.replay_sha256 && (result.candidate_sha !== expected.candidate_sha ||
+          result.evidence_sha256 !== expected.replay_sha256)) {
+        output.replaceChildren(notice('PR Check 对应的重放候选或证据摘要已失配。', 'warn'));
+        return;
+      }
       const labels = {late_usage: '申请前发生的迟到用量', post_claim_usage: '申请后发生的用量'};
       const jobs = {J1: '原申请 J1', J2: '重评 J2', UNRESOLVED: '未匹配到 J1 或 J2'};
       output.replaceChildren(
@@ -624,7 +631,8 @@ function renderRepairReview(main, view, expected) {
   panel('失败依据与复验要求', '', [technicalDetails('原 Finding 与观察', brief.finding),
     technicalDetails('独立复验绑定', brief.recheck)]),
   ...(view.recheck_view_available ? [repairResultPanel(view, expected)] : []),
-  ...(view.r6_post_replay_available ? [r6PostReplayPanel(view)] : []),
+  ...(view.r6_post_replay_available && (!expected || expected.replay_sha256) ? [r6PostReplayPanel(view, expected)] :
+    expected?.replay_sha256 ? [notice('此审批暂缺 PR Check 对应的重放证据。', 'warn')] : []),
   panel('人员决定', '', [factList([['历史决定', decision], ['撤销', revoked ? date(revoked.recorded_at) : '未撤销'],
     ...(reviewed.continuation_of ? [['原修复审查', el('code', {}, reviewed.continuation_of)]] : []),
     ['执行', effect], ...(result?.candidate_commit ? [[`新候选 ${outputLabel}`, el('code', {}, result.candidate_commit)]] : []),
