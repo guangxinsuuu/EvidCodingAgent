@@ -41,9 +41,10 @@ Inspect the current receipts for the scoped comparison and both side status reco
 Identify the earliest unresolved operation, its action ID, and evidence still needed for reconciliation. Missing originals or unstarted QA leave the business result open. A historical C0 failure is not a C1 verdict.
 STOP records the bounded diagnostic and remaining gap. No new execution, candidate coverage, repair or release authority comes from this review.`;
 
-export const saasR6DiagnosticContextVersion="BOUND_SAAS_R6_EXECUTION_DIAGNOSTIC_V2";
+export const saasR6DiagnosticContextVersion="BOUND_SAAS_R6_EXECUTION_DIAGNOSTIC_V3";
 export const saasR6DiagnosticPrompt=`Review the current C1 execution original for R6. If READ is offered, read the exact remaining original window.
 When execution_diagnostic.open_actions is present, select one original_action_id and state the unresolved question, useful original readback, and two conditional implications. Use brief statements. The Runtime attaches the recorded status, stage and verified evidence reference.
+Use the recorded comparison to identify which open action most affects the current question. A control gap matters when it prevents interpreting the main case. Keep other gaps open.
 UNKNOWN records an unconfirmed outcome. DISPATCHED records an in-flight operation. A downstream QA gap has its own status. Explain which receipt for the selected action is still needed. Keep C1 undetermined until independent QA is available.`;
 
 /** 一次未知状态的诊断不占用将来独立 QA 结算的审查修订。两类后继都核对同一原 Finding。 */
@@ -140,8 +141,14 @@ function saasExecutionFocus(bundle:ReleaseBundle,source:RepairRecheckSourceBindi
     if(Array.isArray(actions)&&actions.length>0&&Array.isArray(qa)&&actions.every(action=>record(action)&&
       stringsMatch(uuid,[action.action_id])&&(action.side==="baseline"||action.side==="candidate")&&typeof action.operation==="string"&&
       (action.status==="UNKNOWN"||action.status==="DISPATCHED")&&typeof action.evidence_needed==="string")) {
+      // 主组及对照来自原失败义务。模型可以改变调查优先级，不能重命名实验角色来支持结论。
+      const obligation=scope.obligation;
+      const comparison=record(obligation)&&obligation.obligation_ref===source.obligation_ref&&
+        ["late_usage","post_claim_usage"].includes(String(obligation.main_case))&&
+        ["late_usage","post_claim_usage"].includes(String(obligation.control_case))&&obligation.main_case!==obligation.control_case?
+        {main_case:obligation.main_case,control_case:obligation.control_case}:undefined;
       return {scope_material_ref:entry.material_ref,permit_state:scope.permit_state,open_action_count:actions.length,
-        open_actions:actions.slice(0,8),qa};
+        open_actions:actions.slice(0,8),qa,...(comparison?{comparison}:{})};
     }
   } catch { /* 保留完整读回执，由 Graph 按原件说明缺项。 */ }
 }

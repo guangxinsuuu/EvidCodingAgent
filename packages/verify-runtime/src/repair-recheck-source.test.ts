@@ -165,8 +165,9 @@ test("客服诊断只在读齐当前 C1 原件后出示原动作；完整证据�
   const {bundle,state}=scope("R6",true),source=bundle.repair_recheck_source,material=bundle.materials[0]!;
   const focus={open_actions:[{side:"candidate",action_id:randomUUID(),operation:"late_usage.receive",status:"UNKNOWN",
     evidence_needed:"ORIGINAL_BILLING_SOURCE_RECEIPT"}],qa:[{side:"candidate",status:"NOT_STARTED",original:"UNAVAILABLE"}]};
+  const comparison={main_case:"late_usage",control_case:"post_claim_usage"};
   material.content=JSON.stringify({subject_digest:source.subject_digest,permit_state:"ACTIVE",business_verdict:"NOT_EVALUATED",
-    native_execution_focus:focus});
+    obligation:{obligation_ref:source.obligation_ref,...comparison},native_execution_focus:focus});
   material.sha256=sha(material.content);
   source.materials[0]!.sha256=material.sha256;
   validateBundle(bundle);
@@ -175,7 +176,8 @@ test("客服诊断只在读齐当前 C1 原件后出示原动作；完整证据�
   assert.equal(saasDiagnosticModelSchema(bundle,state),undefined);
   state.read_receipts.push(receipt(bundle.materials[2]!,1,3));
   const status=repairRecheckReadStatus(bundle,state);
-  assert.deepEqual(status.execution_diagnostic,{scope_material_ref:material.material_ref,permit_state:"ACTIVE",open_action_count:1,...focus});
+  assert.deepEqual(status.execution_diagnostic,{scope_material_ref:material.material_ref,permit_state:"ACTIVE",open_action_count:1,
+    comparison,...focus});
   assert.equal(status.business_verdict,"NOT_EVALUATED");
   const context=projectRepairRecheckContext({allowed_actions:["STOP"],candidate_recheck:{candidate_sha:bundle.candidate_sha},
     repair_recheck_read_status:status,read_receipts:state.read_receipts,unused:"z".repeat(10000)})!;
