@@ -22,8 +22,9 @@ import { evidenceWorkbenchOrigin, GitHubNativeR6Checks } from "./native-evidence
 import { previewNativeR6Evidence, readNativeR6Audit } from "./native-evidence-preview.js";
 import { loadR6PostReplayReaders } from "../../review-workbench/dist/r6-post-replay-evidence.js";
 import { loadNativeReplayComparison } from "../../review-workbench/dist/native-replay-comparison-source.js";
+import { loadNativeReplayReviewSource } from "../../review-workbench/dist/native-replay-workbench.js";
 import { previewGitHubNativePhaseResult, readGitHubNativePhaseResult } from "./native-phase-result.js";
-import { previewGitHubReplayFinding } from "./native-replay-finding.js";
+import { previewGitHubReplayFinding, previewGitHubReplayRepairBrief } from "./native-replay-finding.js";
 import { previewGitHubReplayResult } from "./native-replay-preview.js";
 import { previewCurrentPhasePlan, readCurrentPhasePlanForQA } from "./phase-preview.js";
 import { createPhaseQAReader } from "./phase-qa-reader.js";
@@ -66,9 +67,11 @@ interface PhaseQAReaderGrantConfig {
   readonly token_file: string;
   readonly native_result?: { config_file: string; permit_id: string; permit_reader_dsn_file: string };
   readonly native_repair?: { token_file: string; finding_ref: string };
+  readonly native_replay_repair?: { token_file: string; finding_ref: string; review_config_file: string };
 }
 
 const scopedFindingRef = /^finding:[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const replayFindingRef = /^replay-finding:[a-f0-9]{64}$/;
 
 interface AppConfig {
   readonly app_id: string;
@@ -141,6 +144,11 @@ async function loadAppConfig(filename:string):Promise<AppConfig> {
       if (projects.length !== 1) return true;
       const result = grant.native_result;
       const repair = grant.native_repair;
+      const replay = grant.native_replay_repair;
+      if (replay !== undefined && (result || repair || projects[0]!.product_id !== "evid-support" ||
+          projects[0]!.post_reevaluation_planning !== true || !replay || Object.keys(replay).length !== 3 ||
+          [replay.token_file, replay.review_config_file].some(value => typeof value !== "string" || !value.trim()) ||
+          typeof replay.finding_ref !== "string" || !replayFindingRef.test(replay.finding_ref))) return true;
       if (repair !== undefined && (!result || !repair || Object.keys(repair).length !== 2 ||
           typeof repair.token_file !== "string" || !repair.token_file.trim() ||
           typeof repair.finding_ref !== "string" || !scopedFindingRef.test(repair.finding_ref))) return true;
@@ -702,7 +710,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         const readPlan = () => readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, grant.pull_request);
         const result = grant.native_result;
         const repair = grant.native_repair;
+        const replay = grant.native_replay_repair;
         const readFinding = createGitHubPhaseFindingReader(inbox, admission, assembler.scope);
+        const replayReview = replay && await loadNativeReplayReviewSource(configFile(replay.review_config_file));
         // 安装方登记一份固定许可。读取结果使用单独端点，草案字节与已封存的审批身份保持稳定。
         qaGrants.push({ token: await privateText(configFile(grant.token_file)), async readDraft() {
           return (await readPlan()).draft;
@@ -711,6 +721,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         ...(result && repair ? { repair: { token: await privateText(configFile(repair.token_file)),
           readBrief: () => previewGitHubRepairBrief(inbox, admission, assembler.scope, repair.finding_ref, readPlan,
             () => readGitHubNativePhaseResult(configFile(result.config_file), result.permit_id, configFile(result.permit_reader_dsn_file))) } } : {}),
+        ...(replay && replayReview ? { repair: { token: await privateText(configFile(replay.token_file)),
+          readBrief: () => previewGitHubReplayRepairBrief(inbox, admission.profileDigest, replay.finding_ref, readPlan,
+            replayReview.readForHandoff) } } : {}),
         async readAccess() {
           const before = await reviews.installationAccess(installation, repository);
           if (before.blocked) throw new GitHubAppError("GITHUB_QA_READER_ACCESS_DENIED", 403);

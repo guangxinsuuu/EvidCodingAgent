@@ -139,7 +139,7 @@ export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput,approv
   requireThat(candidate?.git_commit===bundle.candidate_sha&&typeof candidate.source_path==="string"&&
     candidate.source_path===diff[0]!.source_path&&candidate.path===changed?.path,"REPAIR_BRIEF_SOURCE_SCOPE_CHANGED");
   await input.assertInstallation();
-  const origin:{source_result_protocol?:"ml-lease-settlement-v1"|"ml-invalid-image-v1"|"saas-reevaluation-admission-v1";
+  const origin:{source_result_protocol?:"ml-lease-settlement-v1"|"ml-invalid-image-v1"|"saas-reevaluation-admission-v1"|"saas-post-reevaluation-replay-v1";
     settlement_witness_digest?:string;admission_witness_digest?:string}=
     settlement?{source_result_protocol:protocol,settlement_witness_digest:String(witness!.witness_digest)}:
       invalidImage?{source_result_protocol:protocol}:saas?{source_result_protocol:"saas-reevaluation-admission-v1",

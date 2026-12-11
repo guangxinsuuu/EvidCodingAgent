@@ -6,6 +6,7 @@ import {validateLocalRepairPolicy,type RepairApprovalStore} from "./repair-appro
 import type {RepairResultReader} from "./repair-review-routes.js";
 import {loadGitHubRepairRecheckReader} from "./github-repair-recheck-reader.js";
 import {loadGitHubRepairSource} from "./github-repair-source.js";
+import {loadGitHubReplayRepairSource} from "./github-replay-repair-source.js";
 import {loadGitHubR6FollowUpReview} from "./github-r6-followup-review.js";
 import {followUpComparisonRepairAdapter} from "./repair-scope-request.js";
 import {gitBaselineRestoreAdapter} from "./git-baseline-restore.js";
@@ -43,18 +44,21 @@ export async function installRepairReviews(store:RepairApprovalStore,entries:unk
       }
       continue;
     }
-    if(Object.hasOwn(raw,"github_repair_source_file")) {
-      const filename:unknown=raw.github_repair_source_file;
+    const githubReplay=Object.hasOwn(raw,"github_replay_repair_source_file");
+    if(githubReplay||Object.hasOwn(raw,"github_repair_source_file")) {
+      const filename:unknown=githubReplay?(raw as Record<string,unknown>).github_replay_repair_source_file:
+        (raw as Record<string,unknown>).github_repair_source_file;
       const hasResult=Object.hasOwn(raw,"github_recheck_result_file"),resultFile:unknown=raw.github_recheck_result_file;
       if(Object.keys(raw).length!==2+Number(hasResult)||typeof filename!=="string"||!filename.trim()||filename.length>1024||
-        hasResult&&(!resultReaders||typeof resultFile!=="string"||!resultFile.trim()||resultFile.length>1024))
+        hasResult&&(githubReplay||!resultReaders||typeof resultFile!=="string"||!resultFile.trim()||resultFile.length>1024))
         throw new Error("GITHUB_REPAIR_REVIEW_INSTALLATION_INVALID");
-      const source=await loadGitHubRepairSource(filename),policy=validateLocalRepairPolicy(raw.policy);
+      const source=githubReplay?await loadGitHubReplayRepairSource(filename):await loadGitHubRepairSource(filename);
+      const policy=validateLocalRepairPolicy(raw.policy);
       const results=typeof resultFile==="string"?await loadGitHubRepairRecheckReader(resultFile,1):undefined;
       // 源文件固定 PR 修复对象。运行配置单独从同租户登录身份里指定真正有决定权的源码负责人。
       if(!identities.some(({actor})=>actor.id===policy.approver_actor_id&&actor.tenant_id===source.tenant_id&&actor.role==="SOURCE"))
         throw new Error("REPAIR_APPROVER_NOT_REGISTERED");
-      const approvalId=await store.installGitHub(source,policy);
+      const approvalId=await (githubReplay?store.installGitHubReplay(source,policy):store.installGitHub(source,policy));
       if(results&&resultReaders) {
         if(resultReaders.has(approvalId))throw new Error("REPAIR_RECHECK_INSTALLATION_CONFLICT");
         resultReaders.set(approvalId,results);

@@ -58,4 +58,17 @@ export function buildSaasAdmissionRepairContext(bundle:ReleaseBundle,materialRef
     baseline:side("baseline"),candidate:side("candidate")};
 }
 
-export type ScopedRepairBehavior=ReturnType<typeof buildInvalidImageRepairContext>|ReturnType<typeof buildSaasAdmissionRepairContext>;
+export interface SaasReplayRepairBehavior {
+  kind: "READ_ONLY_SCOPED_R6_REPLAY_BEHAVIOR";
+  rule: { material_ref: string; sha256: string; excerpt: string };
+  baseline: readonly ReplayTimingCase[];
+  candidate: readonly ReplayTimingCase[];
+}
+interface ReplayTimingCase {
+  case: string;
+  before_reevaluation: boolean;
+  after_reevaluation: boolean;
+}
+
+export type ScopedRepairBehavior=ReturnType<typeof buildInvalidImageRepairContext>|ReturnType<typeof buildSaasAdmissionRepairContext>|
+  SaasReplayRepairBehavior;

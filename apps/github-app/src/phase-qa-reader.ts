@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { GitHubAppError } from "./errors.js";
 import type { previewGitHubNativePhaseResult } from "./native-phase-result.js";
-import type { previewGitHubRepairBrief } from "./phase-result-finding.js";
+import type { GitHubRepairBrief } from "../../review-workbench/src/github-repair-source.js";
 import type { readCurrentPhasePlanForQA } from "./phase-preview.js";
 
 type Draft = Awaited<ReturnType<typeof readCurrentPhasePlanForQA>>["draft"];
@@ -12,7 +12,7 @@ interface PhaseQAGrant {
   readDraft(): Promise<Draft>;
   readAccess(): Promise<SourceAccess>;
   readResult?(): ReturnType<typeof previewGitHubNativePhaseResult>;
-  repair?: { token: string; readBrief(): ReturnType<typeof previewGitHubRepairBrief> };
+  repair?: { token: string; readBrief(): Promise<GitHubRepairBrief> };
 }
 const tokenPattern = /^[0-9a-f]{64}$/;
 const tokenDigest = (value: string) => createHash("sha256").update(value).digest("hex");

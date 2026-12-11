@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { digest, saasPostReevaluationPlanning, validateBundle, type Json, type ReleaseBundle } from "@egap/verify-runtime/review-inputs";
+import type { GitHubReplayRepairBrief } from "../../review-workbench/src/github-replay-repair-source.js";
+import type { NativeReplayReviewHandoff } from "../../review-workbench/src/native-replay-workbench.js";
 import { GitHubAppError } from "./errors.js";
 import type { GitHubInbox } from "./inbox.js";
 import { withCurrentGitHubReplay, type BoundGitHubReplay } from "./native-replay-preview.js";
@@ -97,14 +99,73 @@ function assessReplayFinding({ current: { draft, summary }, original, view }: Bo
     finding_sha256: binding }, forecast_matched: view.forecast_matched } as const;
 }
 
-/** 通过已验计划的 bundle 摘要读取原冻结输入。调用方仍用实时 Reader 完成最终的 PR 复核。 */
+/** 通过已验计划的 bundle 摘要读取原冻结输入，不重新装配或写入 Runtime。 */
+async function readFindingBundle(inbox: Pick<GitHubInbox, "pool">, { current }: BoundGitHubReplay) {
+  const basis = current.draft.native_source.plan_basis;
+  const { rows: [saved] } = await inbox.pool.query<{ bundle: unknown }>(
+    "SELECT bundle FROM verify_runtime.runs WHERE id=$1 AND bundle_digest=$2", [basis.run_id, basis.bundle_digest]);
+  requireThat(saved, "GITHUB_R6_REPLAY_FINDING_BUNDLE_UNAVAILABLE");
+  return validateBundle(saved.bundle);
+}
+
+/** 操作员只读预览。调用方仍用实时 Reader 完成最终的 PR 复核。 */
 export function previewGitHubReplayFinding(inbox: Pick<GitHubInbox, "pool">, readPlan: Parameters<typeof withCurrentGitHubReplay>[0],
   readComparison: Parameters<typeof withCurrentGitHubReplay>[1]) {
-  return withCurrentGitHubReplay(readPlan, readComparison, async bound => {
-    const basis = bound.current.draft.native_source.plan_basis;
-    const { rows: [saved] } = await inbox.pool.query<{ bundle: unknown }>(
-      "SELECT bundle FROM verify_runtime.runs WHERE id=$1 AND bundle_digest=$2", [basis.run_id, basis.bundle_digest]);
-    requireThat(saved, "GITHUB_R6_REPLAY_FINDING_BUNDLE_UNAVAILABLE");
-    return assessReplayFinding(bound, validateBundle(saved.bundle));
+  return withCurrentGitHubReplay(readPlan, readComparison, async bound => assessReplayFinding(bound, await readFindingBundle(inbox, bound)));
+}
+
+/**
+ * 专用读凭据 → 独立 Finding 和同一 Graph 回执 → 源码负责人待审对象。只将必要的条款与业务
+ * 观察交给编码侧。Graph 用于证明材料确实回流，模型文字不进入 Finding 或修复权限。
+ */
+export function previewGitHubReplayRepairBrief(inbox: Pick<GitHubInbox, "pool">, profileDigest: string, findingRef: string,
+  readPlan: Parameters<typeof withCurrentGitHubReplay>[0], readReview: () => Promise<NativeReplayReviewHandoff>): Promise<GitHubReplayRepairBrief> {
+  return withCurrentGitHubReplay(readPlan, readReview, async (bound, handoff) => {
+    const bundle = await readFindingBundle(inbox, bound);
+    const output = assessReplayFinding(bound, bundle);
+    requireThat(output.status === "GITHUB_R6_REPLAY_FINDING_READY_FOR_REVIEW" &&
+      output.finding.ref === findingRef && output.finding.proposed_source_paths.length === 1,
+    "GITHUB_R6_REPLAY_REPAIR_FINDING_NOT_CURRENT");
+    const { finding } = output, { review } = handoff;
+    requireThat(review.parent_run_id === finding.parent_run_id && review.run_id !== finding.parent_run_id &&
+      review.readback_sha256 === finding.readback_sha256 &&
+      review.plan_binding_sha256 === finding.accepted_native_plan_sha256 &&
+      review.baseline.commit === finding.baseline.commit && review.candidate.commit === finding.candidate.commit &&
+      review.graph.status === "PROPOSED" && hash.test(handoff.review_bundle_sha256) && hash.test(profileDigest),
+    "GITHUB_R6_REPLAY_REPAIR_GRAPH_MISMATCH");
+    const rule = bundle.materials.find(row => row.material_ref === finding.assertion.source_material_ref);
+    requireThat(rule && rule.sha256 === finding.assertion.source_fragment_sha256 && Buffer.byteLength(rule.content) <= 4000);
+    const task = bound.current.draft.native_source.plan_basis.task;
+    const path = finding.proposed_source_paths[0]!;
+    const materials = [{ material_ref: rule.material_ref, sha256: rule.sha256 },
+      { material_ref: path.diff_material_ref, sha256: path.diff_sha256 }];
+    const body = {
+      schema_version: 1, kind: "PROPOSED_REPAIR_BRIEF", authority: "GITHUB_SCOPED_VERIFICATION",
+      github_origin: {
+        task, permit_id: finding.execution_permit_id, snapshot_sha256: finding.snapshot_sha256,
+        native_evidence_digest: finding.readback_sha256,
+        replay_review: { response_sha256: review.graph.response_sha256, mcp_read_ref: review.graph.mcp_read_ref },
+      },
+      project: { tenant_id: task.tenant_id, project_id: task.project_id, profile_digest: profileDigest, business_pack: task.business_pack },
+      source: { product_id: finding.product_id, repository: finding.repository,
+        baseline: task.comparison.baseline, candidate: task.comparison.candidate },
+      review_run_id: review.run_id, original_plan_run_id: finding.parent_run_id, review_bundle_digest: handoff.review_bundle_sha256,
+      finding: { ref: finding.ref, basis_ref: `finding-basis:${finding.finding_sha256}`, basis_digest: finding.finding_sha256,
+        requirement_ref: finding.requirement_ref, obligation_ref: finding.obligation_ref, root_cause: finding.root_cause,
+        observed: { baseline: { main: true, control: true }, candidate: { main: false, control: true } } },
+      proposed_source_paths: [path],
+      recheck: {
+        source_result_protocol: "saas-post-reevaluation-replay-v1", original_plan_binding_digest: finding.accepted_native_plan_sha256,
+        observation_field: "original_job_reused", expected_value: "true", main_case: finding.main_case, control_case: finding.control_case,
+        acceptance_assertion: finding.assertion, evidence_digest: finding.readback_sha256,
+        behavior_context: { kind: "READ_ONLY_SCOPED_R6_REPLAY_BEHAVIOR", rule: { material_ref: rule.material_ref, sha256: rule.sha256, excerpt: rule.content },
+          baseline: [...bound.view.baseline.cases], candidate: [...bound.view.candidate.cases] },
+        materials,
+        requires_new_candidate_and_independent_run: true,
+      },
+      authorization_status: "PENDING_REVIEW", repair_authorized: false, release_authorized: false,
+    } as const;
+    const fingerprint = digest(body);
+    return { ...body, brief_ref: `repair-brief:${fingerprint}`, brief_digest: fingerprint };
   });
 }

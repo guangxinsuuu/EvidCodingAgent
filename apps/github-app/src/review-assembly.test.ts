@@ -21,7 +21,10 @@ import {auditLiveAdvisory} from "./live-audit.js";
 import { previewNativeR6Evidence } from "./native-evidence-preview.js";
 import { previewGitHubNativePhaseResult } from "./native-phase-result.js";
 import { previewGitHubReplayResult } from "./native-replay-preview.js";
-import { previewGitHubReplayFinding } from "./native-replay-finding.js";
+import { previewGitHubReplayFinding, previewGitHubReplayRepairBrief } from "./native-replay-finding.js";
+import { parseGitHubReplayRepairBrief } from "../../review-workbench/dist/github-replay-repair-source.js";
+import { parseGitHubRepairBrief } from "../../review-workbench/dist/github-repair-source.js";
+import type { NativeReplayReviewHandoff } from "../../review-workbench/src/native-replay-workbench.js";
 import { GitHubPhaseResultReviewStore } from "./phase-result-review-store.js";
 import { previewCurrentPhasePlan, readCurrentPhasePlanForQA } from "./phase-preview.js";
 import { createPhaseQAReader } from "./phase-qa-reader.js";
@@ -607,6 +610,26 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
       assert.deepEqual(finding.finding.regression_cases, ["late_usage", "post_claim_usage"]);
       assert.equal(finding.finding.proposed_source_paths.length, 1);
       assert.equal(finding.finding.repair_authorized, false);
+      const readReview = async (): Promise<NativeReplayReviewHandoff> => ({
+        ...witness(packet), review_bundle_sha256: digest("child replay evidence input"),
+        review: { run_id: randomUUID(), readback_sha256: returned.readback_sha256, parent_run_id: returned.review_run_id,
+          requirement_ref: "R6", plan_binding_sha256: packet.accepted_plan_binding_sha256,
+          execution: { origin: "THIS_PLAN" as const, permit_id: returned.execution_permit_id,
+            permit_binding_sha256: returned.execution_permit_binding_sha256 },
+          baseline: returned.baseline, candidate: returned.candidate, cases: [], forecast_matched: returned.forecast_matched,
+          scoped_counterexample: true, final_eligible: false as const, release_authorized: false as const,
+          graph: { status: "PROPOSED" as const, qa_acceptance: "NOT_EVALUATED" as const, disposition: "PROVIDED" as const,
+            response_sha256: digest("child response"), mcp_read_ref: `read:${randomUUID()}` } },
+      });
+      const brief = parseGitHubReplayRepairBrief(await previewGitHubReplayRepairBrief(inbox, admission.profileDigest,
+        finding.finding.ref, readCurrent, readReview));
+      assert.equal(brief.recheck.source_result_protocol, "saas-post-reevaluation-replay-v1");
+      assert.equal(brief.repair_authorized, false);
+      assert.throws(() => parseGitHubRepairBrief(brief), /GITHUB_REPAIR_SOURCE_BINDING_MISMATCH/);
+      await assert.rejects(previewGitHubReplayRepairBrief(inbox, admission.profileDigest, finding.finding.ref, readCurrent, async () => {
+        const handoff = await readReview();
+        return { ...handoff, review: { ...handoff.review, parent_run_id: randomUUID() } };
+      }), /GITHUB_R6_REPLAY_REPAIR_GRAPH_MISMATCH/);
       const noRegression = { ...packet, scoped_counterexample: false,
         sides: { ...packet.sides, candidate: side("candidate", "b", true) },
         forecast_matched: { baseline: false, candidate: false } };

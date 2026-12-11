@@ -235,7 +235,8 @@ interface SealedImportScope {
 export async function importRepairCandidate(recheckRoot:string,artifactFolder:string,review:RepairReviewObject,
   result:CandidateProposal,binding:CandidateBinding) {
   const {baseline,candidate:parent,product_id,repository}=review.brief.source;
-  const saasR6=review.brief.recheck.source_result_protocol==="saas-reevaluation-admission-v1";
+  const protocol=review.brief.recheck.source_result_protocol;
+  const saasR6=protocol==="saas-reevaluation-admission-v1"||protocol==="saas-post-reevaluation-replay-v1";
   if(saasR6)requireThat(product_id==="evid-support"&&review.brief.finding.requirement_ref==="R6","REPAIR_RECHECK_PRODUCT_SOURCE_CONFLICT");
   return importScopedRepairBundle(recheckRoot,artifactFolder,result,binding,{baseline,parent,allowedPaths:review.allowed_paths,
     proposedFiles:review.brief.proposed_source_paths,...(saasR6?{productOrigin:repository}:{})});

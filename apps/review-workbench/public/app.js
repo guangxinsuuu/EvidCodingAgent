@@ -407,17 +407,22 @@ function renderNativeReplayList(main, items) {
       el('p', {}, '原件 ', el('code', {}, item.readback_sha256)))) : el('p', {}, '当前没有分配给你的原生试验。')));
 }
 
-/** 服务端逐项核对原件与 MCP 引用。页面以真实工况并排呈现两个时点，保留版本与读回凭据。 */
-function renderNativeReplayReview(main, view) {
+/** QA 证据页与源码负责人待审页使用同一时序表示。输入来自服务端独立核对的原观测。 */
+function nativeReplayTimingTable(cases) {
   const reused = value => value ? '复用 J1' : '未复用 J1';
-  const matched = value => value ? '匹配' : '失配';
   const labels = { late_usage: '原申请前发生、迟到的用量', post_claim_usage: '原申请后发生的用量' };
-  const grid = el('div', { class: 'table-wrap' }, el('table', { class: 'stage-table', 'aria-label': 'R6 重评前后原请求重放结果' },
+  return el('div', { class: 'table-wrap' }, el('table', { class: 'stage-table', 'aria-label': 'R6 重评前后原请求重放结果' },
     el('thead', {}, el('tr', {}, ['工况', '基线·重评前', '基线·重评后', '候选·重评前', '候选·重评后']
       .map(label => el('th', { scope: 'col' }, label)))),
-    el('tbody', {}, view.cases.map(row => el('tr', {}, el('th', { scope: 'row' }, labels[row.case] ?? row.case),
+    el('tbody', {}, cases.map(row => el('tr', {}, el('th', { scope: 'row' }, labels[row.case] ?? row.case),
       ...[row.baseline, row.candidate].flatMap(side => [side.before_reevaluation, side.after_reevaluation])
         .map(value => el('td', {}, reused(value))))))));
+}
+
+/** 服务端核对原件和 MCP 引用。页面保留实际时序、对应版本和读回凭据。 */
+function renderNativeReplayReview(main, view) {
+  const matched = value => value ? '匹配' : '失配';
+  const grid = nativeReplayTimingTable(view.cases);
   const original = view.execution.origin === 'THIS_PLAN';
   const approval = view.execution.github_approval;
   const proposed = view.graph.status === 'PROPOSED';
@@ -648,6 +653,8 @@ function renderRepairReview(main, view, expected) {
     return;
   }
   const reviewed = view.reviewed_object, brief = reviewed.brief;
+  const behavior = brief.recheck.behavior_context;
+  const replay = behavior?.kind === 'READ_ONLY_SCOPED_R6_REPLAY_BEHAVIOR' ? behavior : null;
   const github = brief.github_origin?.task.source;
   const followUp = brief.follow_up;
   const inputLabel = followUp ? '前次修复候选' : 'C0';
@@ -681,7 +688,12 @@ function renderRepairReview(main, view, expected) {
       ['上次业务结论', followUp.recurrence.verdict],
       ['模型审查', followUp.model_reconciliation_required ? '原调用待对账' : followUp.model_review_status]]),
     technicalDetails('上次独立观察与原件引用', followUp.recurrence)])] : []),
-  panel('失败依据与复验要求', '', [technicalDetails('原 Finding 与观察', brief.finding),
+  panel('失败依据与复验要求', '', [
+    ...(replay ? [nativeReplayTimingTable(replay.baseline.map((baseline, index) =>
+      ({ case: baseline.case, baseline, candidate: replay.candidate[index] }))),
+      el('p', {}, '新候选需在两种用量工况重跑 J2 前后原键测试。'),
+      technicalDetails('查看原业务条款', { 摘录: replay.rule.excerpt, 摘要: replay.rule.sha256 })] : []),
+    technicalDetails('原 Finding 与观察', brief.finding),
     technicalDetails('独立复验绑定', brief.recheck)]),
   ...(view.recheck_view_available ? [repairResultPanel(view, expected)] : []),
   ...(view.r6_post_replay_available && (!expected || expected.replay_sha256) ? [r6PostReplayPanel(view, expected)] :

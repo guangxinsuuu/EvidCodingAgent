@@ -4,6 +4,7 @@ import {digest} from "@egap/verify-runtime/review-inputs";
 import {ReviewError,type Actor} from "./types.js";
 import type {LocalRepairBrief} from "./repair-follow-up.js";
 import {parseGitHubRepairBrief,type GitHubRepairBrief,type GitHubRepairSource} from "./github-repair-source.js";
+import {parseGitHubReplayRepairBrief} from "./github-replay-repair-source.js";
 import {gitBaselineRestoreAdapter,hasScopedR6Regression} from "./git-baseline-restore.js";
 import {usesVerifiedRepairBehavior} from "./repair-behavior-context.js";
 import {anchoredScopeRepairAdapter,followUpComparisonRepairAdapter,followUpRestoreRepairAdapter,isRepairScopeRequest,
@@ -229,9 +230,19 @@ export class RepairApprovalStore {
 
   /** 单 PR 的只读源 → 待审对象。重启时保留历史批准和撤销路径，实际占用或派发仍走 App 重验。 */
   async installGitHub(source:GitHubRepairSource,policy:LocalRepairPolicy,expectedId?:string):Promise<string> {
+    return this.installGitHubBound(source,parseGitHubRepairBrief,policy,expectedId);
+  }
+
+  /** 新的原键重放协议复用同一来源屏障和一次修复预算，由安装配置选择专用解析器。 */
+  async installGitHubReplay(source:GitHubRepairSource,policy:LocalRepairPolicy,expectedId?:string):Promise<string> {
+    return this.installGitHubBound(source,parseGitHubReplayRepairBrief,policy,expectedId);
+  }
+
+  private async installGitHubBound(source:GitHubRepairSource,parse:(brief:unknown)=>GitHubRepairBrief,
+    policy:LocalRepairPolicy,expectedId?:string):Promise<string> {
     requireThat(!policy.provider||usesVerifiedRepairBehavior(policy.provider.adapter),"REPAIR_GITHUB_PROVIDER_CONTEXT_REQUIRED",400);
     const readCurrent=async()=>{
-      const current=parseGitHubRepairBrief(await source.readCurrent());
+      const current=parse(await source.readCurrent());
       requireThat(current.project.tenant_id===source.tenant_id&&current.project.project_id===source.project_id&&
         current.brief_digest===source.expected_brief_digest,"REPAIR_SOURCE_CHANGED");
       return current;
@@ -245,7 +256,7 @@ export class RepairApprovalStore {
     requireThat(existing.length<=1,"REPAIR_REVIEW_OBJECT_CONFLICT");
     const prior=existing[0];
     if(prior)requireThat(digest(prior.reviewed_object)===prior.id&&(!expectedId||expectedId===prior.id),"REPAIR_REVIEW_OBJECT_CONFLICT");
-    const brief=prior?parseGitHubRepairBrief(prior.reviewed_object.brief):await readCurrent();
+    const brief=prior?parse(prior.reviewed_object.brief):await readCurrent();
     return this.installBound(brief,readCurrent,policy,prior?.id??expectedId);
   }
 

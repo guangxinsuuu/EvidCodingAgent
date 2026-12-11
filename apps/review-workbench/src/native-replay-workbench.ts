@@ -125,8 +125,15 @@ export interface NativeReplayReviewSource extends ReviewIdentity {
   readCurrent(): Promise<ReturnType<typeof projectNativeReplayReview>>;
 }
 
+export interface NativeReplayReviewHandoff {
+  result: Json;
+  parent_bundle_sha256: string;
+  review_bundle_sha256: string;
+  review: ReturnType<typeof projectNativeReplayReview>;
+}
+
 /** main 的受信安装 → 原生 Python 比较器 → Graph 账本 → QA 路由。浏览器仅传已登记 Run ID。 */
-export async function loadNativeReplayReviewSource(filename: string): Promise<NativeReplayReviewSource> {
+export async function loadNativeReplayReviewSource(filename: string) {
   const installedPath = resolve(root, filename);
   const installed = await readPhasePrivateFile(installedPath, 16_384);
   const value: unknown = JSON.parse(installed.toString("utf8"));
@@ -148,13 +155,15 @@ export async function loadNativeReplayReviewSource(filename: string): Promise<Na
     await comparison.assertInstalled();
   };
 
-  return { ...identity, tenant_id: value.tenant_id, reviewer_actor_id: value.reviewer_actor_id,
-    async readCurrent() {
-      await assertInstalled();
-      const original = await comparison.read();
-      const view = projectNativeReplayReview(original, await readGraphSnapshot(databaseUrl, identity.run_id), identity);
-      await assertInstalled();
-      return view;
-    },
+  // 给 App 的受信交接返回同一截面的读回与 Graph 身份。浏览器只能取得投影后的 review。
+  const readForHandoff = async (): Promise<NativeReplayReviewHandoff> => {
+    await assertInstalled();
+    const result = await comparison.read();
+    const graph = await readGraphSnapshot(databaseUrl, identity.run_id);
+    const review = projectNativeReplayReview(result, graph, identity);
+    await assertInstalled();
+    return { result, review, parent_bundle_sha256: String(comparison.plan.bundle_digest), review_bundle_sha256: graph.run.bundle_digest };
   };
+  return { ...identity, tenant_id: value.tenant_id, reviewer_actor_id: value.reviewer_actor_id,
+    async readCurrent() { return (await readForHandoff()).review; }, readForHandoff };
 }
