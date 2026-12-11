@@ -2,6 +2,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from "fastify";
 import {digest,saasR6RecheckVerdict,type Json} from "@egap/verify-runtime/review-inputs";
 import {repairApprovalId,type RepairApprovalStore} from "./repair-approvals.js";
 import {readRepairQaEvidence} from "./repair-recheck-evidence.js";
+import type {R6PostReplayReader} from "./r6-post-replay-evidence.js";
 import {ReviewError,type Actor} from "./types.js";
 
 export type RepairResultReader=(signal:AbortSignal)=>Promise<Json>;
@@ -10,6 +11,17 @@ const runId=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9
 
 function fields(value:unknown):Json {
   return value!==null&&typeof value==="object"&&!Array.isArray(value)?value as Json:{};
+}
+
+/** 附加试验证据绑定已封存的修复产物。原受理复验和重评后的原键重放是两个独立观察。 */
+function matchesPostReplay(view:RepairView,reader:R6PostReplayReader):boolean {
+  const {brief}=view.reviewed_object;
+  const outcome=view.outcome?.result,attachment=reader.attachment;
+  return brief.source.product_id==="evid-support"&&brief.finding.requirement_ref==="R6"&&
+    brief.recheck.source_result_protocol==="saas-reevaluation-admission-v1"&&
+    view.attempt?.state==="DISPATCH_ADMITTED"&&outcome?.status==="CANDIDATE_PROPOSED"&&
+    view.approval_id===attachment.approval_id&&outcome.candidate_commit===attachment.candidate_sha&&
+    outcome.candidate_tree===attachment.candidate_tree;
 }
 
 /**
@@ -99,11 +111,28 @@ function safe(handler:(request:FastifyRequest,reply:FastifyReply)=>Promise<unkno
 }
 /** 复用会话、访问范围和 CSRF 钩子。保留/派发路径只在受信执行器一侧可用。 */
 export function registerRepairReviewRoutes(app:FastifyInstance,store:RepairApprovalStore,
-  resultReaders?:ReadonlyMap<string,RepairResultReader>):void {
+  resultReaders?:ReadonlyMap<string,RepairResultReader>,
+  postReplayReaders?:ReadonlyMap<string,R6PostReplayReader>):void {
   app.get("/api/v1/repair-approvals",safe(async request=>({items:await store.list(actor(request))})));
   app.get("/api/v1/repair-approvals/:id",safe(async request=>{
     const view=await store.view(id(request),actor(request));
-    return {...view,...(resultReaders?.has(view.approval_id)&&view.outcome?.result.status==="CANDIDATE_PROPOSED"?{recheck_view_available:true}:{})};
+    const postReplay=postReplayReaders?.get(view.approval_id);
+    return {...view,...(resultReaders?.has(view.approval_id)&&view.outcome?.result.status==="CANDIDATE_PROPOSED"?{recheck_view_available:true}:{}),
+      ...(postReplay&&matchesPostReplay(view,postReplay)?{r6_post_replay_available:true}:{})};
+  }));
+  app.get("/api/v1/repair-approvals/:id/post-reevaluation-replay",{exposeHeadRoute:false},safe(async (request,reply)=>{
+    const view=await store.view(id(request),actor(request)),source=postReplayReaders?.get(view.approval_id);
+    if(!source)throw new ReviewError("R6_POST_REPLAY_NOT_REGISTERED",404);
+    if(!matchesPostReplay(view,source))throw new ReviewError("R6_POST_REPLAY_CANDIDATE_MISMATCH",409);
+    // 授权和 Git 树核对在启动读取之前完成。读取没有业务副作用，随连接断开或时限取消。
+    const disconnected=new AbortController();
+    const onClose=()=>{if(!reply.raw.writableEnded)disconnected.abort();};
+    reply.raw.once("close",onClose);
+    reply.raw.socket?.setTimeout?.(16_000);
+    try {
+      return await source.read(AbortSignal.any([AbortSignal.timeout(14_000),disconnected.signal]))
+        .catch(()=>{throw new ReviewError("R6_POST_REPLAY_ORIGINALS_UNAVAILABLE",503);});
+    } finally {reply.raw.off("close",onClose);}
   }));
   app.get("/api/v1/repair-approvals/:id/recheck",{exposeHeadRoute:false},safe(async (request,reply)=>{
     // 先检查人员的项目和审查范围，之后才打开独立 QA 原件读取端口。

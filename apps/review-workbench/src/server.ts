@@ -12,12 +12,14 @@ import {registerPhasePlanReviewRoutes} from "./phase-plan-review-routes.js";
 import type {GitHubPhaseResultReader} from "./github-phase-result-source.js";
 import type {WordingReviewStore} from "./wording-reviews.js";
 import {registerWordingReviewRoutes} from "./wording-review-routes.js";
+import type {R6PostReplayReader} from "./r6-post-replay-evidence.js";
 
 export interface WebOptions {
   origin:string;identities:LocalIdentity[];assets?:URL;workflow?:WorkflowStore;repairs?:RepairApprovalStore;phasePlans?:PhasePlanReviewStore;
   phaseResults?:ReadonlyMap<string,GitHubPhaseResultReader>;
   wordingReviews?:WordingReviewStore;
   repairResults?:ReadonlyMap<string,RepairResultReader>;
+  r6PostReplayReaders?:ReadonlyMap<string,R6PostReplayReader>;
 }
 
 /**
@@ -89,7 +91,7 @@ export function createReviewServer(store: ReviewStore, options: WebOptions): Fas
   }
   registerReviewRoutes(app, store);
   if (options.workflow) registerWorkflowRoutes(app, options.workflow);
-  if (options.repairs) registerRepairReviewRoutes(app,options.repairs,options.repairResults);
+  if (options.repairs) registerRepairReviewRoutes(app,options.repairs,options.repairResults,options.r6PostReplayReaders);
   if (options.phasePlans) registerPhasePlanReviewRoutes(app,options.phasePlans,options.phaseResults);
   if (options.wordingReviews) registerWordingReviewRoutes(app,options.wordingReviews);
   app.setErrorHandler((error, _request, reply) => {

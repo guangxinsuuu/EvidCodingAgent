@@ -548,6 +548,39 @@ function repairResultPanel(view, expected) {
   return panel('独立复验', '', [read, output]);
 }
 
+function r6PostReplayPanel(view) {
+  const output = el('div', {'aria-live': 'polite'});
+  const read = button('核对重评后的原请求回执', async () => {
+    read.disabled = true;
+    output.replaceChildren(el('p', {}, '正在读取两条工况的原始回执。'));
+    try {
+      // 页面只发审批 ID。服务端从登记的只读来源重建证据，查询不会重发客服请求。
+      const result = await api(`/repair-approvals/${encodeURIComponent(view.approval_id)}/post-reevaluation-replay`,
+        {timeoutMs: 18000});
+      const labels = {late_usage: '申请前发生的迟到用量', post_claim_usage: '申请后发生的用量'};
+      const jobs = {J1: '原申请 J1', J2: '重评 J2', UNRESOLVED: '未匹配到 J1 或 J2'};
+      output.replaceChildren(
+        factList([
+          ['限定结果', result.status === 'SCOPED_PRESERVED' ? '已保留原请求的 Job 绑定' : '发现反例，需复核'],
+          ['候选', el('code', {}, result.candidate_sha)], ['试验', el('code', {}, result.trial_id)],
+          ['证据摘要', el('code', {}, result.evidence_sha256)],
+        ]),
+        ...result.observations.map(row => el('section', {}, el('h3', {}, labels[row.case]), factList([
+          ['实际返回', jobs[row.observed_job_role]],
+          ['原快照及申请', row.original_snapshot_unchanged && row.original_claim_unchanged ? '保持不变' : '出现变化'],
+          ['额外 Job、交付或模型调用', row.no_new_jobs_deliveries_or_model_calls ? '未增加' : '已增加'],
+        ]), technicalDetails('原操作与摘要', {
+          operation_ref: row.operation_ref, replay_receipt_sha256: row.replay_receipt_sha256,
+          observation_sha256: row.observation_sha256, failed_checks: row.failed_checks,
+        }))),
+      );
+    } catch {
+      output.replaceChildren(notice('当前无法核对重评后重放的原件，可以稍后重试。', 'warn'));
+    } finally { read.disabled = false; }
+  });
+  return panel('重评后重试原申请', 'J2 完成后，使用同一请求键再次提交原申请。', [read, output]);
+}
+
 function renderRepairReview(main, view, expected) {
   const result = view.outcome?.result;
   if (expected && (!view.recheck_view_available || result?.candidate_commit !== expected.candidate_sha)) {
@@ -591,6 +624,7 @@ function renderRepairReview(main, view, expected) {
   panel('失败依据与复验要求', '', [technicalDetails('原 Finding 与观察', brief.finding),
     technicalDetails('独立复验绑定', brief.recheck)]),
   ...(view.recheck_view_available ? [repairResultPanel(view, expected)] : []),
+  ...(view.r6_post_replay_available ? [r6PostReplayPanel(view)] : []),
   panel('人员决定', '', [factList([['历史决定', decision], ['撤销', revoked ? date(revoked.recorded_at) : '未撤销'],
     ...(reviewed.continuation_of ? [['原修复审查', el('code', {}, reviewed.continuation_of)]] : []),
     ['执行', effect], ...(result?.candidate_commit ? [[`新候选 ${outputLabel}`, el('code', {}, result.candidate_commit)]] : []),

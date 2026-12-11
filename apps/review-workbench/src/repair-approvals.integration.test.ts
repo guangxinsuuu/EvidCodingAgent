@@ -267,8 +267,19 @@ pgTest("工作台只对原审批负责人展示同一派发的 R6 复验，缺�
     repair_dispatch:{reviewed_object_digest:f.id,attempt_id:"",dispatch_id:""},model_decisions:["private coding dialogue"],
     business_executed:false,final_eligible:false,release_authorized:false};
   let reads=0,unavailable=false,resultView:Record<string,unknown>=audit;
+  const replayAttachment={approval_id:f.id,candidate_sha:candidate.commit,candidate_tree:candidate.tree,
+    trial_id:"r6-replay-"+"5".repeat(24),evidence_sha256:"3".repeat(64)};
+  const replayResult={...replayAttachment,status:"SCOPED_PRESERVED",requirement_ref:"R6",
+    profile:"R6_ORIGINAL_REQUEST_AFTER_REEVALUATION_V1",observations:[],
+    current_candidate_coverage_updated:false,final_eligible:false,release_authorized:false} as const;
+  let replayReads=0;
   const app=createReviewServer(f.webStore,{origin,repairs:f.store,
     repairResults:new Map([[f.id,async()=>{reads++;if(unavailable)throw new Error("private-role-config");return resultView;}]]),
+    r6PostReplayReaders:new Map([[f.id,{attachment:replayAttachment,async read(){
+      replayReads++;
+      if(unavailable)throw new Error("private-replay-source");
+      return {...replayResult,observations:[]};
+    }}]]),
     identities:actors.map((actor,i)=>({actor,code_hash:createHash("sha256").update(codes[i]!).digest("hex")}))});
   t.after(()=>app.close());
   const login=async(i:number)=>{
@@ -278,8 +289,12 @@ pgTest("工作台只对原审批负责人展示同一派发的 R6 复验，缺�
   };
   const [owner,foreign]=await Promise.all([login(0),login(1)]),base="/api/v1/repair-approvals/"+f.id;
   const read=(headers=owner)=>app.inject({method:"GET",url:base+"/recheck",headers});
+  const replay=(headers=owner)=>app.inject({method:"GET",url:base+"/post-reevaluation-replay",headers});
   assert.equal((await read(foreign)).statusCode,404);
   assert.equal((await read()).statusCode,404);
+  assert.equal((await replay(foreign)).statusCode,404);
+  assert.equal((await replay()).statusCode,409);
+  assert.equal(replayReads,0);
   assert.equal(reads,0);
   await f.store.decide(f.id,f.owner,f.approval());
   const reservation=localRepairReservation(f.store.executionObject(f.id));
@@ -293,7 +308,17 @@ pgTest("工作台只对原审批负责人展示同一派发的 R6 复验，缺�
   audit.repair_dispatch.dispatch_id=dispatch.dispatch_id;
   const view=await app.inject({method:"GET",url:base,headers:owner});
   assert.equal(view.json().recheck_view_available,true);
+  assert.equal(view.json().r6_post_replay_available,true);
   assert.equal(reads,0); // 审批详情不触发独立来源读取。
+  assert.equal(replayReads,0);
+  assert.deepEqual((await replay()).json(),replayResult);
+  replayAttachment.candidate_tree="b".repeat(40);
+  assert.equal((await replay()).statusCode,409);
+  assert.equal(replayReads,1);
+  replayAttachment.candidate_tree=candidate.tree;
+  unavailable=true;
+  assert.deepEqual((await replay()).json(),{error_code:"R6_POST_REPLAY_ORIGINALS_UNAVAILABLE"});
+  unavailable=false;
   const confirmed=await read();
   assert.equal(confirmed.statusCode,200);
   assert.deepEqual(confirmed.json(),{status:verdict,candidate_sha:candidate.commit,requirement_ref:"R6",

@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import psycopg
 from psycopg.rows import dict_row
 
-from phase_evidence import digest, read_private, require
+from phase_evidence import canonical, digest, read_private, require
 from phase_experiment import ROOT
 from saas_r6_post_reevaluation_replay import PROFILE, classify, completed_job, completed_original
 
@@ -121,7 +121,7 @@ def read_case(phase, case, trial):
             "observation_sha256": digest(after["result"]), "replay_receipt_sha256": digest(replay["result"])}
 
 
-def read_results(directory, candidate, trial, reader_file):
+def read_results(directory, candidate, trial, reader_file, *, candidate_tree=None):
     directory = directory.absolute()
     require(directory.parent == ROOT / "artifacts/phase-experiments" and directory.resolve() == directory
             and re.fullmatch(r"[a-z0-9_-]{3,40}", directory.name) and re.fullmatch(r"[a-f0-9]{40}", candidate),
@@ -129,6 +129,9 @@ def read_results(directory, candidate, trial, reader_file):
     basis = json.loads(read_private(directory / "candidate-binding.json"))["basis"]
     require(basis["candidate"]["sut_commit"] == candidate and basis["experiment_id"] == directory.name
             and trial == "r6-replay-" + digest([directory.name, basis])[:24], "R6_POST_REPLAY_REVIEW_CANDIDATE_MISMATCH")
+    if candidate_tree is not None:
+        require(re.fullmatch(r"[a-f0-9]{40}", candidate_tree) and basis["candidate"]["sut_tree"] == candidate_tree,
+                "R6_POST_REPLAY_REVIEW_TREE_MISMATCH")
     seed = read_private(directory / "native/seed.json")
     require(sha256(seed).hexdigest() == basis["native_seed_sha256"], "R6_POST_REPLAY_SOURCE_SEED_CHANGED")
     seed_data = json.loads(seed)
@@ -162,9 +165,16 @@ def main():
     parser.add_argument("--candidate", required=True)
     parser.add_argument("--trial", required=True)
     parser.add_argument("--reader-file", type=Path, required=True)
+    parser.add_argument("--candidate-tree")
+    parser.add_argument("--envelope", action="store_true")
     args = parser.parse_args()
-    result = read_results(args.directory, args.candidate, args.trial, args.reader_file)
-    print(json.dumps({**result, "evidence_sha256": digest(result)}))
+    require(not args.envelope or args.candidate_tree is not None, "R6_POST_REPLAY_REVIEW_TREE_REQUIRED")
+    result = read_results(args.directory, args.candidate, args.trial, args.reader_file, candidate_tree=args.candidate_tree)
+    encoded = canonical(result)
+    evidence_sha256 = sha256(encoded).hexdigest()
+    # Workbench 核对 Python 实际输出的规范字节，旧 CLI 继续返回原有摘要和结果结构。
+    print(json.dumps({"evidence_json": encoded.decode(), "evidence_sha256": evidence_sha256}
+                     if args.envelope else {**result, "evidence_sha256": evidence_sha256}))
     return 2 if result["result"] == "INCOMPLETE" else 0
 
 

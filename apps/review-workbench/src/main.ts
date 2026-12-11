@@ -15,6 +15,7 @@ import {loadGitHubPhasePlanReviewSource} from "./github-phase-plan-source.js";
 import {loadGitHubPhaseResultReader,type GitHubPhaseResultReader} from "./github-phase-result-source.js";
 import {WordingReviewStore} from "./wording-reviews.js";
 import {loadLocalWordingReviewSource} from "./wording-review-source.js";
+import {loadR6PostReplayReaders} from "./r6-post-replay-evidence.js";
 
 /**
  * 启动：私密配置 → v1/v2 审查 schema → 固定历史材料/原件登记 → 同源 HTTP。
@@ -22,6 +23,7 @@ import {loadLocalWordingReviewSource} from "./wording-review-source.js";
  */
 export async function main(): Promise<void> {
   const config = await loadConfig(process.argv[2]);
+  const r6PostReplayReaders = await loadR6PostReplayReaders(config.r6_post_replay_evidence_files ?? []);
   const store = new ReviewStore(config.database_url);
   const workflow = new WorkflowStore(store.pool);
   const repairs = config.repair_reviews === undefined ? undefined : new RepairApprovalStore(store.pool);
@@ -32,7 +34,7 @@ export async function main(): Promise<void> {
   const phaseResults = new Map<string,GitHubPhaseResultReader>();
   const wordingReviews = config.wording_review_files?.length ? new WordingReviewStore(store.pool) : undefined;
   const origin = `http://127.0.0.1:${config.port}`;
-  const app = createReviewServer(store,{origin,identities:config.identities,workflow,...(repairs?{repairs,repairResults}:{}),
+  const app = createReviewServer(store,{origin,identities:config.identities,workflow,...(repairs?{repairs,repairResults,r6PostReplayReaders}:{}),
     ...(phasePlans?{phasePlans,phaseResults}:{}),...(wordingReviews?{wordingReviews}:{})});
   try {
     await store.migrate();
