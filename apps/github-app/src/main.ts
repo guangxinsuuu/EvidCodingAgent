@@ -163,23 +163,33 @@ async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"="inputs"
 async function nativeR6Check(args: string[]) {
   const [mode, ...rest] = args;
   const usage = () => new GitHubAppError("GITHUB_NATIVE_R6_CHECK_USAGE", 400);
-  if (mode !== "prepare" && mode !== "publish" && mode !== "reconcile") throw usage();
+  if (mode !== "prepare" && mode !== "publish" && mode !== "reconcile" && mode !== "audit") throw usage();
+  const readback = mode === "reconcile" || mode === "audit";
   let values;
   try {
     values = parseArgs({ args: rest, strict: true, allowPositionals: false, options: {
       config: { type: "string" }, "pull-request": { type: "string" }, "result-config": { type: "string" },
-      "approval-sha256": { type: "string" },
+      "approval-sha256": { type: "string" }, "webhook-url": { type: "string" }, delivery: { type: "string" },
     } }).values;
   } catch { throw usage(); }
-  const { config: path, "pull-request": selector, "result-config": resultFile, "approval-sha256": approval } = values;
-  if (!path || !selector || (mode === "reconcile" ? resultFile !== undefined : !resultFile) ||
+  const { config: path, "pull-request": selector, "result-config": resultFile, "approval-sha256": approval,
+    "webhook-url": webhookUrl, delivery } = values;
+  if (!path || !selector || (readback ? resultFile !== undefined : !resultFile) ||
       (mode === "prepare" ? approval !== undefined : !approval || !/^[a-f0-9]{64}$/.test(approval))) throw usage();
+  if (mode === "audit" ? !webhookUrl || !delivery || !/^[1-9][0-9]{0,19}$/.test(delivery) :
+    webhookUrl !== undefined || delivery !== undefined) throw usage();
   const { filename, config, project, pullRequest, github } = await openPrCommand(path, selector);
   const inbox = new GitHubInbox(await privateText(resolve(dirname(filename), config.database_url_file)));
   try {
     const checks = new GitHubNativeR6Checks(inbox, github, { app_id: config.app_id, pull_request: pullRequest,
       installation_id: project.repository.installation_id, repository_id: project.repository.repository_id,
       scope_sha256: projectAdmission(project, github.repositoryUrl).scopeDigest });
+    if (mode === "audit") {
+      const result = await checks.auditLive(approval!, await github.readDeliveryProof(delivery!, webhookUrl!));
+      process.stdout.write(JSON.stringify(result) + "\n");
+      if (result.status !== "GITHUB_LIVE_R6_EVIDENCE_VERIFIED") process.exitCode = 2;
+      return;
+    }
     if (mode === "reconcile") {
       const result = await checks.reconcile(approval!);
       process.stdout.write(JSON.stringify(result) + "\n");

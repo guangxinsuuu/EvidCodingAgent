@@ -21,4 +21,10 @@ Check 名称为 `EvidCodingAgent / R6 evidence advisory`。GitHub 允许 `neutra
 
 ProofGateAgent 的真实预检仍报告 `GITHUB_SOURCE_UNAVAILABLE`、`WEBHOOK_URL_MISMATCH` 和 `WEBHOOK_SECRET_NOT_CONFIGURED`。真实 GitHub 投递和 Check 创建尚待授权与验证。模拟验收使用 `local-advisory.v4` 的原项目身份。真实 App 项目按自己的项目登记、规则包及候选重新取证。
 
+## 原投递与 Check 的独立验收
+
+`github:r6-evidence-check audit` 使用 `--config`、`--pull-request`、`--approval-sha256`、`--webhook-url` 和 `--delivery`，从 GitHub 的原投递历史开始验收。PR 指针保存当时消费的投递 ID。批准摘要同时绑定该投递、仓库权限代次和受信 GET 的快照。运维升级后，旧指针随下一次真实投递更新。
+
+审计核对本机验签指纹及已经结算的 Check，再比较当前 GitHub PR 与本机指针。没有 Check 回执时返回待对账。候选已更换时返回历史快照。该入口仅执行读取。改签名和借用另一条合法同 PR 投递都被拒绝。33 项 App 回归通过，两条原生结果均用模拟 GitHub 投递历史及真实 PostgreSQL 完成验收，私有回执位于 `artifacts/phase-experiments/20261211-native-r6-check-mlOQlw/validation.private.json`。
+
 [操作员入口](../../../apps/github-app/src/main.ts) · [派发与对账](../../../apps/github-app/src/native-evidence-check.ts) · [验签与事务测试](../../../apps/github-app/src/native-evidence-check.test.ts)

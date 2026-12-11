@@ -32,7 +32,11 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
   let posts = 0, queries = 0;
   let remoteReceipt: Record<string, unknown> | undefined;
   let notVisible = true, wrongConclusion = false;
+  let proofDeliveryOverride: string | undefined, wrongSignature = false;
   let onPrRead: (() => Promise<void>) | undefined;
+  const webhookUrl = "https://fixture.example.com/webhooks/github", remoteDeliveryId = "501";
+  const deliveries = new Map<string, { payload: object; signature: string }>();
+  const ids: string[] = [];
   const key = generateKeyPairSync("rsa", { modulusLength: 2048 }).privateKey.export({ type: "pkcs8", format: "pem" }).toString();
   const github = new GitHubClient(appId, key, { installation_id: install, repository_id: repo, owner: "lab", name: "support-test" },
     async (url, request) => {
@@ -43,6 +47,15 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
         assert.deepEqual(body.repository_ids, [Number(repo)]);
         return Response.json({ token: `synthetic_token_${Object.values(body.permissions).join("_")}`, permissions: body.permissions,
           repositories: [{ id: Number(repo) }], expires_at: new Date(Date.now() + 300_000).toISOString() });
+      }
+      if (path.pathname === `/app/hook/deliveries/${remoteDeliveryId}`) {
+        assert.equal(request?.method, "GET");
+        const id = proofDeliveryOverride ?? ids[0]!;
+        const original = deliveries.get(id)!;
+        return Response.json({ id: Number(remoteDeliveryId), event: "pull_request", installation_id: Number(install),
+          repository_id: Number(repo), action: "synchronize", guid: id, status_code: 202, url: webhookUrl,
+          request: { payload: original.payload, headers: { "X-GitHub-Delivery": id, "X-GitHub-Event": "pull_request",
+            "X-Hub-Signature-256": wrongSignature ? "sha256=" + "1".repeat(64) : original.signature } } });
       }
       if (path.pathname === `/repos/lab/support-test/pulls/${pr}`) {
         const before = live;
@@ -76,13 +89,13 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
   const api = createGitHubApp({ webhookSecret: secret, inbox, isInstalledProject: (i, r) => `${i}:${r}` === route,
     lifecycle: { registeredRepositories: i => i === install ? [repo] : [],
       recordRemoval: (delivery, repositories) => reviews.recordInstallationRemoval(delivery, repositories) } });
-  const ids: string[] = [];
   const send = (event: string, body: object) => {
     const payload = JSON.stringify(body), id = randomUUID();
     ids.push(id);
+    const signature = "sha256=" + createHmac("sha256", secret).update(payload).digest("hex");
+    deliveries.set(id, { payload: body, signature });
     return api.inject({ method: "POST", url: "/webhooks/github", payload, headers: { "content-type": "application/json",
-      "x-github-event": event, "x-github-delivery": id,
-      "x-hub-signature-256": "sha256=" + createHmac("sha256", secret).update(payload).digest("hex") } });
+      "x-github-event": event, "x-github-delivery": id, "x-hub-signature-256": signature } });
   };
   const observe = async () => {
     const response = await send("pull_request", { action: "synchronize", number: pr, installation: { id: install },
@@ -119,6 +132,8 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
   const publications = await Promise.all([checks.publish(evidence, preview.approval_sha256), checks.publish(evidence, preview.approval_sha256)]);
   assert.equal(posts, 1);
   assert.ok(publications.every(row => row.status === "GITHUB_R6_CHECK_RECEIPT_PENDING" && row.release_authorized === false));
+  const audit = async () => checks.auditLive(preview.approval_sha256, await github.readDeliveryProof(remoteDeliveryId, webhookUrl));
+  assert.equal((await audit()).status, "GITHUB_R6_CHECK_RECEIPT_PENDING");
   assert.equal((await checks.reconcile(preview.approval_sha256)).remote_observation, "NOT_OBSERVED");
   notVisible = false;
   wrongConclusion = true;
@@ -136,9 +151,25 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
   assert.equal(recovered.check_id, "701");
   assert.equal(recovered.final_eligible, false);
   assert.equal(recovered.release_authorized, false);
+  assert.equal((await audit()).status, "GITHUB_R6_CHECK_VERIFIED_FOR_HISTORICAL_SNAPSHOT");
+  const next = live;
+  live = { ...live, candidate_sha: candidate };
+  await observe();
+  const current = await audit();
+  assert.equal(current.status, "GITHUB_LIVE_R6_EVIDENCE_VERIFIED");
+  assert.equal(current.signed_delivery_verified, true);
+  assert.equal(current.delivery_id, preview.intent.delivery_id);
+  wrongSignature = true;
+  await assert.rejects(audit(), /GITHUB_NATIVE_R6_SIGNED_DELIVERY_NOT_FOUND/);
+  wrongSignature = false;
+  proofDeliveryOverride = ids[2]!;
+  await assert.rejects(audit(), /GITHUB_NATIVE_R6_DELIVERY_PROOF_MISMATCH/);
+  proofDeliveryOverride = undefined;
   await assert.rejects(new GitHubNativeR6Checks(inbox, github, { ...checkTarget, app_id: "101" }).reconcile(preview.approval_sha256),
     /GITHUB_NATIVE_R6_CHECK_APPROVAL_NOT_REGISTERED/);
 
+  live = next;
+  await observe();
   const nextEvidence = { ...matching(), evidence_digest: "8".repeat(64) };
   const nextPreview = await checks.prepare(nextEvidence);
   onPrRead = async () => {
@@ -148,5 +179,5 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
   // GET 已经在途且仍返回旧 PR，数据库必须拒绝已撤销的仓库代次。
   await assert.rejects(checks.publish(nextEvidence, nextPreview.approval_sha256), /GITHUB_INSTALLATION_ACCESS_NOT_VERIFIED/);
   assert.equal(posts, 1);
-  assert.equal(queries, 3);
+  assert.equal(queries, 5);
 });

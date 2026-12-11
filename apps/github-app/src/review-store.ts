@@ -77,8 +77,10 @@ export class GitHubReviewStore {
           last_revision integer NOT NULL DEFAULT 0,
           current_run_id uuid,
           snapshot jsonb,
+          observed_delivery_id uuid,
           observed_at timestamptz
         );
+        ALTER TABLE egap_github_app.review_heads ADD COLUMN IF NOT EXISTS observed_delivery_id uuid;
         CREATE TABLE IF NOT EXISTS egap_github_app.review_runs (
           run_id uuid PRIMARY KEY,
           pr_key text NOT NULL REFERENCES egap_github_app.review_heads(pr_key),
@@ -174,7 +176,7 @@ export class GitHubReviewStore {
 
   /**
    * 单 PR 指针的锁跨所有投递生效。领取顺序来自数据库，旧 Worker 即使最后收到 GET
-   * 响应也不能用它覆盖已结算的更新观察。配置或候选变更只追加一轮审查。
+   * 响应也不能用它覆盖已结算的更新观察。快照与触发它的投递同事务登记，供 Check 回流验收。
    */
   async applyPullRequest(delivery: ClaimedDelivery, snapshot: GitHubPullRequestSnapshot,
     scope: ReviewScope,access:{generation:string;restorationVerified:boolean}={generation:"0",restorationVerified:false}): Promise<RefreshResult> {
@@ -249,9 +251,10 @@ export class GitHubReviewStore {
         }
       }
       await client.query(`
-        UPDATE egap_github_app.review_heads SET observed_order=$2,last_revision=$3,current_run_id=$4,snapshot=$5,observed_at=now()
+        UPDATE egap_github_app.review_heads SET observed_order=$2,last_revision=$3,current_run_id=$4,snapshot=$5,
+          observed_delivery_id=$6,observed_at=now()
         WHERE pr_key=$1
-      `, [key, delivery.lease_order, revision, currentId, snapshot]);
+      `, [key, delivery.lease_order, revision, currentId, snapshot, delivery.delivery_id]);
       return this.completeDelivery(client, delivery, exclusion ?? (same ? "REVIEW_ALREADY_CURRENT" : "REVIEW_REGISTERED"), currentId);
     });
   }

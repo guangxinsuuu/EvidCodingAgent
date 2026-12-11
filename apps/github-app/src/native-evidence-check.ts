@@ -1,7 +1,8 @@
 import { digest } from "@egap/verify-runtime";
 import { saasR6RecheckVerdict } from "@egap/verify-runtime/review-inputs";
 import { GitHubAppError } from "./errors.js";
-import { r6EvidenceCheckName, type AdvisoryCheck, type GitHubClient, type GitHubPullRequestSnapshot } from "./github.js";
+import { r6EvidenceCheckName, type AdvisoryCheck, type GitHubClient, type GitHubDeliveryProof,
+  type GitHubPullRequestSnapshot } from "./github.js";
 import type { GitHubInbox } from "./inbox.js";
 import type { previewNativeR6Evidence } from "./native-evidence-preview.js";
 import { snapshotDigest } from "./review-store.js";
@@ -20,6 +21,7 @@ interface CheckIntent {
   readonly profile_sha256: string;
   readonly snapshot_sha256: string;
   readonly access_generation: string;
+  readonly delivery_id: string;
   readonly evidence_digest: string;
   readonly check_name: typeof r6EvidenceCheckName;
   readonly conclusion: "action_required";
@@ -31,6 +33,7 @@ interface CheckRow {
   readonly state: "DISPATCHED" | "UNKNOWN" | "CONFIRMED";
   readonly check_id: string | null;
 }
+type CurrentObservation = { generation: string; blocked: boolean; snapshot: GitHubPullRequestSnapshot | null; delivery_id: string | null };
 const readRow = "approval_sha256,intent,state,check_id";
 
 /**
@@ -52,14 +55,9 @@ export class GitHubNativeR6Checks {
     if (evidence.scope_sha256 !== this.target.scope_sha256 || source.installation_id !== this.target.installation_id ||
         source.repository_id !== this.target.repository_id || source.pull_request !== this.target.pull_request)
       throw new GitHubAppError("GITHUB_NATIVE_R6_CHECK_SCOPE_MISMATCH", 409);
-    const observed = (await this.inbox.pool.query<{
-      generation: string; blocked: boolean; snapshot: GitHubPullRequestSnapshot | null;
-    }>(`
-      SELECT a.generation::text,a.blocked,h.snapshot FROM egap_github_app.repository_access a
-      LEFT JOIN egap_github_app.review_heads h ON h.pr_key=$3 AND h.scope_sha256=$4
-      WHERE a.installation_id=$1 AND a.repository_id=$2
-    `, [...this.#repository, this.#prKey, this.target.scope_sha256])).rows[0];
-    if (!observed || observed.blocked || !observed.snapshot || snapshotDigest(observed.snapshot) !== evidence.snapshot_sha256)
+    const observed = await this.observe();
+    if (!observed || observed.blocked || !observed.delivery_id || !observed.snapshot ||
+        snapshotDigest(observed.snapshot) !== evidence.snapshot_sha256)
       throw new GitHubAppError("GITHUB_NATIVE_R6_CURRENT_DELIVERY_REQUIRED", 409);
 
     const { baseline, candidate } = evidence.comparison;
@@ -75,7 +73,8 @@ export class GitHubNativeR6Checks {
       "Release authorization: none.",
     ].join("\n\n");
     const intent: CheckIntent = { target: this.target, profile_sha256: evidence.profile_sha256,
-      snapshot_sha256: evidence.snapshot_sha256, access_generation: observed.generation, evidence_digest: evidence.evidence_digest,
+      snapshot_sha256: evidence.snapshot_sha256, access_generation: observed.generation, delivery_id: observed.delivery_id,
+      evidence_digest: evidence.evidence_digest,
       check_name: r6EvidenceCheckName, conclusion: "action_required",
       request: { kind: "R6_EVIDENCE", external_id: `egap-r6-evidence:${operationSha}`, candidate_sha: candidate.commit,
         title: `R6 evidence for PR #${source.pull_request} · ${title}`, summary } };
@@ -97,11 +96,13 @@ export class GitHubNativeR6Checks {
       `, this.#repository)).rows[0];
       if (!access || access.blocked || access.generation !== intent.access_generation)
         throw new GitHubAppError("GITHUB_INSTALLATION_ACCESS_NOT_VERIFIED", 409);
-      const head = (await client.query<{ snapshot: GitHubPullRequestSnapshot | null }>(`
-        SELECT snapshot FROM egap_github_app.review_heads WHERE pr_key=$1 AND scope_sha256=$2 FOR UPDATE
+      const head = (await client.query<{ snapshot: GitHubPullRequestSnapshot | null; delivery_id: string | null }>(`
+        SELECT snapshot,observed_delivery_id::text AS delivery_id FROM egap_github_app.review_heads
+        WHERE pr_key=$1 AND scope_sha256=$2 FOR UPDATE
       `, [this.#prKey, this.target.scope_sha256])).rows[0];
       if (!head?.snapshot || snapshotDigest(head.snapshot) !== intent.snapshot_sha256)
         throw new GitHubAppError("GITHUB_PR_SNAPSHOT_MOVED", 409);
+      if (head.delivery_id !== intent.delivery_id) throw new GitHubAppError("GITHUB_NATIVE_R6_CURRENT_DELIVERY_CHANGED", 409);
       const inserted = await client.query(`
         INSERT INTO egap_github_app.r6_evidence_checks(operation_sha256,approval_sha256,intent)
         VALUES($1,$2,$3) ON CONFLICT(operation_sha256) DO NOTHING
@@ -126,6 +127,47 @@ export class GitHubNativeR6Checks {
     catch { return this.view(await this.settle(approval, null), "UNAVAILABLE"); }
     if (!checkId) return this.view(await this.settle(approval, null), "NOT_OBSERVED");
     return this.view(await this.settle(approval, checkId), "READBACK_VERIFIED");
+  }
+
+  /**
+   * 只读验收从 GitHub 原投递出发。原签名在验签收件中可查，批准绑定本机用该投递观察到的 PR。
+   * Check 与后续审阅仍使用冻结提交。报告当前性时另读一次 GitHub 和本机权限/版本指针。
+   */
+  async auditLive(approval: string, proof: GitHubDeliveryProof) {
+    const row = await this.read(approval);
+    const { intent } = row;
+    if (intent.delivery_id !== proof.delivery_id || this.target.installation_id !== proof.installation_id ||
+        this.target.repository_id !== proof.repository_id || this.target.pull_request !== proof.pull_request)
+      throw new GitHubAppError("GITHUB_NATIVE_R6_DELIVERY_PROOF_MISMATCH", 409);
+    const verified = await this.inbox.pool.query(`
+      SELECT 1 FROM egap_github_app.deliveries d JOIN egap_github_app.delivery_signatures s ON s.delivery_id=d.delivery_id
+      WHERE d.delivery_id=$1 AND s.signature_sha256=$2 AND d.installation_id=$3 AND d.repository_id=$4
+        AND d.pull_request=$5 AND d.action=$6 AND d.state='DONE'
+        AND d.result_code IN ('PR_DRAFT','REVIEW_REGISTERED','REVIEW_ALREADY_CURRENT')
+    `, [proof.delivery_id, proof.signature_sha256, proof.installation_id, proof.repository_id, proof.pull_request, proof.action]);
+    if (verified.rowCount !== 1) throw new GitHubAppError("GITHUB_NATIVE_R6_SIGNED_DELIVERY_NOT_FOUND", 409);
+    const receipt = { delivery_id: proof.delivery_id, remote_delivery_id: proof.remote_id, signed_delivery_verified: true } as const;
+    if (row.state !== "CONFIRMED") return { ...this.view(row, "NOT_REQUESTED"), ...receipt, current_candidate: null };
+    if (await this.github.findAdvisoryCheck(intent.request) !== row.check_id)
+      throw new GitHubAppError("GITHUB_NATIVE_R6_CHECK_READBACK_MISMATCH", 409);
+    const live = await this.github.readPullRequest(this.target.pull_request);
+    const observed = await this.observe();
+    const current = !!observed?.snapshot && !!observed.delivery_id && !observed.blocked && observed.generation === intent.access_generation &&
+      snapshotDigest(observed.snapshot) === intent.snapshot_sha256 && snapshotDigest(live) === intent.snapshot_sha256;
+    return { ...this.view(row, "READBACK_VERIFIED"), ...receipt, current_candidate: current,
+      status: current ? "GITHUB_LIVE_R6_EVIDENCE_VERIFIED" : "GITHUB_R6_CHECK_VERIFIED_FOR_HISTORICAL_SNAPSHOT" } as const;
+  }
+
+  private async observe(): Promise<CurrentObservation | undefined> {
+    return (await this.inbox.pool.query<CurrentObservation>(`
+      SELECT a.generation::text,a.blocked,h.snapshot,d.delivery_id::text FROM egap_github_app.repository_access a
+      LEFT JOIN egap_github_app.review_heads h ON h.pr_key=$3 AND h.scope_sha256=$4
+      LEFT JOIN egap_github_app.deliveries d ON d.delivery_id=h.observed_delivery_id AND d.state='DONE'
+        AND d.installation_id=a.installation_id AND d.repository_id=a.repository_id AND d.pull_request=$5
+        AND d.result_code IN ('PR_DRAFT','REVIEW_REGISTERED','REVIEW_ALREADY_CURRENT')
+        AND EXISTS(SELECT 1 FROM egap_github_app.delivery_signatures s WHERE s.delivery_id=d.delivery_id)
+      WHERE a.installation_id=$1 AND a.repository_id=$2
+    `, [...this.#repository, this.#prKey, this.target.scope_sha256, this.target.pull_request])).rows[0];
   }
 
   private async read(approval: string, connection: Pick<GitHubInbox["pool"], "query"> = this.inbox.pool): Promise<CheckRow> {
