@@ -6,13 +6,13 @@ import {tmpdir} from "node:os";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {execFileSync} from "node:child_process";
-import {digest,installedBusinessPack,saasR6RecheckVerdict} from "@egap/verify-runtime/review-inputs";
+import {digest,installedBusinessPack,saasR6RecheckVerdict,type RepairRecheckReviewBundle,type RunState} from "@egap/verify-runtime/review-inputs";
 import {bindRepairReservation,localRepairReservation,RepairApprovalStore,type LocalRepairPolicy} from "./repair-approvals.js";
 import {createReviewServer} from "./server.js";
 import {ReviewStore} from "./store.js";
 import {ReviewError,type Actor} from "./types.js";
 import type {PhaseRepairBrief} from "./repair-brief.js";
-import type {LocalRepairBrief} from "./repair-follow-up.js";
+import {buildRepairFollowUpDraft,followUpApprovalBrief,type LocalRepairBrief} from "./repair-follow-up.js";
 import {reuseFrozenRepairRepository} from "./repair-candidate.js";
 import {verifyFollowUpCustody} from "./repair-follow-up-custody.js";
 import {verifySaasRepairCustody} from "./repair-saas-custody.js";
@@ -45,6 +45,63 @@ function briefFor(tenant:string):PhaseRepairBrief {
   const fingerprint=digest(body);
   return {...body,brief_ref:"repair-brief:"+fingerprint,brief_digest:fingerprint};
 }
+
+test("R6 后续修复接续同一主组及对照，缺原件、对照异常或换版本时拒绝",()=>{
+  const prior=briefFor("local-r6-test"),file="src/genai_support/integrations/persistence.py";
+  const {needsReview,authority}=saasR6RecheckVerdict;
+  const baseline=prior.source.baseline,repairInput=prior.source.candidate,candidate={commit:"c".repeat(40),tree:"5".repeat(40)};
+  const requireRef="R6",obligationRef="R6:NEW_FACTS_NEW_ASSESSMENT",reviewRun=randomUUID(),permit=randomUUID(),experiment=randomUUID();
+  const evidenceDigest=digest("independent qa"),subjectDigest=digest("frozen C1");
+  const sha=(text:string)=>createHash("sha256").update(text).digest("hex");
+  const brief:PhaseRepairBrief={...prior,source:{...prior.source,product_id:"evid-support"},
+    finding:{...prior.finding,requirement_ref:requireRef,obligation_ref:obligationRef},
+    proposed_source_paths:[{...prior.proposed_source_paths[0]!,path:file}],recheck:{...prior.recheck,
+      source_result_protocol:"saas-reevaluation-admission-v1",main_case:"post_claim_usage",control_case:"late_usage"}};
+  const diff={material_ref:"diff:r6-c1",kind:"UNTRUSTED_DIFF",title:"C1 changes",path:file,source_path:file,
+    content:"-old\n+new",sha256:sha("-old\n+new"),git_commit:candidate.commit};
+  const provenance={candidate_sha:candidate.commit,experiment_run_id:experiment,permit_id:permit,evidence_digest:evidenceDigest};
+  const fixture=(healthyControl:boolean)=>{
+    const qa=(main:boolean,control:boolean)=>({observation:{actual:{main,control}},incomplete_cases:[]});
+    const originals=Object.entries({scope:provenance,verdict:{authority,verdict:needsReview,coverage:[],final_eligible:false,release_authorized:false},
+      "baseline-qa":qa(true,true),"candidate-qa":qa(false,healthyControl)}).map(([kind,value])=>{
+      const content=JSON.stringify(value),material_ref=`repair-recheck:${evidenceDigest}:${kind}`;
+      return {material_ref,kind:"CURRENT_REPAIR_RECHECK",title:kind,path:kind,content,sha256:sha(content),git_commit:candidate.commit,provenance};
+    });
+    const task:RepairRecheckReviewBundle={schema_version:2,task_mode:"RELEASE_VERIFICATION",scope:"LOCAL_SYNTHETIC_PLANNING",
+      input_provenance:"REGISTERED_EXTERNAL_PRODUCT",goal:"复验客服重评",baseline_sha:baseline.commit,candidate_sha:candidate.commit,
+      catalog_commit:"e".repeat(40),catalog_basis_commit:"e".repeat(40),catalog:{status:"DRAFT",dispatch_authorized:false},
+      requirement_refs:[requireRef],changes:[{path:file,source_path:file,status:"M",diff_material_ref:diff.material_ref}],
+      materials:[...originals,diff],gaps:[],current_candidate_coverage:[],evaluation_status:"NOT_RUN",
+      repair_recheck_source:{schema_version:5,kind:"LOCAL_CURRENT_REPAIR_RECHECK",review_run_id:reviewRun,
+        original_finding_run_id:brief.review_run_id,original_bundle_digest:brief.review_bundle_digest,finding_ref:brief.finding.ref,
+        experiment_run_id:experiment,permit_id:permit,subject_digest:subjectDigest,evidence_digest:evidenceDigest,
+        baseline,repair_input:repairInput,candidate,requirement_ref:requireRef,obligation_ref:obligationRef,
+        materials:originals.map(({material_ref,sha256})=>({material_ref,sha256})),business_execution_authorized:false,release_authorized:false}};
+    const state:RunState={run_id:reviewRun,status:"STOPPED",candidate_epoch:1,decision_basis_revision:1,event_seq:0,config_digest:digest("config"),
+      limits:{model_calls:2,reads:4,no_progress:2},model_calls_used:1,reads_used:4,no_progress:0,hypotheses:[],
+      latest_feedback:null,stop_reason:"SCOPED_OBJECTIVE_COMPLETE",read_receipts:originals.map(material=>({status:"COMPLETED",
+        transport:"MCP_REPAIR_RECHECK",candidate_epoch:1,receipt_ref:"read:"+randomUUID(),material_ref:material.material_ref,
+        source_sha256:material.sha256,provenance,start_line:1,end_line:1,fragment_sha256:material.sha256,content:material.content}))};
+    return {task,state};
+  };
+  const proof={status:"LOCAL_FOLLOWUP_SOURCE_REVALIDATED",schema_version:1,experiment_run_id:experiment,permit_id:permit,
+    subject_digest:subjectDigest,evidence_digest:evidenceDigest,candidate,source_path:file,source_sha256:digest("C1 bytes"),
+    repair_authorized:false,release_authorized:false};
+  const snapshot={operations:[],calls:[]};
+  const {task,state}=fixture(true),draft=buildRepairFollowUpDraft(task,brief,state,snapshot,proof);
+  const approval=followUpApprovalBrief(brief,draft);
+  assert.deepEqual(approval.source.candidate,candidate);
+  assert.deepEqual(approval.follow_up?.previous_repair_input,repairInput);
+  assert.deepEqual(approval.follow_up?.recurrence.observations.candidate,{
+    main:{case_name:"post_claim_usage",new_job_created:false},control:{case_name:"late_usage",new_job_created:true}});
+  assert.equal(approval.authorization_status,"PENDING_REVIEW");
+  assert.equal(approval.repair_authorized,false);
+  assert.throws(()=>buildRepairFollowUpDraft(task,brief,state,snapshot,{...proof,candidate:repairInput}),/FOLLOWUP_SOURCE_MISMATCH/);
+  assert.throws(()=>buildRepairFollowUpDraft(task,brief,{...state,read_receipts:state.read_receipts.slice(0,3)},snapshot,proof),
+    /FOLLOWUP_INDEPENDENT_REGRESSION_REQUIRED/);
+  const failedControl=fixture(false);
+  assert.throws(()=>buildRepairFollowUpDraft(failedControl.task,brief,failedControl.state,snapshot,proof),/FOLLOWUP_QA_REQUIRED/);
+});
 
 async function setup(t:TestContext,ttl=3600,source?:Pick<PhaseRepairBrief,"source"|"proposed_source_paths">&Partial<Pick<PhaseRepairBrief,"recheck"|"finding">>,
   maxRunSeconds=90,provider?:LocalRepairPolicy["provider"],followUp?:LocalRepairBrief["follow_up"]) {

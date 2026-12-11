@@ -52,8 +52,9 @@ export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort
   }
   /** 供可信操作员导出后续草案；原件与业务执行的调用端口保持分离。 */
   async loadFollowUpSource(permitId:string):Promise<unknown> {
-    requireThat(this.protocol===3&&uuid.test(permitId),"REPAIR_RECHECK_FOLLOWUP_LIVE_PERMIT_REQUIRED");
-    return this.readNative(["lease_followup_source.py"],permitId);
+    requireThat((this.protocol===3||this.protocol===5)&&uuid.test(permitId),"REPAIR_RECHECK_FOLLOWUP_LIVE_PERMIT_REQUIRED");
+    const script=this.protocol===5?"saas_r6_followup_source.py":"lease_followup_source.py";
+    return this.readNative([script],permitId,"follow-up");
   }
   /** 启动时从独立 QA 账本发现确切范围。HTTP/MCP 调用者没有这个入口。 */
   async loadOriginal(permitId:string):Promise<unknown> {
@@ -64,7 +65,7 @@ export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort
       ["lease_codex_recheck_status.py",this.protocol===2?"--review-originals":"--completed-originals"];
     return this.readNative(command,permitId);
   }
-  private async readNative(command:string[],permitId:string):Promise<unknown> {
+  private async readNative(command:string[],permitId:string,mode:"review"|"follow-up"="review"):Promise<unknown> {
     const root=await realpath(rootPath);
     await readPhasePrivateFile(this.ticketFile,65_536);
     const source=this.saasResultConfig?["--config",this.saasResultConfig]:["--ticket",this.ticketFile];
@@ -76,7 +77,8 @@ export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort
         {cwd:root,encoding:"utf8",timeout:saas?22_000:18_000,maxBuffer:256*1024,env:{PATH:process.env.PATH,
           LANG:"en_US.UTF-8",PYTHONNOUSERSITE:"1",PYTHONDONTWRITEBYTECODE:"1"}});
       const original:unknown=JSON.parse(stdout);
-      if(!saas)return original;
+      // 后续草案证明只传 Git 文件摘要；创建草案时再核对原件摘要、同一许可及受限路径。
+      if(!saas||mode==="follow-up")return original;
       // Python 已绑定 PostgreSQL 中的原件。按收到的规范字节核对摘要，避免跨语言重算差异。
       requireThat(record(original)&&original.status===(isRepairRecheckDiagnostic(this.protocol)?
         "LOCAL_RECHECK_DIAGNOSTIC_ORIGINALS_READY":"LOCAL_RECHECK_RESULT_ORIGINALS_READY")&&
