@@ -1,14 +1,12 @@
-import { execFile } from "node:child_process";
-import { isAbsolute, join, resolve } from "node:path";
-import { promisify } from "node:util";
+import { isAbsolute, resolve } from "node:path";
 import pg from "pg";
 import { evidenceReviewDigest, parseNativeReplayEvidenceReviewInput, type EvidenceResponse } from "@egap/contracts";
 import { projectNativeReplayEvidence, type Json } from "@egap/verify-runtime/review-inputs";
 import { assertLocalDatabase } from "./config.js";
 import { readPhasePrivateFile } from "./phase-result-mcp.js";
 import { PHASE_WORKER_ROOT as root } from "./phase-result-worker.js";
+import { loadNativeReplayComparison } from "./native-replay-comparison-source.js";
 
-const execute = promisify(execFile);
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const hash = /^[a-f0-9]{64}$/;
 const person = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -109,7 +107,8 @@ export function projectNativeReplayReview(original: Json, graph: GraphSnapshot, 
 
   const execution = facts.executed_by_this_plan === true ?
     { origin: "THIS_PLAN" as const, permit_id: String(facts.execution_permit_id),
-      permit_binding_sha256: String(facts.execution_permit_binding_sha256) } :
+      permit_binding_sha256: String(facts.execution_permit_binding_sha256),
+      ...(record(facts.github_approval) ? { github_approval: facts.github_approval } : {}) } :
     { origin: "PREEXISTING_TRIALS" as const };
 
   return { ...identity, parent_run_id: bundle.historical_run_id, requirement_ref: "R6",
@@ -138,24 +137,21 @@ export async function loadNativeReplayReviewSource(filename: string): Promise<Na
     isAbsolute(value.review_reader_dsn_file), "NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
   const identity = { run_id: value.run_id, readback_sha256: value.readback_sha256 };
   const comparisonPath = value.comparison_config_file, readerPath = value.review_reader_dsn_file;
-  const comparison = await readPhasePrivateFile(comparisonPath, 16_384);
+  const comparison = await loadNativeReplayComparison(comparisonPath, identity.readback_sha256);
   const reader = await readPhasePrivateFile(readerPath, 16_384);
   const databaseUrl = reader.toString("utf8").trim();
   assertLocalDatabase(databaseUrl);
-  const installedFiles = [[installedPath, installed], [comparisonPath, comparison], [readerPath, reader]] as const;
+  const installedFiles = [[installedPath, installed], [readerPath, reader]] as const;
   const assertInstalled = async () => {
     for (const [path, bytes] of installedFiles)
       requireThat(bytes.equals(await readPhasePrivateFile(path, 16_384)), "NATIVE_REPLAY_REVIEW_INSTALLATION_CHANGED");
+    await comparison.assertInstalled();
   };
 
   return { ...identity, tenant_id: value.tenant_id, reviewer_actor_id: value.reviewer_actor_id,
     async readCurrent() {
       await assertInstalled();
-      const { stdout } = await execute(join(root, "tools/product-boundary/.venv/bin/python"),
-        [join(root, "tools/platform-boundary/saas_r6_plan_comparison.py"), "--config", comparisonPath],
-        { cwd: root, maxBuffer: 32_768, timeout: 20_000, env: { PATH: process.env.PATH ?? "/usr/bin:/bin", LANG: "C.UTF-8" } });
-      const original: unknown = JSON.parse(stdout);
-      requireThat(record(original) && original.readback_sha256 === identity.readback_sha256);
+      const original = await comparison.read();
       const view = projectNativeReplayReview(original, await readGraphSnapshot(databaseUrl, identity.run_id), identity);
       await assertInstalled();
       return view;

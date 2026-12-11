@@ -1,9 +1,7 @@
-import { execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { promisify } from "node:util";
 import { evidenceReviewDigest, nativeReplayObservationKind, parseNativeReplayEvidenceReviewInput } from "@egap/contracts";
 import { Runtime, type RuntimeConfig } from "@egap/verify-runtime";
 import { nativeReplayPairIdentity, projectNativeReplayEvidence, verifyLocalModelIdentity, type Json } from "@egap/verify-runtime/review-inputs";
@@ -14,17 +12,17 @@ import { launchGraph } from "./evidence-worker.js";
 import { PhaseResultLease, phaseLaunchCredential } from "./phase-result-launch-store.js";
 import { readPhasePrivateFile } from "./phase-result-mcp.js";
 import { PHASE_WORKER_ROOT as root } from "./phase-result-worker.js";
+import { loadNativeReplayComparison } from "./native-replay-comparison-source.js";
 
-const execute = promisify(execFile);
 const sha = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
 const hash = /^[a-f0-9]{64}$/;
-const profile = "LOCAL_R6_NATIVE_REPLAY_RESULT_REVIEW_V2";
 // 一次 READ、一次解读、最多一次修正。重启恢复同一组额度，不重新发放。
 const limits = { model_calls: 3, reads: 1, no_progress: 2 };
-type Settings = { schema_version: 1; comparison_config_file: string; expected_readback_sha256: string; model: RuntimeConfig["model"] };
+type SharedSettings = { comparison_config_file: string; expected_readback_sha256: string; model: RuntimeConfig["model"] };
+type Settings = SharedSettings & ({ schema_version: 1 } | { schema_version: 2; runtime_ledger_dsn_file: string });
 
 /** 组合父计划和两侧原试验的身份。证据请求绑定本地已结算比较及新的只读子 Run。 */
-function buildTask(result: Json, parentBundleDigest: string) {
+function buildTask(result: Json, parentBundleDigest: string, profile: string) {
   const sides = result.sides as Json;
   const target = { tenant_id:"egap-local-native-replay", historical_run_id:String(result.run_id),
     ...nativeReplayPairIdentity(sides.baseline as Json, sides.candidate as Json, parentBundleDigest),
@@ -56,42 +54,34 @@ function buildTask(result: Json, parentBundleDigest: string) {
 export async function runNativeReplayResultReview(filename: string, abort: AbortSignal, mode: "run" | "status" = "run") {
   const config = await readPhasePrivateFile(filename,16_384);
   const settings = JSON.parse(config.toString("utf8")) as Settings;
-  if (settings?.schema_version !== 1 || Object.keys(settings).length !== 4 ||
+  const github = settings?.schema_version === 2;
+  if ((!github && settings?.schema_version !== 1) || Object.keys(settings).length !== (github ? 5 : 4) ||
       typeof settings.comparison_config_file !== "string" || !isAbsolute(settings.comparison_config_file) ||
       typeof settings.expected_readback_sha256 !== "string" || !hash.test(settings.expected_readback_sha256) || !settings.model)
     throw new Error("NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
 
-  const comparisonFile = settings.comparison_config_file;
-  const comparisonBytes = await readPhasePrivateFile(comparisonFile,16_384);
-  const comparison = JSON.parse(comparisonBytes.toString("utf8")) as Json;
-  const expected = comparison.plan as Json;
-  const databaseFile = String(comparison.ledger_dsn_file);
-  if (comparison.schema_version !== 1 || !expected || !hash.test(String(expected.bundle_digest)) || !isAbsolute(databaseFile))
-    throw new Error("NATIVE_REPLAY_COMPARISON_CONFIG_INVALID");
+  const comparison = await loadNativeReplayComparison(settings.comparison_config_file, settings.expected_readback_sha256);
+  const databaseFile = github ? settings.runtime_ledger_dsn_file : comparison.settings.ledger_dsn_file;
+  if (comparison.github !== github || typeof databaseFile !== "string" || !isAbsolute(databaseFile))
+    throw new Error("NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
+  const profile = github ? "GITHUB_R6_NATIVE_REPLAY_RESULT_REVIEW_V1" : "LOCAL_R6_NATIVE_REPLAY_RESULT_REVIEW_V2";
   const database = await readPhasePrivateFile(databaseFile,16_384), databaseUrl = database.toString("utf8").trim();
   assertLocalDatabase(databaseUrl);
 
-  const reader = join(root,"tools/platform-boundary/saas_r6_plan_comparison.py");
-  const files = [[filename,config],[comparisonFile,comparisonBytes],[databaseFile,database]] as const;
+  const files = [[filename,config],[databaseFile,database]] as const;
   const readOriginal = async (signal: AbortSignal) => {
     const verifyFiles = async () => {
       for (const [path,original] of files)
         if (!(await readPhasePrivateFile(path,16_384)).equals(original)) throw new Error("NATIVE_REPLAY_REVIEW_INSTALLATION_CHANGED");
     };
     await verifyFiles();
-    const {stdout} = await execute(join(root,"tools/product-boundary/.venv/bin/python"), [reader,"--config",comparisonFile],
-      {cwd:root,encoding:"utf8",maxBuffer:32_768,timeout:12_000,signal,
-        env:{PATH:process.env.PATH ?? "/usr/bin:/bin",LANG:"en_US.UTF-8"}});
+    const result = await comparison.read(signal);
     await verifyFiles();
-    const result = JSON.parse(stdout) as Json;
-    if (result.readback_sha256 !== settings.expected_readback_sha256 ||
-        result.run_id !== expected.run_id || result.baseline_sha !== expected.baseline_sha || result.candidate_sha !== expected.candidate_sha)
-      throw new Error("NATIVE_REPLAY_COMPARISON_CHANGED");
     return result;
   };
 
   const result = await readOriginal(abort);
-  const task = buildTask(result,String(expected.bundle_digest)), inputSha256 = evidenceReviewDigest(task);
+  const task = buildTask(result,String(comparison.plan.bundle_digest),profile), inputSha256 = evidenceReviewDigest(task);
   const key = evidenceReviewDigest([profile,task.historical_run_id,result.readback_sha256]);
   const id = `${key.slice(0,8)}-${key.slice(8,12)}-5${key.slice(13,16)}-8${key.slice(17,20)}-${key.slice(20,32)}`;
   const lease = await PhaseResultLease.acquire(databaseUrl,id);
@@ -125,6 +115,12 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
         current_candidate_coverage:[],qa_acceptance:"NOT_EVALUATED",final_eligible:false,release_authorized:false};
     };
     if (mode === "status") return await snapshot(false,false);
+    if (await lease.exists()) {
+      // 已结算结果可由升级后的只读程序复核。活跃 Run 仍走同一 Worker 与预算的原凭据校验。
+      const settled = await snapshot(false,false);
+      if (settled.run_status === "PLANNED" && settled.stop_reason === "EVIDENCE_RESPONSE_PROPOSED" &&
+          settled.evidence_response_proposed && settled.exact_mcp_read_refs.length === 1) return settled;
+    }
 
     await assertCurrent();
     await verifyLocalModelIdentity(settings.model,signal);
@@ -138,13 +134,15 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
     },bearer,"native_replay_result");
     const origin = await mcp.listen({host:"127.0.0.1",port:0});
     runtime = new Runtime({databaseUrl,model:settings.model,plannerPrompt:profile,
-      nativeReplayEvidenceReview:{runId:id,inputSha256},evidenceReadPort:new McpArchiveReader(origin+"/mcp",bearer,15_000,"native.replay.results.read"),
+      nativeReplayEvidenceReview:{runId:id,inputSha256},
+      evidenceReadPort:new McpArchiveReader(origin+"/mcp",bearer,github?26_000:15_000,"native.replay.results.read"),
       async assertEvidenceDispatchAllowed(runId) {
         if (runId !== id) throw new Error("NATIVE_REPLAY_EVIDENCE_SCOPE_DENIED");
         await assertCurrent();
       }});
     const sources = [new URL(import.meta.url),new URL("evidence-mcp.js",import.meta.url),new URL("evidence-worker.js",import.meta.url),
-      new URL("phase-result-launch-store.js",import.meta.url),reader,join(root,"tools/platform-boundary/saas_r6_post_reevaluation_originals.py"),
+      new URL("phase-result-launch-store.js",import.meta.url),new URL("native-replay-comparison-source.js",import.meta.url),
+      ...comparison.dependencies,join(root,"tools/platform-boundary/saas_r6_post_reevaluation_originals.py"),
       join(root,"tools/platform-boundary/saas_r6_guarded_replay_readback.py"),
       join(root,"services/verify-agent/src/verify_agent/graph.py"),join(root,"services/verify-agent/src/verify_agent/runtime_port.py")];
     const worker = evidenceReviewDigest(await Promise.all(sources.map(async path => sha(await readFile(path)))));

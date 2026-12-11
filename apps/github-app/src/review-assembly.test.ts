@@ -20,6 +20,7 @@ import { refreshNextPullRequest } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
 import { previewNativeR6Evidence } from "./native-evidence-preview.js";
 import { previewGitHubNativePhaseResult } from "./native-phase-result.js";
+import { previewGitHubReplayResult } from "./native-replay-preview.js";
 import { GitHubPhaseResultReviewStore } from "./phase-result-review-store.js";
 import { previewCurrentPhasePlan, readCurrentPhasePlanForQA } from "./phase-preview.js";
 import { createPhaseQAReader } from "./phase-qa-reader.js";
@@ -577,6 +578,33 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
       await exerciseWorkbenchQA(inbox, phase, admission.profile,
         async () => (await readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, original.pull_request)).draft,
         moved => { snapshot = moved ? { ...original, target_sha: newTarget } : original; });
+      const subject = result.draft.native_source.plan_basis.task.comparison;
+      const side = (label: "baseline" | "candidate", marker: string, preserved: boolean) => ({ ...subject[label],
+        trial_id: "r6-replay-" + marker.repeat(24), originals_sha256: marker.repeat(64),
+        observations: ["late_usage", "post_claim_usage"].map(label =>
+          ({ case: label, before_reevaluation: true, after_reevaluation: preserved })) });
+      const packet = { schema_version: 1, status: "POST_REPLAY_PLAN_COMPARED_WITH_ORIGINALS", run_id: phase.review_run_id,
+        baseline_sha: phase.baseline_sha, candidate_sha: phase.candidate_sha, scope: "GUARDED_NATIVE_TRIALS_FOR_ACCEPTED_PLAN",
+        executed_by_this_plan: true, final_eligible: false, release_authorized: false, current_candidate_coverage: [],
+        execution_permit_id: randomUUID(), execution_permit_binding_sha256: "1".repeat(64),
+        accepted_plan_binding_sha256: "2".repeat(64),
+        github_approval: { approval_binding_sha256: "3".repeat(64), source: result.draft.binding.source },
+        sides: { baseline: side("baseline","a",true), candidate: side("candidate","b",false) },
+        before_reevaluation_control_preserved: true, scoped_counterexample: true, forecast_matched: { baseline: true, candidate: false } };
+      const witness = (value: Json) => ({ result: { ...value, readback_sha256: digest(value) },
+        parent_bundle_sha256: result.draft.native_source.plan_basis.bundle_digest });
+      const readCurrent = () => readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, original.pull_request);
+      const returned = await previewGitHubReplayResult(readCurrent, async () => witness(packet));
+      assert.equal(returned.scoped_counterexample,true);
+      assert.equal(returned.production_check_published,false);
+      await assert.rejects(previewGitHubReplayResult(readCurrent, async () => witness({ ...packet,
+        github_approval: { ...packet.github_approval, source: { ...packet.github_approval.source, pull_request: original.pull_request+1 } } })),
+      /GITHUB_R6_REPLAY_RESULT_SCOPE_MISMATCH/);
+      await assert.rejects(previewGitHubReplayResult(readCurrent, async () => {
+        snapshot = { ...original, target_sha: newTarget };
+        return witness(packet);
+      }), /GITHUB_PHASE_PREVIEW_PR_CHANGED/);
+      snapshot = original;
       assert.equal(modelRequests, plannedCalls);
       assert.equal(postCount, 1);
       return;

@@ -10,7 +10,7 @@ import type { Actor } from "./types.js";
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
-function comparisonFixture() {
+function comparisonFixture(github = false) {
   const parent = randomUUID(), run_id = randomUUID(), tenant_id = "qa-lab";
   const baseline_sha = "a".repeat(40), candidate_sha = "b".repeat(40);
   const source_bundle_sha256 = sha("parent"), plan = sha("plan"), permit = randomUUID();
@@ -24,7 +24,10 @@ function comparisonFixture() {
     baseline_sha, candidate_sha, sides, accepted_plan_binding_sha256: plan, scope: "GUARDED_NATIVE_TRIALS_FOR_ACCEPTED_PLAN",
     executed_by_this_plan: true, execution_permit_id: permit, execution_permit_binding_sha256: sha("permit binding"),
     before_reevaluation_control_preserved: true, scoped_counterexample: true, forecast_matched: { baseline: true, candidate: false },
-    candidate_control_forecast_matched: false, final_eligible: false, release_authorized: false, current_candidate_coverage: [] };
+    candidate_control_forecast_matched: false, final_eligible: false, release_authorized: false, current_candidate_coverage: [],
+    ...(github ? { github_approval: { approval_binding_sha256: sha("current QA decision"),
+      source: { kind: "GITHUB_PULL_REQUEST", installation_id: "19", repository_id: "31", pull_request: 14,
+        target_ref: "refs/heads/main", target_commit: baseline_sha, ignored_text: "private request field" } } } : {}) };
   const identity = { run_id, readback_sha256: digest(comparison) };
   const original = { ...comparison, readback_sha256: identity.readback_sha256 };
   const target = { tenant_id, historical_run_id: parent, accepted_binding_sha256: plan, evidence_sha256: identity.readback_sha256,
@@ -72,6 +75,17 @@ test("工作台区分本计划派发和模型提案，拒绝借用其他传输�
     /NATIVE_REPLAY_REVIEW_ORIGINALS_CHANGED/);
   receipt.transport = "MCP_ARCHIVE";
   assert.throws(() => projectNativeReplayReview(original, graph, identity), /NATIVE_REPLAY_REVIEW_ORIGINALS_CHANGED/);
+});
+
+test("GitHub 试验对照只显示可信批准和 PR 归属", () => {
+  const { graph, original, identity } = comparisonFixture(true);
+  const view = projectNativeReplayReview(original, graph, identity);
+  assert.equal(view.execution.origin, "THIS_PLAN");
+  if (view.execution.origin === "THIS_PLAN") {
+    assert.equal(view.execution.github_approval?.approval_binding_sha256, sha("current QA decision"));
+    assert.doesNotMatch(JSON.stringify(view.execution), /private request field/);
+    assert.equal(view.release_authorized, false);
+  }
 });
 
 test("仅指定租户的 QA 能打开原生试验并触发独立原件读取", async t => {

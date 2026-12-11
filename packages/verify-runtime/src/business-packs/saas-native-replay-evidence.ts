@@ -25,6 +25,19 @@ export function projectNativeReplayEvidence(body: Json, bundle: NativeReplayEvid
   const { readback_sha256: readback, ...comparison } = body;
   const sides = body.sides;
   const guarded = body.scope === "GUARDED_NATIVE_TRIALS_FOR_ACCEPTED_PLAN";
+  let githubApproval: Json | undefined;
+  if (Object.hasOwn(body,"github_approval")) {
+    const approved = body.github_approval;
+    const source = record(approved) ? approved.source : null;
+    if (!guarded || !record(approved) || !sha256.test(String(approved.approval_binding_sha256)) || !record(source) ||
+        source.kind !== "GITHUB_PULL_REQUEST" || !/^[1-9][0-9]{0,19}$/.test(String(source.repository_id)) ||
+        !/^[1-9][0-9]{0,19}$/.test(String(source.installation_id)) ||
+        !Number.isSafeInteger(source.pull_request) || Number(source.pull_request) < 1 ||
+        !/^refs\/heads\/[^\s]+$/.test(String(source.target_ref)) || !git.test(String(source.target_commit))) return;
+    githubApproval = { approval_binding_sha256: approved.approval_binding_sha256,
+      source: { kind: source.kind, repository_id: source.repository_id, installation_id: source.installation_id,
+        pull_request: source.pull_request, target_ref: source.target_ref, target_commit: source.target_commit } };
+  }
   const supportedOrigin = guarded ? /^[a-f0-9-]{36}$/.test(String(body.execution_permit_id)) &&
     sha256.test(String(body.execution_permit_binding_sha256)) && body.executed_by_this_plan === true :
     body.scope === "PREEXISTING_NATIVE_TRIALS_FOR_KNOWN_CASE_EVALUATION" && body.executed_by_this_plan === false;
@@ -63,7 +76,8 @@ export function projectNativeReplayEvidence(body: Json, bundle: NativeReplayEvid
     before_reevaluation_control_preserved:preserved, scoped_counterexample:counterexample,
     forecast_matched:forecast, candidate_control_forecast_matched:body.candidate_control_forecast_matched,
     evidence_sha256:readback, executed_by_this_plan:guarded,
-    ...(guarded?{execution_permit_id:body.execution_permit_id,execution_permit_binding_sha256:body.execution_permit_binding_sha256}:{}) };
+    ...(guarded?{execution_permit_id:body.execution_permit_id,execution_permit_binding_sha256:body.execution_permit_binding_sha256}:{}),
+    ...(githubApproval?{github_approval:githubApproval}:{}) };
 }
 
 /** 原件观察是权威，模型字段只表达它对同一组事实的理解。反馈禁止改写已读事实。 */

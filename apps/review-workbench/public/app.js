@@ -419,6 +419,7 @@ function renderNativeReplayReview(main, view) {
       ...[row.baseline, row.candidate].flatMap(side => [side.before_reevaluation, side.after_reevaluation])
         .map(value => el('td', {}, reused(value))))))));
   const original = view.execution.origin === 'THIS_PLAN';
+  const approval = view.execution.github_approval;
   const proposed = view.graph.status === 'PROPOSED';
   const code = value => el('code', {}, value);
   main.replaceChildren(pageHeading('', 'R6 原键重放对照', '核对重评产生新 Job 后，原请求键是否仍指向最初的 J1。',
@@ -432,6 +433,9 @@ function renderNativeReplayReview(main, view) {
       ['父计划 Run', code(view.parent_run_id)], ['已接受计划摘要', code(view.plan_binding_sha256)],
       ['原件摘要', code(view.readback_sha256)], ['基线试验', code(view.baseline.trial_id)], ['候选试验', code(view.candidate.trial_id)],
       ['执行来源', original ? '由该父计划派发' : '复用已存在的原生试验'],
+      ...(approval ? [['原 GitHub PR', `#${approval.source.pull_request}`],
+        ['目标分支与提交', [code(approval.source.target_ref), ' ', code(approval.source.target_commit)]],
+        ['批准摘要', code(approval.approval_binding_sha256)]] : []),
       ...(original ? [['执行许可', code(view.execution.permit_id)], ['许可绑定摘要', code(view.execution.permit_binding_sha256)]] : [])
     ])),
     panel('Verify Agent 回执', '', factList([
