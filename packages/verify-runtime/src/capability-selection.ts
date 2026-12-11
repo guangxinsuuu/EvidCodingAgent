@@ -100,7 +100,7 @@ interface RegisteredInputContrast {
   readonly observation_fields: readonly string[];
 }
 
-function sourceInputContrast(bundle: ReleaseBundle, state: RunState, diffRef: string, capabilityRef: string) {
+export function sourceInputContrast(bundle: ReleaseBundle, state: RunState, diffRef: string, capabilityRef: string) {
   const impact = investigatedCapabilityImpacts(bundle, state, diffRef).find(row =>
     row.capability_ref === capabilityRef && row.plan_input_contrast);
   return impact && { requirement_ref: impact.requirement_ref, ...impact.plan_input_contrast as RegisteredInputContrast };

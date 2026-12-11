@@ -58,6 +58,11 @@ export function invoiceKindMembershipImpact(structure: Material, bundle: Release
   if (!affected.length) return;
   const distinguishing = domain.filter(value => affected.includes(value));
   const stable = domain.filter(value => before.has(value) && after.has(value));
+  const appendLine = originalLines.indexOf('        missing.append("RENEWAL_INVOICE_MAPPING")', line) + 1;
+  if (appendLine <= line || appendLine > line + 7) return;
+  // 只展开变化的集合项。其余短路条件仍来自原代码和具体工况；预测表不替代整个函数的实际值。
+  const membership = (value: string) => ({ input_value: value,
+    baseline_excluded_by_invoice_kind: !before.has(value), candidate_excluded_by_invoice_kind: !after.has(value) });
   return {
     kind: "INVOICE_KIND_MEMBERSHIP_CONTRAST", scope: "_assess", requirement_ref: "R4", line,
     baseline_allowed: [...before], candidate_allowed: [...after], authority: "READ_SOURCE_SYNTAX_ONLY",
@@ -70,6 +75,14 @@ export function invoiceKindMembershipImpact(structure: Material, bundle: Release
       input_name: invoiceTypeInput, distinguishing_values: distinguishing, stable_control_values: stable,
       observation_fields: mappingObservations,
       prerequisite: "Hold other inputs fixed. Invoice period, mapping, and other guards must independently allow the changed term to affect the result.",
+      source_branch: {
+        changed_guard_line: line, effect_line: appendLine,
+        changed_term_by_input: [...distinguishing, ...stable].map(membership),
+        when_term_is_true: "If the function reaches this guard, the invoice-kind term alone makes the OR guard true.",
+        when_term_is_false: "The remaining mapping and period terms determine whether the guard is true.",
+        recorded_branch_body: originalLines[appendLine - 1]!.trim(),
+        direct_observation: "decision.missing_evidence contains source-gap codes. decision.eligibility is a separate scalar.",
+      },
     } } : {}),
   };
 }

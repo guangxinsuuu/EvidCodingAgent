@@ -611,6 +611,12 @@ test("原件对照可识别集合缩小和未登记的新成员；额外源变�
   const impact = invoiceKindMembershipImpact(narrowed.structure, narrowed.input)!;
   assert.deepEqual((impact.plan_input_contrast as Json).distinguishing_values, ["RENEWAL"]);
   assert.deepEqual((impact.plan_input_contrast as Json).stable_control_values, ["INITIAL"]);
+  const sourceBranch = (impact.plan_input_contrast as Json).source_branch as Json;
+  assert.deepEqual(sourceBranch.changed_term_by_input, [
+    {input_value:"RENEWAL",baseline_excluded_by_invoice_kind:false,candidate_excluded_by_invoice_kind:true},
+    {input_value:"INITIAL",baseline_excluded_by_invoice_kind:false,candidate_excluded_by_invoice_kind:false},
+  ]);
+  assert.equal(sourceBranch.recorded_branch_body, 'missing.append("RENEWAL_INVOICE_MAPPING")');
   assert.equal(impact.business_outcome_observed, false);
   const expanded = invoiceGuardFixture(["INITIAL", "RENEWAL", "OTHER"]);
   const limit = invoiceKindMembershipImpact(expanded.structure, expanded.input)!;
@@ -650,6 +656,7 @@ pgTest("选测实质PG：观察与主对照必须触及变化，拒绝、原提�
   const fields = selectionOptions(input, state, ["R4"]).flatMap(row => row.fields);
   assert.ok(fields.includes("decision.eligibility"));
   assert.equal(fields.includes("decision.within_window"), false);
+  assert.ok(!(contextView(input,state).allowed_actions as string[]).includes("NOVEL_CHECK"));
   assert.equal((await step(h.runtime, h.runId)).result.status, "CAPABILITY_SELECTED");
   const rejection = await step(h.runtime, h.runId);
   assert.equal(rejection.result.status, "NEEDS_REVISION");
@@ -661,6 +668,9 @@ pgTest("选测实质PG：观察与主对照必须触及变化，拒绝、原提�
   assert.equal(revised.result.status, "BOUND_PLAN");
   assert.equal(revised.result.execution_authorized, false);
   assert.equal((((revised.result.compiled_check as Json).check_spec as Json).change_relation as Json).expected_candidate, "[]");
+  const review = contextView(input,await resumed.projection(h.runId) as unknown as RunState);
+  assert.ok((review.allowed_actions as string[]).includes("ACCEPT_PLAN"));
+  assert.ok(!(review.allowed_actions as string[]).includes("NOVEL_CHECK"));
   assert.equal((await step(resumed, h.runId)).result.status, "PLAN_ACCEPTED_FOR_REVIEW");
   const final = await resumed.projection(h.runId);
   assert.equal(final.model_calls_used, 7);
