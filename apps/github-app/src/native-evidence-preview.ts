@@ -93,7 +93,7 @@ export async function previewNativeR6Evidence(assembler: GitHubReleaseAssembler,
   const reviewedObject = record(audit.repair_dispatch).reviewed_object_digest;
   const reviewRef = typeof reviewedObject === "string" && sha256.test(reviewedObject) ? reviewedObject : null;
   if (githubRepair && !reviewRef) throw new GitHubAppError("GITHUB_NATIVE_R6_WORKBENCH_REVIEW_UNBOUND", 409);
-  const replay = postReplay && await previewPostReplay(postReplay, githubRepair ? reviewRef : null, task.comparison.candidate);
+  const replay = postReplay && await previewPostReplay(postReplay, reviewRef, task.comparison.candidate);
 
   // 原生审计有独立延时。包含补充原件时也在最后重新读取 PR，避免拼接两个时点的证据。
   const snapshotSha = snapshotDigest(snapshot);
@@ -102,13 +102,15 @@ export async function previewNativeR6Evidence(assembler: GitHubReleaseAssembler,
   return { status: "GITHUB_CURRENT_R6_OBSERVATION_MATCHED", source: task.source, comparison: task.comparison,
     snapshot_sha256: snapshotSha, scope_sha256, profile_sha256,
     repair_review_ref: reviewRef,
-    evidence_origin: "INDEPENDENT_LOCAL_NATIVE_QA", requirement_ref: requirement.id, obligation_ref: scope.obligation_ref,
+    evidence_origin: "INDEPENDENT_LOCAL_NATIVE_QA",
+    repair_origin: githubRepair ? "GITHUB_PULL_REQUEST_REPAIR" : "LOCAL_REPAIR_RECHECK",
+    requirement_ref: requirement.id, obligation_ref: scope.obligation_ref,
     scoped_verdict: verdict, rule_sha256: rule.sha256, review_run_id: scope.review_run_id, evidence_digest: scope.evidence_digest,
     ...(replay ? { post_reevaluation_replay: replay } : {}),
     current_candidate_coverage_updated: false, check_published: false, final_eligible: false, release_authorized: false } as const;
 }
 
-/** 同一 PR 的已复核修复对象才能引用重评后的证据；原受理义务和后续重放各自有结论。 */
+/** 受理与重放分别读取原件，必须属于同一审批与候选。调用方独立保留原修复的 PR 归属。 */
 async function previewPostReplay(source: R6PostReplayReader, approval: string | null, candidate: { commit: string; tree: string }) {
   const { attachment } = source;
   const mismatch = () => new GitHubAppError("GITHUB_NATIVE_R6_POST_REPLAY_SCOPE_MISMATCH", 409);

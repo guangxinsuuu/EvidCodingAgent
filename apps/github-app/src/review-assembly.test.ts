@@ -189,6 +189,7 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
       assert.equal(observed.scoped_verdict,verdict);
       assert.equal(observed.evidence_digest,evidence);
       assert.equal(observed.evidence_origin,"INDEPENDENT_LOCAL_NATIVE_QA");
+      assert.equal(observed.repair_origin,"LOCAL_REPAIR_RECHECK");
       assert.equal(observed.current_candidate_coverage_updated,false);
       assert.equal(observed.check_published,false);
       assert.equal(observed.final_eligible,false);
@@ -215,6 +216,7 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
       } };
       const reader = { async readPullRequest() { return currentHead; } };
       const pair = await previewNativeR6Evidence(first, reader, 5, async () => githubAudit, replay);
+      assert.equal(pair.repair_origin, "GITHUB_PULL_REQUEST_REPAIR");
       assert.equal(pair.scoped_verdict, verdict);
       assert.deepEqual(pair.post_reevaluation_replay?.cases.map(row => row.returned_job), ["J2","J2"]);
       assert.equal(pair.post_reevaluation_replay?.status, "SCOPED_COUNTEREXAMPLE");
@@ -226,6 +228,15 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
       await assert.rejects(previewNativeR6Evidence(first, reader, 5, async () => audit, replay),
         /GITHUB_NATIVE_R6_POST_REPLAY_SCOPE_MISMATCH/);
       assert.equal(replayReads, 1);
+      const localAudit = { ...audit, repair_dispatch: githubAudit.repair_dispatch };
+      const localPair = await previewNativeR6Evidence(first, reader, 5, async () => localAudit, replay);
+      assert.equal(localPair.repair_origin, "LOCAL_REPAIR_RECHECK");
+      assert.equal(localPair.post_reevaluation_replay?.evidence_sha256, replayDigest);
+      assert.equal(localPair.check_published, false);
+      await assert.rejects(previewNativeR6Evidence(first, reader, 5, async () => localAudit,
+        { ...replay, attachment: { ...attachment, approval_id: "1".repeat(64) } }),
+        /GITHUB_NATIVE_R6_POST_REPLAY_SCOPE_MISMATCH/);
+      assert.equal(replayReads, 2);
       await assert.rejects(previewNativeR6Evidence(first, reader, 5, async () => githubAudit, {
         attachment, async read() {
           const result = await replay.read();

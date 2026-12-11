@@ -31,6 +31,7 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
     state: "open", draft: true, candidate_sha: candidate, target_sha: target, target_ref: scope.target_refs[0]!,
     source_repository_id: repo };
   const matching = () => ({ status: "GITHUB_CURRENT_R6_OBSERVATION_MATCHED", evidence_origin: "INDEPENDENT_LOCAL_NATIVE_QA",
+    repair_origin: "GITHUB_PULL_REQUEST_REPAIR",
     source: { kind: "GITHUB_PULL_REQUEST", installation_id: install, repository_id: repo, pull_request: pr,
       target_ref: live.target_ref, target_commit: live.target_sha },
     comparison: { basis: "PULL_REQUEST_MERGE_BASE", baseline: { commit: target, tree: "3".repeat(40) },
@@ -136,6 +137,11 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
   await inbox.migrate();
   await reviews.migrate();
   const legacyEvidence = matching();
+  // 相同版本和两份本地原件可用于预览。没有原 PR 批准时，在读取交付或写派发账本前拒绝。
+  const localEvidence = { ...legacyEvidence, repair_origin: "LOCAL_REPAIR_RECHECK" as const };
+  await assert.rejects(checks.prepare(localEvidence), /GITHUB_NATIVE_R6_PR_REPAIR_REQUIRED/);
+  await assert.rejects(checks.publish(localEvidence, "0".repeat(64)), /GITHUB_NATIVE_R6_PR_REPAIR_REQUIRED/);
+  assert.equal(posts, 0);
   // 单独传递反例范围。受理通过不改变重评后重放的反例，也不能把咨询 Check 升为发布凭证。
   const evidence = { ...legacyEvidence, post_reevaluation_replay: {
     requirement_ref: "R6", obligation_ref: "R6:ORIGINAL_REQUEST_AFTER_REEVALUATION",

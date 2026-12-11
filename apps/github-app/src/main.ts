@@ -181,10 +181,11 @@ async function openPrCommand(configFile: string, selector: string) {
 async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"|"native-phase-result"|"native-repair-draft"|"native-repair-brief"="inputs") {
   const repair = kind === "native-repair-draft" || kind === "native-repair-brief";
   const readsNative = kind === "native-phase-result" || repair;
+  const r6Source = args[4] === "--result-config" || args[4] === "--github-result-config";
   const argsValid=kind==="r6-evidence"?(
-    args.length===6&&(args[4]==="--result-config"||args[4]==="--github-result-config")||
-    args.length===8&&args[4]==="--github-result-config"&&args[6]==="--post-replay-config"&&Boolean(args[7])
-  )&&Boolean(args[5]):
+    r6Source && Boolean(args[5]) && (args.length === 6 ||
+      args.length === 8 && args[6] === "--post-replay-config" && Boolean(args[7]))
+  ):
     readsNative ? (repair ? args.length === 12 && args[10] === "--finding-ref" &&
       scopedFindingRef.test(args[11] ?? "") : args.length === 10) &&
       args[4]==="--native-config"&&Boolean(args[5])&&
@@ -202,7 +203,7 @@ async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"|"native-
     }
     if(kind==="r6-evidence") {
       const resultFile=resolve(args[5]!);
-      // 附加来源是操作员私有配置。只有当前 PR、原审批和候选的三重匹配后才打开原件。
+      // 附加来源由操作员安装。预览保留本地或 PR 修复的归属，只有审批和候选均匹配才读原件。
       const replay=args[7]?(await loadR6PostReplayReaders([resolve(args[7])])).values().next().value:undefined;
       process.stdout.write(JSON.stringify(await previewNativeR6Evidence(assembler,github,pullRequest,
         ()=>readNativeR6Audit(resultFile,args[4]==="--github-result-config"?"github":"local"),replay))+"\n");
@@ -284,6 +285,7 @@ async function nativeR6Check(args: string[]) {
       (githubResultFile !== undefined && resultFile !== undefined)) ||
       (replayFile !== undefined && (!replayFile || readback || !githubResultFile)) ||
       (mode === "prepare" ? approval !== undefined : !approval || !/^[a-f0-9]{64}$/.test(approval))) throw usage();
+  if (!readback && !githubResultFile) throw new GitHubAppError("GITHUB_NATIVE_R6_PR_REPAIR_REQUIRED", 409);
   if (mode === "audit" ? !webhookUrl || !delivery || !/^[1-9][0-9]{0,19}$/.test(delivery) :
     webhookUrl !== undefined || delivery !== undefined) throw usage();
   const { filename, config, project, pullRequest, github } = await openPrCommand(path, selector);
@@ -310,7 +312,7 @@ async function nativeR6Check(args: string[]) {
       // prepare 和 publish 都重读准确原件。reconcile/audit 只使用派发时冻结的身份与 Check 请求。
       const replay = replayFile ? (await loadR6PostReplayReaders([resolve(replayFile)])).values().next().value : undefined;
       const evidence = await previewNativeR6Evidence(assembler, github, pullRequest,
-        () => readNativeR6Audit(resolve(evidenceFile!), githubResultFile ? "github" : "local"), replay);
+        () => readNativeR6Audit(resolve(githubResultFile!), "github"), replay);
       const result = mode === "prepare" ? await checks.prepare(evidence) : await checks.publish(evidence, approval!);
       process.stdout.write(JSON.stringify(result) + "\n");
       if (mode === "publish" && !result.check_published) process.exitCode = 2;

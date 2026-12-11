@@ -65,6 +65,10 @@ export class GitHubNativeR6Checks {
 
   /** 只读已验签收件建立的 PR 指针。Digest 绑定完整对外摘要及当时的版本、权限代次和安装修订。 */
   async prepare(evidence: MatchedEvidence) {
+    // 本地修复可以匹配同一提交用于预览。新 Check 要求修复的原审批已绑定此 PR；
+    // 这项校验在任何派发登记前完成，已登记操作仍按原批准摘要查询。
+    if (evidence.repair_origin !== "GITHUB_PULL_REQUEST_REPAIR")
+      throw new GitHubAppError("GITHUB_NATIVE_R6_PR_REPAIR_REQUIRED", 409);
     const source = evidence.source;
     if (evidence.scope_sha256 !== this.target.scope_sha256 || source.installation_id !== this.target.installation_id ||
         source.repository_id !== this.target.repository_id || source.pull_request !== this.target.pull_request)
