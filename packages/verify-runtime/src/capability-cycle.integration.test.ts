@@ -767,6 +767,10 @@ pgTest("阶段时序PG：提前取值的重放被拒绝，跨重启登记实际�
   const rejected=await step(h.runtime,h.runId);
   assert.equal(rejected.result.status,"NEEDS_REVISION");
   assert.equal((rejected.result.issues as Json[])[0]?.code,"SELECTION_OBSERVATION_TOO_EARLY");
+  const sent=(index:number)=>JSON.parse(((h.requests[index]!.messages as Json[])[1]!.content) as string).context_view as Json;
+  assert.equal(sent(0).model_context_projection,"INVESTIGATION_NAVIGATION_V1");
+  assert.equal(((sent(0).capability_catalog as Json[])[0]!).fixture_inputs,undefined);
+  assert.ok(((sent(2).capability_catalog as Json[])[0]!).fixture_inputs,"开放选测后模型重新取得实际工况");
   assert.match(JSON.stringify(h.requests[2]!.format),/after_stage_ref/);
   await h.close(h.runtime);const renewed=await h.open();
   const recorded=await step(renewed,h.runId);

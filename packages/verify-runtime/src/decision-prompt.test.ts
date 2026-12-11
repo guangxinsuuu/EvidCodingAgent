@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
-  projectPhaseResultContext,saasAdmissionClosureContextVersion,saasAdmissionFindingContextVersion,scopedFindingContextVersion} from "./decision-prompt.js";
+  projectPhaseResultContext,saasAdmissionClosureContextVersion,saasAdmissionFindingContextVersion,scopedFindingContextVersion,
+  projectInvestigationContext,investigationContextVersion} from "./decision-prompt.js";
 import {capabilityFirstPrompt} from "./review-profile.js";
 import {sha,type Json} from "./types.js";
 
@@ -9,6 +10,33 @@ const essential=["authority","evidence_boundaries","investigation_prerequisites"
 const view=(actions:string[],extra:Json={}):Json=>({allowed_actions:actions,read_receipts:[],source_investigation:[],...extra});
 const selected=(mode:string):Json=>({current_selection:{capability_ref:"probe:test"},
   planning_contracts:[{capability_ref:"probe:test",execution_mode:mode}]});
+
+test("规划调查只缩减暂不可选能力的细节，保留规则、原件与阶段导航",()=>{
+  const catalog={capability_ref:"experiment:test",supported_requirements:["R6"],
+    observations:[{field:"retry_test",capture_stage:"retry"}],registered_stage_order:["retry","reevaluate"],
+    operation_semantics:{retry:"Resubmit original key."},
+    fixture_inputs:{setting:"fixed fixture"},observation_definition:{content:"reference excerpt"},
+    invocation_profiles:{args:"known assumptions"}};
+  const original=view(["READ","STOP"],{planning_stage:"INVESTIGATE_OR_SELECT",capability_catalog:[catalog],
+    change_rule_navigation:[{scope:"callable",requirement_ref:"R6"}],
+    read_receipts:[{receipt_ref:"read:rule",content:"rule body"}],
+    material_index:[{material_ref:"structure:diff",read_windows:[{window_ref:"read:window"}]}]});
+  const before=JSON.stringify(original),projected=projectInvestigationContext(original)!;
+  assert.equal(projected.receipt.version,investigationContextVersion);
+  assert.ok(projected.receipt.projected_bytes<projected.receipt.full_bytes);
+  for(const key of ["allowed_actions","material_index","read_receipts","change_rule_navigation"])
+    assert.deepEqual(projected.view[key as keyof typeof projected.view],original[key]);
+  const [navigation]=projected.view.capability_catalog;
+  assert.ok(navigation);
+  assert.deepEqual(navigation.observations,catalog.observations);
+  assert.deepEqual(navigation.registered_stage_order,catalog.registered_stage_order);
+  assert.equal(navigation.fixture_inputs,undefined);
+  assert.equal(navigation.observation_definition,undefined);
+  assert.equal(navigation.invocation_profiles,undefined);
+  assert.equal(JSON.stringify(original),before);
+  for(const action of ["SELECT_CAPABILITY","DECLARE_CAPABILITY_GAP","PLAN_DRAFT","REPORT_FINDING"])
+    assert.equal(projectInvestigationContext({...original,allowed_actions:["READ",action]}),null);
+});
 
 /** 验证原政策的选择性投影，不用模型回答或业务预期充当提示正确性的判据。 */
 function project(input:Json) {

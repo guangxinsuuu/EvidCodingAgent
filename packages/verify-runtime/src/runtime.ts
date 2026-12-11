@@ -27,7 +27,7 @@ import {verifiedReadReceipt} from "./working-evidence.js";
 import {materialReadWindows,readWindowGaps} from "./read-windows.js";
 import { boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
   projectPhaseResultContext, projectRepairRecheckContext, repairRecheckContextVersion, scopedFindingContextVersion,
-  saasAdmissionClosureContextVersion,saasAdmissionFindingContextVersion } from "./decision-prompt.js";
+  saasAdmissionClosureContextVersion,saasAdmissionFindingContextVersion,projectInvestigationContext,investigationContextVersion } from "./decision-prompt.js";
 import {runtimeActionName,modelActionEncoding} from "./model-action-names.js";
 import {observationDefinitionDigest} from "./observation-definitions.js";
 import { phaseUsageFixtureDigest } from "./business-packs/saas-support-phase-fixtures.js";
@@ -135,6 +135,7 @@ export class Runtime {
       review_planning_mode: config.reviewPlanningMode ?? "CAPABILITY_FIRST",
       review_prompt_projection:config.reviewPlanningMode==="DIRECT_DRAFT" ? "FULL_POLICY" : "ACTION_SCOPED_V1_WITH_FULL_FALLBACK",
       bound_plan_close_context: config.reviewPlanningMode === "DIRECT_DRAFT" ? null : boundPlanCloseContextVersion,
+      investigation_context: config.reviewPlanningMode === "DIRECT_DRAFT" ? null : investigationContextVersion,
       model_action_encoding:config.reviewPlanningMode==="DIRECT_DRAFT"?null:modelActionEncoding,
       model_server_profile_sha256:config.model.serverProfileDigest??null,
       review_prompt_sha256: sha(config.reviewPlanningMode === "DIRECT_DRAFT" ? reviewPrompt : capabilityFirstPrompt), review_action_schema_sha256: digest(reviewDecisionProposalSchema), review_request_schema_sha256: digest(reviewRequestSchema),
@@ -748,7 +749,7 @@ export class Runtime {
       const closeContext = closing && capabilityFirst(s) ? projectBoundPlanCloseContext(view) : null;
       const resultContext=this.config.phaseResultIntake&&capabilityFirst(s)?projectPhaseResultContext(view):null;
       const recheckContext=this.config.repairRecheckIntake?projectRepairRecheckContext(view):null;
-      const projectedContext=closeContext??resultContext??recheckContext;
+      const projectedContext=closeContext??resultContext??recheckContext??(capabilityFirst(s)?projectInvestigationContext(view):null);
       const modelView = projectedContext?.view ?? view;
       const recheck=row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.repair_recheck_source;
       const promptProjection=!recheck&&row.bundle.task_mode==="RELEASE_VERIFICATION"&&row.bundle.schema_version===2&&capabilityFirst(s)
