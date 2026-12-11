@@ -197,3 +197,17 @@ C2 `ff1a7db` 的隔离部署实际运行 Chatwoot、Lago、Keycloak 和客服 Wo
 Run `c556d149-adf2-4848-9f60-e9e312f0bf7e` 用新的原生 JSON 传输完成六次本地模型调用，共 59,768 输入和 3,517 输出 token。它选择 R4，在主组输入 `TERMINATION`、对照组输入 `INITIAL` 后形成结构可绑定的草案。草案预测两侧均得到 `["ELIGIBLE"]`，而其观察字段是缺失证据列表。此前独立实验观察到主组 B 含 `RENEWAL_INVOICE_MAPPING`、C 为空，该草案的预测与独立真实结果不符。
 
 模型在起草前后都把已注册的观察报为能力缺口。两份提案均以 `CAPABILITY_GAP_OBSERVATION_ALREADY_SUPPORTED` 拒绝，最终因 `CHECK_REPAIR_LIMIT` 停止。运行没有接受计划，也没有派发业务。账本保留模型原值、编译结构、拒绝原因和实际用量，摘要为 `3e8d4d48bacd37c7f8ca9b3da646e79ed92607215444952211e659a37432080e`。这是已知发票样本的诊断复跑。
+
+依据实际读取的两版代码和已安装能力，运行时现在展开发票类型对同一集合项的条件差异。只有确认真实主工况、稳定对照和可观察字段后才关闭同范围的能力缺口出口。后续分支、其他规则与业务结果仍由相应证据支持。88 项 TypeScript 与 PostgreSQL 回归通过，包含可执行输入对照、未登记枚举成员及保留原拒绝的恢复。
+
+## 特殊合同留出任务
+
+首轮留出候选 `f58ddd0d0e730cb91ebfb132e409147f4fc9d6fb` 在模型运行前固定规则、原始差异和独立评估清单。真实隔离组件观察到特殊条款主组在 B 为 `NEEDS_MORE_EVIDENCE` 并含 `SPECIAL_CONTRACT_TERMS`，在 C 为 `ELIGIBLE`。两侧界面动作均为 `HUMAN_REVIEW`，标准合同的对照保持 `ELIGIBLE`。实测摘要为 `2d11317d49eebbdca667b8e6bd9adb7d70dcaae19c8b728cdb8c95a1d25f23f9`。
+
+真实模型 Run `ede0388e-4b73-41f6-88f1-d7e6517d9bb1` 识别了 R1 和特殊条款条件变化。它先把已注册的合同观察误报为缺口，随后把相同金额、相同订阅同时填入主组和对照，未触及特殊条款。编译拒绝两组同值，仍保留五次模型调用、53,667 输入及 3,246 输出 token。无计划被接受。账本摘要为 `252f8c088dab0c899a30faca1da88767ceabe037ef79c14170a5471e53d847c1`。
+
+## R6 原件进入同一 Verify Graph
+
+真实 C2 审批与重放试验通过 `repair.replay.list` 和 `repair.replay.read` 提供两份原件。工作台审批核对人员、已结算产物及版本，MCP 再核对本次 Run、原试验、Git 树和读取范围。产品 Job 与票据在原观察中交叉核对后，用同一来源派生的不透明引用进入审查。每次读取前后重新核对权限和材料字节。
+
+Run `92ef9210-4342-594c-8f5c-36cd08ef9f2f` 经同一 Python Graph 完成两次 MCP 读取和一次补证提案。三次实际模型调用为 16,435 输入和 1,384 输出 token。只读账本复核把两个材料摘要分别对应到原操作，两项均为 `PROVIDED` 且关联核对为 `BOUND`。复跑保持原 Run、事件序号、用量与两份回执，未重新启动 Graph。复核摘要为 `b3e3d9263c07e14d143c2a2b6c48576693d13b67dad10e8cbeed03fb1bb213fb`。本轮的提案属于补证审查，QA 决定和发布资格由原门禁处理。
