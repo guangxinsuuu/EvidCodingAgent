@@ -19,10 +19,12 @@ function fields(value:unknown):Json {
 function candidateReadback(view:RepairView,audit:Json) {
   const result=view.outcome?.result,attempt=view.attempt,brief=view.reviewed_object.brief;
   const scope=fields(audit.scope),dispatch=fields(audit.repair_dispatch),closure=fields(scope.closure);
+  const github=brief.authority==="GITHUB_SCOPED_VERIFICATION"?brief.github_origin:undefined;
   const diagnostic=scope.purpose==="EXECUTION_DIAGNOSTIC";
   const unsettled=diagnostic?audit.native_unsettled_action_ids:[];
   if(result?.status!=="CANDIDATE_PROPOSED"||attempt?.state!=="DISPATCH_ADMITTED"||
-    brief.recheck.source_result_protocol!=="saas-reevaluation-admission-v1"||audit.status!=="HISTORICAL_REPAIR_RECHECK_AUDITED"||
+    brief.recheck.source_result_protocol!=="saas-reevaluation-admission-v1"||
+    audit.status!==(github?"GITHUB_NATIVE_REPAIR_RECHECK_AUDITED":"HISTORICAL_REPAIR_RECHECK_AUDITED")||
     audit.business_executed!==false||audit.final_eligible!==false||audit.release_authorized!==false||
     dispatch.reviewed_object_digest!==view.reviewed_object_digest||dispatch.attempt_id!==attempt.id||dispatch.dispatch_id!==attempt.dispatch_id||
     scope.source_finding_ref!==brief.finding.ref||scope.requirement_ref!==brief.finding.requirement_ref||
@@ -36,9 +38,18 @@ function candidateReadback(view:RepairView,audit:Json) {
     !Array.isArray(unsettled)||unsettled.length>512||unsettled.some(id=>typeof id!=="string"||!runId.test(id))||
     new Set(unsettled).size!==unsettled.length)
     throw new ReviewError("REPAIR_RECHECK_CURRENT_CANDIDATE_MISMATCH",409);
+  // GitHub C1 来自另一次原生许可和真实 QA。只有原 PR 与本次全套派发/封存身份均相符才显示。
+  if(github&&(diagnostic||scope.github_origin_digest!==digest(github)||
+    scope.review_run_id===brief.review_run_id||scope.review_run_id===brief.original_plan_run_id||
+    typeof scope.permit_id!=="string"||!runId.test(scope.permit_id)||scope.permit_id===github.permit_id||
+    closure.business_verdict!==scope.verdict||closure.candidate_sha!==result.candidate_commit||
+    closure.permit_id!==scope.permit_id||closure.evidence_digest!==scope.evidence_digest||
+    closure.release_authorized!==false||audit.qa_observations===undefined))
+    throw new ReviewError("REPAIR_RECHECK_GITHUB_ORIGIN_MISMATCH",409);
   // 在途原动作来自受信账本，允许人员先查询；正式 QA 结论仍走已结算的独立结果来源。
-  const complete=!diagnostic&&audit.run_status==="STOPPED"&&audit.pending_reconciliation===false&&
-    scope.read_status==="REPAIR_RECHECK_READ_COMPLETE"&&scope.remaining_materials===0;
+  const complete=!diagnostic&&audit.pending_reconciliation===false&&(github?
+    audit.execution_permission_now==="REVOKED"&&scope.read_status==="NATIVE_RECHECK_ORIGINALS_VERIFIED":
+    audit.run_status==="STOPPED"&&scope.read_status==="REPAIR_RECHECK_READ_COMPLETE"&&scope.remaining_materials===0);
   const recorded=complete&&scope.status===saasR6RecheckVerdict.preserved&&scope.verdict===saasR6RecheckVerdict.preserved&&
     closure.business_verdict===saasR6RecheckVerdict.preserved&&
     closure.candidate_sha===result.candidate_commit&&closure.permit_id===scope.permit_id&&closure.evidence_digest===scope.evidence_digest&&

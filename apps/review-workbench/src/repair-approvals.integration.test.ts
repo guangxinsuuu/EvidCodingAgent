@@ -152,7 +152,8 @@ pgTest("GitHub 修复以原 PR 验证批准和新派发，历史批准始终可�
       observed:{baseline:{main:true,control:true},candidate:{main:false,control:true}}},
     proposed_source_paths:[{...seed.proposed_source_paths[0],path:file}],
     recheck:{...seed.recheck,source_result_protocol:"saas-reevaluation-admission-v1",admission_witness_digest:digest("witness"),
-      observation_field:"new_job_created",behavior_context:{kind:"READ_ONLY_SCOPED_REEVALUATION_BEHAVIOR",
+      observation_field:"new_job_created",main_case:"post_claim_usage",control_case:"late_usage",
+      behavior_context:{kind:"READ_ONLY_SCOPED_REEVALUATION_BEHAVIOR",
         rule:{material_ref:"rule:R6",sha256:digest("rule"),excerpt:"核对封存新事实后的显式重评"},baseline:[],candidate:[]}},
   } as const;
   const fingerprint=digest(body),brief:GitHubRepairBrief={...body,
@@ -164,12 +165,16 @@ pgTest("GitHub 修复以原 PR 验证批准和新派发，历史批准始终可�
     if(!current)throw new Error("APP_PR_CHANGED");
     return brief;
   }};
-  const policy={approver_actor_id:owner.id,allowed_paths:[file],approval_ttl_seconds:600,max_run_seconds:30};
+  const provider={adapter:"codex-local-stdio.v10",execution_mode:"live",identity_digest:"a".repeat(64)} as const;
+  const policy={approver_actor_id:owner.id,allowed_paths:[file],approval_ttl_seconds:600,max_run_seconds:30,provider};
   await store.migrate();
   t.after(async()=>{
     try {
-      if(id)for(const table of ["events","commands","attempts","approvals"])
-        await web.pool.query(`DELETE FROM egap_repair_reviews.${table} WHERE ${table==="approvals"?"id":"approval_id"}=$1`,[id]);
+      if(id) {
+        await web.pool.query("DELETE FROM egap_repair_reviews.outcomes WHERE attempt_id IN (SELECT id FROM egap_repair_reviews.attempts WHERE approval_id=$1)",[id]);
+        for(const table of ["events","commands","attempts","approvals"])
+          await web.pool.query(`DELETE FROM egap_repair_reviews.${table} WHERE ${table==="approvals"?"id":"approval_id"}=$1`,[id]);
+      }
     } finally {await web.close();}
   });
   const approval=await store.installGitHub(source,policy);
@@ -194,17 +199,47 @@ pgTest("GitHub 修复以原 PR 验证批准和新派发，历史批准始终可�
   const reopened=new RepairApprovalStore(web.pool),beforeRestart=reads;
   assert.equal(await reopened.installGitHub(source,policy,id),id);
   assert.equal(reads,beforeRestart); // 启动恢复历史人审不需要活跃 PR。
-  await assert.rejects(reopened.beginDispatch(reservation),code("REPAIR_SOURCE_UNVERIFIED"));
+  await assert.rejects(reopened.beginDispatch(reservation,provider),code("REPAIR_SOURCE_UNVERIFIED"));
   current=true;
-  const dispatched=await Promise.all([reopened.beginDispatch(reservation),store.beginDispatch(reservation)]);
+  const dispatched=await Promise.all([reopened.beginDispatch(reservation,provider),store.beginDispatch(reservation,provider)]);
   assert.equal(dispatched.filter(value=>value.dispatch_authorized).length,1);
   assert.equal(dispatched[0]!.dispatch_id,dispatched[1]!.dispatch_id);
   current=false;
   const beforeReplay=reads;
-  assert.equal((await reopened.beginDispatch(reservation)).dispatch_authorized,false);
+  assert.equal((await reopened.beginDispatch(reservation,provider)).dispatch_authorized,false);
   await reopened.revoke(id,owner,{command_id:randomUUID(),reviewed_object_digest:id,reason:"当前 PR 已变化。"});
   assert.equal(reads,beforeReplay);
   assert.equal((await reopened.view(id,owner)).attempt?.state,"DISPATCH_ADMITTED");
+
+  // 新候选可回读独立 QA，原 PR 进度变化和撤回不抹掉历史派发。另一张原许可的结果不能借用当前审批。
+  const dispatch=dispatched[0]!.dispatch_id!,c1={commit:"c".repeat(40),tree:"e".repeat(40)};
+  await reopened.settleDispatch(reservation,dispatch,{provider,usage:{input_tokens:4,output_tokens:2},
+    result:{status:"CANDIDATE_PROPOSED",candidate_commit:c1.commit,candidate_tree:c1.tree,candidate_digest:digest("C1")},
+    business_verified:false,release_authorized:false});
+  const status=saasR6RecheckVerdict.preserved,permit=randomUUID(),evidence=digest("C1 QA");
+  const rows=(["baseline","candidate"] as const).map(side=>({side,candidate_sha:side==="baseline"?baseline.commit:c1.commit,
+    main_new_job:true,control_new_job:true,qa_status:"PASS_SCOPED_DETERMINISTIC_CHECKS",qa_ref:"qa:"+"e".repeat(32),
+    qa_output_sha256:digest(side),material_ref:`repair-recheck:${evidence}:${side}-qa`,material_sha256:digest([side])}));
+  const scope={source_finding_ref:brief.finding.ref,requirement_ref:"R6",obligation_ref:brief.finding.obligation_ref,
+    status,verdict:status,read_status:"NATIVE_RECHECK_ORIGINALS_VERIFIED",baseline,previous_repair_input:candidate,
+    current_candidate:c1,review_run_id:randomUUID(),permit_id:permit,evidence_digest:evidence,github_origin_digest:digest(brief.github_origin),
+    materials:rows.map(row=>({material_ref:row.material_ref,sha256:row.material_sha256})),
+    closure:{business_verdict:status,candidate_sha:c1.commit,permit_id:permit,evidence_digest:evidence,release_authorized:false},
+    full_coverage:false,final_eligible:false,release_authorized:false};
+  let nativeScope=scope;
+  const host="127.0.0.1:4199",origin="http://"+host,sessionCode=randomUUID()+randomUUID();
+  const app=createReviewServer(web,{origin,repairs:reopened,identities:[{actor:owner,code_hash:createHash("sha256").update(sessionCode).digest("hex")}],
+    repairResults:new Map([[id,async()=>({status:"GITHUB_NATIVE_REPAIR_RECHECK_AUDITED",scope:nativeScope,
+      execution_permission_now:"REVOKED",pending_reconciliation:false,repair_dispatch:{reviewed_object_digest:id,
+        dispatch_id:dispatch,attempt_id:reservation.attempt_id},business_executed:false,final_eligible:false,release_authorized:false,
+      qa_observations:{main_case:brief.recheck.main_case,control_case:brief.recheck.control_case,rows}})]])});
+  t.after(()=>app.close());
+  const session=await app.inject({method:"POST",url:"/api/v1/session",headers:{host,origin},payload:{code:sessionCode}});
+  assert.equal(session.statusCode,200);
+  const read=()=>app.inject({url:`/api/v1/repair-approvals/${id}/recheck`,headers:{host,cookie:String(session.headers["set-cookie"]).split(";")[0]!}});
+  assert.deepEqual((await read()).json().qa_observations?.rows,rows);
+  nativeScope={...scope,github_origin_digest:digest({...brief.github_origin,permit_id:randomUUID()})};
+  assert.equal((await read()).json().error_code,"REPAIR_RECHECK_GITHUB_ORIGIN_MISMATCH");
 });
 
 pgTest("工作台只对原审批负责人展示同一派发的 R6 复验，缺项保持待核对",async t=>{
