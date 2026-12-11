@@ -22,6 +22,7 @@ import { previewGitHubNativePhaseResult } from "./native-phase-result.js";
 import { GitHubPhaseResultReviewStore } from "./phase-result-review-store.js";
 import { previewCurrentPhasePlan, readCurrentPhasePlanForQA } from "./phase-preview.js";
 import { createPhaseQAReader } from "./phase-qa-reader.js";
+import type { GitHubPhaseFindingReader } from "./phase-result-finding.js";
 import { GitHubPublicationStore } from "./publication-store.js";
 import { publishNextAdvisory } from "./publication-worker.js";
 import { GitHubReleaseAssembler,previewPullRequest,type ReviewAssemblyOptions } from "./review-assembly.js";
@@ -576,6 +577,22 @@ async function exerciseNativePhasePreview(readPlan: () => ReturnType<typeof read
   assert.equal(preview.baseline.assertion_satisfied, true);
   assert.equal(preview.final_eligible, false);
   assert.doesNotMatch(JSON.stringify(preview), /PRIVATE_NATIVE_QA|private-test-model-detail/);
+  const settled = { ...result, execution_permission_current_status: "REVOKED" };
+  const finding = { status: "SCOPED_FINDING_REGISTERED", run_id: randomUUID(), finding_ref: `finding:${randomUUID()}`,
+    basis_ref: `finding-basis:${"0".repeat(64)}`, obligation_ref: String(summary.obligation_ref), candidate_sha: summary.candidate_sha,
+    native_evidence_digest: result.evidence_digest, result_materials_digest: "a".repeat(64), evidence_material_refs: ["rule:R6"] } as const;
+  let reads = 0;
+  const readFinding: GitHubPhaseFindingReader = async (plan, permitId, evidenceDigest) => {
+    assert.equal(permitId, permit);
+    assert.equal(evidenceDigest, result.evidence_digest);
+    assert.equal(plan.draft.binding_digest, draft.binding_digest);
+    reads++;
+    return { ...finding, evidence_material_refs: [...finding.evidence_material_refs] };
+  };
+  assert.equal((await previewGitHubNativePhaseResult(readPlan, async () => result, readFinding)).agent_finding, undefined);
+  assert.equal(reads, 0);
+  assert.deepEqual((await previewGitHubNativePhaseResult(readPlan, async () => settled, readFinding)).agent_finding, finding);
+  assert.equal(reads, 1);
   const resultToken = randomBytes(32).toString("hex"), planOnlyToken = randomBytes(32).toString("hex");
   const readDraft = async () => (await readPlan()).draft;
   const readAccess = async () => ({ installation_id: summary.installation_id, repository_id: summary.repository_id, pull_request: summary.pull_request });
@@ -603,6 +620,13 @@ async function exerciseNativePhasePreview(readPlan: () => ReturnType<typeof read
     await assert.rejects(previewGitHubNativePhaseResult(readPlan, async () => {
       moveTarget(true);
       return result;
+    }), /GITHUB_PHASE_PREVIEW_PR_CHANGED/);
+  } finally { moveTarget(false); }
+  try {
+    await assert.rejects(previewGitHubNativePhaseResult(readPlan, async () => settled, async (...args) => {
+      const recorded = await readFinding(...args);
+      moveTarget(true);
+      return recorded;
     }), /GITHUB_PHASE_PREVIEW_PR_CHANGED/);
   } finally { moveTarget(false); }
 }

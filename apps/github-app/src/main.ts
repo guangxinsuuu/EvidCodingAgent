@@ -23,6 +23,7 @@ import { previewNativeR6Evidence, readNativeR6Audit } from "./native-evidence-pr
 import { previewGitHubNativePhaseResult, readGitHubNativePhaseResult } from "./native-phase-result.js";
 import { previewCurrentPhasePlan, readCurrentPhasePlanForQA } from "./phase-preview.js";
 import { createPhaseQAReader } from "./phase-qa-reader.js";
+import { createGitHubPhaseFindingReader } from "./phase-result-finding.js";
 import { runGitHubPhaseResultReview } from "./phase-result-review.js";
 import {auditGitHubFinalChecks,auditGitHubFinalReservation,parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal,
   reconcileGitHubFinalPublication} from "./final-preview.js";
@@ -639,11 +640,12 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
         const { installation_id: installation, repository_id: repository } = project.repository;
         const readPlan = () => readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, grant.pull_request);
         const result = grant.native_result;
+        const readFinding = createGitHubPhaseFindingReader(inbox, admission, assembler.scope);
         // 安装方登记一份固定许可。读取结果使用单独端点，草案字节与已封存的审批身份保持稳定。
         qaGrants.push({ token: await privateText(configFile(grant.token_file)), async readDraft() {
           return (await readPlan()).draft;
         }, ...(result ? { readResult: () => previewGitHubNativePhaseResult(readPlan,
-          () => readGitHubNativePhaseResult(configFile(result.config_file), result.permit_id, configFile(result.permit_reader_dsn_file))) } : {}),
+          () => readGitHubNativePhaseResult(configFile(result.config_file), result.permit_id, configFile(result.permit_reader_dsn_file)), readFinding) } : {}),
         async readAccess() {
           const before = await reviews.installationAccess(installation, repository);
           if (before.blocked) throw new GitHubAppError("GITHUB_QA_READER_ACCESS_DENIED", 403);

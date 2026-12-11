@@ -5,6 +5,7 @@ import { digest } from "@egap/verify-runtime";
 import type { Json } from "@egap/verify-runtime/review-inputs";
 import { GitHubAppError } from "./errors.js";
 import type { readCurrentPhasePlanForQA } from "./phase-preview.js";
+import type { GitHubPhaseFindingReader } from "./phase-result-finding.js";
 
 const exec = promisify(execFile);
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -32,7 +33,7 @@ export async function readGitHubNativePhaseResult(config: string, permit: string
 
 /** 当前计划 → 原生 QA 原件 → 精确版本及计划核对 → 再查 PR。只输出可归属到本轮的限定观察。 */
 export async function previewGitHubNativePhaseResult(readPlan: () => Promise<PhasePlan>,
-  readResult: () => Promise<Json>) {
+  readResult: () => Promise<Json>, readFinding?: GitHubPhaseFindingReader) {
   const before = await readPlan();
   const { summary, draft } = before;
   const result = await readResult();
@@ -46,7 +47,8 @@ export async function previewGitHubNativePhaseResult(readPlan: () => Promise<Pha
       typeof result.evidence_digest !== "string" || !sha256.test(result.evidence_digest) ||
       evidence.authority !== "GITHUB_QA_REVIEWED_NATIVE_PHASE_V1" || evidence.kind !== "PAIRED_PHASE_OBSERVATIONS" ||
       evidence.business_reexecuted !== false || evidence.agent_coverage_updated !== false ||
-      evidence.run_id !== summary.review_run_id || evidence.parent_bundle_digest !== originalBasis.bundle_digest ||
+      evidence.run_id !== summary.review_run_id || typeof evidence.permit_id !== "string" || !uuid.test(evidence.permit_id) ||
+      evidence.parent_bundle_digest !== originalBasis.bundle_digest ||
       evidence.baseline_sha !== summary.baseline_sha || evidence.candidate_sha !== summary.candidate_sha ||
       digest(evidence.github_source ?? null) !== digest(draft.binding.source) || digest(plan) !== digest(draft.binding.plan) ||
       plan.requirement_ref !== "R6" || plan.obligation_ref !== "R6:NEW_FACTS_NEW_ASSESSMENT" ||
@@ -81,7 +83,9 @@ export async function previewGitHubNativePhaseResult(readPlan: () => Promise<Pha
   if (comparison.status !== (actual.baseline && actual.candidate ? "OBSERVED_PAIR" : "INCOMPLETE_PAIR") ||
       digest(comparison.actual ?? null) !== digest(actual)) throw mismatch();
 
-  // 原件核对期间若 PR、Runtime 指针或来源权限变化，结果仍可历史审计，退出当前 PR 的视图。
+  const agentFinding = result.execution_permission_current_status === "REVOKED" && readFinding ?
+    await readFinding(before, evidence.permit_id, result.evidence_digest) : null;
+  // QA 原件和 Finding 核对期间若 PR 或权限变化，退出当前 PR 视图，原账本仍可历史审计。
   if ((await readPlan()).draft.binding_digest !== draft.binding_digest)
     throw new GitHubAppError("GITHUB_NATIVE_PHASE_RESULT_REVIEW_CHANGED", 409);
   return { status: "GITHUB_CURRENT_PHASE_RESULT_MATCHED", source: draft.binding.source,
@@ -89,6 +93,7 @@ export async function previewGitHubNativePhaseResult(readPlan: () => Promise<Pha
     plan_binding_sha256: summary.plan_binding_sha256, snapshot_sha256: draft.binding.snapshot_sha256,
     requirement_ref: summary.requirement_ref, obligation_ref: summary.obligation_ref, main_case: summary.main_case,
     control_case: summary.control_case, observation_field: summary.observation_field, observation_status: comparison.status,
-    baseline, candidate, current_candidate_coverage_updated: false, check_published: false,
+    baseline, candidate, ...(agentFinding ? { agent_finding: agentFinding } : {}),
+    current_candidate_coverage_updated: false, check_published: false,
     final_eligible: false, release_authorized: false } as const;
 }

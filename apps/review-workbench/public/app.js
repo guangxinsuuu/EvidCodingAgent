@@ -434,11 +434,19 @@ function githubPhaseResultPanel(view) {
         side, qa_status: result[side].qa_status, main_new_job: result[side].job_created?.main,
         control_new_job: result[side].job_created?.control,
       }));
+      // 同一次读取中的 Finding 来自已结算的 Runtime 账本，展示原件引用和限定业务义务。
+      const finding = result.agent_finding;
       output.replaceChildren(qaComparisonTable({ ...result, rows }), factList([
         ['业务义务', result.obligation_ref], ['结果摘要', el('code', {}, result.evidence_digest)],
       ]), technicalDetails('查看 QA 回执摘要', {
         比较基线: result.baseline.qa_output_sha256, 当前候选: result.candidate.qa_output_sha256,
-      }));
+      }), ...(finding ? [el('h3', {}, '已登记的业务 Finding'), factList([
+        ['Finding', el('code', {}, finding.finding_ref)],
+        ['适用候选', el('code', {}, finding.candidate_sha)],
+      ]), technicalDetails('查看 Finding 证据引用', {
+        审查运行: finding.run_id, 裁决依据: finding.basis_ref, 材料摘要: finding.result_materials_digest,
+        原件: finding.evidence_material_refs,
+      })] : []));
     } catch (error) {
       const message = error.status === 409 ? '计划或候选版本已变化。请刷新计划后核对。' : '当前无法读取原生结果，可以稍后重试。';
       output.replaceChildren(notice(message, 'warn'));

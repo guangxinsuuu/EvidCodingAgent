@@ -6,6 +6,8 @@ import { ReviewError } from "./types.js";
 
 export type GitHubPhaseResultReader = (draft: Json) => Promise<Json | null>;
 const sha256 = /^[a-f0-9]{64}$/;
+const uuid = "[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}";
+const runId = new RegExp(`^${uuid}$`), findingRef = new RegExp(`^finding:${uuid}$`);
 const object = (value: unknown): Json => value && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
 
 /** 复用已校验的计划安装身份。结果走独立 GET，审批对象和浏览器都不承载 App 读取凭据。 */
@@ -66,6 +68,24 @@ export async function loadGitHubPhaseResultReader(filename: string,
         result.current_candidate_coverage_updated !== false || result.final_eligible !== false ||
         result.release_authorized !== false || result.check_published !== false)
       throw new ReviewError("GITHUB_PHASE_RESULT_SCOPE_MISMATCH", 409);
+
+    // App 只提供可呈现的受信引用。再用当前计划和独立 QA 摘要检查可选 Finding，避免跨候选展示。
+    if (result.agent_finding !== undefined) {
+      const finding = object(result.agent_finding), refs = finding.evidence_material_refs;
+      const keys = ["status", "run_id", "finding_ref", "basis_ref", "obligation_ref", "candidate_sha",
+        "native_evidence_digest", "result_materials_digest", "evidence_material_refs"];
+      if (Object.keys(finding).length !== keys.length || !keys.every(key => Object.hasOwn(finding, key)) ||
+          finding.status !== "SCOPED_FINDING_REGISTERED" || !runId.test(String(finding.run_id)) ||
+          !findingRef.test(String(finding.finding_ref)) ||
+          !/^finding-basis:[a-f0-9]{64}$/.test(String(finding.basis_ref)) ||
+          finding.candidate_sha !== object(object(compared).candidate).commit || finding.obligation_ref !== result.obligation_ref ||
+          finding.native_evidence_digest !== result.evidence_digest || typeof finding.result_materials_digest !== "string" ||
+          !sha256.test(finding.result_materials_digest) || !Array.isArray(refs) || refs.length > 8 ||
+          refs.some(ref => typeof ref !== "string" || ref.length > 512) || new Set(refs).size !== refs.length ||
+          !["comparison", "plan", "baseline-qa", "candidate-qa"].every(suffix =>
+            refs.includes(`phase-result:${finding.result_materials_digest}:${suffix}`)))
+        throw new ReviewError("GITHUB_PHASE_RESULT_FINDING_SCOPE_MISMATCH", 409);
+    }
     await installed();
     return result;
   };
