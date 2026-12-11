@@ -442,6 +442,7 @@ pgTest("能力缺口PG：已支持观察不能冒充缺项，重复主张耗尽�
     assert.equal(((context.repair_focus as Json).registered_observation as Json).observation_field,"decision.eligibility");
     assert.ok((context.allowed_actions as string[]).includes("PLAN_DRAFT"));
     assert.ok(!(context.allowed_actions as string[]).includes("READ"));
+    assert.ok(!(context.allowed_actions as string[]).includes("DECLARE_CAPABILITY_GAP"));
     return falseGap;
   }],{model_calls:6,reads:2,no_progress:2,plan_repairs:1});
   for(let i=0;i<3;i++)await step(h.runtime,h.runId);
@@ -449,7 +450,11 @@ pgTest("能力缺口PG：已支持观察不能冒充缺项，重复主张耗尽�
   const first=await step(h.runtime,h.runId);assert.equal(first.operation.status,"REJECTED");
   assert.ok((first.result.issues as Json[]).some(i=>i.code==="CAPABILITY_GAP_OBSERVATION_ALREADY_SUPPORTED"));
   await h.close(h.runtime);const resumed=await h.open();
-  assert.equal((await step(resumed,h.runId)).operation.status,"REJECTED");
+  const duplicate=await step(resumed,h.runId);
+  assert.equal(duplicate.operation.status,"REJECTED");
+  assert.equal(duplicate.result.error_code,"REVIEW_ACTION_NOT_AVAILABLE");
+  const variants=(h.requests[4]!.format as Json).oneOf as Json[];
+  assert.ok(!variants.some(branch=>((branch.properties as Json).action_kind as Json).const==="DECLARE_CAPABILITY_GAP"));
   const after=await resumed.projection(h.runId);
   assert.equal(after.status,"STOPPED");assert.equal(after.stop_reason,"CHECK_REPAIR_LIMIT");
   assert.equal(after.model_calls_used,5);assert.equal((after.review_repair as Json).attempts_used,1);

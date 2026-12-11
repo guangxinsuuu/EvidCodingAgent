@@ -455,7 +455,9 @@ export function allowedReviewActions(bundle: ReleaseBundle, state: RunState, gro
       if (grounding && hypothesis?.status === "OPEN" && !hypothesis.evidence_refs.includes(grounding.diff_ref))
         repairActions.push("UPDATE_DIRECTION");
     } else if (basis.local_planning_ready) repairActions.push("PLAN_DRAFT");
-    if (mayDeclareGap) repairActions.push("NOVEL_CHECK");
+    // 余下修正用于同一拒绝的处理。已核实当前观察可以绑定时，开放实际选测或起草，
+    // 避免原样重提已经被工具合同证伪的缺口。没有可用观察时仍可登记具体限制。
+    if (mayDeclareGap && !resumePlanning) repairActions.push("NOVEL_CHECK");
     return repairActions;
   }
   const remaining = discoveryRemaining(state);

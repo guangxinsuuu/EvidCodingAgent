@@ -123,3 +123,9 @@ Runtime 对账原模型请求时，在同一 Run 事务中核对是否已有完�
 | `TERMINATION` | `NEEDS_MORE_EVIDENCE` | `ELIGIBLE` |
 
 两份精确源码在无网络、只读的容器中执行同一冻结夹具。三种工况的 `billing_paid` 都为 true，只有结束账期的发票使资格发生变化。独立证据摘要 `94a765c779c9b394f8ecd4705533cf50c8be4f8ea1aa0ec7f3a2790c2af5017c`。此对照在模型任务装配之外完成。
+
+真实 7B Run `3f4619b4-0ca4-4bad-9ab8-9676abb0c672` 选中 R4 与能区分本次变化的 `decision.eligibility`。随后两次声明缺少同一个已经登记的观察。两份提案都由 Runtime 拒绝，第二次消耗唯一修正机会，结束状态为 `CHECK_REPAIR_LIMIT`。六次模型请求均取得本地模型计量，共 66,433 输入及 3,327 输出 token。没有草案或接受计划，独立组件对照继续作为评估样本证据。
+
+Runtime 核实当前规则、变化和登记观察的绑定，并确认可以选测或起草时，同一个有界修正轮次只开放能推进该问题的动作及相应人工出口。对原修正上下文做离线回放，保留 `CLARIFY`、`STOP` 与 `PLAN_DRAFT`。重复提案由 `REVIEW_ACTION_NOT_AVAILABLE` 拒绝。原生模型 Schema 从 19,472 字节降到 16,966 字节，原 Run 完整保留。
+
+107 项定向 TypeScript 和真实 PostgreSQL 回归全部通过。回归包含仍可登记确切接口限制、重复模型回复被接收端拒绝、原修正额度保持和可用观察回到正常规划。
