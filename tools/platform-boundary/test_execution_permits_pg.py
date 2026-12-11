@@ -1,5 +1,6 @@
 """真实 PostgreSQL 的许可并发/撤销/恢复；不调用模型或写业务系统。"""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from copy import deepcopy
 import os
 import json
@@ -188,6 +189,82 @@ class PermitPostgresTests(unittest.TestCase):
         self.assertEqual(action["unknown_receipt"]["trial_id"], trial.identity)
         self.assertEqual(trial.ledger.get_operation(trial.identity, stage)["dispatch_count"], 1)
         self.assertEqual(self.store.snapshot(self.id)["permit"]["used"]["product_requests"], 1)
+
+    def test_settle_replay_after_original_http_receipt_without_resending(self):
+        """真实双账本在结果已落盘、许可未结算处中断。只给回读端口替换测试 schema。"""
+        from psycopg import sql
+        from experiment_ledger import ExperimentLedger
+        from saas_r6_guarded_replay import GuardedPostReplay
+        from saas_r6_post_reevaluation_originals import ReplayLedgerReader
+        from saas_r6_replay_settlement import replay_original, settle_replay_action
+
+        native_schema = "r6_settlement_test_" + uuid4().hex[:12]
+        with tempfile.TemporaryDirectory(prefix="r6-settlement-") as folder:
+            directory = Path(folder).resolve() / "capture_candidate"
+            writer = ExperimentLedger(self.dsn, directory / "execution-evidence", schema=native_schema)
+            try:
+                basis = {"experiment_id": directory.name, "candidate": {"sut_commit": "d" * 40}}
+                writer.register_experiment(directory.name, candidate=basis["candidate"], configuration=basis, inputs={})
+                binding = deepcopy(self.binding)
+                binding["run_id"] = str(uuid4())
+                binding["baseline"]["experiment_id"] = "capture_baseline"
+                binding["candidate"].update(experiment_id=directory.name, deployment_binding_digest=digest(basis))
+                permit = self.store.admit(binding, actor_ref="lab:test", limits=self.limits, ttl_seconds=300)["id"]
+                phase = SimpleNamespace(ledger=writer, experiment=directory.name, args=object(), check_basis=Mock(),
+                                        basis=basis, permits=self.store, permit_id=permit)
+                trial = GuardedPostReplay(phase, "1" * 64)
+                stage = "late_usage.retry_after_reevaluation"
+                receipt = {"status": 202, "response": {"job_id": "old-job", "reused": True}}
+
+                def send(operation):
+                    operation.record_sent(receipt, http_status=202)
+                    return receipt
+
+                native = Mock(side_effect=send)
+                with patch("saas_r6_guarded_replay.bind_candidate"), patch.object(self.store, "record_outcome", side_effect=TimeoutError):
+                    with self.assertRaises(TimeoutError):
+                        trial.step(stage, "REPLAY_ORIGINAL_REQUEST", "WRITE", {"request": "original-key"}, native)
+                original = writer.get_operation(trial.identity, stage)
+                action = self.store.action(permit, directory.name, "post-replay." + stage)
+                self.assertEqual((action["status"], original["status"]), ("DISPATCHED", "COMPLETED"))
+                self.store.record_outcome(permit, action["id"], status="UNKNOWN", receipt={"cause": "unconfirmed settlement"})
+                self.store.revoke(permit, actor_ref="lab:test")
+
+                reader_file = Path(folder).resolve() / "observer.private"
+                reader_file.write_text(self.dsn)
+                reader_file.chmod(0o600)
+                reader = ReplayLedgerReader.__new__(ReplayLedgerReader)
+                reader.directory = directory
+                reader.experiments = {name: writer.get_experiment(name) for name in (directory.name, trial.identity)}
+                reader.operations = {(trial.identity, stage): {**original, "status": "UNKNOWN"}}
+                controller = SimpleNamespace(store=self.store, extension_digest="1" * 64, experiment_file=Path("/private/writer"),
+                    scoped_permit=lambda ref: self.store.snapshot(ref)["permit"],
+                    current_plan=lambda: {"binding_digest": binding["plan_binding_digest"]},
+                    phase={"run_id":binding["run_id"], "candidate_sha":"d" * 40, "actor_ref":"lab:test",
+                           "candidate":{"directory":str(directory)}})
+                with patch("saas_r6_replay_settlement.experiment_locks", return_value=nullcontext()), \
+                     patch("saas_r6_replay_settlement.PhasePermitReader") as observer, \
+                     patch("saas_r6_replay_settlement.ReplayLedgerReader", return_value=reader):
+                    observer.return_value.snapshot.side_effect = self.store.snapshot
+                    unknown = settle_replay_action(controller, permit, action["id"], reader_file)
+                    self.assertEqual(unknown["status"], "ORIGINAL_R6_REPLAY_RESULT_UNCONFIRMED")
+                    reader.operations[(trial.identity, stage)] = original
+                    changed = {**action, "descriptor": {**action["descriptor"], "request_digest": "0" * 64}}
+                    with self.assertRaisesRegex(PermitError, "R6_REPLAY_SETTLEMENT_ORIGINAL_REQUEST_CHANGED"):
+                        replay_original(reader, binding["candidate"], changed, "1" * 64)
+                    first = settle_replay_action(controller, permit, action["id"], reader_file)
+                    again = settle_replay_action(controller, permit, action["id"], reader_file)
+                self.assertEqual(first, again)
+                self.assertEqual(first["status"], "ORIGINAL_R6_REPLAY_ACTION_SETTLED")
+                settled = self.store.action(permit, directory.name, "post-replay." + stage)
+                self.assertEqual(settled["receipt"]["phase_operation_id"], original["operation_id"])
+                self.assertEqual(settled["receipt"]["result_digest"], digest(receipt))
+                self.assertEqual(settled["unknown_receipt"], {"cause": "unconfirmed settlement"})
+                self.assertEqual(self.store.snapshot(permit)["permit"]["used"]["product_requests"], 1)
+                native.assert_called_once()
+            finally:
+                with self.store.connect() as conn:
+                    conn.execute(sql.SQL("DROP SCHEMA {} CASCADE").format(sql.Identifier(native_schema)))
 
     def test_github_recheck_cannot_replace_pair_or_refill_budget_for_same_candidate_run(self):
         from github_r6_repair_recheck import GitHubRepairRecheckPermits
