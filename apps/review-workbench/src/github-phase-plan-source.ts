@@ -13,7 +13,7 @@ function object(value: unknown): value is Json {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-async function readDraft(endpoint: URL, token: string): Promise<unknown> {
+async function readPhaseResponse(endpoint: URL, token: string): Promise<unknown> {
   const response = await fetch(endpoint, { headers: { authorization: `Bearer ${token}`, accept: "application/json" },
     redirect: "error", signal: AbortSignal.timeout(30_000) });
   if (!response.ok || !response.body) {
@@ -36,7 +36,9 @@ async function readDraft(endpoint: URL, token: string): Promise<unknown> {
  * 安装文件固定 QA、计划和 App 的本机只读口。浏览器只传审查 ID。
  * Workbench 使用 PhasePlanReviewStore 的既有决定和撤回协议，每次审阅或同意时重新请 App 核对 PR。
  */
-export async function loadGitHubPhasePlanReviewSource(filename: string): Promise<LocalPhasePlanReviewSource> {
+export async function loadGitHubPhasePlanReviewSource(filename: string): Promise<LocalPhasePlanReviewSource & {
+  assertAccess(source: unknown): Promise<void>;
+}> {
   const path = resolve(filename), original = await readPhasePrivateFile(path, 16_384);
   const value: unknown = JSON.parse(original.toString("utf8"));
   if (!object(value) || Object.keys(value).length !== keys.length || keys.some(key => !Object.hasOwn(value, key)) ||
@@ -59,9 +61,17 @@ export async function loadGitHubPhasePlanReviewSource(filename: string): Promise
   };
   return { tenant_id: value.tenant_id, reviewer_actor_id: value.reviewer_actor_id,
     installation_digest: digest({ kind: "GITHUB_PHASE_QA_SOURCE_V1", path, config: value, token_sha256: digest(token) }),
+    async assertAccess(source) {
+      await verifyInstallation();
+      const access = await readPhaseResponse(new URL("/v1/scoped-phase-plan/access", endpoint), token);
+      if (!object(source) || source.kind !== "GITHUB_PULL_REQUEST" || !object(access) ||
+          access.installation_id !== source.installation_id || access.repository_id !== source.repository_id ||
+          access.pull_request !== source.pull_request) throw new Error("GITHUB_PHASE_PLAN_SOURCE_ACCESS_MISMATCH");
+      await verifyInstallation();
+    },
     async readCurrent() {
       await verifyInstallation();
-      const draft = await readDraft(endpoint, token);
+      const draft = await readPhaseResponse(endpoint, token);
       const binding = object(draft) ? draft.binding : undefined;
       if (!object(draft) || !object(binding) || binding.authority !== "GITHUB_APP_PHASE_PLAN_QA_REVIEW" ||
           Object.entries(expected).some(([key, expectedValue]) => binding[key] !== expectedValue) || draft.binding_digest !== digest(binding))

@@ -513,7 +513,11 @@ async function exerciseWorkbenchQA(inbox: GitHubInbox, phase: Awaited<ReturnType
   const directory = await mkdtemp(join(await realpath(tmpdir()), "egap-workbench-github-qa-"));
   let id: string | undefined;
   const token = randomBytes(32).toString("hex");
-  const server = createPhaseQAReader([{ token, readDraft }]);
+  let canReadHistory = true;
+  const server = createPhaseQAReader([{ token, readDraft, async readAccess() {
+    if (!canReadHistory) throw new GitHubAppError("GITHUB_QA_READER_ACCESS_DENIED", 403);
+    return { installation_id: phase.installation_id, repository_id: phase.repository_id, pull_request: phase.pull_request };
+  } }]);
   try {
     const path = "/v1/scoped-phase-plan";
     assert.equal((await server.inject({ method: "GET", url: path })).statusCode, 403);
@@ -549,16 +553,35 @@ async function exerciseWorkbenchQA(inbox: GitHubInbox, phase: Awaited<ReturnType
     assert.equal(receipt.release_authorized, false);
     const verify = () => verifyGitHubPhaseApproval(["--review-config", filename, "--workbench-dsn-file", dsn,
       "--review-id", id, "--expected-draft-digest", original.binding_digest]);
+    const verifyNative = (...mode: string[]) => verifyGitHubPhaseApproval([...mode,
+      "--review-config", filename, "--workbench-dsn-file", dsn, "--review-id", id, "--expected-draft-digest", original.binding_digest]);
     const checked = await verify();
     assert.equal(checked.status, "GITHUB_PR_PHASE_QA_APPROVAL_CURRENT");
     assert.equal(checked.source.pull_request, phase.pull_request);
     assert.equal(checked.execution_authorized, false);
+    const frozen = await verifyNative("--native-authority");
+    assert.equal(frozen.status, "GITHUB_PR_PHASE_NATIVE_APPROVAL_CURRENT");
+    assert.equal(frozen.draft.native_source.plan_basis.task.comparison.candidate.commit, phase.candidate_sha);
+    const archive = join(directory, "archived-authority.private.json");
+    await writeFile(archive, JSON.stringify(frozen), { mode: 0o600 });
     moveTarget(true);
     assert.equal((await review.view(id, qa)).decision.command_id, command.command_id);
     await assert.rejects(verify(), /PHASE_PLAN_REVIEW_SOURCE_UNAVAILABLE/);
+    await assert.rejects(verifyNative("--native-authority"), /PHASE_PLAN_REVIEW_SOURCE_UNAVAILABLE/);
     const revoked = await review.command(id, qa, { command_id: randomUUID(), binding_digest: original.binding_digest,
       reason: "The PR target advanced." }, "REVOCATION");
     assert.equal(revoked.kind, "REVOCATION");
+    const historical = await verifyNative("--native-history", archive);
+    assert.equal(historical.status, "GITHUB_PR_PHASE_NATIVE_APPROVAL_HISTORICAL");
+    assert.equal(historical.approval_current_status, "REVOKED");
+    assert.equal(historical.approval_binding_sha256, frozen.approval_binding_sha256);
+    canReadHistory = false;
+    await assert.rejects(verifyNative("--native-history", archive), /PHASE_PLAN_REVIEW_SOURCE_UNAVAILABLE/);
+    canReadHistory = true;
+    const tampered = structuredClone(frozen);
+    tampered.draft.native_source.plan_basis.bundle_digest = "0".repeat(64);
+    await writeFile(archive, JSON.stringify(tampered), { mode: 0o600 });
+    await assert.rejects(verifyNative("--native-history", archive), /GITHUB_PHASE_NATIVE_SOURCE_MISMATCH/);
     moveTarget(false);
     await assert.rejects(verify(), /PHASE_PLAN_ADMISSION_APPROVAL_INACTIVE/);
   } finally {

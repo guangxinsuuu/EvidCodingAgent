@@ -572,8 +572,17 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       // QA 使用独立回环端口和单 PR 的读凭据，App PEM 和 Runtime token 仍在原进程。
       for (const grant of config.qa_phase_reader?.grants ?? []) {
         if (!project.phase_planning || grant.repository_id !== project.repository.repository_id) continue;
+        const { installation_id: installation, repository_id: repository } = project.repository;
         qaGrants.push({ token: await privateText(configFile(grant.token_file)), async readDraft() {
           return (await readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, grant.pull_request)).draft;
+        }, async readAccess() {
+          const before = await reviews.installationAccess(installation, repository);
+          if (before.blocked) throw new GitHubAppError("GITHUB_QA_READER_ACCESS_DENIED", 403);
+          await github.readPullRequest(grant.pull_request);
+          const after = await reviews.installationAccess(installation, repository);
+          if (after.blocked || after.generation !== before.generation)
+            throw new GitHubAppError("GITHUB_QA_READER_ACCESS_DENIED", 403);
+          return { installation_id: installation, repository_id: repository, pull_request: grant.pull_request };
         } });
       }
     }

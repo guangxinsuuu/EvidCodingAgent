@@ -96,6 +96,7 @@ export async function readCurrentPhasePlanForQA(inbox: GitHubInbox, github: Pick
     profile_sha256: scope.profile_sha256, plan_binding_sha256: preview.binding_digest, baseline_sha: summary.baseline_sha,
     candidate_sha: summary.candidate_sha, source_run_status: "PLANNED", plan, scope: planScope };
   return { summary, draft: { schema_version: 1, status: "BOUND_PHASE_DRAFT_AWAITING_QA", binding, binding_digest: digest(binding),
+    native_source: { repository_url: repository.repository_url ?? null, product_id: project.profile.product_id, plan_basis: preview.basis },
     qa_review_authorized: false, execution_authorized: false, release_authorized: false, final_eligible: false,
     current_candidate_coverage: [] } } as const;
 }

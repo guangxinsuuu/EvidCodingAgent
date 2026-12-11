@@ -100,7 +100,8 @@ export function buildGitHubPhasePlanPreview(snapshot: PhaseReviewSnapshot,
       ...(capabilityFirst(state) ? { selection: { ref: selection!.ref, digest: selection!.digest } } : {}) }),
   "GITHUB_PHASE_PREVIEW_COMPILED_PLAN_MISMATCH");
   const origins = [captured, accepted].map(proposal => verifyOrigin(proposal, calls, bundle, state));
-  const bindingDigest = digest({ kind: "GITHUB_PHASE_PLAN_QA_PREVIEW", run_id: run.id, bundle_digest: run.bundle_digest,
-    task, plan_digest: draft.digest, accepted_operation_id: closed.id, origins });
-  return { status: "GITHUB_PHASE_PLAN_READY_FOR_QA_PREVIEW", binding_digest: bindingDigest, plan, planScope } as const;
+  // 原摘要的字段保持稳定，同时交给独立原生准入端重算来源身份。
+  const basis = { kind: "GITHUB_PHASE_PLAN_QA_PREVIEW", run_id: run.id, bundle_digest: run.bundle_digest,
+    task, plan_digest: draft.digest, accepted_operation_id: closed.id, origins } as const;
+  return { status: "GITHUB_PHASE_PLAN_READY_FOR_QA_PREVIEW", binding_digest: digest(basis), basis, plan, planScope } as const;
 }
