@@ -18,6 +18,7 @@ import { localGraphDriver } from "./graph-driver.js";
 import { GitHubInbox } from "./inbox.js";
 import { refreshNextPullRequest, type IntakeProject } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
+import { previewNativeR6Evidence, readNativeR6Audit } from "./native-evidence-preview.js";
 import { previewCurrentPhasePlan } from "./phase-preview.js";
 import {auditGitHubFinalChecks,auditGitHubFinalReservation,parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal,
   reconcileGitHubFinalPublication} from "./final-preview.js";
@@ -119,9 +120,11 @@ async function buildAssembler(config:AppConfig,configFilename:string,project:Pro
   return {admission,assembler};
 }
 
-/** 同一仓库选择器用于新 PR 装配和已规划 PR 的 QA 预览，两条路径均只使用 App 的读取令牌。 */
-async function previewPr(args:string[],kind:"inputs"|"qa"="inputs") {
-  const selector=args.length===4&&args[2]==="--pull-request"?/^([1-9][0-9]{0,19})\/([1-9][0-9]{0,15})$/.exec(args[3]!):null;
+/** 三类预览共用同一登记仓库和只读 App 令牌，原生结果还需操作员提供专用审计配置。 */
+async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"="inputs") {
+  const argsValid=kind==="r6-evidence"?args.length===6&&args[4]==="--result-config"&&Boolean(args[5]):
+    args.length===4;
+  const selector=argsValid&&args[2]==="--pull-request"?/^([1-9][0-9]{0,19})\/([1-9][0-9]{0,15})$/.exec(args[3]!):null;
   if(args[0]!=="--config"||!selector||!Number.isSafeInteger(Number(selector[2])))
     throw new GitHubAppError("GITHUB_PREVIEW_PR_USAGE",400);
   const filename=resolve(args[1]!),config=await loadAppConfig(filename);
@@ -135,6 +138,12 @@ async function previewPr(args:string[],kind:"inputs"|"qa"="inputs") {
     const pullRequest=Number(selector[2]);
     if(kind==="inputs") {
       process.stdout.write(JSON.stringify(await previewPullRequest(assembler,github,pullRequest))+"\n");
+      return;
+    }
+    if(kind==="r6-evidence") {
+      const resultFile=resolve(args[5]!);
+      process.stdout.write(JSON.stringify(await previewNativeR6Evidence(assembler,github,pullRequest,
+        ()=>readNativeR6Audit(resultFile)))+"\n");
       return;
     }
     // QA 读取现有 App/Runtime 账本。查询不迁移数据库、创建审查、启动模型或写 Check。
@@ -421,6 +430,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   if(argv[0]==="discover-installation")return discoverInstallation(argv.slice(1));
   if(argv[0]==="preview-pr")return previewPr(argv.slice(1));
   if(argv[0]==="preview-qa")return previewPr(argv.slice(1),"qa");
+  if(argv[0]==="preview-r6-evidence")return previewPr(argv.slice(1),"r6-evidence");
   if(argv[0]==="final-preview")return finalPreview(argv.slice(1));
   if(argv[0]==="final-qualification")return finalPreview(argv.slice(1),"qualify");
   if(argv[0]==="final-check-audit")return finalPreview(argv.slice(1),"audit-checks");

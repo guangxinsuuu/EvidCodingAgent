@@ -17,6 +17,7 @@ import { localGraphDriver } from "./graph-driver.js";
 import { GitHubInbox } from "./inbox.js";
 import { refreshNextPullRequest } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
+import { previewNativeR6Evidence } from "./native-evidence-preview.js";
 import { previewCurrentPhasePlan } from "./phase-preview.js";
 import { GitHubPublicationStore } from "./publication-store.js";
 import { publishNextAdvisory } from "./publication-worker.js";
@@ -139,6 +140,41 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
       assert.equal(preview.change_intent,"REGISTERED");
       assert.equal(preview.business_verification,"NOT_RUN");
       assert.equal(preview.advisory_check_published,false);
+      const evidence = "b".repeat(64), permit = randomUUID(), verdict = "SCOPED_REEVALUATION_ADMISSION_PRESERVED";
+      const rule = selected.bundle.materials.find(material => material.material_ref === "rule:R6")!;
+      const audit = { status: "HISTORICAL_REPAIR_RECHECK_AUDITED", run_status: "STOPPED", pending_reconciliation: false,
+        final_eligible: false, release_authorized: false, business_executed: false, model_decisions: ["raw private response"],
+        qa_observations: { rows: [{}, {}] },
+        scope: { status: verdict, verdict, read_status: "REPAIR_RECHECK_READ_COMPLETE", remaining_materials: 0, full_coverage: false,
+          final_eligible: false, release_authorized: false, review_run_id: randomUUID(), evidence_digest: evidence, permit_id: permit,
+          requirement_ref: "R6", obligation_ref: "R6:NEW_FACTS_NEW_ASSESSMENT", baseline: selected.task.comparison.baseline,
+          current_candidate: selected.task.comparison.candidate,
+          closure: { business_verdict: verdict, candidate_sha: candidate, permit_id: permit, evidence_digest: evidence, release_authorized: false } },
+        native_qa_subject: { schema_version: 1, kind: "LOCAL_NATIVE_QA_READBACK", tenant_id: selected.task.tenant_id,
+          project_id: selected.task.project_id, product_id: profile.product, repository_url: url, business_pack: selected.task.business_pack,
+          observation_field: "new_job_created", rule_material_ref: rule.material_ref, rule_sha256: rule.sha256 } };
+      const match = (original = audit, reader = { async readPullRequest() { return snapshot; } }) =>
+        previewNativeR6Evidence(first, reader, snapshot.pull_request, async () => original);
+      const observed = await match();
+      assert.equal(observed.status,"GITHUB_CURRENT_R6_OBSERVATION_MATCHED");
+      assert.equal(observed.scoped_verdict,verdict);
+      assert.equal(observed.evidence_digest,evidence);
+      assert.equal(observed.evidence_origin,"INDEPENDENT_LOCAL_NATIVE_QA");
+      assert.equal(observed.current_candidate_coverage_updated,false);
+      assert.equal(observed.check_published,false);
+      assert.equal(observed.final_eligible,false);
+      assert.doesNotMatch(JSON.stringify(observed), /raw private response/);
+      await assert.rejects(match({ ...audit, native_qa_subject: { ...audit.native_qa_subject, tenant_id: "different-tenant" } }),
+        /GITHUB_NATIVE_R6_SUBJECT_MISMATCH/);
+      await assert.rejects(match({ ...audit, scope: { ...audit.scope,
+        current_candidate: { ...audit.scope.current_candidate, tree: "a".repeat(40) } } }), /GITHUB_NATIVE_R6_SUBJECT_MISMATCH/);
+      await assert.rejects(match({ ...audit, native_qa_subject: { ...audit.native_qa_subject, rule_sha256: "0".repeat(64) } }),
+        /GITHUB_NATIVE_R6_REQUIREMENT_MISMATCH/);
+      await assert.rejects(match({ ...audit, pending_reconciliation: true }), /GITHUB_NATIVE_R6_ORIGINALS_UNSETTLED/);
+      let nativeReads=0;
+      await assert.rejects(match(audit,{ async readPullRequest() {
+        return nativeReads++===0?snapshot:{ ...snapshot, target_sha: baseline };
+      } }), /GITHUB_PR_SNAPSHOT_MOVED/);
       let reads=0;
       await assert.rejects(previewPullRequest(first,{async readPullRequest(){
         return reads++===0?snapshot:{...snapshot,candidate_sha:target};

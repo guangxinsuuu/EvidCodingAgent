@@ -284,11 +284,21 @@ export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMod
       const auditScope=summarizeRepairRecheckAudit(task,state,unsettled);
       const qaEvidence=auditScope.status===saasR6RecheckVerdict.preserved||auditScope.status===saasR6RecheckVerdict.needsReview?
         projectRepairQaEvidence(task):undefined;
+      // 持有两个版本和证据摘要还不能跨项目引用。附上同一次受信原规则及业务包的身份，
+      // 供 App 与实时 PR 装配逐项比较。这个投影没有原文、凭据或发布授权。
+      const assertion=brief.recheck.acceptance_assertion;
+      const rule=qaEvidence&&object(assertion)&&task.materials.find(item=>item.kind==="REGISTERED_RULE_EXCERPT"&&
+        item.material_ref===assertion.source_material_ref);
+      const nativeSubject=rule&&{schema_version:1,kind:"LOCAL_NATIVE_QA_READBACK",
+        tenant_id:project.profile.tenant_id,project_id:project.profile.project_id,product_id:brief.source.product_id,
+        repository_url:brief.source.repository,business_pack:project.profile.business_pack,
+        rule_material_ref:rule.material_ref,rule_sha256:rule.sha256,observation_field:brief.recheck.observation_field};
       return {status:"HISTORICAL_REPAIR_RECHECK_AUDITED",run_status:state.status,
         pending_reconciliation:unsettled,model_decisions:snapshot.modelDecisions,
         ...(diagnostic?{native_unsettled_action_ids:nativeUnsettled}:{}),
         ...(installation.saasDispatch?{repair_dispatch:installation.saasDispatch}:{}),
         ...(qaEvidence?{qa_observations:qaEvidence}:{}),
+        ...(nativeSubject?{native_qa_subject:nativeSubject}:{}),
         scope:auditScope,business_executed:false,final_eligible:false,release_authorized:false};
     }
     const mcpToken=randomBytes(32).toString("hex");
