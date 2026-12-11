@@ -9,7 +9,7 @@ import { requireThat, sha, type Json } from "../types.js";
 import { capabilityContract, commercialBaselineReview, phaseContract } from "./saas-support-contracts.js";
 import { phaseUsageInputsView } from "./saas-support-phase-fixtures.js";
 import { usageClaimEndpointImpact,usageCoverageReturnImpact,usageZeroPeriodGuardImpact } from "./saas-usage-source-impact.js";
-import { invoiceKindMembershipImpact } from "./saas-invoice-source-impact.js";
+import { contractBooleanGuardImpact, invoiceKindMembershipImpact } from "./saas-commercial-source-impact.js";
 import { comparedSource } from "../source-structure-sides.js";
 
 const root = new URL("../../../../", import.meta.url);
@@ -84,8 +84,8 @@ export const saasSupportPlanning = new PlanningCapabilityRegistry([
       return { observation_scope: "Calls the frozen commercial_decision module with a supplied context; cannot observe upstream caller, Job admission or queue transitions." };
     },
     describeSourceImpact(structure,bundle){
-      const invoice=invoiceKindMembershipImpact(structure,bundle);
-      if(invoice)return invoice;
+      const guard=invoiceKindMembershipImpact(structure,bundle)??contractBooleanGuardImpact(structure,bundle);
+      if(guard)return guard;
       const period=usageZeroPeriodGuardImpact(structure);
       if(period)return {...period,...(fixedNativePeriod()?{known_contrast_limit:{kind:"INPUT_FIELD_MISSING",
         input_name:"commercial_source.coverage.reconciliation.native_period_start",

@@ -17,16 +17,12 @@ function changedGuardLine(rows: Json[], marker: Json): number | undefined {
   const scopes = rows.filter(row => row.scope === "_assess" && Number(row.start_line) < line && line <= Number(row.end_line));
   const guards = rows.filter(row => row.line === line && row.kind === "IF" && row.expression_truncated === false &&
     Array.isArray(row.enclosing) && !row.enclosing.length &&
-    typeof row.expression === "string" && row.expression.startsWith("link.get('native_invoice_kind') not in {"));
+    typeof row.expression === "string");
   if (scopes.length === 1 && guards.length === 1) return line;
 }
 
-/**
- * investigatedCapabilityImpacts → 本函数。仅在当前读过的语法坐标和冻结原件能证明
- * _assess 的唯一改动是发票类型集合时，给出可区分集合与稳定对照。原基线的 guard
- * 只追加 RENEWAL_INVOICE_MAPPING，登记的观察须能反映此结果。实际资格仍由测试验证。
- */
-export function invoiceKindMembershipImpact(structure: Material, bundle: ReleaseBundle): Json | undefined {
+/** 只处理复核基线到候选的单行条件变化。更复杂的控制流交给普通源码调查。 */
+function singleCommercialGuardChange(structure: Material, bundle: ReleaseBundle) {
   const entrypoint = capabilityContract.entrypoint as Json;
   const change = bundle.changes[0];
   if (bundle.changes.length !== 1 || change?.source_structure_material_ref !== structure.material_ref ||
@@ -45,11 +41,22 @@ export function invoiceKindMembershipImpact(structure: Material, bundle: Release
   const line = changedGuardLine(structureSides.base, structureSides.baseMarker);
   if (!line || changedGuardLine(structureSides.head, structureSides.headMarker) !== line) return;
 
-  // 从实际 Python 行提取集合。任何额外改动、复杂表达式或改变短路前提均回交普通调查。
   const originalLines = baseline.content.split("\n"), changedLines = candidate.content.split("\n");
-  const base = membershipLine.exec(originalLines[line - 1] ?? ""), head = membershipLine.exec(changedLines[line - 1] ?? "");
-  if (!base || !head || base[1] !== head[1] || base[3] !== head[3] || originalLines.length !== changedLines.length ||
+  if (originalLines.length !== changedLines.length ||
       !originalLines.every((text, index) => index === line - 1 || text === changedLines[index])) return;
+  return { line, originalLines, baselineGuard: originalLines[line - 1]!, candidateGuard: changedLines[line - 1]! };
+}
+
+/**
+ * investigatedCapabilityImpacts → 原件对照 → 选择与 PLAN_DRAFT。发票类型集合改变时
+ * 保留共享支持的主/对照输入，源分支仍是条件预测，实际资格由独立运行验证。
+ */
+export function invoiceKindMembershipImpact(structure: Material, bundle: ReleaseBundle): Json | undefined {
+  const change = singleCommercialGuardChange(structure, bundle);
+  if (!change) return;
+  const { line, originalLines } = change;
+  const base = membershipLine.exec(change.baselineGuard), head = membershipLine.exec(change.candidateGuard);
+  if (!base || !head || base[1] !== head[1] || base[3] !== head[3]) return;
   const literals = (value: string) => [...value.matchAll(/"([A-Z][A-Z0-9_]*)"/g)].map(match => match[1]!);
   const before = new Set(literals(base[2]!)), after = new Set(literals(head[2]!));
   const domain = (capabilityContract.inputs as Json[]).find(row => row.name === invoiceTypeInput)?.enum as string[] | undefined;
@@ -84,5 +91,48 @@ export function invoiceKindMembershipImpact(structure: Material, bundle: Release
         direct_observation: "decision.missing_evidence contains source-gap codes. decision.eligibility is a separate scalar.",
       },
     } } : {}),
+  };
+}
+
+const contractTermsGuard = {
+  operand: 'contract["terms"].get("special_terms")',
+  input: "commercial_source.contracts.0.terms.special_terms",
+  requirement: "R1",
+  branch: 'missing.append("SPECIAL_CONTRACT_TERMS")',
+  observations: ["decision.missing_evidence", "decision.reason_codes", "decision.contract_terms_match", "decision.eligibility"],
+};
+const identityGuard = /^\s+if (.+) is (not )?(False|True|None):$/;
+
+/**
+ * 布尔输入与 Python 的 None／True／False 身份比较属于有限域。先证明两版是同一
+ * 原操作数和分支，再遍历已注册布尔值找区别与对照；不会把工具的最终资格当静态结果。
+ */
+export function contractBooleanGuardImpact(structure: Material, bundle: ReleaseBundle): Json | undefined {
+  const change = singleCommercialGuardChange(structure, bundle);
+  if (!change) return;
+  const { line, originalLines, baselineGuard, candidateGuard } = change;
+  const base = identityGuard.exec(baselineGuard), head = identityGuard.exec(candidateGuard);
+  const mapping = contractTermsGuard;
+  if (base?.[1] !== mapping.operand || head?.[1] !== mapping.operand ||
+      originalLines[line]?.trim() !== mapping.branch ||
+      !(capabilityContract.inputs as Json[]).some(input => input.name === mapping.input && input.type === "boolean")) return;
+  const evaluates = (predicate: RegExpExecArray, value: boolean) =>
+    (value === (predicate[3] === "None" ? null : predicate[3] === "True")) !== Boolean(predicate[2]);
+  const rows = [true, false].map(value => ({ input_value: String(value),
+    baseline_guard_taken: evaluates(base, value), candidate_guard_taken: evaluates(head, value) }));
+  const affected = rows.filter(row => row.baseline_guard_taken !== row.candidate_guard_taken);
+  const controls = rows.filter(row => row.baseline_guard_taken === row.candidate_guard_taken);
+  if (!affected.length || !controls.length) return;
+  return {
+    kind: "CONTRACT_BOOLEAN_GUARD_CONTRAST", scope: "_assess", requirement_ref: mapping.requirement, line,
+    authority: "READ_SOURCE_SYNTAX_ONLY", business_outcome_observed: false, source_body_recallable: true,
+    plan_input_contrast: {
+      input_name: mapping.input, distinguishing_values: affected.map(row => row.input_value),
+      stable_control_values: controls.map(row => row.input_value), observation_fields: mapping.observations,
+      prerequisite: "Keep the linked contract, renewal, payment and other fixture facts fixed so both versions reach this guard.",
+      source_branch: { changed_guard_line: line, effect_line: line + 1, changed_term_by_input: rows,
+        recorded_branch_body: mapping.branch,
+        direct_observation: "The guard appends a missing-evidence code. HUMAN_REVIEW can also be the action for an eligible standard contract." },
+    },
   };
 }

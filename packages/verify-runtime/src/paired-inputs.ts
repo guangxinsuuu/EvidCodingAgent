@@ -25,11 +25,32 @@ export function expandPairedInputs(draft: Json): Json {
     control_inputs: [...shared.map(row => ({ ...row })), ...contrasts.map(row => ({ name: row.name, value: row.control_value }))] };
 }
 
-/** 原生生成 Schema 同样以真实接口派生；每个 oneOf 分支自包含，兼容本机 Provider。 */
-export function pairedInputSchema(inputs: Json[]): Json {
-  return { oneOf: inputs.map(input => {
+/**
+ * 原生生成 Schema 同样以真实接口派生。有限域把同值排除在两组因素之外，避免
+ * 一个因素在主组和对照重复。取值的方向仍由模型选择；开放域交给原绑定器比较。
+ */
+interface PairedInputRange {
+  input_name: string;
+  distinguishing_values: readonly string[];
+  stable_control_values: readonly string[];
+}
+
+export function pairedInputSchema(inputs: Json[], range?: PairedInputRange): Json {
+  return { oneOf: inputs.flatMap(input => {
     const properties = input.properties as Json;
-    return { type: "object", additionalProperties: false, required: ["name", "main_value", "control_value"],
-      properties: { name: properties.name, main_value: properties.value, control_value: properties.value } };
+    const value = properties.value as Json;
+    if (range && (properties.name as Json).const !== range.input_name) return [];
+    const branch = (main: Json, control: Json) => ({
+      type: "object", additionalProperties: false, required: ["name", "main_value", "control_value"],
+      properties: { name: properties.name, main_value: main, control_value: control },
+    });
+    if (!Array.isArray(value.enum)) return range ? [] : [branch(value, value)];
+    const members = [...new Set(value.enum as string[])];
+    const mains = range ? members.filter(member => range.distinguishing_values.includes(member)) : members;
+    const controls = range ? members.filter(member => range.stable_control_values.includes(member)) : members;
+    return mains.flatMap(main => {
+      const other = controls.filter(control => control !== main);
+      return other.length ? [branch({ const: main }, { enum: other })] : [];
+    });
   }) };
 }

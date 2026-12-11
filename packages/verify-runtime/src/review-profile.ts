@@ -1,7 +1,7 @@
 import { reviewDecisionProposalSchema, type ReviewDecisionProposal } from "@egap/contracts";
 import { assessReviewBasis } from "./review-planning.js";
 import { capabilityRuleNavigation, capabilitySelectionCatalog, investigatedCapabilityImpacts, registeredContracts, selectableCapabilityDiffs, selectionOptions,
-  visibleDiffAnchors } from "./capability-selection.js";
+  sourceInputContrast, visibleDiffAnchors } from "./capability-selection.js";
 import { bindInstalledAssertion,bindInstalledExperimentContrast,planningForBundle } from "./capability-authority.js";
 import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./paired-inputs.js";
 import { sourceInvestigation } from "./source-investigation.js";
@@ -640,11 +640,19 @@ export function reviewModelSchema(bundle: ReleaseBundle, state: RunState, ground
         // 一次生成同一因素的两组取值，避免将整份默认夹具复制到两个数组。
         // 原 wire 有显式编码版本；展开后仍按原 PlanDraft 和绑定器验证，不能借格式升级补答案。
         const pairedRef = "pairedInput" + index;
-        defs[pairedRef] = pairedInputSchema((defs[inputRef] as Json).oneOf as Json[]);
+        const inputVariants = (defs[inputRef] as Json).oneOf as Json[];
+        const candidateContrast = sourceInputContrast(bundle, state, selected.diff_ref, selected.capability_ref);
+        const sourceContrast = candidateContrast?.requirement_ref === selected.requirement_ref &&
+          candidateContrast.observation_fields.includes(selected.observation_field) ? candidateContrast : undefined;
+        const scopedPairs = sourceContrast ? pairedInputSchema(inputVariants, sourceContrast) : undefined;
+        const useScopedPair = Boolean((scopedPairs?.oneOf as Json[] | undefined)?.length);
+        // 源码形状确证一条可达的差异输入时，给草案列出符合这条关系的对照组合。
+        // 预测和规则期望仍按观测类型生成，并由独立业务结果审查。
+        defs[pairedRef] = useScopedPair ? scopedPairs! : pairedInputSchema(inputVariants);
         const paired = properties as Json;
         delete paired.inputs; delete paired.control_inputs;
         paired.input_encoding = { const: pairedInputEncoding };
-        paired.input_contrasts = { type: "array", minItems: 1, maxItems: 4, items: { $ref: "#/$defs/" + pairedRef } };
+        paired.input_contrasts = { type: "array", minItems: 1, maxItems: useScopedPair ? 1 : 4, items: { $ref: "#/$defs/" + pairedRef } };
         paired.shared_inputs = { type: "array", maxItems: 4, items: { $ref: "#/$defs/" + inputRef } };
         variant.required = variant.required.filter(key => !["inputs", "control_inputs"].includes(key))
           .concat(["input_encoding", "input_contrasts", "shared_inputs"]);

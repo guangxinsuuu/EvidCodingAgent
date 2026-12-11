@@ -11,13 +11,13 @@ import { test, type TestContext } from "node:test";
 import type { ReviewRequest } from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { commercialBaselineReview } from "./business-packs/saas-support-contracts.js";
-import { invoiceKindMembershipImpact } from "./business-packs/saas-invoice-source-impact.js";
+import { contractBooleanGuardImpact, invoiceKindMembershipImpact } from "./business-packs/saas-commercial-source-impact.js";
 import { selectionOptions } from "./capability-selection.js";
 import { phaseAssertionPolicy } from "./phase-assertions.js";
 import { Runtime } from "./runtime.js";
 import {createVerifyServer} from "./server.js";
 import {contextView} from "./context.js";
-import { allowedReviewActions, currentPlanReady, currentSelection,reviewPlanBasis,capabilityFirstPrompt } from "./review-profile.js";
+import { allowedReviewActions, currentPlanReady, currentSelection,reviewPlanBasis,capabilityFirstPrompt,reviewModelSchema } from "./review-profile.js";
 import {boundPlanCloseContextVersion, capabilityChoiceContextVersion, projectDecisionPrompt} from "./decision-prompt.js";
 import { sha, type Json, type Limits, type ReleaseBundle, type RuntimeConfig, type RunState } from "./types.js";
 
@@ -631,6 +631,39 @@ test("原件对照可识别集合缩小和未登记的新成员；额外源变�
   assert.equal(invoiceKindMembershipImpact(narrowed.structure, narrowed.input), undefined);
 });
 
+test("布尔域只在存在受影响值和稳定对照时收敛到原操作数", () => {
+  const operand = 'contract["terms"].get("special_terms")', before = "if " + operand + " is not False:";
+  const fixture = (condition: string) => {
+    const input = bundle();
+    const original = input.materials.find(row => row.kind === "BASELINE_SOURCE")!;
+    const native = input.materials.find(row => row.kind === "CANDIDATE_SOURCE")!;
+    const line = original.content.split("\n").findIndex(row => row.includes(before)) + 1;
+    const after = "if " + operand + " is " + condition + ":";
+    assert.ok(line > 0);
+    native.content = original.content.replace(before, after);
+    native.sha256 = sha(native.content);
+    const side = (name: string, expression: string) => [
+      { side: name, changed_source_lines: [line], changes_truncated: false },
+      { scope: "_assess", start_line: line - 10, end_line: line + 1 },
+      { kind: "IF", line, enclosing: [], expression_truncated: false, expression },
+    ];
+    return withStructure(input, [...side("baseline", before), ...side("candidate", after)]);
+  };
+  const narrowed = fixture("None"), impact = contractBooleanGuardImpact(narrowed.structure, narrowed.input)!;
+  const contrast = impact.plan_input_contrast as Json;
+  assert.equal(impact.requirement_ref, "R1");
+  assert.equal(impact.business_outcome_observed, false);
+  assert.equal(contrast.input_name, "commercial_source.contracts.0.terms.special_terms");
+  assert.deepEqual(contrast.distinguishing_values, ["true"]);
+  assert.deepEqual(contrast.stable_control_values, ["false"]);
+  assert.ok((contrast.observation_fields as string[]).includes("decision.missing_evidence"));
+  assert.ok(!(contrast.observation_fields as string[]).includes("decision.proposed_action"));
+  for (const token of ["True", "False"]) {
+    const other = fixture(token);
+    assert.equal(contractBooleanGuardImpact(other.structure, other.input), undefined);
+  }
+});
+
 pgTest("选测实质PG：观察与主对照必须触及变化，拒绝、原提案和有限修正跨重启保留", async t => {
   const { input, structure } = invoiceGuardFixture(["INITIAL", "RENEWAL", "TERMINATION"]);
   const read = (ref: string): Reply => view => {
@@ -658,6 +691,11 @@ pgTest("选测实质PG：观察与主对照必须触及变化，拒绝、原提�
   assert.equal(fields.includes("decision.within_window"), false);
   assert.ok(!(contextView(input,state).allowed_actions as string[]).includes("NOVEL_CHECK"));
   assert.equal((await step(h.runtime, h.runId)).result.status, "CAPABILITY_SELECTED");
+  const schema = reviewModelSchema(input, await h.runtime.projection(h.runId) as unknown as RunState, ["R4"]);
+  const pairs = ((schema.$defs as Json).pairedInput0 as Json).oneOf as Json[];
+  assert.deepEqual(pairs.map(pair => pair.properties), [
+    {name:{ const:invoiceKindInput },main_value:{ const:"TERMINATION" },control_value:{ enum:["INITIAL","RENEWAL"] }},
+  ]);
   const rejection = await step(h.runtime, h.runId);
   assert.equal(rejection.result.status, "NEEDS_REVISION");
   assert.deepEqual((rejection.result.issues as Json[]).map(issue => issue.code),

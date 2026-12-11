@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { expandPairedInputs, pairedInputEncoding } from "./paired-inputs.js";
+import { expandPairedInputs, pairedInputEncoding, pairedInputSchema } from "./paired-inputs.js";
+import type { Json } from "./types.js";
 
 test("成对输入只展开原取值；公共前提和多个因素各自保留，原对象不修改", () => {
   const draft = { objective: "因素干预", input_encoding: pairedInputEncoding,
@@ -14,6 +15,18 @@ test("成对输入只展开原取值；公共前提和多个因素各自保留�
   (expanded.inputs as { value: string }[])[0]!.value = "CHANGED";
   assert.equal((expanded.control_inputs as { value: string }[])[0]!.value, "OPEN");
   assert.deepEqual(draft, original);
+});
+
+test("生成端排除有限域同值，但保留两个方向和开放域原格式", () => {
+  const boolean = { type: "string", enum: ["true", "false"] };
+  const integer = { type: "string", pattern: "^-?[0-9]+$" };
+  const field = (name: string, value: Json) => ({ properties: { name: { const: name }, value } });
+  const schema = pairedInputSchema([field("eligible", boolean), field("limit", integer), field("constant", { enum: ["yes"] })]);
+  assert.deepEqual((schema.oneOf as Json[]).map(row => row.properties), [
+    { name: { const: "eligible" }, main_value: { const: "true" }, control_value: { enum: ["false"] } },
+    { name: { const: "eligible" }, main_value: { const: "false" }, control_value: { enum: ["true"] } },
+    { name: { const: "limit" }, main_value: integer, control_value: integer },
+  ]);
 });
 
 test("坏形状、版本混用或未知字段不能被展开器悄悄清洗成合法提案", () => {
