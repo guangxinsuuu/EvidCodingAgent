@@ -820,6 +820,9 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 2000
+              },
+              "focus_requirement_ref": {
+                "$ref": "#/$defs/reference"
               }
             }
           }

@@ -1137,6 +1137,8 @@ export class Runtime {
           result.correction = "Read the complete applicable rule excerpt before proposing assertions. A rule title or a baseline behavior is not the contract text.";
         }
         if (error === "CAPABILITY_GAP_GROUNDING_REQUIRED") result.correction = "Read a relevant rule or implementation material before claiming a capability gap. Inspect the registered planning contract; an unexecuted prerequisite is not a missing interface.";
+        if (error === "DIRECTION_FOCUS_REQUIREMENT_MISMATCH") result.correction = "Use the selected question ID as focus, include its eligible focus_requirement_ref, and cite the same diff in that question and its OPEN hypothesis.";
+        if (error === "FOCUSED_RULE_READ_REQUIRED") result.correction = "Use the READ window for the rule selected by the current question. The other requirements remain open.";
         if (p.schema_version === 3 && p.action_kind === "CLARIFY") result.correction = "Inspect clarification_policy.targets and name only an eligible requirement with a concrete missing human decision. An unknown execution result within empirical_scope is an experiment question. STOP remains available; no plan is automatically accepted.";
         if (p.schema_version === 3 && !result.correction) result.correction = "Inspect review_basis, allowed_actions and the exact plan reference. Resolve missing/conflicting requirements by READ or CLARIFY; a new observation or changed hypothesis requires a freshly compiled plan.";
         const repair=this.reviewReferenceRepair(row,p,error);if(repair)result={...result,...repair};
@@ -1144,11 +1146,15 @@ export class Runtime {
       else if (p.action_kind === "READ") { status = "QUEUED"; result = null; s.reads_used += 1; }
       else if (p.schema_version === 3 && row.bundle.task_mode === "RELEASE_VERIFICATION" && p.action_kind === "UPDATE_DIRECTION") {
         const cycle = s.review_cycle!;
+        const question=p.decision_frame.unresolved_questions.find(q=>q.id===p.decision_frame.selected_question_id)!;
+        const focusDiffRefs=row.bundle.changes.map(change=>String(change.diff_material_ref)).filter(ref=>
+          question.evidence_refs.includes(ref)&&p.hypothesis_updates.some(h=>h.status==="OPEN"&&h.evidence_refs.includes(ref)));
         // 有新依据/实质假设变化才算进展；重复解释不会无限刷新 no_progress。
         reviewProgress = p.hypothesis_updates.some(h => digest(s.hypotheses.find(old => old.id === h.id) ?? null) !== digest(h));
         // 保留 Agent 为当前调查方向声明的规则引用。它只帮助排序取证，业务规则仍要通过 READ 核对。
         cycle.directions = [...cycle.directions, { proposal_id: p.proposal_id, focus: p.payload.focus,
           evidence_refs: p.evidence_refs, requirement_refs: p.requirement_refs,
+          ...(p.payload.focus_requirement_ref?{focus_requirement_ref:p.payload.focus_requirement_ref,focus_diff_refs:focusDiffRefs}:{}),
           observation_basis_digest: reviewObservationBasis(row.bundle, s) }].slice(-8);
         // 定向补齐假设只消费本次已预留的修正调用；不返还次数，也不把选择问题标成已解决。
         // 后面的统一假设更新会改变 basis，旧 selection/draft 随即失效；需用剩余额度重新选择。

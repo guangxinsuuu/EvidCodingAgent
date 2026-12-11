@@ -96,7 +96,7 @@ export type ReviewDecisionProposal = ReviewDecisionBasis & (
   | { readonly action_kind: "CLARIFY"; readonly payload: { readonly question: string } }
   | { readonly action_kind: "NOVEL_CHECK"; readonly payload: { readonly objective: string; readonly capability_gap: string; readonly gap_spec?:CapabilityGapSpec } }
   | { readonly action_kind: "STOP"; readonly payload: { readonly reason: string } }
-  | { readonly action_kind: "UPDATE_DIRECTION"; readonly payload: { readonly focus: string } }
+  | { readonly action_kind: "UPDATE_DIRECTION"; readonly payload: { readonly focus: string; readonly focus_requirement_ref?: string } }
   | { readonly action_kind: "SELECT_CAPABILITY"; readonly payload: { readonly selection: CapabilitySelection } }
   | { readonly action_kind: "PLAN_DRAFT"; readonly payload: { readonly draft: PlanDraft } }
   | { readonly action_kind: "ACCEPT_PLAN"; readonly payload: { readonly draft_ref: string; readonly draft_digest: string } }

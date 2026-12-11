@@ -159,7 +159,8 @@ test("当前方向优先读取自己引用的规则，同时保留其他规则�
   const f=fixture();
   f.state.read_receipts=[];
   f.grounded=[];
-  f.state.review_cycle!.directions[0]!.requirement_refs=["R6","R-unregistered"];
+  const direction=f.state.review_cycle!.directions[0]!;
+  direction.requirement_refs=["R6","R-unregistered"];
   const focus=investigationReadingFocus(f.bundle,f.state,f.grounded);
   assert.deepEqual(focus.preferred_material_refs,["rule:R6"]);
   assert.deepEqual(investigationReadCatalog(f.bundle,f.state,f.grounded).map(row=>row.material_ref),["rule:R6","rule:R3"]);
@@ -169,10 +170,38 @@ test("当前方向优先读取自己引用的规则，同时保留其他规则�
   assert.equal(f.state.read_receipts.length,0);
   assert.ok(!allowedReviewActions(f.bundle,f.state,f.grounded).includes("SELECT_CAPABILITY"));
 
+  direction.requirement_refs=["R3","R6"];
+  direction.focus_requirement_ref="R6";
+  direction.focus_diff_refs=["diff:changed"];
+  assert.equal(investigationReadingFocus(f.bundle,f.state,["R3"]).status,"FOCUSED_RULE_READ_REQUIRED");
+  assert.deepEqual(investigationReadCatalog(f.bundle,f.state,["R3"]).map(row=>row.material_ref),["rule:R6"]);
+
   // 历史方向或没有明确关联当前开放假设的方向不影响读取顺序。
   f.state.hypotheses=[];
   assert.equal(investigationReadingFocus(f.bundle,f.state,f.grounded).preferred_material_refs,undefined);
   assert.deepEqual(investigationReadCatalog(f.bundle,f.state,f.grounded).map(row=>row.material_ref),["rule:R3","rule:R6"]);
+});
+
+test("生成时明确当前问题的主规则，接收端拒绝和问题或外层范围不一致的选择",()=>{
+  const f=fixture();
+  f.state.review_cycle!.directions=[];
+  const schema=reviewModelSchema(f.bundle,f.state,f.grounded);
+  const direction=(schema.oneOf as Json[]).find(option=>((option.properties as Json).action_kind as Json).const==="UPDATE_DIRECTION")!;
+  const payload=(direction.properties as Json).payload as Json;
+  assert.deepEqual(payload.required,["focus","focus_requirement_ref"]);
+  assert.deepEqual(((payload.properties as Json).focus_requirement_ref as Json).enum,["R3","R6"]);
+
+  const value=body("UPDATE_DIRECTION",{focus:"q:changed",focus_requirement_ref:"R6"});
+  value.evidence_refs=["diff:changed"];
+  value.hypothesis_updates=[{id:"H:changed",status:"OPEN",statement:"新旧评估返回的 Job 可能不同。",evidence_refs:["diff:changed"]}];
+  const observed=new Set(["diff:changed","rule:R6"]);
+  const inspect=()=>reviewProposalError(f.bundle,f.state,full(f,value),observed,f.grounded);
+  assert.equal(inspect(),null);
+  (value.payload as Json).focus_requirement_ref="R3";
+  assert.equal(inspect(),"DIRECTION_FOCUS_REQUIREMENT_MISMATCH");
+  (value.payload as Json).focus_requirement_ref="R6";
+  (value.payload as Json).focus="q:other";
+  assert.equal(inspect(),"DIRECTION_FOCUS_REQUIREMENT_MISMATCH");
 });
 
 test("只有未安装或不支持的能力时不伪造必读结构，历史无结构包仍保留调查出口",()=>{
@@ -331,7 +360,7 @@ test("能力优先的方向动作必须登记假设；生成端不代替来源�
   const f = fixture(), original = digest(reviewDecisionProposalSchema);
   f.state.hypotheses = []; f.state.read_receipts = []; f.grounded = [];
   f.state.review_cycle = { directions: [], decisions_completed: 0, closure_calls_used: 0 };
-  const direction = body("UPDATE_DIRECTION", { focus: "检查实际变化触及的业务关系" });
+  const direction = body("UPDATE_DIRECTION", { focus: "q:changed", focus_requirement_ref: "R6" });
   delete direction.hypothesis_refs; direction.evidence_refs = ["diff:changed"];
   const check = validate(f);
   assert.equal(check(direction), false, "仅外层引用实际 diff、但没有假设更新，不能成为合法生成结果");
@@ -348,6 +377,7 @@ test("能力优先的方向动作必须登记假设；生成端不代替来源�
   (ungrounded.hypothesis_updates as Json[])[0]!.evidence_refs = [];
   assert.equal(reviewProposalError(f.bundle, f.state, full(f, ungrounded), new Set(["diff:changed"]), []), "CHANGE_IMPACT_GROUNDING_REQUIRED");
   f.state.review_planning_mode = "DIRECT_DRAFT";
+  delete (direction.payload as Json).focus_requirement_ref;
   direction.hypothesis_updates = []; direction.hypothesis_refs = [];
   assert.equal(validate(f)(direction), true, "直接草案对照接口保留原生成约束");
   assert.equal(reviewProposalError(f.bundle, f.state, full(f, direction), new Set(["diff:changed"]), []), "CHANGE_IMPACT_GROUNDING_REQUIRED");

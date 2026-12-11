@@ -116,7 +116,7 @@ export interface RunState {
   review_cycle?: {
     last_frame?: ReviewDecisionProposal["decision_frame"];
     directions: { proposal_id: string; focus: string; evidence_refs: readonly string[]; observation_basis_digest?: string;
-      requirement_refs?: readonly string[] }[];
+      requirement_refs?: readonly string[]; focus_requirement_ref?: string; focus_diff_refs?: readonly string[] }[];
     /** 仅动作/无效输出完成结算时递增，不能在模型预留时使本轮 context 自行改变。 */
     decisions_completed?: number;
     /** 已结算的修正调用快照；不能用已预留 attempts_used 反算同轮决策上下文。 */

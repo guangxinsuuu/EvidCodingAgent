@@ -1,7 +1,7 @@
 import type { ReviewDecisionProposal } from "@egap/contracts";
 import { planningForBundle } from "./capability-authority.js";
 import { assessReviewBasis } from "./review-planning.js";
-import { sourceInvestigation } from "./source-investigation.js";
+import { focusedRequirement, sourceInvestigation } from "./source-investigation.js";
 import { primaryAdmissionEffect } from "./business-packs/saas-support-admission-effect.js";
 import { verifiedReadReceipt } from "./working-evidence.js";
 import { digest, type Json, type ReleaseBundle, type RunState } from "./types.js";
@@ -182,11 +182,12 @@ export function selectionOptions(bundle: ReleaseBundle, state: RunState, grounde
       const excluded = relevance?.capability_ref === contract.capability_ref ? strings(relevance?.excluded_observations) : [];
       const limitedRequirements=knownSourceContrastLimits(bundle,state,diffRef,String(contract.capability_ref));
       const direct = first??directSelectionObservation(bundle, state, contract, diffRef);
+      const focused=focusedRequirement(bundle,state,diffRef);
       const groups = new Map<string, { requirements: string[]; fields: string[] }>();
       for (const output of objects(contract.outputs)) {
         if (typeof output.field !== "string" || excluded.includes(output.field) || direct && output.field !== direct.observation_field)
           continue;
-        const requirements = supported.filter(ref => !limitedRequirements.some(limit=>limit.requirement_ref===ref)&&
+        const requirements = supported.filter(ref => (!focused||ref===focused)&&!limitedRequirements.some(limit=>limit.requirement_ref===ref)&&
           (!direct || ref === direct.requirement_ref) &&
           (!Array.isArray(output.requirement_refs) || output.requirement_refs.includes(ref)));
         if (!requirements.length) continue;
@@ -279,6 +280,9 @@ export function assessCapabilitySelection(bundle: ReleaseBundle, state: RunState
   const eligible=assessReviewBasis(bundle,state.planning_confirmation).eligible_requirement_refs;
   if (!eligible.includes(selection.requirement_ref))
     add("SELECTION_REQUIREMENT_NOT_ELIGIBLE", "requirement_ref", "要求须绑定已确认且没有未解决冲突的规则；能力选择不授予确认权。");
+  const focused=focusedRequirement(bundle,state,selection.diff_ref);
+  if(focused&&focused!==selection.requirement_ref)
+    add("SELECTION_FOCUS_REQUIREMENT_MISMATCH","requirement_ref","所选观察须验证当前问题登记的主规则。新证据支持改换调查方向时，先更新方向，再选择能力。");
   if (!grounded.includes(selection.requirement_ref))
     add("SELECTION_APPLICABLE_RULE_READ_REQUIRED", "requirement_ref", "先通过 READ 读完适用规则正文，再选择用于验证该规则的能力。");
   if (contract && !strings(contract.supported_requirements).includes(selection.requirement_ref))

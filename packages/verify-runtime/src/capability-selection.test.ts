@@ -484,6 +484,24 @@ test("真实观察不能跨规则冒领：Job 身份不证明用量，资格枚�
   assert.equal(assess(f).binding,undefined);
 });
 
+test("当前重试假设绑定 R6 时，已读的 R3 资格观察不能代替它",()=>{
+  const f=fixture();
+  const request=f.bundle.review_request!;
+  f.bundle.review_request={...request,requirements:[...request.requirements,
+    {...request.requirements[0]!,id:"R3",material_ref:"rule:R3"}]};
+  f.bundle.requirement_refs.push("R3");
+  (f.bundle.catalog.requirements as Json[]).push({id:"R3",material_ref:"rule:R3"});
+  f.bundle.materials.push({...f.bundle.materials[1]!,material_ref:"rule:R3"});
+  f.grounded.push("R3");
+  Object.assign(f.proposal,{requirement_refs:["R3"]});
+  Object.assign(f.proposal.payload.selection,{requirement_ref:"R3",observation_field:"final_eligibility"});
+  assert.equal(assess(f).status,"BOUND_CAPABILITY");
+  f.state.review_cycle={directions:[{proposal_id:"direction:retry",focus:"q:retry",evidence_refs:["diff:changed"],
+    requirement_refs:["R3","R6"],focus_requirement_ref:"R6",focus_diff_refs:["diff:changed"]}]};
+  assert.ok(codes(f).includes("SELECTION_FOCUS_REQUIREMENT_MISMATCH"));
+  assert.ok(selectionOptions(f.bundle,f.state,f.grounded).every(option=>!option.requirements.includes("R3")));
+});
+
 test("安装侧与任务合同必须唯一且完全相同；未知、漂移和重复能力不能进入选择", () => {
   for (const change of [(f: ReturnType<typeof fixture>) => { f.bundle.planning_contracts = []; },
     (f: ReturnType<typeof fixture>) => { f.bundle.planning_contracts![1]!.dispatch_enabled = true; },

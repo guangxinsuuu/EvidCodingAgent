@@ -1,7 +1,7 @@
 import type {ReviewDecisionProposal} from "@egap/contracts";
 import {directSelectionObservation,knownSourceContrastLimits,registeredContracts,selectableCapabilityDiffs} from "./capability-selection.js";
 import {assessReviewBasis} from "./review-planning.js";
-import {sourceInvestigation} from "./source-investigation.js";
+import {focusedRequirement,sourceInvestigation} from "./source-investigation.js";
 import {digest,type Json,type ReleaseBundle,type RunState} from "./types.js";
 
 type GapProposal=Extract<ReviewDecisionProposal,{action_kind:"NOVEL_CHECK"}>;
@@ -21,8 +21,10 @@ function gapScopes(bundle:ReleaseBundle,state:RunState,grounded:readonly string[
   if(!eligible.length||!state.hypotheses.some(h=>h.status==="OPEN"))return [];
   return bundle.changes.flatMap(change=>{
     const diff=String(change.diff_material_ref),source=sourceInvestigation(bundle,state,diff);
+    const focused=focusedRequirement(bundle,state,diff);
     const scopes:{diff:string;requirement:string;contract:Json|null;excluded:string[]}[]=[];
     for(const requirement of eligible) {
+      if(focused&&requirement!==focused)continue;
       const applicable=scopedContracts(bundle,requirement,diff);
       if(!applicable.length)scopes.push({diff,requirement,contract:null,excluded:[]});
       if(source.status==="READ_REQUIRED")continue;
@@ -67,6 +69,9 @@ export function assessCapabilityGap(bundle:ReleaseBundle,state:RunState,p:GapPro
     add("CAPABILITY_GAP_RULE_NOT_GROUNDED","/requirement_ref","先读取并绑定本任务已确认的适用规则，不能凭工具名称声明业务需要。");
   if(p.requirement_refs.length!==1||p.requirement_refs[0]!==spec.requirement_ref||p.hypothesis_refs.length!==1||p.hypothesis_refs[0]!==spec.hypothesis_ref)
     add("CAPABILITY_GAP_SCOPE_MISMATCH","","外层要求与假设范围必须与缺口声明一致。");
+  const focused=focusedRequirement(bundle,state,spec.diff_ref);
+  if(focused&&focused!==spec.requirement_ref)
+    add("CAPABILITY_GAP_FOCUS_REQUIREMENT_MISMATCH","/requirement_ref","先核对当前问题的主规则和已登记接口，再登记这一范围的缺口。");
   const hypothesis=state.hypotheses.find(h=>h.id===spec.hypothesis_ref&&h.status==="OPEN");
   if(!hypothesis||!hypothesis.evidence_refs.includes(spec.diff_ref))
     add("CAPABILITY_GAP_HYPOTHESIS_NOT_GROUNDED","/hypothesis_ref","引用已有 OPEN 假设，并先让该假设关联当前实际 diff。");

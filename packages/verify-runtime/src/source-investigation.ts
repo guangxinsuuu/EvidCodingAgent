@@ -1,6 +1,18 @@
 import { requireThat, type Json, type ReleaseBundle, type RunState } from "./types.js";
 import {validateInvocationAnalysis,invocationRelevance} from "./invocation-relevance.js";
 
+/** 当前方向绑定规则和实际差异。关闭对应假设后不再约束这条待查范围。 */
+export function focusedRequirement(bundle: ReleaseBundle, state: RunState, diffRef?: string): string | undefined {
+  const direction=state.review_cycle?.directions.at(-1);
+  if(!direction?.focus_requirement_ref)return;
+  const relevant=bundle.changes.some(change=>{
+    const ref=String(change.diff_material_ref);
+    return (diffRef===undefined||ref===diffRef)&&direction.focus_diff_refs?.includes(ref)&&
+      state.hypotheses.some(h=>h.status==="OPEN"&&h.evidence_refs.includes(ref));
+  });
+  return relevant?direction.focus_requirement_ref:undefined;
+}
+
 /**
  * 新装配包的语法导航只绑定两个原 Git 材料；它不是执行回执或通用静态证明。
  * Runtime 入库时核对来源身份，READ 后允许选测；实际语义仍由模型提案及独立实验评价。

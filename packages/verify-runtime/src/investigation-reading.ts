@@ -4,7 +4,7 @@ import {phaseResultReadStatus} from "./phase-result-source.js";
 import {repairRecheckReadStatus} from "./repair-recheck-source.js";
 import {completeSourceContrastGaps,directSelectionObservation,registeredContracts,selectableCapabilityDiffs,selectionOptions,
   sourceSummaryForPlanning} from "./capability-selection.js";
-import {sourceInvestigation} from "./source-investigation.js";
+import {focusedRequirement,sourceInvestigation} from "./source-investigation.js";
 import {digest,type Json,type Material,type ReleaseBundle,type RunState} from "./types.js";
 import {reviewWorkingEvidence} from "./working-evidence.js";
 
@@ -26,6 +26,15 @@ export function investigationReadingFocus(bundle:ReleaseBundle,state:RunState,gr
     restricted_material_refs:phaseResult.unread_material_refs,
     next_question:"Which observed stage first diverged, and which wording question still requires a semantic reviewer?"};
   const basis=assessReviewBasis(bundle,state.planning_confirmation);
+  const requirements = (bundle.catalog.requirements ?? []) as Json[];
+  const focused=focusedRequirement(bundle,state);
+  // 已选择一个问题的主规则时，先取得该规则正文。读到别的规则不能解锁当前差异下的能力选择。
+  if(focused&&basis.eligible_requirement_refs.includes(focused)&&!grounded.includes(focused)) {
+    const rule=requirements.find(row=>row.id===focused);
+    if(rule&&bundle.materials.some(material=>material.material_ref===rule.material_ref))return {
+      status:"FOCUSED_RULE_READ_REQUIRED", requirement_ref:focused, restricted_material_refs:[String(rule.material_ref)],
+      next_question:"Read the authority for the selected question. Other applicable requirements remain open for later investigation."};
+  }
   if(basis.eligible_requirement_refs.some(ref=>grounded.includes(ref))) {
     const result=phaseResult;
     if(result.status==="PAIRED_RESULTS_READ_REQUIRED")return {...result,restricted_material_refs:result.unread_material_refs,
@@ -72,7 +81,6 @@ export function investigationReadingFocus(bundle:ReleaseBundle,state:RunState,gr
     return {status:"RULE_GROUNDED",restricted_material_refs:null,
       next_question:"Which remaining unknown actually prevents selecting a useful experiment? Reading all source files is not required."};
   }
-  const requirements = (bundle.catalog.requirements ?? []) as Json[];
   const refs=[...new Set(requirements.filter(row=>basis.eligible_requirement_refs.includes(String(row.id)))
     .flatMap(row=>bundle.materials.some(m=>m.material_ref===row.material_ref) ? [String(row.material_ref)] : []))];
   if(!refs.length)return {status:"RULE_SOURCE_GAP",restricted_material_refs:null,
@@ -81,8 +89,9 @@ export function investigationReadingFocus(bundle:ReleaseBundle,state:RunState,gr
   const direction=state.review_cycle?.directions.at(-1);
   const linked=direction?.evidence_refs.some(ref=>bundle.changes.some(change=>change.diff_material_ref===ref)&&
     state.hypotheses.some(h=>h.status==="OPEN"&&h.evidence_refs.includes(ref)));
+  const ruleScope=direction?.requirement_refs??[];
   const preferred=linked?requirements.filter(row=>refs.includes(String(row.material_ref))&&
-    direction?.requirement_refs?.includes(String(row.id))).map(row=>String(row.material_ref)):[];
+    ruleScope.includes(String(row.id))).map(row=>String(row.material_ref)):[];
   return {status:"RULE_GROUNDING_REQUIRED",restricted_material_refs:refs,
     ...(preferred.length?{preferred_material_refs:[...new Set(preferred)],
       next_question:"Read a rule in preferred_material_refs when it answers the current question. That order comes from your last recorded direction; another eligible rule remains available."}:{
