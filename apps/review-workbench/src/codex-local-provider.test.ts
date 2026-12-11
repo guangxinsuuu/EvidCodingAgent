@@ -86,6 +86,7 @@ test("基线对照和前次复验分别绑定编码通道，历史批准仍绑�
   const referenced=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V4"});
   const coordinate=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V5"});
   const comparison=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V6"});
+  const comparedFollowUp=new LocalCodexProposalPort({...config,source_context:"VERSIONED_FOLLOWUP_COMPARISON_V1"});
   assert.equal(old.identity.adapter,"codex-local-stdio.v1");
   assert.equal(versioned.identity.adapter,"codex-local-stdio.v2");
   assert.equal(followUp.identity.adapter,"codex-local-stdio.v3");
@@ -96,8 +97,9 @@ test("基线对照和前次复验分别绑定编码通道，历史批准仍绑�
   assert.equal(referenced.identity.adapter,"codex-local-stdio.v8");
   assert.equal(coordinate.identity.adapter,"codex-local-stdio.v9");
   assert.equal(comparison.identity.adapter,"codex-local-stdio.v10");
-  assert.equal(new Set([old,versioned,followUp,strictFollowUp,verifiedBehavior,checkedScope,anchored,referenced,coordinate,comparison]
-    .map(port=>port.identity.identity_digest)).size,10);
+  assert.equal(comparedFollowUp.identity.adapter,"codex-local-stdio.v11");
+  assert.equal(new Set([old,versioned,followUp,strictFollowUp,verifiedBehavior,checkedScope,anchored,referenced,coordinate,comparison,comparedFollowUp]
+    .map(port=>port.identity.identity_digest)).size,11);
 });
 
 test("编辑锚点要求真实候选行、白名单文件与唯一原文",()=>{
