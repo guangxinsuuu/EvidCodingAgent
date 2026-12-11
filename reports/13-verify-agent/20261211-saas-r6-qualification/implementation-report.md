@@ -138,3 +138,28 @@ MCP 导航保留原许可中只读对账操作的 ID、状态和目标动作 ID�
 真实 Docker 故障夹具校验了缺失的 `api` 与 `worker`、初始化退出 9，以及 `gateway` 退出 137 同时 `OOMKilled=false`。另外观察了守护进程不可达和已确认清理两条路径，原观察文件摘要一致，夹具容器残留为零。23 项产品边界回归和 29 项含独立 PostgreSQL 的原生协议回归全部通过。产品套件已加入 Project 2 Protocol CI。
 
 [部署启动与查询](../../../tools/product-boundary/product.py) · [Docker 观察](../../../tools/product-boundary/deployment.py) · [Project 2 Protocol](../../../.github/workflows/project2-protocol.yml)
+
+## 经授权释放资源后的真实 B/C0 装配
+
+经用户授权，只暂停旧合成实验栈中确认正在运行的 9 个原容器，逐个登记并复核 ID。旧项目的容器和数据卷保留。分段恢复新原生栈后，身份发现、Chatwoot API 和 Lago 原生队列均通过。访问边界的动态宿主端口变化，按原容器、镜像和就绪响应重新登记，保留旧观察回执。预检时 Docker 虚拟机测得约 2.65 GiB 可用内存。
+
+以 Run `33d4641b-60a4-4b81-8ac8-1cfa7acb661d` 和当前 QA 决定，重新建立两侧各两组原生对象。B 与 C0 都通过角色边界、`OPEN` 初态、真实产品启动和实际 Git、镜像、部署绑定。配对原始材料保存在私有实验 `20261211-r6-native-pair-0b78ec4ec0`。
+
+采用轮流启动已登记容器的方式执行许可预检。初次读取覆盖了两侧，第二轮切回 B 时 Docker `start` 超时，随后的 `inspect` 和 `_ping` 也超时。本次准入在签发许可前停止，已绑定的 B/C0 仍等待业务执行和独立 QA。旧的失败状态和新配对准备分开保存。
+
+Docker 恢复后，原容器状态确认 B 侧访问入口和商业来源的 `product`、`preparer` 均被 OOM 终止。停下同一配对的剩余容器后，按原身份逐个恢复，保留数据、端口、镜像和原 QA 决定。两侧全部恢复时，Docker 测得约 1.66 GiB 可用内存。正式配对入口签发许可 `a1fa843e-10a6-4a9b-b192-03cb301bad85` 并开始 B 侧执行。
+
+两侧各自执行真实原生业务并完成独立 QA。许可共登记 50 条操作，完成两侧原件读取后已撤销。结果连接使用新建的 SELECT 角色，前后账本快照一致。独立见证的证据摘要为 `5ce1db797b1ad277dab897fab477db08310b3b5e005797f0d110b8dc0c0dea4a`。
+
+| 独立观测组 | B | C0 |
+| --- | --- | --- |
+| 申请后用量封存后发起显式重评 | 创建关联原 Job 的新 Job | 复用原 Job |
+| 申请前发生、迟到接收的用量对照 | 创建关联原 Job 的新 Job | 创建关联原 Job 的新 Job |
+
+这是新实际执行中对 R6 已知回归的复现。该许可只覆盖上述业务范围，未授予 Final 或发布。
+
+原件经新 Result Worker 回到 Run `de8a5cc9-32b6-5acf-ad70-6a66f8e84565`。它完成七份证据或规则读取，确定性检查登记 `SCOPED_FAILURE_SUPPORTED`。此后一次本机模型派发的 Runtime 请求返回 HTTP 500。原调用没有可关联的传输回执、响应正文或用量。审计确认 Run 保持 `BLOCKED / MODEL_RECONCILIATION_UNAVAILABLE`，Finding 仍未登记。本次启动包装器未保留非 JSON 退出输出，因此中断原因仍待定位。单独使用短合成输入验证同一本地模型传输返回 HTTP 200，消耗 44 个输入 token 和 9 个输出 token。该探针没有重发原请求，也不能结算原调用。
+
+已结算的 B/C0 实验容器暂停，原许可、数据和独立 QA 原件可继续回读。新修复需要当前 Finding 与限定源码批准，随后使用新候选进行独立复验。
+
+部署对账提交通过 GitHub Project 2 Protocol，包括新纳入的 23 项产品边界测试。实读原 B 启动失败的部署也核实已清理，并保留旧回执摘要。[CI 运行](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/48693706885)
