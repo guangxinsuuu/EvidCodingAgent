@@ -11,6 +11,7 @@ import { test, type TestContext } from "node:test";
 import { parseReviewDecisionProposal, type ReviewRequest } from "@egap/contracts";
 import { capabilityContract, phaseContract } from "./capability-authority.js";
 import { commercialBaselineReview } from "./business-packs/saas-support-contracts.js";
+import { assessCommercialFixtureReachability } from "./business-packs/saas-commercial-fixture-reachability.js";
 import { contractBooleanGuardImpact, coverageStatusMembershipImpact, invoiceKindMembershipImpact, paymentStatusMembershipImpact, reconciliationGuardImpact } from "./business-packs/saas-commercial-source-impact.js";
 import { bindCommercialContrastAssertion } from "./business-packs/saas-commercial-assertions.js";
 import { selectionOptions } from "./capability-selection.js";
@@ -768,6 +769,41 @@ pgTest("多处改动PG：读到等价重写后仍须读付款规则、更新方�
   const final = await h.runtime.projection(h.runId);
   assert.deepEqual(final.current_candidate_coverage, []);
   assert.equal((final.final_eligibility as Json).eligible, false);
+});
+
+pgTest("装配可达性PG：共同覆盖订阅会提前返回，修正时保留原草案及预算", async t => {
+  const unsupportedSubscription = { name: "subscription.external_subscription_id", value: "different-calibration-subscription" };
+  const plan = draft();
+  const masked = structuredClone(plan), value = (masked.payload as Json).draft as Json;
+  (value.inputs as Json[]).push(unsupportedSubscription);
+  (value.control_inputs as Json[]).push(unsupportedSubscription);
+  const h = await harness(t, [direction(), readRule(), select(), masked, plan, accept],
+    { model_calls: 7, reads: 2, no_progress: 3, plan_repairs: 1 });
+  for (let i = 0; i < 3; i++) await step(h.runtime, h.runId);
+  const rejected = await step(h.runtime, h.runId);
+  assert.equal(rejected.result.status, "NEEDS_REVISION");
+  const issues = rejected.result.issues as Json[];
+  assert.deepEqual(issues.map(issue => issue.code), ["PLAN_BOTH_CASES_BLOCKED_BY_COMMERCIAL_SCOPE"]);
+  assert.match(String(issues[0]!.message), /subscription_id/);
+  const compiled = (rejected.result.binding as Json).compiled_plan as Json;
+
+  // 某组有有效关联时仍允许做不匹配对照。顶层新增定义也不能套用原函数的证明。
+  const withValidControl = structuredClone(compiled);
+  withValidControl.control_context = structuredClone((capabilityContract.fixture as Json).context);
+  assert.deepEqual(assessCommercialFixtureReachability(h.input, withValidControl), []);
+  const reassigned = structuredClone(h.input);
+  reassigned.materials.find(row => row.kind === "CANDIDATE_SOURCE")!.content += "\n_assess = another_assessment\n";
+  assert.deepEqual(assessCommercialFixtureReachability(reassigned, compiled), []);
+
+  assert.equal((await step(h.runtime, h.runId)).result.status, "BOUND_PLAN");
+  assert.equal((await step(h.runtime, h.runId)).result.status, "PLAN_ACCEPTED_FOR_REVIEW");
+  const projection = await h.runtime.projection(h.runId);
+  assert.equal((projection.review_repair as Json).attempts_used, 1);
+  assert.deepEqual(projection.current_candidate_coverage, []);
+  const persisted = (await h.runtime.store.pool.query<{ stored: string }>(
+    "SELECT proposal->'payload'->'draft'->'inputs'->1->>'value' AS stored FROM verify_runtime.operations WHERE id=$1",
+    [rejected.operation.operation_id])).rows[0]!;
+  assert.equal(persisted.stored, unsupportedSubscription.value);
 });
 
 function specialContractFixture(condition: string) {

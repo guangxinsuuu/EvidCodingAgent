@@ -1332,12 +1332,14 @@ export class Runtime {
       }
       else if (p.schema_version === 3 && row.bundle.task_mode === "RELEASE_VERIFICATION" && p.action_kind === "PLAN_DRAFT") {
         // Registry 只调用该任务已绑定能力的编译器。草案编译与获准派发仍是两个动作。
-        const compiled = planningForBundle(row.bundle).compile(row.bundle, p, s.planning_confirmation);
-        const contrastIssues = compiled.status === "BOUND_PLAN" && capabilityFirst(s)
-          ? assessDraftSourceContrast(row.bundle, s, p.payload.draft) : [];
-        // 源码对照只否决不能区分变化的草案。原模型提案、确切缺项和修正预算沿用同一账本。
-        const compilation: typeof compiled = contrastIssues.length
-          ? { ...compiled, status: "NEEDS_REVISION", proposal: null, issues: contrastIssues } : compiled;
+        const registry = planningForBundle(row.bundle);
+        const compiled = registry.compile(row.bundle, p, s.planning_confirmation);
+        const fixtureIssues = compiled.status === "BOUND_PLAN" && capabilityFirst(s)
+          ? [...assessDraftSourceContrast(row.bundle, s, p.payload.draft),
+            ...registry.assessCompiledReachability(row.bundle, compiled.binding?.compiled_plan)] : [];
+        // 草案需要能到达并区分变更处。原模型提案、确切缺项和修正预算沿用同一账本。
+        const compilation: typeof compiled = fixtureIssues.length
+          ? { ...compiled, status: "NEEDS_REVISION", proposal: null, issues: fixtureIssues } : compiled;
         const previous = s.review_cycle!.draft;
         const nextHypotheses = [...s.hypotheses.filter(h => !p.hypothesis_updates.some(next => next.id === h.id)), ...p.hypothesis_updates];
         const basis = reviewPlanBasis(row.bundle, { ...s, hypotheses: nextHypotheses });

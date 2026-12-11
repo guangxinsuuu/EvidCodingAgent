@@ -1,5 +1,6 @@
 import type { ReviewDecisionProposal } from "@egap/contracts";
 import type { PlanningConfirmation } from "./planning-confirmation.js";
+import type { CheckQualityIssue } from "./check-quality.js";
 import type { PlanDraftCompilation } from "./review-planning.js";
 import type { ProfileAssertionBinding } from "./profiled-phase-planning.js";
 import { digest, requireThat, type Json, type Material, type ReleaseBundle } from "./types.js";
@@ -34,6 +35,8 @@ export interface InstalledPlanningCapability {
   bindAssertion?(bundle: ReleaseBundle, requirement: string | undefined, observation: string | undefined): ProfileAssertionBinding;
   bindExperimentContrast?(bundle:ReleaseBundle,requirement:string,observation:string):InstalledExperimentContrast|undefined;
   compileDraft(bundle: ReleaseBundle, proposal: DraftProposal, confirmation?: PlanningConfirmation): PlanDraftCompilation;
+  /** 新草案的取数前提。仅对已编译输入生效，只报告证明不满足的条件。 */
+  assessCompiledReachability?(bundle: ReleaseBundle, plan: Json): readonly CheckQualityIssue[];
 }
 
 /** 合同是从受信安装读取的 JSON。冻结嵌套值，避免有调用者在构造后修改工具接口。 */
@@ -107,6 +110,13 @@ export class PlanningCapabilityRegistry {
       const declared = bundle.planning_contracts?.filter(contract => contract.capability_ref === entry.contract.capability_ref);
       return declared?.length === 1 && this.match(declared[0]!,bundle.catalog_commit) === entry;
     });
+  }
+
+  /** Runtime 草案准入调用。历史账本重建继续使用 compile 验证当时已绑定的计划。 */
+  assessCompiledReachability(bundle: ReleaseBundle, plan: Json | undefined): readonly CheckQualityIssue[] {
+    if (!plan) return [];
+    const entry = this.forTask(bundle).find(row => row.contract.capability_ref === plan.capability_ref);
+    return entry?.assessCompiledReachability?.(bundle, plan) ?? [];
   }
 
   compile(bundle: ReleaseBundle, proposal: DraftProposal, confirmation?: PlanningConfirmation): PlanDraftCompilation {

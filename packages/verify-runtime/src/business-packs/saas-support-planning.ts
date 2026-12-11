@@ -5,6 +5,7 @@ import { compilePhasePlan } from "../phase-planning.js";
 import { bindPhaseAssertion } from "../phase-assertions.js";
 import { PlanningCapabilityRegistry, type SourceRuleNavigation } from "../planning-capability-registry.js";
 import { compilePlanDraft } from "../review-planning.js";
+import { assessCommercialFixtureReachability } from "./saas-commercial-fixture-reachability.js";
 import { requireThat, sha, type Json } from "../types.js";
 import { capabilityContract, commercialBaselineReview, phaseContract } from "./saas-support-contracts.js";
 import { phaseUsageInputsView } from "./saas-support-phase-fixtures.js";
@@ -102,6 +103,7 @@ export const saasSupportPlanning = new PlanningCapabilityRegistry([
         proof:"The installed pure fixture has zero events and no override for the event list or its timestamps."}}:{})};
     },
     planningView: commercialPlanningView,
+    assessCompiledReachability: assessCommercialFixtureReachability,
     compileDraft(bundle, proposal, confirmation) {
       return compilePlanDraft(bundle, proposal, capabilityContract, confirmation,commercialBaselineReview);
     },
