@@ -205,8 +205,8 @@ export class Runtime {
     const recheckSource = bundle.task_mode==="RELEASE_VERIFICATION"?bundle.repair_recheck_source:undefined;
     const githubRepair = this.config.githubRepairRecheckBinding;
     if(githubRepair) {
-      // 绑定只用于当前 GitHub C1 的独立原件。不能给其他产品或普通 PR 计划打开复验入口。
-      requireThat(recheckSource?.schema_version===5&&digest(recheckSource)===githubRepair,
+      // 绑定限于 GitHub 已登记的原生复验。后续候选还要在登记事务中核对直接前驱及原 Finding。
+      requireThat((recheckSource?.schema_version===5||recheckSource?.schema_version===7)&&digest(recheckSource)===githubRepair,
         "GITHUB_REPAIR_RECHECK_BINDING_MISMATCH",409);
     }
     if(recheckSource) {
@@ -352,10 +352,13 @@ export class Runtime {
                 digest(source.repair_input)===digest(prior.previous_repair_input)&&digest(source.candidate)===digest(recheck.repair_input)&&
                 proof.status==="REPAIR_RECHECK_READ_COMPLETE"&&proof.business_verdict===saasR6RecheckVerdict.needsReview,
                 "REPAIR_RECHECK_FOLLOWUP_PREDECESSOR_CHANGED",409);
+              if(githubRepair&&this.project)requireThat(digest(this.project.admit(previous,original.review_task).source)===digest(task?.source),
+                "GITHUB_REPAIR_RECHECK_FOLLOWUP_SOURCE_CHANGED",409);
               const unsettled=await c.query(`SELECT 1 FROM verify_runtime.calls WHERE run_id=$1 AND status IN ('RESERVED','QUEUED','DISPATCHED','UNKNOWN')
                 UNION ALL SELECT 1 FROM verify_runtime.operations WHERE run_id=$1 AND status IN ('RESERVED','QUEUED','DISPATCHED','UNKNOWN') LIMIT 1`,[prior.review_run_id]);
               requireThat(!unsettled.rows.length,"REPAIR_RECHECK_FOLLOWUP_PREDECESSOR_UNSETTLED",409);
               findingSource=(await c.query<NonNullable<typeof original>>(`SELECT bundle,bundle_digest,state->>'status' AS status,
+                state->'review_task' AS review_task,
                 state->>'stop_reason' AS stop_reason,state->'identities'->>'registered_review_profile_sha256' AS profile,
                 state->'review_cycle'->>'registered_finding_ref' AS finding_ref
                 FROM verify_runtime.runs WHERE id=$1 AND (state->>'project_scope_sha256') IS NOT DISTINCT FROM $2::text`,
@@ -367,10 +370,10 @@ export class Runtime {
             const parentBundle=validateBundle(findingSource.bundle),originalCandidate=parentBundle.product_binding?.candidate;
             if(githubRepair) {
               // 父 Finding 来自 App 已登记的结果审查。以原绑定恢复其任务，逐项匹配 PR 和目标提交。
-              requireThat(original&&this.project&&parentBundle.phase_result_source,
+              requireThat(findingSource&&this.project&&parentBundle.phase_result_source,
                 "GITHUB_REPAIR_RECHECK_PARENT_SOURCE_REQUIRED",409);
               const originalProject=new ProjectReviewAdmission(this.project.profile,digest(parentBundle.phase_result_source));
-              requireThat(digest(originalProject.admit(parentBundle,original.review_task).source)===digest(task?.source),
+              requireThat(digest(originalProject.admit(parentBundle,findingSource.review_task).source)===digest(task?.source),
                 "GITHUB_REPAIR_RECHECK_PARENT_SOURCE_CHANGED",409);
             }
             const repairInput=prior?originalCandidate:recheck.repair_input;

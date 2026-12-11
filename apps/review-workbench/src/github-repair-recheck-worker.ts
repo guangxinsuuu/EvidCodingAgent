@@ -6,8 +6,8 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import pg from "pg";
 import { ProjectReviewAdmission, Runtime, type RegisteredReviewProject, type RuntimeConfig } from "@egap/verify-runtime";
-import { digest, materialReadWindows, readWindowGaps, validateBundle,
-  type Json, type RepairRecheckSourcePort } from "@egap/verify-runtime/review-inputs";
+import { digest, materialReadWindows, readWindowGaps, repairRecheckReadStatus, saasR6RecheckVerdict, validateBundle,
+  type Json, type RepairRecheckReviewBundle, type RepairRecheckSourcePort, type RunState } from "@egap/verify-runtime/review-inputs";
 import { createVerifyServer } from "@egap/verify-runtime/server";
 import { assertLocalDatabase } from "./config.js";
 import { launchGraph } from "./evidence-worker.js";
@@ -23,6 +23,7 @@ import { assembleRepairRecheckReview, McpRepairRecheckSource, repairRecheckRevie
 const execute = promisify(execFile);
 const hash = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
+const unsettled = new Set(["RESERVED", "QUEUED", "DISPATCHED", "UNKNOWN"]);
 const sha = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
 const fields = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
 function requireScope(valid: unknown, code: string): asserts valid { if (!valid) throw new Error(code); }
@@ -46,7 +47,7 @@ async function readApproval(databaseUrl: string, approvalId: string) {
 }
 
 /**
- * 已关闭 C1 许可 → 只读原件 → MCP → 通用 Runtime 和 LangGraph。
+ * 已关闭复验许可 → 只读原件 → MCP → 通用 Runtime 和 LangGraph。
  * 原件决定复验状态，模型只能基于受信观察结束审查。Run 和预算独立于原 C0 Finding。
  */
 export async function runGitHubRepairRecheckGraph(filename: string, mode: "run" | "status", abort: AbortSignal) {
@@ -54,16 +55,19 @@ export async function runGitHubRepairRecheckGraph(filename: string, mode: "run" 
   const config = fields(JSON.parse(configBytes.toString("utf8")));
   const { audit_config_file: audit, runtime_dsn_file: runtimeFile, workbench_dsn_file: workbenchFile,
     approval_id: approvalId, native_evidence_digest: evidenceDigest } = config;
-  requireScope(Object.keys(config).length === 8 && config.schema_version === 1 &&
+  const followUp = config.schema_version === 2;
+  const firstApproval = followUp ? config.first_repair_approval_id : approvalId;
+  requireScope((config.schema_version === 1 || followUp) && Object.keys(config).length === (followUp ? 9 : 8) &&
     [audit, runtimeFile, workbenchFile].every(file => typeof file === "string" && resolve(root, file) === file) &&
-    [approvalId, evidenceDigest].every(value => typeof value === "string" && hash.test(value)) &&
+    [approvalId, firstApproval, evidenceDigest].every(value => typeof value === "string" && hash.test(value)) &&
+    (!followUp || approvalId !== firstApproval) &&
     config.model && typeof config.model === "object" && config.registered_project && typeof config.registered_project === "object",
   "GITHUB_RECHECK_GRAPH_CONFIG_INVALID");
   const files = [String(audit), String(runtimeFile), String(workbenchFile)];
   const [auditBytes, runtimeBytes, workbenchBytes] = await Promise.all(files.map(file => readPhasePrivateFile(file, 16_384)));
   const databaseUrl = runtimeBytes!.toString("utf8").trim(), workbenchUrl = workbenchBytes!.toString("utf8").trim();
   assertLocalDatabase(databaseUrl); assertLocalDatabase(workbenchUrl);
-  const brief = await readApproval(workbenchUrl, String(approvalId)), origin = brief.github_origin;
+  const brief = await readApproval(workbenchUrl, String(firstApproval)), origin = brief.github_origin;
   const installed = async () => {
     const current = await Promise.all([path, ...files].map(file => readPhasePrivateFile(file, 16_384)));
     requireScope(current.every((raw, i) => raw.equals([configBytes, auditBytes, runtimeBytes, workbenchBytes][i]!)),
@@ -78,17 +82,21 @@ export async function runGitHubRepairRecheckGraph(filename: string, mode: "run" 
     const envelope = fields(JSON.parse(stdout)), evidenceText = envelope.evidence_json;
     requireScope(envelope.status === "LOCAL_RECHECK_RESULT_ORIGINALS_READY" && typeof evidenceText === "string" &&
       sha(evidenceText) === envelope.evidence_digest && envelope.native_recheck_evidence_digest === evidenceDigest &&
-      envelope.approval_id === approvalId && envelope.finding_run_id === brief.review_run_id && envelope.origin_digest === digest(origin),
+      envelope.approval_id === approvalId && envelope.finding_run_id === brief.review_run_id && envelope.origin_digest === digest(origin) &&
+      (followUp ? envelope.first_repair_approval_id === firstApproval && typeof envelope.predecessor_review_run_id === "string" &&
+        uuid.test(envelope.predecessor_review_run_id) : envelope.predecessor === undefined),
     "GITHUB_RECHECK_GRAPH_ORIGINAL_CHANGED");
     await installed();
     return { status: String(envelope.status), evidence_digest: String(envelope.evidence_digest),
-      evidence: fields(JSON.parse(String(evidenceText))) };
+      evidence: fields(JSON.parse(String(evidenceText))), predecessor: fields(envelope.predecessor),
+      predecessorReviewRunId: envelope.predecessor_review_run_id };
   };
   const original = await readOriginal(abort), e = original.evidence;
   const permitId = String(e.permit_id), experimentRunId = String(e.run_id);
   requireScope(uuid.test(permitId) && uuid.test(experimentRunId) && permitId !== origin.permit_id &&
     hash.test(String(e.recheck_subject_digest)), "GITHUB_RECHECK_GRAPH_PERMIT_INVALID");
-  const runId = repairRecheckReviewRunId(brief.review_run_id, permitId), lease = await PhaseResultLease.acquire(databaseUrl, runId);
+  const predecessorRunId = followUp ? String(original.predecessorReviewRunId) : brief.review_run_id;
+  const runId = repairRecheckReviewRunId(predecessorRunId, permitId), lease = await PhaseResultLease.acquire(databaseUrl, runId);
   const signal = AbortSignal.any([abort, lease.signal]), fence = async () => {
     signal.throwIfAborted(); await lease.assertHeld(); await installed(); signal.throwIfAborted();
   };
@@ -103,18 +111,55 @@ export async function runGitHubRepairRecheckGraph(filename: string, mode: "run" 
     const project = new ProjectReviewAdmission(config.registered_project as RegisteredReviewProject);
     requireScope(project.profileDigest === brief.project.profile_digest &&
       project.profile.repository.kind === "GITHUB_PULL_REQUEST", "GITHUB_RECHECK_GRAPH_PROJECT_CHANGED");
+    let predecessor: RepairRecheckReviewBundle | undefined;
+    if (followUp) {
+      // 前驱是实际消费 C1 原件的已结束 Graph Run，不能用 C1 的实验 Run 或任意审批替代。
+      const prior = original.predecessor;
+      const saved = await lease.settledParent(predecessorRunId), bundle = validateBundle(saved.bundle);
+      const source = bundle.repair_recheck_source, proof = repairRecheckReadStatus(bundle, saved.state as unknown as RunState);
+      requireScope(source?.schema_version === 5 && source.review_run_id === predecessorRunId &&
+        source.original_finding_run_id === brief.review_run_id && source.permit_id === prior.permit_id && source.permit_id !== permitId &&
+        source.experiment_run_id === prior.experiment_run_id && source.subject_digest === prior.subject_digest &&
+        source.evidence_digest === prior.evidence_digest && saved.bundle_digest === prior.review_bundle_digest &&
+        digest(bundle) === saved.bundle_digest && digest(project.admit(bundle, saved.state.review_task).source) === digest(upstream) &&
+        proof.status === "REPAIR_RECHECK_READ_COMPLETE" && proof.business_verdict === saasR6RecheckVerdict.needsReview,
+      "GITHUB_RECHECK_GRAPH_PREDECESSOR_CHANGED");
+      predecessor = bundle as RepairRecheckReviewBundle;
+    }
     const binding: RepairRecheckEvidenceBinding = { review_run_id: runId, experiment_run_id: experimentRunId, permit_id: permitId,
-      subject_digest: String(e.recheck_subject_digest), evidence_digest: original.evidence_digest, protocol: 5,
+      subject_digest: String(e.recheck_subject_digest), evidence_digest: original.evidence_digest, protocol: followUp ? 7 : 5,
       baseline: gitIdentity(e.comparison_baseline), repair_input: gitIdentity(e.repair_input), candidate: gitIdentity(e.candidate) };
-    const registry = new RegisteredRepairRecheckEvidence(binding, { async readFresh() { return readOriginal(signal); } }, fence);
-    const task = await assembleRepairRecheckReview(parent, brief, binding, registry, undefined, original);
+    const registry = new RegisteredRepairRecheckEvidence(binding, { async readFresh() {
+      const fresh = await readOriginal(signal);
+      requireScope(fresh.predecessorReviewRunId === original.predecessorReviewRunId &&
+        digest(fresh.predecessor) === digest(original.predecessor), "GITHUB_RECHECK_GRAPH_PREDECESSOR_CHANGED");
+      return fresh;
+    } }, fence);
+    const task = await assembleRepairRecheckReview(parent, brief, binding, registry, predecessor, original);
+    const registered = project.freezeTask(task, upstream);
+    const snapshot = (state: Json, started: boolean, interrupted: boolean, intake?: Json): Json => ({
+      ...phaseWorkerSummary(runId, state, started, interrupted), status: "GITHUB_REPAIR_RECHECK_REVIEW_SNAPSHOT",
+      candidate_sha: binding.candidate.commit, experiment_run_id: binding.experiment_run_id,
+      ...(intake ? { original_intake_status: intake.status } : {}),
+      native_evidence_digest: evidenceDigest, read_status: state.repair_recheck_read_status, final_eligible: false, release_authorized: false,
+    });
+    if (mode === "status") {
+      // 历史查询按当前重验的材料核对已登记 Run。升级 Worker 不需要回写凭据、重开账本或派发新动作。
+      requireScope(await lease.exists(), "GITHUB_RECHECK_GRAPH_NOT_STARTED");
+      const saved = await lease.auditSnapshot(brief.review_run_id), state = saved.row.state;
+      requireScope(saved.row.bundle_digest === digest(task) && digest(saved.row.bundle) === saved.row.bundle_digest &&
+        state.run_id === runId && digest(state.review_task) === digest(registered), "GITHUB_RECHECK_GRAPH_SNAPSHOT_CHANGED");
+      const result = snapshot(state, false, false);
+      await fence();
+      return { ...result, pending_reconciliation: result.pending_reconciliation === true ||
+        [...saved.calls, ...saved.operations].some(row => unsettled.has(row.status)) };
+    }
     // 一份 QA 材料可能超过一个读取窗口。预算按 Runtime 实际窗口计数，完全读不下时在登记前拒绝。
     const originals = task.materials.filter(row => row.kind === "CURRENT_REPAIR_RECHECK");
     const reads = originals.reduce((sum, row) => sum + materialReadWindows(task, { read_receipts: [] }, row).length, 0);
     requireScope(reads >= originals.length && reads <= 8 && originals.every(row => readWindowGaps(row).length === 0),
       "GITHUB_RECHECK_GRAPH_ORIGINALS_EXCEED_READ_BUDGET");
     const limits = { model_calls: 2, reads, no_progress: 2, plan_repairs: 0 };
-    const registered = project.freezeTask(task, upstream);
     const secret = randomBytes(32).toString("hex");
     mcp = createRepairRecheckMcpServer(registry, secret);
     const address = await mcp.listen({ host: "127.0.0.1", port: 0 });
@@ -135,20 +180,19 @@ export async function runGitHubRepairRecheckGraph(filename: string, mode: "run" 
     const directory = join(root, "artifacts/github-repair-recheck-review", installation, runId);
     const spec = { schema_version: 1, run_id: runId, approval_id: approvalId, config_sha256: installation,
       task_digest: digest(task), native_evidence_digest: evidenceDigest, worker, limits, runtime_config_digest: runtime.configDigest };
-    const credential = await phaseLaunchCredential(directory, runId, spec, mode === "run");
+    const credential = await phaseLaunchCredential(directory, runId, spec, true);
     await fence();
-    if (mode === "status") requireScope(await lease.exists(), "GITHUB_RECHECK_GRAPH_NOT_STARTED");
     await runtime.acceptRun(task, credential.identity.token, limits, runId, registered);
     let state = await runtime.reconcileProjection(runId);
     const active = () => state.status === "ACTIVE" && !phaseWorkerSummary(runId, state, false, false).pending_reconciliation;
     let intake: Json | undefined;
-    if (mode === "run" && active() && state.model_calls_used === 0) {
+    if (active() && state.model_calls_used === 0) {
       intake = await runtime.intakeRepairRecheckOriginals(runId);
       state = await runtime.reconcileProjection(runId);
     }
     let graphStarted = false, graphInterrupted = false;
     // 本入口取证顺序固定。仍有必读材料的 Run 留给恢复，不能把读取预算或来源故障交给模型猜。
-    if (mode === "run" && active() && fields(state.repair_recheck_read_status).status === "REPAIR_RECHECK_READ_COMPLETE") {
+    if (active() && fields(state.repair_recheck_read_status).status === "REPAIR_RECHECK_READ_COMPLETE") {
       await fence();
       server = createVerifyServer(runtime);
       const origin = await server.listen({ host: "127.0.0.1", port: 0 });
@@ -159,10 +203,7 @@ export async function runGitHubRepairRecheckGraph(filename: string, mode: "run" 
       await server.close(); server = undefined;
       await fence(); state = await runtime.reconcileProjection(runId);
     }
-    return { ...phaseWorkerSummary(runId, state, graphStarted, graphInterrupted), status: "GITHUB_REPAIR_RECHECK_REVIEW_SNAPSHOT",
-      candidate_sha: binding.candidate.commit, experiment_run_id: binding.experiment_run_id,
-      ...(intake ? { original_intake_status: intake.status } : {}),
-      native_evidence_digest: evidenceDigest, read_status: state.repair_recheck_read_status, final_eligible: false, release_authorized: false };
+    return snapshot(state, graphStarted, graphInterrupted, intake);
   } finally {
     try { await server?.close(); } finally { try { await mcp?.close(); } finally {
       try { await runtime?.close(); } finally { await lease.close(); }
