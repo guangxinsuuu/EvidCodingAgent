@@ -10,6 +10,15 @@ const contract = load("protocols/verify-agent/capabilities/phase-post-reevaluati
 const policy = load("protocols/verify-agent/assertions/saas-post-reevaluation-replay.v1.json");
 const assertion = policy.assertion as Json;
 const captureStage = "observe.original.after_replay";
+const operationScope = "IntegrationStore.operation";
+
+/** 只有整份已知变更都在原键查找函数内，才将该观察作为本轮优先项。 */
+function allEditsWithinOperation(marker:Json, operation:Json|undefined):boolean {
+  return Boolean(operation && marker.changes_truncated === false && Number.isSafeInteger(operation.start_line) &&
+    Number.isSafeInteger(operation.end_line) && Array.isArray(marker.changed_source_lines) && marker.changed_source_lines.length &&
+    marker.changed_source_lines.every(line => Number.isSafeInteger(line) && line >= Number(operation.start_line) &&
+      line <= Number(operation.end_line)));
+}
 
 /** 取用相同的定版 R6 原文。规则规定原键应保留 J1，代码变化只可影响模型的实际预测。 */
 function bindAssertion(bundle:ReleaseBundle, requirement:string|undefined, field:string|undefined):ProfileAssertionBinding {
@@ -47,11 +56,11 @@ export const saasPostReevaluationPlanning:InstalledPlanningCapability = {
     if (!(contract.change_paths as string[]).includes(structure.path)) return;
     const sides = comparedSource(structure);
     if (!sides) return;
-    const relevant = new Set(["IntegrationStore.admit","IntegrationStore.operation","DisputeService.reevaluate"]);
+    const relevant = new Set(["IntegrationStore.admit",operationScope,"DisputeService.reevaluate"]);
     const changed = [...new Set([...sides.base,...sides.head].flatMap(row =>
       typeof row.scope === "string" && relevant.has(row.scope) && Array.isArray(row.changed_lines) && row.changed_lines.length ? [row.scope] : []))];
     if (!changed.length) return;
-    const operation = sides.head.find(row => row.scope === "IntegrationStore.operation");
+    const operation = sides.head.find(row => row.scope === operationScope);
     const inOperation = (row:Json) => operation && Number.isSafeInteger(row.line) && Number(row.line) > Number(operation.start_line) &&
       Number(row.line) <= Number(operation.end_line) && row.kind === "ASSIGN" && row.expression_truncated === false;
     const latest = sides.head.find(row => inOperation(row) && typeof row.expression === "string" &&
@@ -60,12 +69,14 @@ export const saasPostReevaluationPlanning:InstalledPlanningCapability = {
     const override = sides.head.find(row => inOperation(row) && row.expression === "row['job_id'] = current['job_id']");
     // 只有改动后的方法直接读最新 revision 并覆盖已存 Job 时，才固定该差异的可区分工况。
     // 其它重试改动仍可读取/澄清，不把相邻调用或源码注释当成数据流证明。
-    const direct = changed.includes("IntegrationStore.operation") && latest && override &&
+    const direct = changed.includes(operationScope) && latest && override &&
       Array.isArray(operation?.changed_lines) && operation.changed_lines.includes(override.line) && Number(latest.line) < Number(override.line);
+    const onlyOperation = direct && allEditsWithinOperation(sides.headMarker, operation) &&
+      allEditsWithinOperation(sides.baseMarker, sides.base.find(row => row.scope === operationScope));
     return {kind:"ORIGINAL_OPERATION_REPLAY_TIMING",requirement_ref:"R6",scopes:changed,authority:"READ_SOURCE_SYNTAX_ONLY",
       observation_field:"original_job_reused",required_stage:"observe.j2",business_outcome_observed:false,
       question:"Does the original key still resolve to J1 once J2 is distinct? A replay before J2 can return J1 even when later resolution prefers the latest assessment.",
-      ...(direct ? { source_body_recallable:true, plan_input_contrast:{
+      ...(direct ? { source_body_recallable:true, ...(onlyOperation ? {sole_changed_operation:true} : {}), plan_input_contrast:{
         input_name:policy.factor_name,distinguishing_values:[policy.main_case],stable_control_values:[policy.control_case],
         observation_fields:[assertion.observation_field],preserve_fixture_defaults:true,
         prerequisite:"Observe a separate J2 on the same ticket before the primary replay; use the original request unchanged in both stages.",

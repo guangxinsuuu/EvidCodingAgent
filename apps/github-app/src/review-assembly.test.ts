@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { createHmac, randomBytes, randomInt, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -923,6 +924,25 @@ async function exerciseWorkbenchQA(inbox: GitHubInbox, phase: Awaited<ReturnType
     const frozen = await verifyNative("--native-authority");
     assert.equal(frozen.status, "GITHUB_PR_PHASE_NATIVE_APPROVAL_CURRENT");
     assert.equal(frozen.draft.native_source.plan_basis.task.comparison.candidate.commit, phase.candidate_sha);
+    if (phase.observation_field === "original_job_reused") {
+      // 实际 Workbench 批准原件与 Python 准入共用同一草案指纹。此测试仅跑绑定，不消费执行额度。
+      const workspace = fileURLToPath(new URL("../../../", import.meta.url));
+      const parsed = JSON.parse(execFileSync(join(workspace, "tools/product-boundary/.venv/bin/python"), ["-c", `
+import json, sys
+from github_r6_guarded_replay import bind_github_replay_plan
+value = json.load(sys.stdin)
+approved = bind_github_replay_plan(value["approval"], value["phase"], value["expected"], "9" * 64)
+print(json.dumps({"status": approved["status"], "digest": approved["binding_digest"],
+                  "candidate": approved["binding"]["product_binding"]["candidate"]}))
+`], { cwd: workspace, timeout: 5000, encoding: "utf8", env: { PATH: process.env.PATH, PYTHONPATH: join(workspace, "tools/platform-boundary") },
+        input: JSON.stringify({ approval: frozen,
+          phase: { run_id: phase.review_run_id, baseline_sha: phase.baseline_sha, candidate_sha: phase.candidate_sha,
+            actor_ref: "test:guarded-runner" },
+          expected: { bundle_digest: frozen.draft.native_source.plan_basis.bundle_digest, accepted_plan_digest: phase.plan_binding_sha256 } }) }));
+      assert.equal(parsed.status, "GITHUB_R6_REPLAY_PLAN_AUTHORITY_BOUND");
+      assert.match(parsed.digest, /^[a-f0-9]{64}$/);
+      assert.deepEqual(parsed.candidate, frozen.draft.native_source.plan_basis.task.comparison.candidate);
+    }
     const archive = join(directory, "archived-authority.private.json");
     await writeFile(archive, JSON.stringify(frozen), { mode: 0o600 });
     moveTarget(true);

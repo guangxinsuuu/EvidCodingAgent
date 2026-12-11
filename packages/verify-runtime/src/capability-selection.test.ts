@@ -17,6 +17,7 @@ import {reviewWorkingEvidence} from "./working-evidence.js";
 import {contextView} from "./context.js";
 import {compilePhasePlan} from "./phase-planning.js";
 import {phaseAssertionPolicy} from "./phase-assertions.js";
+import {saasPostReevaluationPlanning} from "./business-packs/saas-post-reevaluation-planning.js";
 
 type Proposal = Extract<ReviewDecisionProposal, { action_kind: "SELECT_CAPABILITY" }>;
 function fixture(pure = false): { bundle: ReleaseBundle; state: RunState; proposal: Proposal; grounded: string[]; observed: Set<string> } {
@@ -63,6 +64,32 @@ function fixture(pure = false): { bundle: ReleaseBundle; state: RunState; propos
       discrimination_reason: "比较相同输入在基线和候选上的观察差异以区分假设。" } } };
   return { bundle, state, proposal, grounded: [requirement], observed: new Set(["diff:changed", "rule:" + requirement]) };
 }
+
+test("原键查找的唯一完整变更选择 J2 后观察，多处或截断改动保留调查", () => {
+  const { bundle } = fixture();
+  const path = String(bundle.changes[0]!.path), scope = "IntegrationStore.operation";
+  const old = { scope, start_line: 40, end_line: 46, changed_lines: [45] };
+  const current = { scope, start_line: 40, end_line: 55, changed_lines: [47, 49] };
+  const lookup = "current = conn.execute('SELECT latest.job_id FROM support_jobs original JOIN support_jobs latest ON latest.ticket_id = original.ticket_id ORDER BY latest.ticket_revision DESC LIMIT 1').fetchone()";
+  const operation = (edits: number[], truncated = false, override = "row['job_id'] = current['job_id']") => {
+    const content = [{ schema_version: 1 }, { side: "baseline", changes_truncated: false, changed_source_lines: [45] }, old,
+      { side: "candidate", changes_truncated: truncated, changed_source_lines: edits }, current,
+      { kind: "ASSIGN", expression: lookup, line: 47, expression_truncated: false },
+      { kind: "ASSIGN", expression: override, line: 49, expression_truncated: false }]
+      .map(row => JSON.stringify(row)).join("\n");
+    return saasPostReevaluationPlanning.describeSourceImpact!({
+      path, content, kind: "STATIC_SOURCE_STRUCTURE", material_ref: "structure:test", title: "基线和候选的查找函数",
+      git_commit: bundle.candidate_sha, sha256: sha(content)
+    }, bundle);
+  };
+  const exact = operation([47, 49]);
+  assert.equal(exact?.sole_changed_operation, true);
+  assert.equal(exact?.observation_field, "original_job_reused");
+  assert.equal(exact?.required_stage, "observe.j2");
+  assert.equal(operation([47, 49, 82])?.sole_changed_operation, undefined);
+  assert.equal(operation([47, 49], true)?.sole_changed_operation, undefined);
+  assert.equal(operation([47, 49], false, "observed_latest = current['job_id']")?.sole_changed_operation, undefined);
+});
 
 test("用量窗口的单端点变化需要等点工况，已有 before/after 与空事件夹具不能冒充区分实验",()=>{
   const f=fixture(true),{bundle,state,proposal,grounded,observed}=f;
