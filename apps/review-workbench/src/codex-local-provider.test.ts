@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
 import test from "node:test";
-import {expandCheckedScopeProposal,expandCoordinateEditProposal,expandLocalCodexEdits,expandReferenceEditProposal,followUpProposalSchema,
+import {expandBaselineRestoreProposal,expandCheckedScopeProposal,expandCoordinateEditProposal,expandLocalCodexEdits,expandReferenceEditProposal,followUpProposalSchema,
   LocalCodexProposalPort} from "./codex-local-provider.js";
 import {projectRepairEditAnchors,projectRepairEditCoordinates,projectRepairEditReferences} from "./repair-edit-context.js";
 
@@ -87,6 +87,7 @@ test("基线对照和前次复验分别绑定编码通道，历史批准仍绑�
   const coordinate=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V5"});
   const comparison=new LocalCodexProposalPort({...config,source_context:"VERSIONED_OBSERVED_CONTRACT_V6"});
   const comparedFollowUp=new LocalCodexProposalPort({...config,source_context:"VERSIONED_FOLLOWUP_COMPARISON_V1"});
+  const restore=new LocalCodexProposalPort({...config,source_context:"VERSIONED_FOLLOWUP_BASELINE_RESTORE_V1"});
   assert.equal(old.identity.adapter,"codex-local-stdio.v1");
   assert.equal(versioned.identity.adapter,"codex-local-stdio.v2");
   assert.equal(followUp.identity.adapter,"codex-local-stdio.v3");
@@ -98,8 +99,28 @@ test("基线对照和前次复验分别绑定编码通道，历史批准仍绑�
   assert.equal(coordinate.identity.adapter,"codex-local-stdio.v9");
   assert.equal(comparison.identity.adapter,"codex-local-stdio.v10");
   assert.equal(comparedFollowUp.identity.adapter,"codex-local-stdio.v11");
-  assert.equal(new Set([old,versioned,followUp,strictFollowUp,verifiedBehavior,checkedScope,anchored,referenced,coordinate,comparison,comparedFollowUp]
-    .map(port=>port.identity.identity_digest)).size,11);
+  assert.equal(restore.identity.adapter,"codex-local-stdio.v12");
+  assert.equal(new Set([old,versioned,followUp,strictFollowUp,verifiedBehavior,checkedScope,anchored,referenced,coordinate,comparison,comparedFollowUp,restore]
+    .map(port=>port.identity.identity_digest)).size,12);
+});
+
+test("单行基线还原只接受当前证据对应的已批准 Git 坐标",()=>{
+  const sha=(text:string)=>createHash("sha256").update(text).digest("hex");
+  const diff="@@ -1,2 +1,2 @@\n def delay():\n-    return base_ms\n+    return base_ms * 12\n";
+  const qa=(main:boolean)=>({main:{new_job_created:main},control:{new_job_created:true}});
+  const input={files:[{...file,sha256:sha(file.source)}],task:{requirement_ref:"R6",obligation_ref:"R6:NEW_FACTS_NEW_ASSESSMENT",
+    observation_field:"new_job_created",expected_value:"true",observed:{baseline:true,candidate:false}},comparison:{baseline_commit:"1".repeat(40),
+    repair_input_commit:"2".repeat(40),files:[{path:file.path,status:"COMPLETE" as const,unified_diff:diff,diff_sha256:sha(diff)}],
+    retained_assertion:{},original_evidence_digest:"a".repeat(64),previous_repair:{input_commit:"3".repeat(40),
+      verdict:"SCOPED_R6_RECHECK_REQUIRES_REVIEW",evidence_digest:"b".repeat(64),observations:{baseline:qa(true),candidate:qa(false)}}}};
+  const anchor=projectRepairEditCoordinates(input,true)[0]!;
+  const patch={outcome:"PROPOSE_CHANGES",reason:"选取同一变更块中的已验证基线行",edits:[{anchor_ref:anchor.anchor_ref}]};
+  assert.deepEqual(expandBaselineRestoreProposal(patch,input),{...patch,edits:[{path:file.path,content:"def delay():\n    return base_ms\n"}]});
+  assert.throws(()=>expandBaselineRestoreProposal({...patch,edits:[{anchor_ref:anchor.anchor_ref,after:"arbitrary replacement"}]},input),
+    /REPAIR_CODEX_RESTORE_SELECTION_INVALID/);
+  const invalid=structuredClone(input);
+  invalid.comparison.previous_repair.observations.candidate.control.new_job_created=false;
+  assert.throws(()=>expandBaselineRestoreProposal(patch,invalid),/REPAIR_CODEX_RESTORE_EVIDENCE_REQUIRED/);
 });
 
 test("编辑锚点要求真实候选行、白名单文件与唯一原文",()=>{

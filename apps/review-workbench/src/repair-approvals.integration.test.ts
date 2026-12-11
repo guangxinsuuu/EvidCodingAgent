@@ -284,6 +284,40 @@ pgTest("已结算的错误定位只换坐标协议并要求同一负责人作出
   }
 });
 
+pgTest("客服基线还原续单必须绑定同一源码负责人、已结算的拒绝和独立证据",async t=>{
+  const original={adapter:"codex-local-stdio.v11",execution_mode:"live",identity_digest:"a".repeat(64)} as const;
+  const provider={adapter:"codex-local-stdio.v12",execution_mode:"live",identity_digest:"b".repeat(64)} as const;
+  const seed=briefFor("fixture"),ref="R6:NEW_FACTS_NEW_ASSESSMENT",verdict=saasR6RecheckVerdict.needsReview;
+  const follow:LocalRepairBrief["follow_up"]={brief_ref:"repair-followup:"+"c".repeat(64),brief_digest:"c".repeat(64),
+    previous_repair_input:seed.source.candidate,model_review_status:"STOPPED",model_unknown_calls:0,model_reconciliation_required:false,
+    recurrence:{requirement_ref:"R6",obligation_ref:ref,verdict,experiment_run_id:randomUUID(),permit_id:randomUUID(),
+      evidence_digest:"d".repeat(64),subject_digest:"e".repeat(64),observations:{},evidence:[],root_cause:"NOT_ESTABLISHED"}};
+  const f=await setup(t,3600,{source:{...seed.source,product_id:"evid-support"},proposed_source_paths:seed.proposed_source_paths,
+    finding:{...seed.finding,requirement_ref:"R6",obligation_ref:ref},
+    recheck:{...seed.recheck,source_result_protocol:"saas-reevaluation-admission-v1"}},90,original,follow);
+  const options={...f.policy,provider};
+  const install=()=>f.store.install(f.read,options,undefined,f.id);
+  await assert.rejects(f.store.install(f.read,options),code("REPAIR_CONTINUATION_PRIOR_OUTCOME_REQUIRED"));
+  await f.store.decide(f.id,f.owner,f.approval());
+  const request=localRepairReservation(f.store.executionObject(f.id));
+  await f.store.reserve(request);
+  const dispatch=await f.store.beginDispatch(request,original);
+  await assert.rejects(install,code("REPAIR_CONTINUATION_PRIOR_OUTCOME_REQUIRED"));
+  await f.store.settleDispatch(request,dispatch.dispatch_id!,{provider:original,result:{status:"PROPOSAL_REJECTED",code:"REPAIR_CODEX_EDIT_INVALID"},
+    usage:{input_tokens:20,output_tokens:6},business_verified:false,release_authorized:false});
+  await assert.rejects(f.store.install(f.read,{...options,approver_actor_id:"source:other"},undefined,f.id),code("REPAIR_CONTINUATION_OUTSIDE_SCOPE"));
+  const next=await install();
+  try {
+    assert.equal((await f.store.view(next,f.owner)).decision_record,null);
+    await assert.rejects(f.store.reserve(localRepairReservation(f.store.executionObject(next))),code("REPAIR_APPROVAL_INACTIVE"));
+    assert.equal(await install(),next);
+    assert.equal((await f.store.outcome(request))?.result.status,"PROPOSAL_REJECTED");
+  } finally {
+    for(const table of ["events","commands","attempts","approvals"])
+      await f.webStore.pool.query("DELETE FROM egap_repair_reviews."+table+" WHERE "+(table==="approvals"?"id":"approval_id")+"=$1",[next]);
+  }
+});
+
 pgTest("HTTP 会话和 PostgreSQL 批准绑定当前 C0；拒绝跨租户、额外范围、错版本和改写已提交命令",async t=>{
   const f=await setup(t),base="/api/v1/repair-approvals/"+f.id,origin="http://127.0.0.1:4197";
   const outsider:Actor={...f.owner,id:"source-other-"+randomUUID(),tenant_id:"other-tenant"};

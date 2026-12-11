@@ -7,7 +7,7 @@ import {assertRepairProvider,localRepairReservation,validateRepairDispatchReceip
 import {freezeRepairCandidate,prepareRepairWorkspace,readApprovedComparison,readSealedRepairCandidate,validateRepairEdits,
   type ApprovedComparisonDelta,type RepairWorkspace} from "./repair-candidate.js";
 import {observedContractRepairContext,type ScopedRepairBehavior} from "./repair-behavior-context.js";
-import {anchoredScopeRepairContext,checkedScopeRepairContext,comparisonScopeRepairContext,coordinateScopeRepairContext,followUpComparisonRepairContext,referenceScopeRepairContext,usesCheckedScopeContext,isRepairScopeRequest,
+import {anchoredScopeRepairContext,checkedScopeRepairContext,comparisonScopeRepairContext,coordinateScopeRepairContext,followUpComparisonRepairContext,followUpRestoreRepairContext,referenceScopeRepairContext,usesCheckedScopeContext,isRepairScopeRequest,
   type RepairScopeRequest} from "./repair-scope-request.js";
 
 export interface CodingInput {
@@ -25,7 +25,7 @@ export interface CodingProposalPort {
   identity:RepairDispatchReceipt["provider"];
   readonly sourceContext?:"VERSIONED_DIFF_V1"|"VERSIONED_FOLLOWUP_V1"|"VERSIONED_FOLLOWUP_V2"|
     typeof observedContractRepairContext|typeof checkedScopeRepairContext|typeof anchoredScopeRepairContext|typeof referenceScopeRepairContext|
-    typeof coordinateScopeRepairContext|typeof comparisonScopeRepairContext|typeof followUpComparisonRepairContext;
+    typeof coordinateScopeRepairContext|typeof comparisonScopeRepairContext|typeof followUpComparisonRepairContext|typeof followUpRestoreRepairContext;
   propose(input:CodingInput,signal:AbortSignal):Promise<{proposal:unknown;usage:RepairDispatchReceipt["usage"]}>;
 }
 /** 适配器可能已收取模型回执，但后续的提案格式或沙盒终态失败。原消耗独立结算。 */
@@ -92,9 +92,11 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
   assertRepairProvider(reviewed,providerIdentity);
   // 新材料范围需要由当前批准明确绑定。旧编码通道不能读取后续复验原件。
   const compareFollowUp=provider.sourceContext===followUpComparisonRepairContext;
-  const followUpContext=compareFollowUp||provider.sourceContext==="VERSIONED_FOLLOWUP_V1"||provider.sourceContext==="VERSIONED_FOLLOWUP_V2";
+  const restoreFollowUp=provider.sourceContext===followUpRestoreRepairContext;
+  const followUpContext=compareFollowUp||restoreFollowUp||provider.sourceContext==="VERSIONED_FOLLOWUP_V1"||provider.sourceContext==="VERSIONED_FOLLOWUP_V2";
   if(Boolean(reviewed.brief.follow_up)!==followUpContext)
     throw new Error("REPAIR_FOLLOWUP_PROVIDER_CONTEXT_MISMATCH");
+  if(restoreFollowUp&&!reviewed.continuation_of)throw new Error("REPAIR_CONTINUATION_PRIOR_OUTCOME_REQUIRED");
   const verifiedBehavior=reviewed.brief.recheck.behavior_context;
   const checkedScope=usesCheckedScopeContext(provider.sourceContext);
   if(Boolean(verifiedBehavior)!==(checkedScope||provider.sourceContext===observedContractRepairContext))
@@ -148,7 +150,7 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
         if(proposalBytes.length>1024*1024)throw new Error("REPAIR_PROPOSAL_TOO_LARGE");
         await publishPrivateOnce(path.join(attemptFolder,"provider-proposal.private.json"),proposalBytes);
         let edits=replied.proposal,scope:RepairScopeRequest|undefined;
-        if((checkedScope||compareFollowUp)&&edits&&typeof edits==="object"&&"outcome" in edits&&edits.outcome==="SCOPE_CHANGE") {
+        if((checkedScope||compareFollowUp||restoreFollowUp)&&edits&&typeof edits==="object"&&"outcome" in edits&&edits.outcome==="SCOPE_CHANGE") {
           const {scope_request,...remaining}=edits as Record<string,unknown>;
           if(!isRepairScopeRequest(scope_request))throw new Error("REPAIR_SCOPE_REQUEST_UNSUBSTANTIATED");
           scope=scope_request;

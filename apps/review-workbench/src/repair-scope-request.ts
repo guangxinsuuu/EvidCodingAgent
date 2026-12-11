@@ -10,6 +10,8 @@ export const comparisonScopeRepairAdapter="codex-local-stdio.v10";
 export const comparisonScopeRepairContext="VERSIONED_OBSERVED_CONTRACT_V6";
 export const followUpComparisonRepairAdapter="codex-local-stdio.v11";
 export const followUpComparisonRepairContext="VERSIONED_FOLLOWUP_COMPARISON_V1";
+export const followUpRestoreRepairAdapter="codex-local-stdio.v12";
+export const followUpRestoreRepairContext="VERSIONED_FOLLOWUP_BASELINE_RESTORE_V1";
 export const usesCheckedScopeAdapter=(adapter?:string)=>adapter===checkedScopeRepairAdapter||adapter===anchoredScopeRepairAdapter||
   adapter===referenceScopeRepairAdapter||adapter===coordinateScopeRepairAdapter||adapter===comparisonScopeRepairAdapter;
 export const usesCheckedScopeContext=(context?:string)=>context===checkedScopeRepairContext||context===anchoredScopeRepairContext||

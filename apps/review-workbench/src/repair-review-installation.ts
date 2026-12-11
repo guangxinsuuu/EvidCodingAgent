@@ -22,7 +22,7 @@ export async function installLocalRepairReviews(store:RepairApprovalStore,entrie
     const saasProjectFile:unknown=raw.saas_repair_project_file;
     const hasResult=Object.hasOwn(raw,"recheck_result_config_file"),resultFile:unknown=raw.recheck_result_config_file;
     if(Object.keys(raw).length!==2+Number(hasContinuation)+Number(hasSaasProject)+Number(hasResult)||
-      hasContinuation&&(followUp||typeof continuation!=="string")||
+      hasContinuation&&typeof continuation!=="string"||
       hasSaasProject&&(followUp||typeof saasProjectFile!=="string"||saasProjectFile.length<1||saasProjectFile.length>1024)||
       hasResult&&(!resultReaders||typeof resultFile!=="string"||resultFile.length<1||resultFile.length>1024))
       throw new Error("REPAIR_REVIEW_INSTALLATION_INVALID");

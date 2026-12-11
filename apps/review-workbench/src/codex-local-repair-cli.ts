@@ -42,7 +42,7 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
   const fields=["schema_version","provider",...(argv[0]==="identify"?[]:[
     followUp?"repair_recheck_worker_config_file":"phase_worker_config_file","workbench_dsn_file","source_checkout","attempt_root","policy","approval_id",
     ...(!followUp&&config?.saas_repair_project_file!==undefined?["saas_repair_project_file"]:[]),
-    ...(!followUp&&config?.continuation_of!==undefined?["continuation_of"]:[])])];
+    ...(config?.continuation_of!==undefined?["continuation_of"]:[])])];
   if(!exact(config,fields)||(config.schema_version!==1&&!followUp)||!exact(config.provider,["docker_binary","docker_socket","image_id","model",
     ...(config.provider?.source_context!==undefined?["source_context"]:[])])||
     !exact(config.provider.model,["endpoint","name","digest","timeoutMs","maxOutputTokens",...(config.provider.model?.seed!==undefined?["seed"]:[])]))

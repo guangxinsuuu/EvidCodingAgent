@@ -3,7 +3,8 @@ import type {Pool,PoolClient} from "pg";
 import {digest} from "@egap/verify-runtime/review-inputs";
 import {ReviewError,type Actor} from "./types.js";
 import type {LocalRepairBrief} from "./repair-follow-up.js";
-import {anchoredScopeRepairAdapter,isRepairScopeRequest,referenceScopeRepairAdapter,usesCheckedScopeAdapter,type RepairScopeRequest} from "./repair-scope-request.js";
+import {anchoredScopeRepairAdapter,followUpComparisonRepairAdapter,followUpRestoreRepairAdapter,isRepairScopeRequest,
+  referenceScopeRepairAdapter,usesCheckedScopeAdapter,type RepairScopeRequest} from "./repair-scope-request.js";
 
 export interface LocalRepairPolicy {
   approver_actor_id:string;
@@ -220,6 +221,8 @@ export class RepairApprovalStore {
     continuationOf?:string):Promise<string> {
     const base=makeReviewObject(await readCurrent(),policy);
     requireThat(continuationOf===undefined||repairApprovalId.test(continuationOf),"REPAIR_CONTINUATION_ID_INVALID",400);
+    requireThat(base.approved_provider?.adapter!==followUpRestoreRepairAdapter||continuationOf,
+      "REPAIR_CONTINUATION_PRIOR_OUTCOME_REQUIRED");
     const reviewed:RepairReviewObject={...base,...(continuationOf?{continuation_of:continuationOf}:{})},id=digest(reviewed);
     requireThat(expectedId===undefined||id===expectedId,"REPAIR_REVIEW_OBJECT_CONFLICT");
     await this.tx(async c=>{
@@ -244,18 +247,23 @@ export class RepairApprovalStore {
   /** 仅一次续单。原尝试已结算且未生成候选，新通道和原代码范围仍交同一负责人确认。 */
   private async assertContinuation(c:PoolClient,priorId:string,next:RepairReviewObject) {
     const before=await this.lock(c,priorId),prior=before.reviewed_object;
-    requireThat(!prior.continuation_of&&!prior.brief.follow_up&&!next.brief.follow_up&&before.decision?.decision==="APPROVED"&&
+    const restore=prior.approved_provider?.adapter===followUpComparisonRepairAdapter&&next.approved_provider?.adapter===followUpRestoreRepairAdapter&&
+      prior.brief.follow_up&&next.brief.follow_up&&prior.brief.recheck.source_result_protocol==="saas-reevaluation-admission-v1"&&
+      prior.brief.finding.requirement_ref==="R6"&&prior.brief.finding.obligation_ref==="R6:NEW_FACTS_NEW_ASSESSMENT"&&
+      digest(prior.brief)===digest(next.brief);
+    const scopeContinuation=!prior.brief.follow_up&&!next.brief.follow_up&&usesCheckedScopeAdapter(next.approved_provider?.adapter);
+    requireThat(!prior.continuation_of&&(restore||scopeContinuation)&&before.decision?.decision==="APPROVED"&&
       before.decision.actor_ref===prior.approver_actor_id&&
       before.revocation===null&&prior.brief.review_run_id===next.brief.review_run_id&&
       prior.approver_actor_id===next.approver_actor_id&&digest(prior.brief.project)===digest(next.brief.project)&&
       digest(prior.brief.source)===digest(next.brief.source)&&digest(prior.brief.finding)===digest(next.brief.finding)&&
       prior.brief.review_bundle_digest===next.brief.review_bundle_digest&&
       digest(prior.allowed_paths)===digest(next.allowed_paths)&&next.budget.max_run_seconds<=prior.budget.max_run_seconds&&
-      next.approval_ttl_seconds<=prior.approval_ttl_seconds&&usesCheckedScopeAdapter(next.approved_provider?.adapter)&&
+      next.approval_ttl_seconds<=prior.approval_ttl_seconds&&
       digest(prior.approved_provider??null)!==digest(next.approved_provider),"REPAIR_CONTINUATION_OUTSIDE_SCOPE");
     const {behavior_context:oldContext,...oldObligation}=prior.brief.recheck;
     const {behavior_context:context,...newObligation}=next.brief.recheck;
-    requireThat(context&&digest(oldObligation)===digest(newObligation),"REPAIR_CONTINUATION_ORIGINALS_CHANGED");
+    requireThat(restore||context&&digest(oldObligation)===digest(newObligation),"REPAIR_CONTINUATION_ORIGINALS_CHANGED");
     const reservation=localRepairReservation(prior);
     const row=(await c.query<{receipt:unknown;receipt_digest:string;dispatch_at:Date}>(`
       SELECT o.receipt,o.receipt_digest,t.dispatch_at FROM egap_repair_reviews.attempts t
@@ -273,7 +281,9 @@ export class RepairApprovalStore {
     const anchorCorrection=result.status==="PROPOSAL_REJECTED"&&result.code==="REPAIR_CODEX_EDIT_NOT_UNIQUE"&&
       prior.approved_provider?.adapter===anchoredScopeRepairAdapter&&next.approved_provider?.adapter===referenceScopeRepairAdapter&&
       digest(oldContext??null)===digest(context);
-    requireThat(result.status==="SCOPE_CHANGE_REQUEST"||anchorCorrection,"REPAIR_CONTINUATION_SCOPE_REQUEST_REQUIRED");
+    // 比较式模型给出无效编辑时，只允许同一负责人确认一次已验证基线单行还原。未结算与已封存候选不进入该通道。
+    const restoreCorrection=restore&&result.status==="PROPOSAL_REJECTED"&&result.code==="REPAIR_CODEX_EDIT_INVALID";
+    requireThat(restore?restoreCorrection:result.status==="SCOPE_CHANGE_REQUEST"||anchorCorrection,"REPAIR_CONTINUATION_SCOPE_REQUEST_REQUIRED");
   }
 
   private target(id:string,actor?:Actor):Installation {
