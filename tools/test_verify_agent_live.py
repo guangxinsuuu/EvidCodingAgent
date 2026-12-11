@@ -12,6 +12,43 @@ spec=importlib.util.spec_from_file_location("live_driver",Path(__file__).with_na
 driver=importlib.util.module_from_spec(spec);spec.loader.exec_module(driver)
 
 class LivePreflightTests(unittest.TestCase):
+    def test_pending_required_rule_never_starts_graph_and_closes_the_empty_run(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            self.build_fixture(root)
+            bundle, database = root / "bundle.json", root / "database"
+            bundle.write_text("{}")
+            database.write_text("postgresql://unused")
+            database.chmod(0o600)
+            endpoint = "http://127.0.0.1:1234"
+            def build(directory, *_args):
+                (directory / "build-provenance.private.json").write_text("{}")
+                return {"status": "BUILT_FROM_CURRENT_INPUTS"}
+
+            with patch.object(driver, "ROOT", root), patch.object(driver, "VERIFY_SERVICE", root / "services/verify-agent"), \
+                    patch.object(driver, "RUNTIME_PACKAGE", root / "packages/verify-runtime"), \
+                    patch.object(driver, "build_runtime", side_effect=build), patch.object(driver, "validate_runtime_build"), \
+                    patch.object(driver, "spawn", return_value=Mock(pid=1234)) as spawn, \
+                    patch.object(driver, "wait_model", return_value={"models": [{"name": "test:model", "digest": "b" * 64}]}), \
+                    patch.object(driver, "wait_runtime", return_value={"runtime": endpoint}), \
+                    patch.object(driver, "read_json", side_effect=[{"planning_basis": {"eligible_requirement_refs": ["R2"]}},
+                                                                  {"status": "CANCELLED"}]) as fetch, \
+                    patch.object(driver, "stop_owned", return_value={}), patch.object(driver, "export_ledger") as export, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                code = driver.main(["--bundle", str(bundle), "--database-url-file", str(database),
+                                    "--output-directory", str(root / "artifacts/pending-rule"),
+                                    "--model-endpoint", endpoint, "--model", "test:model",
+                                    "--require-planning-requirement", "R2", "--require-planning-requirement", "R4"])
+            self.assertEqual(code, 2)
+            spawn.assert_called_once()  # 唯一进程是 Runtime，Graph 没有获得任何模型命令。
+            self.assertEqual(fetch.call_args_list[-1].kwargs["method"], "POST")
+            self.assertTrue(fetch.call_args_list[-1].args[0].endswith("/cancel"))
+            export.assert_called_once()
+            outcome = json.loads((root / "artifacts/pending-rule/summary.json").read_text())
+            self.assertEqual(outcome["error_code"], "EXPECTED_PLANNING_REQUIREMENTS_UNAVAILABLE")
+            self.assertEqual(outcome["planning_preflight"]["missing"], ["R4"])
+            self.assertEqual(outcome["planning_preflight"]["cancel_status"], "CANCELLED")
+
     def test_predeclared_digest_mismatch_never_creates_runtime_or_calls_model(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary).resolve();self.build_fixture(root)

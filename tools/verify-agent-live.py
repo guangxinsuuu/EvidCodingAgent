@@ -159,11 +159,11 @@ def local_endpoint(value: str) -> str:
     return value.rstrip("/")
 
 
-def read_json(endpoint: str, *, token: str | None = None) -> dict:
+def read_json(endpoint: str, *, token: str | None = None, method: str = "GET") -> dict:
     headers = {"Accept": "application/json"}
     if token:
         headers["Authorization"] = "Bearer " + token
-    request = Request(endpoint, headers=headers)
+    request = Request(endpoint, headers=headers, method=method)
     opener = build_opener(ProxyHandler({}), NoRedirect())
     with opener.open(request, timeout=3) as response:
         raw = response.read(MAX_RESPONSE_BYTES + 1)
@@ -322,6 +322,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--output-directory", type=Path, required=True, help="artifacts/ 或 tmp/ 下新的独占目录")
     parser.add_argument("--database-url-file", type=Path, required=True, help="0600 专用数据库连接文件")
     parser.add_argument("--planning-confirmation-file", type=Path, help="操作员为准确冻结包生成的私有校准确认；非执行许可")
+    parser.add_argument("--require-planning-requirement", action="append", default=[],
+                        help="可重复指定本次选测必须准入的规则。用 Runtime 的已核对范围检查，缺项时不启动 Graph")
     parser.add_argument("--source-reader-config", type=Path, action="append", default=[], help="真实来源 reader 配置，可重复；不进入模型材料")
     parser.add_argument("--planning-mode", choices=("CAPABILITY_FIRST", "DIRECT_DRAFT"), default="CAPABILITY_FIRST",
                         help="受信启动器固定规划模式；DIRECT_DRAFT 用于同条件接口对比，模型不可修改")
@@ -365,8 +367,7 @@ def main(argv: list[str] | None = None) -> int:
         if (not args.database_url_file.is_file() or args.database_url_file.is_symlink()
                 or args.database_url_file.stat().st_mode & 0o077):
             raise DriverError("PRIVATE_DATABASE_URL_FILE_REQUIRED")
-        # 本轮曾因漏传校准文件启动后才失败。先检查输入存在性/权限，避免启动模型
-        # 或 Runtime；内容、来源和包摘要仍由受信 Runtime 校验，不能在此放宽准入。
+        # 检查私有确认文件权限。内容、来源和包摘要仍由 Runtime 准入，不在此复制规则。
         if args.planning_confirmation_file and (not args.planning_confirmation_file.is_file()
                 or args.planning_confirmation_file.is_symlink()
                 or args.planning_confirmation_file.stat().st_mode & 0o077):
@@ -456,8 +457,23 @@ def main(argv: list[str] | None = None) -> int:
         summary["processes"]["runtime"] = {"pid": runtime.pid, "owned": True}
         ready = wait_runtime(directory / "runtime-ready.json", runtime, summary["run_id"])
         runtime_ready = True
-        projection = read_json(ready["runtime"] + "/runs/" + summary["run_id"], token=token)
+        run_url = ready["runtime"] + "/runs/" + summary["run_id"]
+        projection = read_json(run_url, token=token)
         validate_runtime_build(build_receipt, projection)
+        if args.require_planning_requirement:
+            eligible = (projection.get("planning_basis") or {}).get("eligible_requirement_refs") or []
+            missing = sorted(set(args.require_planning_requirement) - set(eligible))
+            summary["planning_preflight"] = {"required": sorted(set(args.require_planning_requirement)),
+                                             "eligible": eligible, "missing": missing}
+            if missing:
+                # 本启动器刚创建的 Run 尚无模型或工具副作用。正式取消后保留零调用账本。
+                try:
+                    stopped = read_json(run_url + "/cancel", token=token, method="POST")
+                    private_write(directory / "final-projection.json", stopped)
+                    summary["planning_preflight"]["cancel_status"] = stopped.get("status")
+                except (URLError, OSError, ValueError, DriverError):
+                    summary["planning_preflight"]["cancel_status"] = "UNCONFIRMED"
+                raise DriverError("EXPECTED_PLANNING_REQUIREMENTS_UNAVAILABLE")
         summary.update(status="RUNNING", runtime=ready["runtime"])
         private_write(directory / "summary.json", summary)
         graph = spawn([str(python), "-m", "verify_agent", "--runtime", ready["runtime"], "--run-id", summary["run_id"],
@@ -472,7 +488,7 @@ def main(argv: list[str] | None = None) -> int:
         if not report_path.is_file():
             raise DriverError("AGENT_REPORT_MISSING")
         report = json.loads(report_path.read_text(encoding="utf-8"))
-        projection = read_json(ready["runtime"] + "/runs/" + summary["run_id"], token=token)
+        projection = read_json(run_url, token=token)
         private_write(directory / "final-projection.json", projection)
         complete = graph.returncode == 0 and report.get("outcome") == "PLANNED"
         summary.update(status="PLANNED" if complete else "INCOMPLETE", agent_outcome=report.get("outcome"), agent_exit_code=graph.returncode,

@@ -509,7 +509,12 @@ export class Runtime {
       // 这里只投影原观察，不登记 Finding，不改变候选覆盖。
       const phaseEvidence=bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.phase_result_source?
         assessPhaseFinding(bundle,state):undefined;
+      // 本地评测启动器可在派发首轮模型之前核对实际准入的规则。复用收件端的
+      // 同一规则判断，避免调用方只看确认文件存在就把 PENDING 假定为已确认。
+      const planningBasis = bundle.task_mode === "RELEASE_VERIFICATION" && bundle.schema_version === 2
+        ? assessReviewBasis(bundle, state.planning_confirmation) : undefined;
       return { ...state, context_view_ref: contextRef(bundle, state),
+        ...(planningBasis ? { planning_basis: { eligible_requirement_refs: planningBasis.eligible_requirement_refs } } : {}),
         next_command_id: inFlight?.command_id ?? this.nextCommand(state),
         pending_decision: pending ? { model_call_id: pending.id, status: "COMPLETED", proposal: pending.proposal } : null,
         pending_model_call: inFlight ? { model_call_id: inFlight.id, status: inFlight.status } : null,
