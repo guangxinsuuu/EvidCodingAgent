@@ -8,6 +8,7 @@ const readScopes={
   archive:{name:"egap-registered-archive",list:"evidence.list_registered",read:"evidence.read_registered"},
   phase_result:{name:"egap-paired-phase-results",list:"phase.results.list",read:"phase.results.read"},
   repair_recheck:{name:"egap-repair-recheck-results",list:"repair.recheck.list",read:"repair.recheck.read"},
+  post_replay:{name:"egap-r6-post-replay-originals",list:"repair.replay.list",read:"repair.replay.read"},
 } as const;
 type ReadScope=keyof typeof readScopes;
 type ReadTool=(typeof readScopes)[ReadScope]["read"];

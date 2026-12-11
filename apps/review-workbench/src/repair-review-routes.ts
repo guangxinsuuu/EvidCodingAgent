@@ -2,7 +2,7 @@ import type {FastifyInstance,FastifyReply,FastifyRequest} from "fastify";
 import {digest,saasR6RecheckVerdict,type Json} from "@egap/verify-runtime/review-inputs";
 import {repairApprovalId,type RepairApprovalStore} from "./repair-approvals.js";
 import {readRepairQaEvidence} from "./repair-recheck-evidence.js";
-import type {R6PostReplayReader} from "./r6-post-replay-evidence.js";
+import {matchesPostReplay,type R6PostReplayReader} from "./r6-post-replay-evidence.js";
 import {ReviewError,type Actor} from "./types.js";
 
 export type RepairResultReader=(signal:AbortSignal)=>Promise<Json>;
@@ -11,17 +11,6 @@ const runId=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9
 
 function fields(value:unknown):Json {
   return value!==null&&typeof value==="object"&&!Array.isArray(value)?value as Json:{};
-}
-
-/** 附加试验证据绑定已封存的修复产物。原受理复验和重评后的原键重放是两个独立观察。 */
-function matchesPostReplay(view:RepairView,reader:R6PostReplayReader):boolean {
-  const {brief}=view.reviewed_object;
-  const outcome=view.outcome?.result,attachment=reader.attachment;
-  return brief.source.product_id==="evid-support"&&brief.finding.requirement_ref==="R6"&&
-    brief.recheck.source_result_protocol==="saas-reevaluation-admission-v1"&&
-    view.attempt?.state==="DISPATCH_ADMITTED"&&outcome?.status==="CANDIDATE_PROPOSED"&&
-    view.approval_id===attachment.approval_id&&outcome.candidate_commit===attachment.candidate_sha&&
-    outcome.candidate_tree===attachment.candidate_tree;
 }
 
 /**

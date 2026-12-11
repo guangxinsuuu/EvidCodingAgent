@@ -4,6 +4,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { readPhasePrivateFile } from "./phase-result-mcp.js";
+import type { RepairApprovalStore } from "./repair-approvals.js";
 
 const execute = promisify(execFile);
 const root = fileURLToPath(new URL("../../../", import.meta.url));
@@ -77,12 +78,48 @@ export interface R6PostReplayReader {
   read(signal: AbortSignal): Promise<ReturnType<typeof projectR6PostReplayEvidence>>;
 }
 
+type Target = { case: typeof caseNames[number]; job_id: string; ticket_id: string; ticket_revision: number };
+
+export interface R6PostReplayArchive extends R6PostReplayReader {
+  readWithTargets(signal: AbortSignal): Promise<{ proof: ReturnType<typeof projectR6PostReplayEvidence>; targets: Target[] }>;
+}
+
+function readTargets(envelope: unknown, expectedEvidence: string): Target[] {
+  const code = "R6_POST_REPLAY_REVIEW_TARGET_CHANGED";
+  if (!isRecord(envelope) || typeof envelope.target_binding_json !== "string" ||
+      createHash("sha256").update(envelope.target_binding_json).digest("hex") !== envelope.target_binding_sha256) throw new Error(code);
+  const binding: unknown = JSON.parse(envelope.target_binding_json);
+  if (!Array.isArray(binding) || binding.length !== 2 || binding[0] !== expectedEvidence ||
+      !Array.isArray(binding[1]) || binding[1].length !== caseNames.length) throw new Error(code);
+  const rows: unknown[] = binding[1];
+  const targets = caseNames.map(name => {
+    const row = rows.find(item => isRecord(item) && item.case === name);
+    if (!isRecord(row) || !matches(row.job_id, /^job:[a-f0-9]{64}$/) || !matches(row.ticket_id, /^ticket:[a-f0-9]{64}$/) ||
+        typeof row.ticket_revision !== "number" || !Number.isSafeInteger(row.ticket_revision) || row.ticket_revision < 1) throw new Error(code);
+    return { case: name, job_id: row.job_id, ticket_id: row.ticket_id, ticket_revision: row.ticket_revision };
+  });
+  if (new Set(targets.map(target => target.job_id)).size !== caseNames.length ||
+      new Set(targets.map(target => target.ticket_id)).size !== caseNames.length) throw new Error(code);
+  return targets;
+}
+
+/** HTTP 与 Agent 共用候选核对。两条路径均先从审批账本得到已结算的产物，再打开产品原件。 */
+export function matchesPostReplay(view: Awaited<ReturnType<RepairApprovalStore["view"]>>, reader: R6PostReplayReader): boolean {
+  const { brief } = view.reviewed_object;
+  const outcome = view.outcome?.result, attachment = reader.attachment;
+  return brief.source.product_id === "evid-support" && brief.finding.requirement_ref === "R6" &&
+    brief.recheck.source_result_protocol === "saas-reevaluation-admission-v1" &&
+    view.attempt?.state === "DISPATCH_ADMITTED" && outcome?.status === "CANDIDATE_PROPOSED" &&
+    view.approval_id === attachment.approval_id && outcome.candidate_commit === attachment.candidate_sha &&
+    outcome.candidate_tree === attachment.candidate_tree;
+}
+
 /**
  * 私有安装清单 → 原件 CLI → 只读 PG 与原件。Workbench 页面只传批准 ID。
  * 试验、候选树、观察摘要和读身份随安装固定，访问过程核对输入文件仍是同一字节。
  */
-export async function loadR6PostReplayReaders(files: readonly string[]): Promise<ReadonlyMap<string, R6PostReplayReader>> {
-  const readers = new Map<string, R6PostReplayReader>();
+export async function loadR6PostReplayReaders(files: readonly string[]): Promise<ReadonlyMap<string, R6PostReplayArchive>> {
+  const readers = new Map<string, R6PostReplayArchive>();
   for (const filename of files) {
     const configFile = resolve(root, filename), installed = await readPhasePrivateFile(configFile, 16_384);
     const value: unknown = JSON.parse(installed.toString("utf8"));
@@ -99,18 +136,27 @@ export async function loadR6PostReplayReaders(files: readonly string[]): Promise
         readPhasePrivateFile(reader_dsn_file, 16_384)]);
       if (!configNow.equals(installed) || !readerNow.equals(reader)) throw new Error("R6_POST_REPLAY_INSTALLATION_CHANGED");
     };
-    readers.set(approval_id, { attachment, async read(signal) {
+    const readFresh = async (signal: AbortSignal, withTargets: boolean) => {
       await unchanged();
       // 只有本次候选的控制面投影进入 HTTP，Python 子进程的错误与源连接串留在本机。
       const { stdout } = await execute(join(root, "tools/product-boundary/.venv/bin/python"),
         [join(root, "tools/platform-boundary/saas_r6_post_reevaluation_originals.py"), "--envelope",
           "--directory", join(root, "artifacts/phase-experiments", experiment),
-          "--candidate", candidate_sha, "--candidate-tree", candidate_tree, "--trial", trial_id, "--reader-file", reader_dsn_file],
+          "--candidate", candidate_sha, "--candidate-tree", candidate_tree, "--trial", trial_id, "--reader-file", reader_dsn_file,
+          ...(withTargets ? ["--with-review-targets"] : [])],
         { cwd: root, signal, timeout: 12_000, maxBuffer: 32_768, encoding: "utf8",
           env: { PATH: process.env.PATH, PYTHONNOUSERSITE: "1", PYTHONDONTWRITEBYTECODE: "1" } });
       await unchanged();
-      return projectR6PostReplayEvidence(JSON.parse(stdout), attachment);
-    } });
+      const envelope: unknown = JSON.parse(stdout);
+      return { envelope, proof: projectR6PostReplayEvidence(envelope, attachment) };
+    };
+    readers.set(approval_id, { attachment,
+      async read(signal) { return (await readFresh(signal, false)).proof; },
+      async readWithTargets(signal) {
+        const { envelope, proof } = await readFresh(signal, true);
+        return { proof, targets: readTargets(envelope, attachment.evidence_sha256) };
+      },
+    });
   }
   return readers;
 }

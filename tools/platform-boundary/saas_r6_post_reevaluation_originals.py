@@ -118,10 +118,23 @@ def read_case(phase, case, trial):
     observed = replay["result"].get("response") or {}
     role = "J1" if observed.get("job_id") == subject["j1"] else "J2" if observed.get("job_id") == subject["j2"] else "UNRESOLVED"
     return {"case": label, **outcome, "observed_job_role": role, "operation_ref": replay["operation_id"],
-            "observation_sha256": digest(after["result"]), "replay_receipt_sha256": digest(replay["result"])}
+            "observation_sha256": digest(after["result"]), "replay_receipt_sha256": digest(replay["result"])}, prior["before"]
 
 
-def read_results(directory, candidate, trial, reader_file, *, candidate_tree=None):
+def review_target(label, before):
+    """原 J1 的冻结票据绑定 Agent 待审工况。使用不透明引用，客户和票据原文留在账本。"""
+    ticket = before["context"]["ticket"]
+    draft = before["draft"]
+    tenant = before["scope"]["tenant_id"]
+    require(ticket["tenant_id"] == tenant and ticket["ticket_id"] == draft["ticket_id"]
+            and type(ticket["revision"]) is int and ticket["revision"] >= 1
+            and ticket["revision"] == draft["ticket_revision"], "R6_POST_REPLAY_REVIEW_TARGET_UNBOUND")
+    # 产品实验租户是固定工况身份，Workbench 租户另由审批系统校验。哈希保持同一原 Job 的引用稳定。
+    return {"case": label, "job_id": "job:" + digest([tenant, before["requested_job_id"]]),
+            "ticket_id": "ticket:" + digest([tenant, ticket["ticket_id"]]), "ticket_revision": ticket["revision"]}
+
+
+def read_results(directory, candidate, trial, reader_file, *, candidate_tree=None, targets=None):
     directory = directory.absolute()
     require(directory.parent == ROOT / "artifacts/phase-experiments" and directory.resolve() == directory
             and re.fullmatch(r"[a-z0-9_-]{3,40}", directory.name) and re.fullmatch(r"[a-f0-9]{40}", candidate),
@@ -148,7 +161,12 @@ def read_results(directory, candidate, trial, reader_file, *, candidate_tree=Non
                 "scenario_specs": seed_data["scenario_specs"], "plan_version": "KNOWN_PHASE_SEQUENCE_V1"},
             "R6_POST_REPLAY_REVIEW_LEDGER_BINDING_MISMATCH")
     phase = SimpleNamespace(experiment=directory.name, basis=basis, ledger=reader)
-    observations = [read_case(phase, case, trial) for case in cases]
+    observations = []
+    for case in cases:
+        observation, first = read_case(phase, case, trial)
+        observations.append(observation)
+        if targets is not None:
+            targets.append(review_target(case["label"], first))
     result = {row["status"] for row in observations}
     return {"schema_version": 1, "profile": PROFILE, "candidate_sha": candidate, "trial_id": trial,
             "deployment_binding_sha256": digest(basis), "recorded_executor_sha256": registration["inputs"]["executor_sha256"],
@@ -167,14 +185,21 @@ def main():
     parser.add_argument("--reader-file", type=Path, required=True)
     parser.add_argument("--candidate-tree")
     parser.add_argument("--envelope", action="store_true")
+    parser.add_argument("--with-review-targets", action="store_true")
     args = parser.parse_args()
     require(not args.envelope or args.candidate_tree is not None, "R6_POST_REPLAY_REVIEW_TREE_REQUIRED")
-    result = read_results(args.directory, args.candidate, args.trial, args.reader_file, candidate_tree=args.candidate_tree)
+    require(not args.with_review_targets or args.envelope, "R6_POST_REPLAY_REVIEW_ENVELOPE_REQUIRED")
+    targets = [] if args.with_review_targets else None
+    result = read_results(args.directory, args.candidate, args.trial, args.reader_file,
+                          candidate_tree=args.candidate_tree, targets=targets)
     encoded = canonical(result)
     evidence_sha256 = sha256(encoded).hexdigest()
     # Workbench 核对 Python 实际输出的规范字节，旧 CLI 继续返回原有摘要和结果结构。
-    print(json.dumps({"evidence_json": encoded.decode(), "evidence_sha256": evidence_sha256}
-                     if args.envelope else {**result, "evidence_sha256": evidence_sha256}))
+    envelope = {"evidence_json": encoded.decode(), "evidence_sha256": evidence_sha256}
+    if targets is not None:
+        target_binding = canonical([evidence_sha256, targets])
+        envelope.update(target_binding_json=target_binding.decode(), target_binding_sha256=sha256(target_binding).hexdigest())
+    print(json.dumps(envelope if args.envelope else {**result, "evidence_sha256": evidence_sha256}))
     return 2 if result["result"] == "INCOMPLETE" else 0
 
 
