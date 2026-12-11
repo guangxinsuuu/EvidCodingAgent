@@ -17,7 +17,7 @@ import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,repairRecheckPrompt,re
   type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { buildEvidenceResponse, componentEvidencePrompt, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint,
-  observedComponent, observedNativeReplay } from "./evidence-profile.js";
+  nativeReplayResponseIssues, observedComponent, observedNativeReplay } from "./evidence-profile.js";
 import { nativeReplayEvidencePrompt } from "./business-packs/saas-native-replay-evidence.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -1258,6 +1258,10 @@ export class Runtime {
         if (error === "DIRECTION_FOCUS_REQUIREMENT_MISMATCH") result.correction = "Use the selected question ID as focus, include its eligible focus_requirement_ref, and cite the same diff in that question and its OPEN hypothesis.";
         if (error === "DIRECTION_DIRECT_OBSERVATION_REQUIRED") result.correction = "Use a listed direction_requirement_refs value for the source change. Keep all other obligations open.";
         if (error === "FOCUSED_RULE_READ_REQUIRED") result.correction = "Use the READ window for the rule selected by the current question. The other requirements remain open.";
+        if (error === "NATIVE_REPLAY_ASSESSMENT_MISMATCH" && row.bundle.task_mode === "EVIDENCE_REVIEW" && p.schema_version === 2) {
+          result.issues = nativeReplayResponseIssues(row.bundle,s,p);
+          result.correction = "Correct these fields in a complete evidence response. Use the same receipt. The remaining model call allowance bounds corrections.";
+        }
         if (p.schema_version === 3 && p.action_kind === "CLARIFY") result.correction = "Inspect clarification_policy.targets and name only an eligible requirement with a concrete missing human decision. An unknown execution result within empirical_scope is an experiment question. STOP remains available; no plan is automatically accepted.";
         if (p.schema_version === 3 && !result.correction) result.correction = "Inspect review_basis, allowed_actions and the exact plan reference. Resolve missing/conflicting requirements by READ or CLARIFY; a new observation or changed hypothesis requires a freshly compiled plan.";
         const repair=this.reviewReferenceRepair(row,p,error);if(repair)result={...result,...repair};

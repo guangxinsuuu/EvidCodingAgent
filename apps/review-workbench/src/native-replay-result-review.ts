@@ -18,8 +18,9 @@ import { PHASE_WORKER_ROOT as root } from "./phase-result-worker.js";
 const execute = promisify(execFile);
 const sha = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
 const hash = /^[a-f0-9]{64}$/;
-const profile = "LOCAL_R6_NATIVE_REPLAY_RESULT_REVIEW_V1";
-const limits = { model_calls: 4, reads: 1, no_progress: 2 };
+const profile = "LOCAL_R6_NATIVE_REPLAY_RESULT_REVIEW_V2";
+// 一次 READ、一次解读、最多一次修正。重启恢复同一组额度，不重新发放。
+const limits = { model_calls: 3, reads: 1, no_progress: 2 };
 type Settings = { schema_version: 1; comparison_config_file: string; expected_readback_sha256: string; model: RuntimeConfig["model"] };
 
 /** 组合父计划和两侧原试验的身份。证据请求绑定本地已结算比较及新的只读子 Run。 */
@@ -40,7 +41,7 @@ function buildTask(result: Json, parentBundleDigest: string) {
     case_id:target.experiment_id, case_scope_revision:1, task_id:"native-replay-observation:" + target.subject_sha256,
     obligation_id:"R6:ORIGINAL_REQUEST_AFTER_REEVALUATION", source_bundle_id:target.historical_run_id, source_bundle_sha256:parentBundleDigest,
     goal:"复核已结算的原生重放对照，准确记录时序、版本和预测的关系。",
-    reviewed_policy:{policy_id:profile,policy_version:"1",sha256:sha(profile)},
+    reviewed_policy:{policy_id:profile,policy_version:"2",sha256:sha(profile)},
     authorized_manifest:{manifest_id:source,manifest_version:"1",sha256:result.readback_sha256},
     request_items, materials:[{material_ref:source, kind:nativeReplayObservationKind, title:"R6 重评前后原键重放的配对原件",
       sha256:contentDigest,content,provenance:{...target,candidate_sha:candidate,source_ref:source,source_sha256:contentDigest}}] });

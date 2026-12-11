@@ -66,10 +66,18 @@ interface EvidenceDecisionBasis {
   schema_version: 2; proposal_id: string; based_on_decision_revision: number; candidate_epoch: number;
   context_view_ref: string; unresolved_questions: string[]; expected_information: string; rationale: string;
 }
+type NativeReplayStages = { before_reevaluation: boolean; after_reevaluation: boolean };
+type NativeReplayCases = { late_usage: NativeReplayStages; post_claim_usage: NativeReplayStages };
+/** 模型对原件的判断，验证后才可据同一原件生成证据说明。 */
+export interface NativeReplayAssessment {
+  baseline: NativeReplayCases; candidate: NativeReplayCases;
+  forecast_matched: { baseline: boolean; candidate: boolean };
+  scoped_counterexample: boolean;
+}
 export type EvidenceDecisionProposal = EvidenceDecisionBasis & (
   | { action_kind: "READ"; payload: { material_ref: string; start_line: number; end_line: number } }
   | { action_kind: "CLARIFY"; payload: { question: string } }
-  | { action_kind: "PROPOSE_EVIDENCE_RESPONSE"; payload: { items: EvidenceResponseItem[]; summary: string } }
+  | { action_kind: "PROPOSE_EVIDENCE_RESPONSE"; payload: { items: EvidenceResponseItem[]; summary: string; native_replay_assessment?: NativeReplayAssessment } }
   | { action_kind: "STOP"; payload: { reason: string } }
 );
 

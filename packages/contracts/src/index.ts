@@ -17,6 +17,6 @@ export { reviewDecisionProposalSchema, parseReviewDecisionProposal } from "./rev
 export type { ReviewDecisionProposal, ReviewAction, DecisionFrame, PlanDraft, CapabilitySelection, CapabilityGapSpec } from "./review-decision.js";
 export { parseEvidenceReviewInput, parseComponentEvidenceReviewInput, parseNativeReplayEvidenceReviewInput, componentObservationKind, nativeReplayObservationKind,
   parseEvidenceDecisionProposal, evidenceReviewDigest, evidenceDecisionProposalSchema } from "./evidence-review.js";
-export type { EvidenceReviewInput, ComponentEvidenceReviewInput, NativeReplayEvidenceReviewInput, ComponentEvidenceTarget, EvidenceObjectTarget, ReviewableEvidenceInput,
+export type { EvidenceReviewInput, ComponentEvidenceReviewInput, NativeReplayEvidenceReviewInput, NativeReplayAssessment, ComponentEvidenceTarget, EvidenceObjectTarget, ReviewableEvidenceInput,
   EvidenceRequestItem, EvidenceTarget, EvidenceMaterial, EvidenceDecisionProposal,
   EvidenceResponse, EvidenceResponseItem, ValidatedEvidenceResponseItem, EvidenceDisposition, EvidenceUnavailableReason, EvidenceLocation } from "./evidence-review.js";

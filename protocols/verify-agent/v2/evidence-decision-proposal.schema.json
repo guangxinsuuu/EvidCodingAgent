@@ -1,6 +1,45 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:egap:verify-agent:evidence-decision-proposal:2",
+  "$defs": {
+    "nativeReplayStages": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "before_reevaluation": { "type": "boolean" },
+        "after_reevaluation": { "type": "boolean" }
+      },
+      "required": ["before_reevaluation", "after_reevaluation"]
+    },
+    "nativeReplayCases": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "late_usage": { "$ref": "#/$defs/nativeReplayStages" },
+        "post_claim_usage": { "$ref": "#/$defs/nativeReplayStages" }
+      },
+      "required": ["late_usage", "post_claim_usage"]
+    },
+    "nativeReplayAssessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "baseline": { "$ref": "#/$defs/nativeReplayCases" },
+        "candidate": { "$ref": "#/$defs/nativeReplayCases" },
+        "forecast_matched": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "baseline": { "type": "boolean" },
+            "candidate": { "type": "boolean" }
+          },
+          "required": ["baseline", "candidate"]
+        },
+        "scoped_counterexample": { "type": "boolean" }
+      },
+      "required": ["baseline", "candidate", "forecast_matched", "scoped_counterexample"]
+    }
+  },
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -275,6 +314,9 @@
                 "type": "string",
                 "minLength": 1,
                 "maxLength": 3000
+              },
+              "native_replay_assessment": {
+                "$ref": "#/$defs/nativeReplayAssessment"
               }
             },
             "required": [

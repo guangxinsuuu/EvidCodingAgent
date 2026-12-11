@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { Ajv2020 } from "ajv/dist/2020.js";
 import { componentObservationKind, evidenceReviewDigest, nativeReplayObservationKind, parseComponentEvidenceReviewInput,
   parseNativeReplayEvidenceReviewInput, parseEvidenceReviewInput, parseEvidenceDecisionProposal } from "@egap/contracts";
-import { buildEvidenceResponse, evidenceProposalError, evidenceModelSchema } from "./evidence-profile.js";
+import { buildEvidenceResponse, evidenceProposalError, evidenceModelSchema, nativeReplayResponseIssues } from "./evidence-profile.js";
 import { contextView } from "./context.js";
 import { digest, sha } from "./types.js";
 import { nativeReplayPairIdentity } from "./business-packs/saas-native-replay-evidence.js";
@@ -89,13 +89,32 @@ test("原生重放证据保留同一对照、候选预测失配及本 Run 的专
   assert.equal(contextView(task,state).observed_native_replay,undefined);
   assert.equal(evidenceProposalError(task,state,proposal),"NATIVE_REPLAY_COMPARISON_NOT_READ");
   state.read_receipts[0]!.transport = "MCP_NATIVE_REPLAY_RESULT";
+  const stages = (after: boolean) => ({before_reevaluation:true,after_reevaluation:after});
+  proposal.payload.native_replay_assessment = {baseline:{late_usage:stages(true),post_claim_usage:stages(true)},
+    candidate:{late_usage:stages(true),post_claim_usage:stages(false)},forecast_matched:{baseline:true,candidate:true},scoped_counterexample:true};
+  const {schema_version,proposal_id,based_on_decision_revision,candidate_epoch,context_view_ref,...modelBody}=proposal;
+  const validate = new Ajv2020({strict:true}).compile(evidenceModelSchema(task,state));
+  assert.equal(validate(modelBody),true,"格式正确的错误解读必须由独立门禁拒绝");
+  assert.equal(evidenceProposalError(task,state,proposal),"NATIVE_REPLAY_ASSESSMENT_MISMATCH");
+  assert.deepEqual(nativeReplayResponseIssues(task,state,proposal),[
+    {path:"/payload/native_replay_assessment/candidate/late_usage/after_reevaluation",observed:false,proposed:true},
+    {path:"/payload/native_replay_assessment/forecast_matched/candidate",observed:false,proposed:true},
+  ]);
+  proposal.payload.native_replay_assessment.candidate.late_usage.after_reevaluation=false;
+  proposal.payload.native_replay_assessment.forecast_matched.candidate=false;
+  proposal.payload.summary="模型误写成候选两种时点都复用原 Job。";
   assert.equal(evidenceProposalError(task,state,proposal),null);
   const observed = contextView(task,state).observed_native_replay as Record<string,unknown>;
   assert.equal(observed.scoped_counterexample,true);
   assert.deepEqual(observed.forecast_matched,{baseline:true,candidate:false});
   assert.deepEqual(observed.observations,{baseline:sides.baseline.observations,candidate:sides.candidate.observations});
   assert.deepEqual(contextView(task,state).current_candidate_coverage,[]);
-  assert.equal(buildEvidenceResponse(task,state,proposal,"review-op").qa_acceptance,"NOT_EVALUATED");
+  const response = buildEvidenceResponse(task,state,proposal,"review-op");
+  assert.equal(response.qa_acceptance,"NOT_EVALUATED");
+  assert.match(response.summary,/候选重评前复用原 Job，重评后未复用原 Job/);
+  assert.match(response.summary,/候选预测失配/);
+  assert.equal(response.items[0]!.explanation,response.summary);
+  assert.doesNotMatch(response.summary,/模型误写/);
 });
 test("逐项响应保留缺原件且只成为PROPOSED，关联通过不代替QA语义接受",()=>{
   const {b,s,p}=setup(); assert.equal(evidenceProposalError(b,s,p),null);
