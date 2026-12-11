@@ -46,7 +46,8 @@ class GitHubR6FollowUpRecheck(GitHubR6RepairRecheck):
         self.check_custody()
 
         previous_file = Path(settings["prior_registered_audit_file"])
-        prior, previous_permit = open_readback(previous_file)
+        # 首次复验是 C2 的直接前驱。禁止把本轮配置再次递归当作已关闭的前驱读取。
+        prior, previous_permit = open_readback(previous_file, expected_version=1)
         require(all(action["status"] == "COMPLETED" for action in prior.store.snapshot(previous_permit)["actions"]),
                 "GITHUB_R6_FOLLOWUP_PREDECESSOR_UNSETTLED")
         recheck = project_originals(read_closed_recheck(prior, previous_permit), prior.subject,

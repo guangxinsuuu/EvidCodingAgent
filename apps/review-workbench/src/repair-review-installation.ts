@@ -23,17 +23,24 @@ export async function installRepairReviews(store:RepairApprovalStore,entries:unk
     if(Object.hasOwn(raw,"github_r6_followup_review_file")) {
       const filename:unknown=raw.github_r6_followup_review_file,policy=validateLocalRepairPolicy(raw.policy);
       const restored=policy.provider?.adapter===gitBaselineRestoreAdapter,continuation:unknown=raw.continuation_of;
-      if(Object.keys(raw).length!==2+Number(restored)||typeof filename!=="string"||!filename.trim()||filename.length>1024||
-        (!restored&&policy.provider?.adapter!==followUpComparisonRepairAdapter)||(restored&&typeof continuation!=="string"))
+      const hasResult=Object.hasOwn(raw,"github_recheck_result_file"),resultFile:unknown=raw.github_recheck_result_file;
+      if(Object.keys(raw).length!==2+Number(restored)+Number(hasResult)||typeof filename!=="string"||!filename.trim()||filename.length>1024||
+        (!restored&&policy.provider?.adapter!==followUpComparisonRepairAdapter)||(restored&&typeof continuation!=="string")||
+        hasResult&&(!resultReaders||typeof resultFile!=="string"||!resultFile.trim()||resultFile.length>1024))
         throw new Error("GITHUB_R6_FOLLOWUP_REVIEW_INSTALLATION_INVALID");
+      const results=typeof resultFile==="string"?await loadGitHubRepairRecheckReader(resultFile,2):undefined;
       // C1 复验形成新的待审范围。由旧记录确认同一个负责人，必须等待这个新对象自己的决定。
-      await store.install(async()=>{
+      const id=await store.install(async()=>{
         const next=await loadGitHubR6FollowUpReview(filename,AbortSignal.timeout(25_000));
         if(next.approver_actor_id!==policy.approver_actor_id||!identities.some(({actor})=>
           actor.id===next.approver_actor_id&&actor.tenant_id===next.brief.project.tenant_id&&actor.role==="SOURCE"))
           throw new Error("REPAIR_APPROVER_NOT_REGISTERED");
         return next.brief;
       },policy,undefined,restored?String(continuation):undefined);
+      if(results&&resultReaders) {
+        if(resultReaders.has(id))throw new Error("REPAIR_RECHECK_INSTALLATION_CONFLICT");
+        resultReaders.set(id,results);
+      }
       continue;
     }
     if(Object.hasOwn(raw,"github_repair_source_file")) {
@@ -43,7 +50,7 @@ export async function installRepairReviews(store:RepairApprovalStore,entries:unk
         hasResult&&(!resultReaders||typeof resultFile!=="string"||!resultFile.trim()||resultFile.length>1024))
         throw new Error("GITHUB_REPAIR_REVIEW_INSTALLATION_INVALID");
       const source=await loadGitHubRepairSource(filename),policy=validateLocalRepairPolicy(raw.policy);
-      const results=typeof resultFile==="string"?await loadGitHubRepairRecheckReader(resultFile):undefined;
+      const results=typeof resultFile==="string"?await loadGitHubRepairRecheckReader(resultFile,1):undefined;
       // 源文件固定 PR 修复对象。运行配置单独从同租户登录身份里指定真正有决定权的源码负责人。
       if(!identities.some(({actor})=>actor.id===policy.approver_actor_id&&actor.tenant_id===source.tenant_id&&actor.role==="SOURCE"))
         throw new Error("REPAIR_APPROVER_NOT_REGISTERED");

@@ -9,9 +9,12 @@ import type { RepairResultReader } from "./repair-review-routes.js";
 const execute = promisify(execFile);
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 
-/** Workbench 登录后的读取请求只携带批准 ID。固定 CLI 按安装文件重查 C1 的只读许可、证据和 ACL。 */
-export async function loadGitHubRepairRecheckReader(filename: string): Promise<RepairResultReader> {
+/** 读取请求只携带批准 ID。固定 CLI 从登记的协议核对本次复验和原 QA 证据。 */
+export async function loadGitHubRepairRecheckReader(filename: string, version: 1 | 2): Promise<RepairResultReader> {
   const config = resolve(root, filename), installed = await readPhasePrivateFile(config, 16_384);
+  const settings: unknown = JSON.parse(installed.toString("utf8"));
+  if (settings === null || typeof settings !== "object" || !("schema_version" in settings) || settings.schema_version !== version)
+    throw new Error("GITHUB_RECHECK_READER_PROTOCOL_MISMATCH");
   const unchanged = async () => {
     if (!(await readPhasePrivateFile(config, 16_384)).equals(installed))
       throw new Error("GITHUB_RECHECK_READER_INSTALLATION_CHANGED");
