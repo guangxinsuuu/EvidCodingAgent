@@ -14,8 +14,8 @@ from phase_evidence import digest, read_private
 from phase_review import SIDES
 
 
-def audit_recheck(controller, permit_id):
-    """复核原许可与实际 QA 输入/输出。读取不执行工具，也不替 Agent 或人签发 Final。"""
+def read_closed_recheck(controller, permit_id):
+    """从已关闭许可重验原 QA 输入和输出，供页面与下一轮诊断共用。"""
     snapshot = controller.store.snapshot(permit_id)
     permit = snapshot["permit"]
     require(permit["status"] == "REVOKED" and all(row["status"] not in {"RESERVED", "DISPATCHED", "UNKNOWN"}
@@ -23,6 +23,12 @@ def audit_recheck(controller, permit_id):
     result = controller.read_original_results(permit_id)
     require(result["permit_binding_digest"] == permit["binding_digest"] and
             result["subject_digest"] == controller.subject_digest, "GITHUB_R6_RECHECK_READBACK_IDENTITY_CHANGED")
+    return result
+
+
+def audit_recheck(controller, permit_id):
+    """读取不重新执行实验或 Checker，也不替 Agent 或人签发 Final。"""
+    result = read_closed_recheck(controller, permit_id)
     source, subject = controller.subject["source"], controller.subject
     obligation = subject["retained_obligation"]
     fingerprint = digest(result)
@@ -55,18 +61,22 @@ def audit_recheck(controller, permit_id):
             "business_executed": False, "final_eligible": False, "release_authorized": False}
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", required=True, type=Path)
-    args = parser.parse_args()
-    config = json.loads(read_private(args.config.absolute(), limit=16384))
+def open_readback(filename):
+    """原生复验和只读连接由可信操作员登记。浏览器只有固定的批准 ID。"""
+    config = json.loads(read_private(filename.absolute(), limit=16384))
     require(isinstance(config, dict) and set(config) == {"schema_version", "phase_recheck_config_file",
             "permit_reader_dsn_file", "permit_id"} and config["schema_version"] == 1 and all(
             isinstance(config[key], str) and Path(config[key]).is_absolute() for key in (
                 "phase_recheck_config_file", "permit_reader_dsn_file")), "GITHUB_R6_RECHECK_READ_CONFIG_INVALID")
-    controller = GitHubR6RepairRecheck(Path(config["phase_recheck_config_file"]), check_resources=False,
-                                       permit_reader_dsn_file=Path(config["permit_reader_dsn_file"]))
-    print(json.dumps(audit_recheck(controller, UUID(config["permit_id"])), ensure_ascii=False, allow_nan=False))
+    return GitHubR6RepairRecheck(Path(config["phase_recheck_config_file"]), check_resources=False,
+                                 permit_reader_dsn_file=Path(config["permit_reader_dsn_file"])), UUID(config["permit_id"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", required=True, type=Path)
+    args = parser.parse_args()
+    print(json.dumps(audit_recheck(*open_readback(args.config)), ensure_ascii=False, allow_nan=False))
 
 
 if __name__ == "__main__":

@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 from uuid import uuid4
 
 from phase_evidence import EvidenceError, digest
+from github_r6_followup_draft import project_differential
 from saas_claim_interval import project_claim_interval
 from saas_reevaluation_admission import POLICY, scope_admission_failure
 from saas_r6_recheck_diagnostic import execution_status
@@ -173,6 +174,23 @@ class ReevaluationAdmissionTest(unittest.TestCase):
                 cases["candidate"]["cases"][profile].update(patch)
                 with self.assertRaisesRegex(EvidenceError, error):
                     scope_admission_failure(self.handoff, cases)
+
+    def test_github_followup_records_failed_control_with_sealed_facts_and_no_unrelated_failures(self):
+        # C1 可以把原本健康的对照也修坏。来源未封存或碰到另一条失败时，仍须另行调查。
+        candidate = self.sides["candidate"]["cases"][0]
+        candidate = {**candidate, "case": "late_usage", "sequence_receipts": []}
+        verified = project_differential(candidate, False)
+        self.assertEqual(verified["case"], "late_usage")
+        self.assertFalse(verified["explicit_reevaluation_created_new"])
+        self.assertTrue(verified["ordinary_retry_returned_original"])
+        mutations = {
+            "source_barrier": {"status": "NOT_ESTABLISHED"},
+            "reevaluation_read_back_same_snapshot": False,
+            "qa_failed_checks": [*candidate["qa_failed_checks"], {"stage": "initial", "name": "eligibility"}],
+        }
+        for key, new_value in mutations.items():
+            with self.subTest(key=key), self.assertRaises(EvidenceError):
+                project_differential({**candidate, key: new_value}, False)
 
     def test_claim_interval_cannot_read_reused_job_as_a_new_decision(self):
         witness = self.sides["candidate"]["cases"][0]
