@@ -6,7 +6,7 @@ import {createServer} from "node:http";
 import type {AddressInfo} from "node:net";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {digest,validateBundle,phaseResultReadStatus,phaseResultRequestId,saasAdmissionClosureProfile,saasAdmissionReviewProfile,
+import {digest,validateBundle,phaseResultReadStatus,phaseResultRequestId,saasAdmissionClosureProfile,saasAdmissionRecoveryProfile,saasAdmissionReviewProfile,
   saasWordingReviewProfile,validateSaasAdmissionClosurePredecessor,type ReleaseBundle,
   type Json,type RunState} from "@egap/verify-runtime/review-inputs";
 import {Runtime,type RuntimeConfig} from "@egap/verify-runtime";
@@ -217,6 +217,19 @@ test("versioned admission review can share a permit with the original task witho
   assert.throws(()=>validateSaasAdmissionClosurePredecessor(task,{...stopped,status:"BLOCKED"},resumed),/CLOSURE_NOT_APPLICABLE/);
   assert.throws(()=>validateSaasAdmissionClosurePredecessor(task,stopped,{...resumed,
     phase_result_source:{...resumed.phase_result_source,evidence_digest:"7".repeat(64)}}),/CLOSURE_SOURCE_CHANGED/);
+
+  // 修复交接重新注册同一授权后，须能还原与恢复 Run 完全相同的 Bundle。
+  const recovery={...grant,review_profile:saasAdmissionRecoveryProfile,recovery_call_id:randomUUID(),
+    review_run_id:phaseResultRunId(grant.parent_run_id,grant.permit_id,saasAdmissionRecoveryProfile)};
+  scoped.register(recovery);
+  const reviewed=await assemblePhaseResultTask(parent,recovery,scoped);
+  const repairRegistry=new RegisteredPhaseResults({async readFresh(){return fresh;}});
+  const {recovery_call_id:_interrupted,...withoutOriginalCall}=recovery;
+  assert.throws(()=>repairRegistry.register(withoutOriginalCall),/PHASE_RESULT_GRANT_INVALID/);
+  repairRegistry.register(recovery);
+  assert.equal(digest(await assemblePhaseResultTask(parent,recovery,repairRegistry)),digest(reviewed));
+  await assert.rejects(authorizePhaseResultTask({...reviewed,
+    phase_result_source:{...reviewed.phase_result_source,recovery_call_id:randomUUID()}},repairRegistry),/RECOVERY_GRANT_CHANGED/);
 });
 
 test("wording review binds both candidate and QA identities without creating a semantic verdict",async()=>{

@@ -27,14 +27,13 @@ export function phaseResultRunId(parentRunId:string,permitId:string,profile?:Pha
  * 不从磁盘报告或 Agent JSON 导入结果；registry.snapshot 已对原 QA/许可/ACL 重验。
  * 原业务要求、diff 和来源身份逐字保留；不继承父状态、旧 READ、预算或 PASS。
  */
-export async function assemblePhaseResultTask(parent:unknown,grant:PhaseResultGrant,registry:RegisteredPhaseResults,
-  recoveryCallId?:string):Promise<PhaseResultReviewBundle> {
+export async function assemblePhaseResultTask(parent:unknown,grant:PhaseResultGrant,registry:RegisteredPhaseResults):Promise<PhaseResultReviewBundle> {
   const original=validateBundle(parent);
   requireThat(original.schema_version===2 && original.review_request && digest(original)===grant.parent_bundle_digest &&
     original.baseline_sha===grant.baseline_sha && original.candidate_sha===grant.candidate_sha &&
     grant.review_run_id===phaseResultRunId(grant.parent_run_id,grant.permit_id,grant.review_profile) && !("phase_result_source" in original) &&
     original.materials.every(m=>m.kind!=="CURRENT_PHASE_RESULT"),"PHASE_TASK_PARENT_BINDING_MISMATCH");
-  const materials=await registry.snapshot(grant.review_run_id);
+  const materials=await registry.snapshot(grant.review_run_id,{recoveryCallId:grant.recovery_call_id});
   requireThat(materials.length===4 && materials.every(m=>m.provenance.parent_bundle_digest===grant.parent_bundle_digest &&
     m.provenance.parent_run_id===grant.parent_run_id && m.provenance.permit_id===grant.permit_id &&
     m.provenance.evidence_digest===grant.evidence_digest),"PHASE_TASK_ORIGINAL_BINDING_MISMATCH");
@@ -44,7 +43,7 @@ export async function assemblePhaseResultTask(parent:unknown,grant:PhaseResultGr
     baseline_sha:grant.baseline_sha,candidate_sha:grant.candidate_sha,
     materials:materials.map(m=>({material_ref:m.material_ref,sha256:m.sha256})),authority:"LOCAL_TRUSTED_CONTROLLER_ORIGINAL_COMPLETIONS",
     ...(grant.review_profile?{review_profile:grant.review_profile}:{}),
-    ...(recoveryCallId?{recovery_call_id:recoveryCallId}:{}),
+    ...(grant.recovery_call_id?{recovery_call_id:grant.recovery_call_id}:{}),
     business_execution_authorized:false,inherits_parent_coverage:false,release_authorized:false};
   const request=original.review_request!;
   const next:PhaseResultReviewBundle={...original,
@@ -75,7 +74,7 @@ export function continueLocalPlanning(parent:ReleaseBundle,next:PhaseResultRevie
 /** 只匹配完整、不可变材料清单。新旧摘要混配或额外原件都需要新的受信交接。 */
 export async function authorizePhaseResultTask(bundle:PhaseResultReviewBundle,registry:RegisteredPhaseResults):Promise<Json> {
   validatePhaseResultBinding(bundle);
-  const source=bundle.phase_result_source,materials=await registry.snapshot(source.review_run_id);
+  const source=bundle.phase_result_source,materials=await registry.snapshot(source.review_run_id,{recoveryCallId:source.recovery_call_id});
   requireThat(source.review_run_id===phaseResultRunId(source.parent_run_id,source.permit_id,source.review_profile) &&
     source.schema_version===1 && source.kind==="PAIRED_PHASE_RESULT_REVIEW" && source.authority==="LOCAL_TRUSTED_CONTROLLER_ORIGINAL_COMPLETIONS" &&
     source.business_execution_authorized===false && source.inherits_parent_coverage===false && source.release_authorized===false &&

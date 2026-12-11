@@ -178,11 +178,12 @@ export async function runPhaseResultWorker(input:PhaseResultWorkerInput,mode:"ru
     const port=options.port??new LocalPhaseResultPort(protocol,input.permitReaderDsnFile);
     const grant=await port.bindCurrent({review_run_id:runId,parent_run_id:input.parentRunId,permit_id:input.permitId,
       config_file:input.phaseConfigFile,baseline_sha:input.baselineSha,candidate_sha:input.candidateSha,parent_bundle_digest:saved.bundle_digest,
+      ...(input.recoveryCallId?{recovery_call_id:input.recoveryCallId}:{}),
       ...(reviewProfile?{review_profile:reviewProfile}:{})});
     requireThat(grant.review_run_id===runId&&grant.parent_run_id===input.parentRunId&&grant.permit_id===input.permitId&&
-      grant.config_file===input.phaseConfigFile&&grant.review_profile===reviewProfile,"PHASE_WORKER_BOOTSTRAP_CHANGED");
+      grant.config_file===input.phaseConfigFile&&grant.review_profile===reviewProfile&&grant.recovery_call_id===input.recoveryCallId,"PHASE_WORKER_BOOTSTRAP_CHANGED");
     const registry=new RegisteredPhaseResults(port);registry.register(grant);
-    const task=await assemblePhaseResultTask(parent,grant,registry,input.recoveryCallId);
+    const task=await assemblePhaseResultTask(parent,grant,registry);
     if(isSaasAdmissionFollowupProfile(reviewProfile)) {
       requireThat(input.limits.model_calls===2&&(input.limits.plan_repairs??0)===0&&input.intakePolicy==="BOUND_ORIGINALS_AND_RULE_V1",
         "PHASE_WORKER_ADMISSION_CLOSURE_BUDGET_INVALID");

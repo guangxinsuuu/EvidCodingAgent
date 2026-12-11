@@ -64,6 +64,7 @@ export interface PhaseResultGrant {
   baseline_sha:string; candidate_sha:string; plan_binding_digest:string;
   permit_binding_digest:string; evidence_digest:string; parent_bundle_digest:string;
   review_profile?:PhaseResultReviewProfile;
+  recovery_call_id?:string;
 }
 export interface FreshPhaseResultPort {readFresh(grant:Readonly<PhaseResultGrant>):Promise<unknown>}
 export type PhaseResultParent = Omit<PhaseResultGrant,"plan_binding_digest"|"permit_binding_digest"|"evidence_digest">;
@@ -219,7 +220,10 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
     const keys=["review_run_id","parent_run_id","permit_id","config_file","baseline_sha","candidate_sha",
       "plan_binding_digest","permit_binding_digest","evidence_digest","parent_bundle_digest"];
     if(isSaasPhaseResultReviewProfile(grant.review_profile)||grant.review_profile===mlSettlementFindingReviewProfile)keys.push("review_profile");
+    const recovery=grant.review_profile===saasAdmissionRecoveryProfile;
+    if(recovery)keys.push("recovery_call_id");
     requireThat(record(grant) && Object.keys(grant).length===keys.length && keys.every(key=>Object.hasOwn(grant,key)) &&
+      (!recovery||uuid(grant.recovery_call_id))&&
       [grant.review_run_id,grant.parent_run_id,grant.permit_id].every(uuid) && grant.review_run_id!==grant.parent_run_id &&
       [grant.baseline_sha,grant.candidate_sha].every(v=>/^[a-f0-9]{40}$/.test(v)) &&
       [grant.plan_binding_digest,grant.permit_binding_digest,grant.evidence_digest,grant.parent_bundle_digest].every(hash) &&
@@ -229,9 +233,11 @@ export class RegisteredPhaseResults implements BoundedReadRegistry {
     this.grants.set(grant.review_run_id,Object.freeze({...grant}));
   }
   /** 受信任务装配器取完整快照；MCP 仍只发布目录和有界 READ，没有导入接口。 */
-  async snapshot(runId:string):Promise<PhaseResultMaterial[]> {
+  async snapshot(runId:string,binding?:{recoveryCallId:string|undefined}):Promise<PhaseResultMaterial[]> {
     const grant=this.grants.get(runId);
     requireThat(grant,"PHASE_RESULT_SCOPE_DENIED");
+    // 任务装配与交接必须复用登记的原调用；MCP READ 仍从已经登记的 Run 取授权。
+    requireThat(!binding||binding.recoveryCallId===grant!.recovery_call_id,"PHASE_RESULT_RECOVERY_GRANT_CHANGED");
     const original=await this.port.readFresh(grant!);
     requireThat(record(original) && original.status==="PHASE_RESULT_HANDOFF_READY" &&
       original.evidence_digest===grant!.evidence_digest && original.original_qa_receipts_revalidated===true &&

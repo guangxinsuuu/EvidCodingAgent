@@ -110,6 +110,8 @@ export async function exportPhaseRepairBrief(input:PhaseResultWorkerInput,approv
   const port=new LocalPhaseResultPort(input.nativeResultProtocol,input.permitReaderDsnFile);
   const grant=await port.bindCurrent({review_run_id:run.id,parent_run_id:parent.id,permit_id:input.permitId,config_file:input.phaseConfigFile,
     baseline_sha:input.baselineSha,candidate_sha:input.candidateSha,parent_bundle_digest:parent.bundle_digest,
+    // 恢复审查的原模型调用是任务身份的一部分，修复交接必须逐字重建后才信任 Finding。
+    ...(input.recoveryCallId?{recovery_call_id:input.recoveryCallId}:{}),
     ...(input.reviewProfile?{review_profile:input.reviewProfile}:{})});
   const registry=new RegisteredPhaseResults(port);
   registry.register(grant);
