@@ -18,6 +18,8 @@ function fields(value:unknown):Json {
 function c1Readback(view:RepairView,audit:Json) {
   const result=view.outcome?.result,attempt=view.attempt,brief=view.reviewed_object.brief;
   const scope=fields(audit.scope),dispatch=fields(audit.repair_dispatch),closure=fields(scope.closure);
+  const diagnostic=scope.purpose==="EXECUTION_DIAGNOSTIC";
+  const unsettled=diagnostic?audit.native_unsettled_action_ids:[];
   if(result?.status!=="CANDIDATE_PROPOSED"||attempt?.state!=="DISPATCH_ADMITTED"||
     brief.recheck.source_result_protocol!=="saas-reevaluation-admission-v1"||audit.status!=="HISTORICAL_REPAIR_RECHECK_AUDITED"||
     audit.business_executed!==false||audit.final_eligible!==false||audit.release_authorized!==false||
@@ -28,16 +30,22 @@ function c1Readback(view:RepairView,audit:Json) {
     digest(scope.current_candidate??null)!==digest({commit:result.candidate_commit,tree:result.candidate_tree})||
     typeof scope.review_run_id!=="string"||!runId.test(scope.review_run_id)||
     typeof scope.evidence_digest!=="string"||!repairApprovalId.test(scope.evidence_digest)||
-    scope.full_coverage!==false||scope.final_eligible!==false||scope.release_authorized!==false)
+    scope.full_coverage!==false||scope.final_eligible!==false||scope.release_authorized!==false||
+    diagnostic&&(scope.verdict!=="NOT_EVALUATED"||scope.closure!==undefined)||
+    !Array.isArray(unsettled)||unsettled.length>512||unsettled.some(id=>typeof id!=="string"||!runId.test(id))||
+    new Set(unsettled).size!==unsettled.length)
     throw new ReviewError("REPAIR_RECHECK_CURRENT_CANDIDATE_MISMATCH",409);
-  const complete=audit.run_status==="STOPPED"&&audit.pending_reconciliation===false&&
+  // 在途原动作来自受信账本，允许人员先查询；正式 QA 结论仍走已结算的独立结果来源。
+  const complete=!diagnostic&&audit.run_status==="STOPPED"&&audit.pending_reconciliation===false&&
     scope.read_status==="REPAIR_RECHECK_READ_COMPLETE"&&scope.remaining_materials===0;
   const recorded=complete&&scope.status===saasR6RecheckVerdict.preserved&&scope.verdict===saasR6RecheckVerdict.preserved&&
     closure.business_verdict===saasR6RecheckVerdict.preserved&&
     closure.candidate_sha===result.candidate_commit&&closure.permit_id===scope.permit_id&&closure.evidence_digest===scope.evidence_digest&&
     closure.release_authorized===false;
   const followUp=complete&&scope.status===saasR6RecheckVerdict.needsReview&&scope.verdict===saasR6RecheckVerdict.needsReview;
-  return {status:recorded?saasR6RecheckVerdict.preserved:followUp?saasR6RecheckVerdict.needsReview:"REPAIR_RECHECK_PENDING",
+  const status=recorded?saasR6RecheckVerdict.preserved:followUp?saasR6RecheckVerdict.needsReview:
+    unsettled.length?"REPAIR_RECHECK_RECONCILIATION_REQUIRED":"REPAIR_RECHECK_PENDING";
+  return {status,...(unsettled.length?{unsettled_action_count:unsettled.length,unsettled_action_ids:unsettled.slice(0,8)}:{}),
     candidate_sha:result.candidate_commit,requirement_ref:brief.finding.requirement_ref,obligation_ref:brief.finding.obligation_ref,
     review_run_id:scope.review_run_id,evidence_digest:scope.evidence_digest,final_eligible:false,release_authorized:false};
 }

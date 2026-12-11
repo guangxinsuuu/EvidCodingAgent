@@ -87,9 +87,9 @@ pgTest("工作台只对原审批负责人展示同一派发的 R6 复验，缺�
   const audit={status:"HISTORICAL_REPAIR_RECHECK_AUDITED",run_status:"STOPPED",pending_reconciliation:false,scope,
     repair_dispatch:{reviewed_object_digest:f.id,attempt_id:"",dispatch_id:""},model_decisions:["private coding dialogue"],
     business_executed:false,final_eligible:false,release_authorized:false};
-  let reads=0,unavailable=false;
+  let reads=0,unavailable=false,resultView:Record<string,unknown>=audit;
   const app=createReviewServer(f.webStore,{origin,repairs:f.store,
-    repairResults:new Map([[f.id,async()=>{reads++;if(unavailable)throw new Error("private-role-config");return audit;}]]),
+    repairResults:new Map([[f.id,async()=>{reads++;if(unavailable)throw new Error("private-role-config");return resultView;}]]),
     identities:actors.map((actor,i)=>({actor,code_hash:createHash("sha256").update(codes[i]!).digest("hex")}))});
   t.after(()=>app.close());
   const login=async(i:number)=>{
@@ -125,6 +125,20 @@ pgTest("工作台只对原审批负责人展示同一派发的 R6 复验，缺�
   audit.repair_dispatch.dispatch_id=dispatch.dispatch_id;
   scope.remaining_materials=1;
   assert.equal((await read()).json().status,"REPAIR_RECHECK_PENDING");
+  const action=randomUUID();
+  resultView={...audit,native_unsettled_action_ids:[action],scope:{...scope,purpose:"EXECUTION_DIAGNOSTIC",
+    status:"OPERATION_RECONCILIATION_REQUIRED",verdict:"NOT_EVALUATED",closure:undefined}};
+  const beforeForeign=reads;
+  assert.equal((await read(foreign)).statusCode,404);
+  assert.equal(reads,beforeForeign);
+  const diagnosis=(await read()).json();
+  assert.equal(diagnosis.status,"REPAIR_RECHECK_RECONCILIATION_REQUIRED");
+  assert.deepEqual(diagnosis.unsettled_action_ids,[action]);
+  assert.equal(diagnosis.unsettled_action_count,1);
+  assert.equal(diagnosis.final_eligible,false);
+  assert.equal(diagnosis.release_authorized,false);
+  resultView={...audit,native_unsettled_action_ids:[action],scope:{...scope,purpose:"EXECUTION_DIAGNOSTIC"}};
+  assert.equal((await read()).statusCode,409);
   unavailable=true;
   const blocked=await read();
   assert.equal(blocked.statusCode,503);

@@ -156,6 +156,7 @@ function summarizeRepairRecheckAudit(task:RepairRecheckReviewBundle,state:RunSta
     previous_repair_input:source.repair_input,current_candidate:source.candidate,
     requirement_ref:source.requirement_ref,obligation_ref:source.obligation_ref,evidence_digest:source.evidence_digest,
     read_status:proof.status,verdict:proof.business_verdict??"NOT_EVALUATED",remaining_materials:remaining,
+    ...(proof.purpose?{purpose:proof.purpose}:{}),
     materials:source.materials,...(recorded?{closure:recorded}:{}),full_coverage:false,repair_authorized:false,final_eligible:false,release_authorized:false};
   return {...scope,audit_scope_digest:digest(scope)};
 }

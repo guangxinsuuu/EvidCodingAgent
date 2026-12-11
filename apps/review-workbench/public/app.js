@@ -457,11 +457,16 @@ function repairResultPanel(view) {
     try {
       const result = await api(`/repair-approvals/${encodeURIComponent(view.approval_id)}/recheck`);
       const labels = {SCOPED_REEVALUATION_ADMISSION_PRESERVED: '本次重评受理检查通过',
-        SCOPED_R6_RECHECK_REQUIRES_REVIEW: '本次重评受理检查需复核', REPAIR_RECHECK_PENDING: '证据尚未结算'};
+        SCOPED_R6_RECHECK_REQUIRES_REVIEW: '本次重评受理检查需复核', REPAIR_RECHECK_PENDING: '证据尚未结算',
+        REPAIR_RECHECK_RECONCILIATION_REQUIRED: '原操作待对账'};
+      // 动作 ID 来自已绑定 C1 的只读诊断回执，用于定位同一许可的原请求。
+      const unsettled = result.unsettled_action_ids || [];
       output.replaceChildren(factList([
         ['限定结果', labels[result.status] || '证据尚未结算'], ['义务', result.obligation_ref],
         ['复验候选', el('code', {}, result.candidate_sha)], ['复验 Run', el('code', {}, result.review_run_id)],
         ['原件摘要', el('code', {}, result.evidence_digest)],
+        ...(unsettled.length ? [[`待对账动作（${result.unsettled_action_count}）`,
+          el('ul', {}, unsettled.map(id => el('li', {}, el('code', {}, id))))]] : []),
       ]));
     } catch {
       output.replaceChildren(notice('当前无法核对复验原件，可以稍后重试。', 'warn'));
