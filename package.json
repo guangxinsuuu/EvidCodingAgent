@@ -22,7 +22,7 @@
     "setup:support": "python3 tools/product-boundary/product.py setup",
     "export:support-protocol": "pnpm build && node tools/export-support-schemas.mjs",
     "check:support-protocol": "pnpm build && node tools/export-support-schemas.mjs --check",
-    "test:support": "python3 -m unittest discover -s tools/product-boundary -p test_*.py -q",
+    "test:support": "tools/product-boundary/.venv/bin/python -m unittest discover -s tools/product-boundary -p 'test_*.py' -q",
     "dev:support": "python3 tools/product-boundary/product.py up",
     "support:up": "python3 tools/product-boundary/product.py up",
     "support:status": "python3 tools/product-boundary/product.py status",

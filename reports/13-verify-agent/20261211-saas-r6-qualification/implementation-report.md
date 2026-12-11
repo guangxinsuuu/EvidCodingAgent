@@ -126,3 +126,15 @@ MCP 导航保留原许可中只读对账操作的 ID、状态和目标动作 ID�
 最新完整协议回归通过 762 项 Node 测试及 15 项原生 Python 测试，均无跳过。
 
 [产品构建输入入口](../../../apps/review-workbench/src/repair-saas-build-source.ts)
+
+## 新原生平台与基线启动对账
+
+在专有合成环境启动了固定版本的 Chatwoot、Lago 和 Keycloak。将 Keycloak 构建移出运行时，并分别用一次性进程完成两套 Rails 管理员初始化，减少启动时的进程重叠。两套迁移全部结算，Chatwoot 原生 API 返回 HTTP 200，Keycloak OIDC 发现就绪，Redis 确认 Lago 内嵌 Sidekiq 登记了 10 个真实队列。Chatwoot 栈保留原生私有备注 API。本轮 R6 的原生环境省去 Chatwoot 后台通知 Worker，因此观察范围限于退款争议草稿的准备、原生计费和私有备注链路。[Keycloak 优化镜像](https://www.keycloak.org/server/containers) · [Sidekiq 内嵌模式](https://github.com/sidekiq/sidekiq/wiki/Embedding)
+
+基线侧创建两组新合成对象，通过访问权限检查和 `OPEN_INITIAL_STATE_QUALIFIED`，并绑定固定 B 镜像。Docker 在启动产品工程时超时，状态接口一度也无法响应。守护进程恢复后，按原部署核对到初始化退出码 0，`relay` 和 `gateway` 退出码 137。原回执未登记 OOM 标志。专属产品、商业来源和访问边界容器已精确清理。新原生平台的 8 个运行容器随后暂停，保留其数据和身份。旧实验栈仍运行。此次停止于 B 侧启动，未派发成对实验许可，也未形成新的 R6 业务结果或修复候选。
+
+`support:start` 现在在结果未知时返回原部署 ID。`support:status --deployment <id>` 按原登记查询角色、容器、端口、健康状态和 Docker 独立报告的 OOM 标志。确认空工程和无法连接 Docker 分别有不同的回执。已确认为空时保留先前的部署观察。只有角色、一次性初始化、登记的健康检查和端点均满足原定义后，启动入口才更新默认部署指针。
+
+真实 Docker 故障夹具校验了缺失的 `api` 与 `worker`、初始化退出 9，以及 `gateway` 退出 137 同时 `OOMKilled=false`。另外观察了守护进程不可达和已确认清理两条路径，原观察文件摘要一致，夹具容器残留为零。23 项产品边界回归和 29 项含独立 PostgreSQL 的原生协议回归全部通过。产品套件已加入 Project 2 Protocol CI。
+
+[部署启动与查询](../../../tools/product-boundary/product.py) · [Docker 观察](../../../tools/product-boundary/deployment.py) · [Project 2 Protocol](../../../.github/workflows/project2-protocol.yml)

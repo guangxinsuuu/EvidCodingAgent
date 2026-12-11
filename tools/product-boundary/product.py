@@ -138,7 +138,10 @@ def registered_directory(identity: str | None) -> Path:
 
 
 def start(directory: Path, *, network_pool: str | None = None, select_active: bool = True) -> dict:
-    """保留原部署准入。显式子网仅作用于该部署，成对实验可各用准确 ID 而不改共享指针。"""
+    """核对来源 → 启动原工程 → inspect；完整观察后才替换默认部署指针。
+
+    Docker 超时可能已创建部分容器。将原 ID 交给 status 对账，启动入口不自动重发。
+    """
     from platform_attachment import validate_attachment
     validate_attachment(directory)
     manifest = json.loads((directory / "manifest.json").read_text())
@@ -147,22 +150,42 @@ def start(directory: Path, *, network_pool: str | None = None, select_active: bo
         validate(manifest["commercial_source_binding"])
     from model_attachment import validate as validate_model
     validate_model(directory, running=False)
-    if network_pool is None:
-        deployment.command(["docker", "compose", "-f", str(directory / "compose.json"), "up", "-d"])
-    else:
-        sys.path.insert(0, str(ROOT / "tools/platform-boundary"))
-        from compose_network import operate
-        operate(directory.name, network_pool, start=True)
-    receipt = deployment.inspect(directory)
-    if set(receipt["endpoints"]) != {"api", "database"} | ({"model-access"} if "model_binding" in manifest else set()):
-        raise MaterialError("DEPLOYMENT_ENDPOINTS_NOT_READY")
-    if any(row["state"] != "running" for row in receipt["containers"] if row["role"] != "init"):
-        raise MaterialError("PRODUCT_START_INCOMPLETE")
-    validate_model(directory)
+    identity = {"deployment_id": directory.name, "product_commit": manifest["product_revision"],
+                "image_id": manifest["product_image_id"]}
+    try:
+        if network_pool is None:
+            deployment.command(["docker", "compose", "-f", str(directory / "compose.json"), "up", "-d"])
+        else:
+            sys.path.insert(0, str(ROOT / "tools/platform-boundary"))
+            from compose_network import operate
+            operate(directory.name, network_pool, start=True)
+        receipt = deployment.inspect(directory, allow_absent=True, timeout=12)
+        incomplete = {key: receipt[key] for key in ("missing_roles", "unready_roles", "missing_endpoints")}
+        if any(incomplete.values()):
+            return {**identity, "status": "INCOMPLETE", "error_code": "PRODUCT_START_INCOMPLETE", **incomplete}
+        validate_model(directory)
+    except (OSError, subprocess.TimeoutExpired, RuntimeError, ValueError) as error:
+        code = getattr(error, "code", None)
+        if isinstance(error, (OSError, subprocess.TimeoutExpired)) or code == "PHASE_DOCKER_COMMAND_UNCONFIRMED":
+            return {**identity, "status": "UNKNOWN", "error_code": code or "PRODUCT_START_UNCONFIRMED"}
+        return {**identity, "status": "INCOMPLETE", "error_code": code or "PRODUCT_HOST_OPERATION_FAILED"}
     if select_active:
         deployment.save(STATE / "active.json", {"deployment_id": receipt["deployment_id"]})
-    return {"status": "STARTED_NOT_BUSINESS_VERIFIED", "deployment_id": receipt["deployment_id"],
-        "product_commit": receipt["product_revision"], "image_id": receipt["product_image_id"], "endpoints": receipt["endpoints"]}
+    return {**identity, "status": "STARTED_NOT_BUSINESS_VERIFIED", "endpoints": receipt["endpoints"]}
+
+
+def status(directory: Path) -> dict:
+    """通过当前 Docker 观察对账原部署。保留 roles 字段，补充故障信息与实际缺失角色。"""
+    try:
+        receipt = deployment.inspect(directory, allow_absent=True, timeout=12)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return {"status": "UNKNOWN", "deployment_id": directory.name,
+                "error_code": "PRODUCT_DEPLOYMENT_OBSERVATION_UNAVAILABLE"}
+    return {"status": "OBSERVED", "deployment_id": directory.name, "product_commit": receipt["product_revision"],
+            **{key: receipt[key] for key in ("observed_at", "endpoints", "missing_roles", "unready_roles", "missing_endpoints")},
+            "roles": {row["role"]: row["state"] for row in receipt["containers"]},
+            "role_details": {row["role"]: {key: row[key] for key in ("container_id", "state", "exit_code", "oom_killed", "health")}
+                             for row in receipt["containers"]}}
 
 
 def up(repo: Path, image: str, *, platform: dict | None = None, commercial_project: str | None = None,
@@ -260,9 +283,7 @@ def main() -> int:
         if args.action == "start":
             result = start(directory, network_pool=args.network_pool, select_active=not args.no_select)
         elif args.action == "status":
-            receipt = deployment.inspect(directory)
-            result = {"status": "OBSERVED", "deployment_id": directory.name, "product_commit": receipt["product_revision"],
-                "endpoints": receipt["endpoints"], "roles": {row["role"]:row["state"] for row in receipt["containers"]}}
+            result = status(directory)
         elif args.action == "smoke":
             if not args.product_repo or not PYTHON.is_file():
                 raise MaterialError("PRODUCT_REPO_AND_HOST_SETUP_REQUIRED")
@@ -279,7 +300,7 @@ def main() -> int:
             deployment.command(["docker", "compose", "-f", str(directory / "compose.json"), args.action])
             result = {"status": "STOPPED" if args.action == "stop" else "CONTAINERS_REMOVED_DATA_RETAINED", "deployment_id": directory.name}
     print(json.dumps(result, ensure_ascii=False))
-    return 0 if result.get("status") not in {"FAILED", "UNKNOWN"} else 2
+    return 0 if result.get("status") not in {"FAILED", "UNKNOWN", "INCOMPLETE"} else 2
 
 
 if __name__ == "__main__":

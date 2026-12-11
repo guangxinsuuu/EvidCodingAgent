@@ -22,6 +22,7 @@ DEPLOYMENTS = ROOT / "artifacts/product-deployments"
 PG_IMAGE = "postgres:16-alpine@sha256:721873c34ceb9f8d8fc265984940dc982404c105f19ad51be9fdc5970a6080ea"
 # 实际部署前由 prepare 检查本地镜像摘要；数据库基础镜像不冒充产品候选身份。
 REDIS_IMAGE = "redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499"
+ENDPOINT_PORTS = {"api": "8080/tcp", "database": "5432/tcp", "model-access": "8080/tcp"}
 
 
 def command(args: list[str], *, timeout: int = 120) -> str:
@@ -33,15 +34,18 @@ def command(args: list[str], *, timeout: int = 120) -> str:
 
 
 def save(path: Path, value: object, *, mode: int = 0o600) -> None:
-    """同目录原子替换；私有目录控制文件可见性，容器配置另外仅以只读方式挂载。"""
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    with temporary.open("w") as stream:
-        os.chmod(temporary, mode)
-        json.dump(value, stream, ensure_ascii=False, indent=2)
-        stream.write("\n")
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(temporary, path)
+    """同目录原子替换；并行 status 和 start 使用各自的临时文件。"""
+    temporary = path.with_name(f".{path.name}.{uuid4().hex}.tmp")
+    try:
+        with temporary.open("x") as stream:
+            os.chmod(temporary, mode)
+            json.dump(value, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
 
 
 def prepare(image: str) -> Path:
@@ -122,34 +126,60 @@ def prepare(image: str) -> Path:
     return directory
 
 
-def inspect(directory: Path) -> dict:
-    """从 Docker 取得容器身份、镜像与实际端口；产品自报信息不能替代此回执。"""
+def inspect(directory: Path, *, allow_absent: bool = False, timeout: int = 120) -> dict:
+    """按登记 Compose 查 Docker 实物，供 start、status 与独立观察入口使用。
+
+    status 可报告确定的空工程。守护进程无应答时直接向调用者传播异常，不能把它解释成无容器。
+    """
     manifest = json.loads((directory / "manifest.json").read_text())
-    ids = command(["docker", "compose", "-f", str(directory / "compose.json"), "ps", "-a", "-q"]).splitlines()
-    if not ids:
+    compose = directory / "compose.json"
+    services = json.loads(compose.read_text())["services"]
+    ids = command(["docker", "compose", "-f", str(compose), "ps", "-a", "-q"], timeout=timeout).splitlines()
+    if not ids and not allow_absent:
         raise ValueError("DEPLOYMENT_NOT_FOUND")
-    containers = json.loads(command(["docker", "inspect", *ids]))
+    containers = json.loads(command(["docker", "inspect", *ids], timeout=timeout)) if ids else []
     records = []
     endpoints = {}
+    roles = set()
+    unready_roles = []
     for item in containers:
-        role = item["Config"]["Labels"]["com.docker.compose.service"]
-        if item["Config"]["Labels"]["com.docker.compose.project"] != manifest["deployment_id"]:
+        labels = item["Config"]["Labels"]
+        role = labels["com.docker.compose.service"]
+        if labels["com.docker.compose.project"] != manifest["deployment_id"]:
             raise ValueError("DEPLOYMENT_IDENTITY_MISMATCH")
-        if role in ("init", "api", "relay", "worker", "gateway") and item["Image"] != manifest["product_image_id"]:
+        if role not in services or role in roles:
+            raise ValueError("DEPLOYMENT_ROLE_IDENTITY_MISMATCH")
+        if item["Image"] != services[role]["image"]:
             raise ValueError("CANDIDATE_IMAGE_MISMATCH")
+        roles.add(role)
+        state = item["State"]
+        health = (state.get("Health") or {}).get("Status")
         records.append({"role": role, "container_id": item["Id"], "image_id": item["Image"],
-            "state": item["State"]["Status"], "exit_code": item["State"]["ExitCode"],
+            "state": state["Status"], "exit_code": state["ExitCode"], "oom_killed": state.get("OOMKilled"),
+            "health": health,
             "mounts": [{"destination": m["Destination"], "read_only": not m["RW"], "type": m["Type"]} for m in item["Mounts"]]})
-        if role in ("api", "database", "model-access"):
-            ports = item["NetworkSettings"]["Ports"].get("5432/tcp" if role == "database" else "8080/tcp")
+        # init 是一次性迁移。其余角色需运行，登记了 Compose 健康检查的服务还需通过该检查。
+        if role == "init":
+            ready = state["Status"] == "exited" and state["ExitCode"] == 0
+        else:
+            ready = state["Status"] == "running" and (not services[role].get("healthcheck") or health == "healthy")
+        if not ready:
+            unready_roles.append(role)
+        if role in ENDPOINT_PORTS:
+            ports = (item["NetworkSettings"].get("Ports") or {}).get(ENDPOINT_PORTS[role])
             if ports:
-                if ports[0]["HostIp"] != "127.0.0.1":
+                if len(ports) != 1 or ports[0]["HostIp"] != "127.0.0.1":
                     raise ValueError("LOCAL_ENDPOINT_REQUIRED")
                 endpoints[role] = {"host": "127.0.0.1", "port": int(ports[0]["HostPort"])}
-    # 已停止容器没有发布端口，仍应返回真实 STOPPED 状态；启动准入另行要求完整端点。
+    # 角色缺失和已退出是不同的实物状态，分别留给当前部署对账和启动门禁消费。
+    missing_roles = sorted(services.keys() - roles)
+    missing_endpoints = sorted((services.keys() & ENDPOINT_PORTS.keys()) - endpoints.keys())
     receipt = {**manifest, "observed_at": datetime.now(timezone.utc).isoformat(), "containers": records, "endpoints": endpoints,
+               "missing_roles": missing_roles, "unready_roles": sorted(unready_roles), "missing_endpoints": missing_endpoints,
                "qualification": "LOCAL_CONTAINER_DEPLOYMENT_NOT_ENTERPRISE_ISOLATION"}
-    save(directory / "deployment-receipt.json", receipt)
+    # 清理后查询为空时保留原实物回执，避免覆盖此前故障或候选绑定的观察依据。
+    if ids:
+        save(directory / "deployment-receipt.json", receipt)
     return receipt
 
 
