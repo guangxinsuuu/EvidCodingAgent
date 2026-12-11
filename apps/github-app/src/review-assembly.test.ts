@@ -207,6 +207,22 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
         { ...catalog, entries: [{ ...entry, new_requirement_refs: ["R1"] }] },
         { ...catalog, entries: [{ ...entry, requirements: request.requirements }] }])
         assert.throws(() => install(invalid), /GITHUB_CHANGE_INTENT_CATALOG_INVALID/);
+      // 恢复到相同 Git 树仍有新提交身份。证据预览保留两侧身份，普通规划入口继续拒绝空差异。
+      git(repository, "switch", "--quiet", "--detach", baseline);
+      git(repository, "-c", "user.name=Review Test", "-c", "user.email=review@example.invalid",
+        "commit", "--allow-empty", "-qm", "restore baseline contents");
+      const restored = git(repository, "rev-parse", "HEAD");
+      const readback = new GitHubReleaseAssembler({ ...options, request, source:{ repositoryUrl: url,
+        async fetchCommits(path, commits) {
+          git(path, "-c", "protocol.file.allow=always", "fetch", "--quiet", "--no-tags", repository, ...commits);
+        } } });
+      const equalTrees = { revision: 1, ...readback.scope,
+        snapshot: { ...snapshot, target_sha: baseline, candidate_sha: restored } };
+      await assert.rejects(readback.prepare(equalTrees,null),/INVALID_RELEASE_BUNDLE/);
+      const restoredInputs=await readback.prepare(equalTrees,null,"GITHUB_NATIVE_EVIDENCE_PREVIEW");
+      assert.notEqual(restoredInputs.task.comparison.baseline.commit,restoredInputs.task.comparison.candidate.commit);
+      assert.equal(restoredInputs.task.comparison.baseline.tree,restoredInputs.task.comparison.candidate.tree);
+      assert.deepEqual(restoredInputs.bundle.changes,[]);
       assert.deepEqual(await readdir(staging), []);
     });
 

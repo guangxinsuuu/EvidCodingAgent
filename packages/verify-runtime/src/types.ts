@@ -160,16 +160,20 @@ export function canonical(value: unknown): string {
 export function digest(value: unknown): string { return sha(canonical(value)); }
 export function sha(text: string): string { return createHash("sha256").update(text).digest("hex"); }
 
-/** 只接收可信 operator 装配的本地发布包；模型没有导入材料和改动规则的接口。 */
-export function validateBundle(value: unknown): ReleaseBundle {
+/** 发布计划需要实际变化。App 的只读证据预览可以核对不同提交中的同一棵 Git 树。 */
+export function validateBundle(value: unknown, purpose?: "GITHUB_NATIVE_EVIDENCE_PREVIEW"): ReleaseBundle {
   requireThat(value && typeof value === "object", "INVALID_RELEASE_BUNDLE", 400);
   const b = value as ReleaseBundle;
   requireThat([1, 2].includes(b.schema_version) && b.task_mode === "RELEASE_VERIFICATION" &&
     b.scope === "LOCAL_SYNTHETIC_PLANNING" && ["LOCAL_COMMITTED_RELEASE", "CALIBRATION_SYNTHETIC", "REGISTERED_EXTERNAL_PRODUCT"].includes(b.input_provenance), "INVALID_RELEASE_SCOPE", 400);
   for (const id of [b.baseline_sha, b.candidate_sha, b.catalog_commit, b.catalog_basis_commit])
     requireThat(typeof id === "string" && /^[0-9a-f]{40}$/.test(id), "INVALID_COMMIT_IDENTITY", 400);
+  // 恢复基线全部内容时 Git 仍可能有新提交。仅 App 原件预览走此分支，Runtime 默认准入
+  // 继续要求有实际差异或独立复验来源。后面的产品绑定验证仍核对两侧树与 Git 身份。
+  const restoredTree = purpose === "GITHUB_NATIVE_EVIDENCE_PREVIEW" && b.product_binding?.schema_version === 2 &&
+    b.baseline_sha !== b.candidate_sha && b.product_binding.baseline?.tree === b.product_binding.candidate?.tree;
   requireThat(typeof b.goal === "string" && b.goal.length > 0 && b.goal.length <= 4000 &&
-    Array.isArray(b.changes) && (b.changes.length > 0 || !!b.repair_recheck_source) && b.changes.length <= 100 &&
+    Array.isArray(b.changes) && (b.changes.length > 0 || !!b.repair_recheck_source || restoredTree) && b.changes.length <= 100 &&
     Array.isArray(b.materials) && b.materials.length <= 200 &&
     Array.isArray(b.requirement_refs) && (b.schema_version === 2 || b.requirement_refs.length > 0) &&
     Array.isArray(b.current_candidate_coverage) && b.current_candidate_coverage.length === 0 &&

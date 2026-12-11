@@ -69,7 +69,7 @@ export class GitHubReleaseAssembler {
 
   /** 部署预览和生产 Worker 共用同一装配，任务身份由各自的入口提供。 */
   async prepare(review: Pick<RegisteredPullRequestReview,"revision"|"scope_sha256"|"profile_sha256"|"snapshot">,
-    predecessorRunId: string | null): Promise<FrozenReviewInputs> {
+    predecessorRunId: string | null, purpose?: "GITHUB_NATIVE_EVIDENCE_PREVIEW"): Promise<FrozenReviewInputs> {
     const { source, admission, phasePlanning, python, scratchDirectory, installedPlatformCommit } = this.options;
     const registered = admission.profile.repository;
     const { snapshot } = review;
@@ -108,7 +108,7 @@ export class GitHubReleaseAssembler {
       await assembleBundle(python, requestFile, bundleFile, gitDirectory, admission.profile.product_id,
         admission.profile.business_pack.knowledge, phasePlanning, githubBinding, installedPlatformCommit);
       if ((await stat(bundleFile)).size > 2 * 1024 * 1024) throw new GitHubAppError("GITHUB_BUNDLE_TOO_LARGE", 409);
-      const bundle = validateBundle(JSON.parse(await readFile(bundleFile, "utf8")));
+      const bundle = validateBundle(JSON.parse(await readFile(bundleFile, "utf8")), purpose);
       if (bundle.baseline_sha !== baseline || bundle.candidate_sha !== snapshot.candidate_sha ||
           digest(bundle.review_request) !== digest(request) ||
           installedPlatformCommit !== undefined && bundle.product_binding?.egap_commit !== installedPlatformCommit)

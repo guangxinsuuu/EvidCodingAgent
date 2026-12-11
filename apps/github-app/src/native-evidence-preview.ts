@@ -37,7 +37,8 @@ export async function previewNativeR6Evidence(assembler: GitHubReleaseAssembler,
   pullRequest: number, readAudit: () => Promise<Json>) {
   const snapshot = await github.readPullRequest(pullRequest);
   const { scope_sha256, profile_sha256 } = assembler.scope;
-  const { bundle, task } = await assembler.prepare({ revision: 1, scope_sha256, profile_sha256, snapshot }, null);
+  const { bundle, task } = await assembler.prepare({ revision: 1, scope_sha256, profile_sha256, snapshot }, null,
+    "GITHUB_NATIVE_EVIDENCE_PREVIEW");
   const audit = await readAudit();
   const source = record(audit.native_qa_subject), scope = record(audit.scope);
   const cases = record(audit.qa_observations);
