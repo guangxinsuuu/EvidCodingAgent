@@ -11,6 +11,7 @@ import {PHASE_WORKER_ROOT} from "./phase-result-worker.js";
 import {localRepairReservation,RepairApprovalStore,repairApprovalId,validateLocalRepairPolicy} from "./repair-approvals.js";
 import {exportPhaseRepairBrief,readLocalRepairProject} from "./repair-brief.js";
 import {reuseFrozenRepairRepository} from "./repair-candidate.js";
+import {saasFollowUpTicket} from "./repair-follow-up-custody.js";
 import {prepareLocalRepairRecheck} from "./repair-recheck.js";
 import {runLocalRepairRecheckReview} from "./repair-recheck-worker.js";
 import {runLocalRepair} from "./repair-worker.js";
@@ -85,8 +86,10 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
         throw new Error("REPAIR_CODEX_FOLLOWUP_SOURCE_CHANGED");
       const invalidImage=recheck.subject.retained_obligation.source_result_protocol==="ml-invalid-image-v1";
       const saasAdmission=recheck.subject.retained_obligation.source_result_protocol==="saas-reevaluation-admission-v1";
+      if(saasAdmission&&previous&&(!previous.prior_recheck_result_config_file||!previous.prior_recheck_worker_config_file))
+        throw new Error("REPAIR_CODEX_FOLLOWUP_SOURCE_CHANGED");
       const ticket={classification:invalidImage?"LOCAL_LIVE_CODEX_INVALID_IMAGE_RECHECK":
-        saasAdmission?"LOCAL_LIVE_CODEX_SAAS_R6_RECHECK":
+        saasAdmission?(previous?saasFollowUpTicket:"LOCAL_LIVE_CODEX_SAAS_R6_RECHECK"):
         previous?"LOCAL_LIVE_CODEX_CALIBRATION_FOLLOW_UP":"LOCAL_LIVE_CODEX_CALIBRATION",
         subject:recheck.subject,subject_digest:recheck.subject_digest,verified_git_repository:recheck.repository,
         original_phase_file:previous?.original_phase_file??input!.phaseConfigFile,
@@ -94,7 +97,9 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
         ...(invalidImage||saasAdmission||previous?{workbench_dsn_file:resolveSource(config.workbench_dsn_file)}:{}),
         ...(previous?{
           prior_recheck_ticket_file:previous.prior_recheck_ticket_file,
-          prior_recheck_permit_id:previous.prior_recheck_permit_id}:{})};
+          prior_recheck_permit_id:previous.prior_recheck_permit_id,
+          ...(saasAdmission?{prior_recheck_result_config_file:previous.prior_recheck_result_config_file,
+            prior_recheck_worker_config_file:previous.prior_recheck_worker_config_file}:{})}:{})};
       const output=path.join(folder,"recheck-input.private.json"),bytes=Buffer.from(JSON.stringify(ticket)+"\n");
       await publishPrivateOnce(output,bytes);
       // 重新导入同一 Git Bundle 会生成新的临时目录。并发者复用首张票的对象库，仍核对整份业务绑定。

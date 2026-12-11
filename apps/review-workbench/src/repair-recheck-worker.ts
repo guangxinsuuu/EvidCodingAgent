@@ -4,7 +4,7 @@ import path from "node:path";
 import {pathToFileURL} from "node:url";
 import {ProjectReviewAdmission,Runtime} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
-import {digest,isSaasAdmissionProfile,isRepairRecheckDiagnostic,isSaasRepairRecheck,mlInvalidImageRecheckVerdict,
+import {digest,isSaasAdmissionProfile,isRepairRecheckDiagnostic,isSaasRepairRecheck,isSaasRepairRecheckResult,mlInvalidImageRecheckVerdict,
   saasR6RecheckVerdict,repairRecheckReadStatus,validateBundle,type Json,type RepairRecheckReviewBundle,
   type RepairRecheckSourcePort,type RepairRecheckProtocol,type RunState} from "@egap/verify-runtime/review-inputs";
 import {assertLocalDatabase} from "./config.js";
@@ -16,6 +16,7 @@ import {phaseResultRunId} from "./phase-result-task.js";
 import {PHASE_WORKER_ROOT,phaseWorkerSummary} from "./phase-result-worker.js";
 import {exportPhaseRepairBrief} from "./repair-brief.js";
 import {buildRepairFollowUpDraft,followUpApprovalBrief,type LocalRepairBrief} from "./repair-follow-up.js";
+import {saasFollowUpTicket} from "./repair-follow-up-custody.js";
 import {createRepairRecheckMcpServer,LocalRepairRecheckOriginalPort,McpRepairRecheckReader,
   RegisteredRepairRecheckEvidence,type RepairRecheckEvidenceBinding} from "./repair-recheck-mcp.js";
 import {assembleRepairRecheckReview,McpRepairRecheckSource,repairRecheckReviewRunId} from "./repair-recheck-review.js";
@@ -31,7 +32,7 @@ const absoluteName=(value:unknown):value is string=>typeof value==="string"&&pat
  * 按原字节冻结读取身份，但无需打开原业务执行者的连接文件。
  */
 async function loadSaasResultConfig(filename:string,ticketFile:string,ticket:Buffer,
-  prior:Awaited<ReturnType<typeof loadPhaseResultWorker>>,read:(name:string,limit:number)=>Promise<Buffer>) {
+  prior:Awaited<ReturnType<typeof loadPhaseResultWorker>>,read:(name:string,limit:number)=>Promise<Buffer>,followUp:boolean) {
   const resultPath=path.resolve(PHASE_WORKER_ROOT,filename);
   const result=JSON.parse((await read(resultPath,16384)).toString("utf8")) as Json;
   const {recheck_config_file:config,permit_reader_dsn_file:currentReader,
@@ -50,8 +51,25 @@ async function loadSaasResultConfig(filename:string,ticketFile:string,ticket:Buf
   for(const file of new Set([currentReader,originalReader,reviewed.workbench_dsn_file])) {
     assertLocalDatabase((await read(file,16384)).toString("utf8").trim());
   }
+  requireThat(followUp?reviewed.classification===saasFollowUpTicket&&subject.schema_version===2:
+    reviewed.classification==="LOCAL_LIVE_CODEX_SAAS_R6_RECHECK"&&subject.schema_version===1,"REPAIR_RECHECK_WORKER_SAAS_SOURCE_CHANGED");
+  let predecessorConfig:string|undefined;
+  if(followUp) {
+    const priorWorker=reviewed.prior_recheck_worker_config_file;
+    requireThat(absoluteName(priorWorker)&&absoluteName(reviewed.prior_recheck_result_config_file)&&
+      absoluteName(reviewed.prior_recheck_ticket_file),"REPAIR_RECHECK_WORKER_FOLLOWUP_SOURCE_CHANGED");
+    const previous=JSON.parse((await read(priorWorker,16384)).toString("utf8")) as Json;
+    // 只允许从 v5 结果进入，拒绝递归后续配置以及指向同一张票的自引用。
+    requireThat(previous.schema_version===5&&previous.ticket_file===reviewed.prior_recheck_ticket_file&&previous.ticket_file!==ticketFile&&
+      previous.permit_id===reviewed.prior_recheck_permit_id&&previous.permit_id!==reviewed.original_permit_id&&
+      previous.saas_result_config_file===reviewed.prior_recheck_result_config_file,
+      "REPAIR_RECHECK_WORKER_FOLLOWUP_SOURCE_CHANGED");
+    await read(reviewed.prior_recheck_result_config_file,16384);
+    await read(reviewed.prior_recheck_ticket_file,65536);
+    predecessorConfig=priorWorker;
+  }
   return {filename:resultPath,dispatch:{reviewed_object_digest:subject.reviewed_object_digest,
-    attempt_id:subject.attempt_id,dispatch_id:subject.dispatch_id}};
+    attempt_id:subject.attempt_id,dispatch_id:subject.dispatch_id},predecessorConfig};
 }
 
 /** 可信操作员的配置只引用旧审查、真实 C1 许可和实验原件位置。冻结后每次派发都重查。 */
@@ -83,10 +101,11 @@ async function loadInstallation(filename:string) {
     frozen.set(name,{limit,sha256:sha(bytes)});
     return bytes;
   };
-  const saasConfig=saas?await loadSaasResultConfig(String(c.saas_result_config_file),ticketFile,ticket,prior,read):undefined;
+  const saasConfig=saas?await loadSaasResultConfig(String(c.saas_result_config_file),ticketFile,ticket,prior,read,protocol===7):undefined;
   const installationDigest=digest({prior:prior.installationDigest,config_sha256:sha(config),ticket_sha256:sha(ticket),
     ...(saasConfig?{read_scope:Object.fromEntries(frozen)}:{})});
   return {prior,permitId:c.permit_id,ticketFile,installationDigest,protocol,saasDispatch:saasConfig?.dispatch,
+    saasResultConfigFile:saasConfig?.filename,predecessorConfig:saasConfig?.predecessorConfig,
     port:new LocalRepairRecheckOriginalPort(ticketFile,protocol,protocol===1?c.runner_sha256 as string:undefined,saasConfig?.filename),
     async assertCurrent() {
       await prior.assertInstallation();
@@ -106,6 +125,8 @@ function workerBuild(protocol:RepairRecheckProtocol) {
       "../../../tools/platform-boundary/saas_r6_recheck_diagnostic.py",
       "../../../tools/platform-boundary/saas_r6_repair_recheck.py","../../../tools/platform-boundary/saas_reevaluation_admission.py",
       "../../../tools/platform-boundary/saas_transition_witness.py","../../../tools/platform-boundary/phase_approval_history.py",
+      ...(protocol===7?["repair-follow-up-custody.js","../../../tools/platform-boundary/saas_r6_followup_source.py",
+        "../../../tools/platform-boundary/saas_r6_followup_recheck.py"]:[]),
       "../../../tools/platform-boundary/qa_approved_phase.py"]:protocol===4?["repair-invalid-image-custody.js",
       "../../../tools/ml-inference/invalid_image_recheck_handoff.py","../../../tools/ml-inference/invalid_image_codex_recheck.py"]:
       protocol!==1?["../../../tools/ml-inference/lease_codex_recheck_status.py",
@@ -140,12 +161,12 @@ function summarizeRepairRecheckAudit(task:RepairRecheckReviewBundle,state:RunSta
   const remaining=(proof.unread_material_refs as string[]).length;
   const verdict=String(proof.business_verdict??"NOT_EVALUATED");
   const recorded=state.scoped_recheck_closure;
-  if(recorded)requireThat((source.schema_version===4||source.schema_version===5)&&state.status==="STOPPED"&&!unsettled&&remaining===0&&
+  if(recorded)requireThat((source.schema_version===4||isSaasRepairRecheckResult(source.schema_version))&&state.status==="STOPPED"&&!unsettled&&remaining===0&&
     recorded.candidate_sha===source.candidate.commit&&recorded.permit_id===source.permit_id&&
     recorded.evidence_digest===source.evidence_digest&&recorded.verdict_material_ref===proof.verdict_material_ref&&
     recorded.business_verdict===verdict&&recorded.release_authorized===false,"REPAIR_RECHECK_WORKER_CLOSURE_SCOPE_CHANGED");
   const imageVerdict=source.schema_version===4&&mlInvalidImageRecheckVerdict.outcomes.some(outcome=>outcome===verdict);
-  const saasVerdict=source.schema_version===5&&(verdict===saasR6RecheckVerdict.needsReview||
+  const saasVerdict=isSaasRepairRecheckResult(source.schema_version)&&(verdict===saasR6RecheckVerdict.needsReview||
     verdict===saasR6RecheckVerdict.preserved&&recorded!==undefined);
   const status=unsettled?"OPERATION_RECONCILIATION_REQUIRED":remaining?"ORIGINAL_READ_REQUIRED":
     state.status!=="STOPPED"?"REVIEW_NOT_FINISHED":imageVerdict||saasVerdict?verdict:verdict==="SCOPED_RECOVERY_REGRESSION"?
@@ -171,6 +192,8 @@ export interface LocalFollowUpReviewSource {
   readonly brief:LocalRepairBrief;
   readonly original_phase_file:string;readonly original_permit_id:string;
   readonly prior_recheck_ticket_file:string;readonly prior_recheck_permit_id:string;
+  readonly prior_recheck_result_config_file?:string;
+  readonly prior_recheck_worker_config_file?:string;
 }
 export function runLocalRepairRecheckReview(filename:string,mode:"load-follow-up",abort:AbortSignal):Promise<LocalFollowUpReviewSource>;
 export function runLocalRepairRecheckReview(filename:string,mode:ReviewMode,abort:AbortSignal):Promise<Json>;
@@ -179,8 +202,10 @@ export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMod
   const installation=await loadInstallation(filename);
   const {prior,permitId,port,protocol}=installation;
   const findingRun=phaseResultRunId(prior.parentRunId,prior.permitId,prior.reviewProfile);
+  const continuation=installation.predecessorConfig?
+    await runLocalRepairRecheckReview(installation.predecessorConfig,"load-follow-up",abort):undefined;
   const diagnostic=isRepairRecheckDiagnostic(protocol);
-  const runId=repairRecheckReviewRunId(findingRun,permitId,diagnostic);
+  const runId=repairRecheckReviewRunId(continuation?.brief.review_run_id??findingRun,permitId,diagnostic);
   const lease=await PhaseResultLease.acquire(prior.databaseUrl,runId);
   const signal=AbortSignal.any([abort,lease.signal]);
   const fence=async()=>{
@@ -199,16 +224,25 @@ export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMod
       saved.bundle_digest===brief.review_bundle_digest,"REPAIR_RECHECK_WORKER_ORIGINAL_FINDING_CHANGED");
     const project=new ProjectReviewAdmission(prior.registeredProject!);
     const originalTask=project.admit(parent,saved.state.review_task);
+    let predecessor:RepairRecheckReviewBundle|undefined;
+    if(continuation) {
+      const previous=await lease.parent(continuation.brief.review_run_id),bundle=validateBundle(previous.bundle);
+      requireThat(bundle.repair_recheck_source?.schema_version===5&&digest(bundle)===previous.bundle_digest&&
+        previous.bundle_digest===continuation.brief.review_bundle_digest&&continuation.original_permit_id===prior.permitId&&
+        digest(project.admit(bundle,previous.state.review_task).source)===digest(originalTask.source),
+        "REPAIR_RECHECK_WORKER_FOLLOWUP_SOURCE_CHANGED");
+      predecessor=bundle as RepairRecheckReviewBundle;
+    }
     const original=await port.loadOriginal(permitId);
     const binding=bindOriginal(original,runId,permitId,protocol);
     const registry=new RegisteredRepairRecheckEvidence(binding,port,fence);
-    const task=await assembleRepairRecheckReview(parent,brief,binding,registry);
+    const task=await assembleRepairRecheckReview(parent,brief,binding,registry,predecessor);
     // Graph/模型的在途记录与原生业务动作分开。快照变化会使同一诊断 Run 失去原件匹配。
     const scope=task.materials.find(m=>m.material_ref===task.repair_recheck_source.materials[0]?.material_ref)!;
     const nativeUnsettled=diagnostic?JSON.parse(scope.content).unsettled_actions as string[]:[];
     const registeredTask=project.freezeTask(task,originalTask.source);
     if(mode==="audit"||mode==="draft-follow-up"||mode==="load-follow-up") {
-      const snapshot=await lease.auditSnapshot(findingRun),state=snapshot.row.state as unknown as RunState;
+      const snapshot=await lease.auditSnapshot(continuation?.brief.review_run_id??findingRun),state=snapshot.row.state as unknown as RunState;
       requireThat(state.run_id===runId&&digest(snapshot.row.bundle)===snapshot.row.bundle_digest&&
         snapshot.row.bundle_digest===digest(task)&&digest(state.review_task??null)===digest(registeredTask),
         "REPAIR_RECHECK_WORKER_AUDIT_SCOPE_CHANGED");
@@ -220,11 +254,14 @@ export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMod
         const draft=buildRepairFollowUpDraft(task,brief,state,snapshot,proof);
         if(mode==="load-follow-up")return {brief:followUpApprovalBrief(brief,draft),
           original_phase_file:prior.phaseConfigFile,original_permit_id:prior.permitId,
-          prior_recheck_ticket_file:installation.ticketFile,prior_recheck_permit_id:permitId};
+          prior_recheck_ticket_file:installation.ticketFile,prior_recheck_permit_id:permitId,
+          // 第二次修复只追加原 C1 只读入口。正式执行者和 Runtime 将用它重验原许可与原 Run。
+          ...(installation.saasResultConfigFile?{prior_recheck_result_config_file:installation.saasResultConfigFile,
+            prior_recheck_worker_config_file:path.resolve(PHASE_WORKER_ROOT,filename)}:{})};
         const output=path.join("artifacts/repair-followups",String(draft.brief_digest),"brief.private.json");
-        const filename=path.join(PHASE_WORKER_ROOT,output),bytes=Buffer.from(JSON.stringify(draft,null,2)+"\n");
-        await publishPrivateOnce(filename,bytes);
-        requireThat((await readPhasePrivateFile(filename,512_000)).equals(bytes),"REPAIR_RECHECK_FOLLOWUP_ARTIFACT_CONFLICT");
+        const outputFile=path.join(PHASE_WORKER_ROOT,output),bytes=Buffer.from(JSON.stringify(draft,null,2)+"\n");
+        await publishPrivateOnce(outputFile,bytes);
+        requireThat((await readPhasePrivateFile(outputFile,512_000)).equals(bytes),"REPAIR_RECHECK_FOLLOWUP_ARTIFACT_CONFLICT");
         return {status:"REPAIR_FOLLOWUP_DRAFT_AWAITING_REVIEW",brief_ref:draft.brief_ref,review_run_id:runId,
           candidate_sha:task.candidate_sha,output,model_reconciliation_required:draft.model_reconciliation_required,
           repair_authorized:false,final_eligible:false,release_authorized:false};
@@ -251,7 +288,7 @@ export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMod
       async read(request){await fence();const result=await source.read(request);await fence();return result;}};
     runtime=new Runtime({databaseUrl:prior.databaseUrl,model:prior.model,plannerPrompt:"REPAIR_RECHECK_REVIEW_V1",
       registeredProject:project.profile,repairRecheckSource:fenced,repairRecheckIntake:"BOUND_ORIGINALS_V1",
-      ...(protocol===4||protocol===5?{repairRecheckClosure:"SCOPED_NATIVE_QA_V1" as const}:{})});
+      ...(protocol===4||isSaasRepairRecheckResult(protocol)?{repairRecheckClosure:"SCOPED_NATIVE_QA_V1" as const}:{})});
     const directory=path.join(PHASE_WORKER_ROOT,"artifacts/repair-recheck-review",runId);
     const spec={schema_version:1,run_id:runId,installation_digest:installation.installationDigest,task_digest:digest(task),
       limits:prior.limits,runtime_config_digest:runtime.configDigest,worker_build:build};

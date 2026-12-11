@@ -1,6 +1,6 @@
 import {createHash} from "node:crypto";
 import {digest,validateBundle,repairRecheckDiagnosticRequestId,isRepairRecheckDiagnostic,
-  type RepairRecheckReviewBundle,type RepairRecheckSourcePort} from "@egap/verify-runtime/review-inputs";
+  type RepairRecheckPredecessor,type RepairRecheckReviewBundle,type RepairRecheckSourcePort} from "@egap/verify-runtime/review-inputs";
 import type {ArchiveRead} from "./evidence-mcp.js";
 import type {PhaseRepairBrief} from "./repair-brief.js";
 import {McpRepairRecheckReader,RegisteredRepairRecheckEvidence,type RepairRecheckEvidenceBinding} from "./repair-recheck-mcp.js";
@@ -22,14 +22,26 @@ export function repairRecheckReviewRunId(originalRun:string,permitId:string,diag
  * 或尚未结算的原动作。新 Run 从空覆盖和自己的原件回执开始。
  */
 export async function assembleRepairRecheckReview(parentOriginal:unknown,brief:PhaseRepairBrief,
-  binding:RepairRecheckEvidenceBinding,registry:RegisteredRepairRecheckEvidence):Promise<RepairRecheckReviewBundle> {
+  binding:RepairRecheckEvidenceBinding,registry:RegisteredRepairRecheckEvidence,
+  previous?:RepairRecheckReviewBundle):Promise<RepairRecheckReviewBundle> {
   const original=validateBundle(parentOriginal);
-  const parent=original.review_request,product=original.product_binding;
+  const parent=previous?.review_request??original.review_request,product=original.product_binding;
+  const prior=previous?.repair_recheck_source;
+  // C2 的请求沿用 C1 的修订序列。业务规则、许可依据和原 Finding 仍回到原 C0 任务中查证。
+  if(previous)requireThat(binding.protocol===7&&prior?.schema_version===5&&previous.review_request&&
+    prior.original_finding_run_id===brief.review_run_id&&prior.original_bundle_digest===brief.review_bundle_digest&&
+    prior.finding_ref===brief.finding.ref&&prior.requirement_ref===brief.finding.requirement_ref&&
+    prior.obligation_ref===brief.finding.obligation_ref&&digest(prior.candidate)===digest(binding.repair_input)&&
+    digest(prior.repair_input)===digest(brief.source.candidate),"REPAIR_RECHECK_ASSEMBLY_FOLLOWUP_CONFLICT");
+  const followed:RepairRecheckPredecessor|undefined=prior&&previous&&{review_run_id:prior.review_run_id,
+    bundle_digest:digest(previous),permit_id:prior.permit_id,subject_digest:prior.subject_digest,
+    evidence_digest:prior.evidence_digest,previous_repair_input:prior.repair_input};
+  const predecessor=followed?.review_run_id??brief.review_run_id,current=binding.protocol===7?"C2":"C1";
   const diagnostic=isRepairRecheckDiagnostic(binding.protocol),hasNativeDiff=binding.protocol!==1;
   requireThat(parent&&product&&original.phase_result_source&&!original.external_sources&&
     digest(original)===brief.review_bundle_digest&&original.phase_result_source.review_run_id===brief.review_run_id&&
-    binding.review_run_id===repairRecheckReviewRunId(brief.review_run_id,binding.permit_id,diagnostic)&&
-    digest(product.baseline)===digest(binding.baseline)&&digest(product.candidate)===digest(binding.repair_input)&&
+    (binding.protocol===7)===Boolean(followed)&&binding.review_run_id===repairRecheckReviewRunId(predecessor,binding.permit_id,diagnostic)&&
+    digest(product.baseline)===digest(binding.baseline)&&digest(product.candidate)===digest(followed?.previous_repair_input??binding.repair_input)&&
     (hasNativeDiff||binding.candidate.tree===binding.baseline.tree),"REPAIR_RECHECK_ASSEMBLY_SOURCE_CONFLICT");
   const originals=await registry.snapshot(binding.review_run_id);
   requireThat(originals.length===(diagnostic?3:4)&&originals.every(item=>item.provenance.candidate_sha===binding.candidate.commit&&
@@ -46,20 +58,20 @@ export async function assembleRepairRecheckReview(parentOriginal:unknown,brief:P
     "REPAIR_RECHECK_ASSEMBLY_OBLIGATION_CONFLICT");
   const {phase_result_source:_parentSource,...retained}=original;
   const goal=diagnostic?"定位当前 C1 复验待对账的动作及原件缺口。":
-    "读取当前 C1 的独立复验原件，核对原失败义务与仍未解决的范围。";
+    `读取当前 ${current} 的独立复验原件，核对原失败义务与仍未解决的范围。`;
   const deltas=hasNativeDiff?scope.deltas:undefined;
   if(hasNativeDiff)requireThat(typeof scope.source_path==="string"&&typeof deltas?.baseline==="string"&&
     Boolean(deltas.baseline)===(binding.candidate.tree!==binding.baseline.tree),"REPAIR_RECHECK_ASSEMBLY_DIFF_CONFLICT");
   const diffSha=deltas?.baseline?createHash("sha256").update(deltas.baseline).digest("hex"):undefined;
   const diff=diffSha?{
-    material_ref:"diff:recheck:"+diffSha,kind:"UNTRUSTED_DIFF",title:"比较基线到当前 C1 的差异",
+    material_ref:"diff:recheck:"+diffSha,kind:"UNTRUSTED_DIFF",title:`比较基线到当前 ${current} 的差异`,
     content:String(deltas.baseline),sha256:diffSha,git_commit:binding.candidate.commit,
     repository_id:product.product_id,source_path:String(scope.source_path),path:product.logical_prefix+scope.source_path,
   }:undefined;
   const next:RepairRecheckReviewBundle={...retained,goal,candidate_sha:binding.candidate.commit,
     changes:diff?[{path:diff.path,source_path:diff.source_path,status:"M",diff_material_ref:diff.material_ref}]:[],
     product_binding:{...product,candidate:binding.candidate},
-    review_request:{...parent,revision:parent.revision+1,predecessor_run_id:brief.review_run_id,goal,
+    review_request:{...parent,revision:parent.revision+1,predecessor_run_id:predecessor,goal,
       ...(diagnostic?{request_id:repairRecheckDiagnosticRequestId(parent.request_id,binding.permit_id)}:{}),
       candidate:{...parent.candidate,commit:binding.candidate.commit}},
     materials:[...original.materials.filter(item=>item.kind==="REGISTERED_RULE_EXCERPT"),
@@ -73,7 +85,7 @@ export async function assembleRepairRecheckReview(parentOriginal:unknown,brief:P
       evidence_digest:binding.evidence_digest,baseline:binding.baseline,repair_input:binding.repair_input,candidate:binding.candidate,
       requirement_ref:brief.finding.requirement_ref,obligation_ref:brief.finding.obligation_ref,
       materials:originals.map(item=>({material_ref:item.material_ref,sha256:item.sha256})),
-      business_execution_authorized:false,release_authorized:false},current_candidate_coverage:[],evaluation_status:"NOT_RUN"};
+      business_execution_authorized:false,release_authorized:false,...(followed?{follow_up:followed}:{})},current_candidate_coverage:[],evaluation_status:"NOT_RUN"};
   return validateBundle(next) as RepairRecheckReviewBundle;
 }
 
@@ -85,7 +97,7 @@ export class McpRepairRecheckSource implements RepairRecheckSourcePort {
     task:RepairRecheckReviewBundle) {
     this.taskDigest=digest(task);
     this.identity={kind:"LOCAL_REPAIR_RECHECK_MCP",binding_digest:digest(task.repair_recheck_source),task_digest:this.taskDigest,
-      ...(task.repair_recheck_source.schema_version===6?{protocol:6}:{})};
+      ...(task.repair_recheck_source.schema_version>=6?{protocol:task.repair_recheck_source.schema_version}:{})};
   }
   async authorize(bundle:RepairRecheckReviewBundle) {
     requireThat(digest(bundle)===this.taskDigest,"REPAIR_RECHECK_AUTHORIZATION_TASK_MISMATCH");

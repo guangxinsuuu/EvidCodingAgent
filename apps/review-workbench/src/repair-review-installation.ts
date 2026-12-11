@@ -24,7 +24,7 @@ export async function installLocalRepairReviews(store:RepairApprovalStore,entrie
     if(Object.keys(raw).length!==2+Number(hasContinuation)+Number(hasSaasProject)+Number(hasResult)||
       hasContinuation&&(followUp||typeof continuation!=="string")||
       hasSaasProject&&(followUp||typeof saasProjectFile!=="string"||saasProjectFile.length<1||saasProjectFile.length>1024)||
-      hasResult&&(followUp||!resultReaders||typeof resultFile!=="string"||resultFile.length<1||resultFile.length>1024))
+      hasResult&&(!resultReaders||typeof resultFile!=="string"||resultFile.length<1||resultFile.length>1024))
       throw new Error("REPAIR_REVIEW_INSTALLATION_INVALID");
     const filename:unknown=followUp?raw.repair_recheck_worker_config:raw.phase_worker_config;
     if(typeof filename!=="string"||filename.length<1||filename.length>1024)

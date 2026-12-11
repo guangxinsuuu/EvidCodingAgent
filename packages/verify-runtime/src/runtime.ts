@@ -12,7 +12,8 @@ import {isSaasAdmissionFollowupProfile,isSaasAdmissionProfile,isSaasPhaseResultR
   validatePhaseResultParent,validateSaasAdmissionFollowupPredecessor,
   type PhaseResultReviewBundle} from "./phase-result-source.js";
 import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,repairRecheckPrompt,repairRecheckDiagnosticPrompt,repairRecheckReadStatus,
-  repairRecheckDiagnosticRequestId,isRepairRecheckDiagnostic,saasR6DiagnosticContextVersion,saasR6DiagnosticPrompt,
+  repairRecheckDiagnosticRequestId,isRepairRecheckDiagnostic,isSaasRepairRecheckResult,saasR6DiagnosticContextVersion,saasR6DiagnosticPrompt,
+  saasFollowUpRecheckPrompt,
   type RepairRecheckReviewBundle} from "./repair-recheck-source.js";
 import { assessReviewBasis } from "./review-planning.js";
 import { buildEvidenceResponse, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint } from "./evidence-profile.js";
@@ -139,6 +140,7 @@ export class Runtime {
         repair_recheck_diagnostic_prompt_sha256:sha(repairRecheckDiagnosticPrompt)}:{}),
       ...(config.repairRecheckSource?.identity.protocol===6?{saas_r6_diagnostic_context:saasR6DiagnosticContextVersion,
         saas_r6_diagnostic_prompt_sha256:sha(saasR6DiagnosticPrompt)}:{}),
+      ...(config.repairRecheckSource?.identity.protocol===7?{saas_r6_followup_prompt_sha256:sha(saasFollowUpRecheckPrompt)}:{}),
       ...(config.repairRecheckIntake?{repair_recheck_intake:config.repairRecheckIntake,repair_recheck_context:repairRecheckContextVersion}:{}),
       ...(config.repairRecheckClosure?{repair_recheck_closure:config.repairRecheckClosure}:{}),
       capability_contract_sha256: capabilityContractDigest,
@@ -243,9 +245,9 @@ export class Runtime {
         requireThat(previous.rows.every(r => digest(r.request) === digest(request) && r.bundle_digest === digest(bundle) &&
           digest(r.review_task) === digest(task ?? null)), "REVIEW_REQUEST_REVISION_CONFLICT");
         if (request.predecessor_run_id) {
-          const parent = await c.query<{ bundle:unknown;bundle_digest:string;review_task:unknown;status:string;stop_reason:string;
+          const parent = await c.query<{ bundle:unknown;bundle_digest:string;review_task:unknown;status:string;stop_reason:string;state:RunState;
             profile:string;finding_ref:string;request: { request_id: string; requester_ref: string; revision: number } }>(
-            `SELECT bundle,bundle_digest,bundle->'review_request' AS request,state->'review_task' AS review_task,
+            `SELECT bundle,bundle_digest,bundle->'review_request' AS request,state->'review_task' AS review_task,state,
                     state->>'status' AS status,state->>'stop_reason' AS stop_reason,
                     state->'identities'->>'registered_review_profile_sha256' AS profile,
                     state->'review_cycle'->>'registered_finding_ref' AS finding_ref
@@ -305,11 +307,35 @@ export class Runtime {
             }
           }
           if(bundle.repair_recheck_source) {
-            const recheck=bundle.repair_recheck_source;
-            requireThat(original?.bundle_digest===recheck.original_bundle_digest&&original.finding_ref===recheck.finding_ref&&
-              original.status==="STOPPED"&&original.stop_reason==="SCOPED_FINDING_REGISTERED"&&original.profile===this.project?.profileDigest&&
+            const recheck=bundle.repair_recheck_source,prior=recheck.follow_up;
+            let findingSource=original;
+            if(prior) {
+              // C2 以已结算的 C1 审查作请求前驱，原业务义务仍由单独的 C0 Finding 决定。
+              requireThat(original,"REPAIR_RECHECK_FOLLOWUP_PREDECESSOR_CHANGED",409);
+              const previous=validateBundle(original.bundle),source=previous.repair_recheck_source;
+              const proof=repairRecheckReadStatus(previous,original.state);
+              requireThat(original.status==="STOPPED"&&original.profile===this.project?.profileDigest&&
+                original.bundle_digest===prior.bundle_digest&&digest(previous)===prior.bundle_digest&&
+                source?.schema_version===5&&source.review_run_id===prior.review_run_id&&source.permit_id===prior.permit_id&&
+                source.subject_digest===prior.subject_digest&&source.evidence_digest===prior.evidence_digest&&
+                source.original_finding_run_id===recheck.original_finding_run_id&&source.original_bundle_digest===recheck.original_bundle_digest&&
+                source.finding_ref===recheck.finding_ref&&source.requirement_ref===recheck.requirement_ref&&source.obligation_ref===recheck.obligation_ref&&
+                digest(source.repair_input)===digest(prior.previous_repair_input)&&digest(source.candidate)===digest(recheck.repair_input)&&
+                proof.status==="REPAIR_RECHECK_READ_COMPLETE"&&proof.business_verdict===saasR6RecheckVerdict.needsReview,
+                "REPAIR_RECHECK_FOLLOWUP_PREDECESSOR_CHANGED",409);
+              const unsettled=await c.query(`SELECT 1 FROM verify_runtime.calls WHERE run_id=$1 AND status IN ('RESERVED','QUEUED','DISPATCHED','UNKNOWN')
+                UNION ALL SELECT 1 FROM verify_runtime.operations WHERE run_id=$1 AND status IN ('RESERVED','QUEUED','DISPATCHED','UNKNOWN') LIMIT 1`,[prior.review_run_id]);
+              requireThat(!unsettled.rows.length,"REPAIR_RECHECK_FOLLOWUP_PREDECESSOR_UNSETTLED",409);
+              findingSource=(await c.query<NonNullable<typeof original>>(`SELECT bundle,bundle_digest,state->>'status' AS status,
+                state->>'stop_reason' AS stop_reason,state->'identities'->>'registered_review_profile_sha256' AS profile,
+                state->'review_cycle'->>'registered_finding_ref' AS finding_ref
+                FROM verify_runtime.runs WHERE id=$1 AND (state->>'project_scope_sha256') IS NOT DISTINCT FROM $2::text`,
+              [recheck.original_finding_run_id,scope])).rows[0];
+            }
+            requireThat(findingSource?.bundle_digest===recheck.original_bundle_digest&&findingSource.finding_ref===recheck.finding_ref&&
+              findingSource.status==="STOPPED"&&findingSource.stop_reason==="SCOPED_FINDING_REGISTERED"&&findingSource.profile===this.project?.profileDigest&&
               request.revision===old.revision+1,"REPAIR_RECHECK_ORIGINAL_FINDING_MISMATCH",409);
-            const parentBundle=validateBundle(original.bundle);
+            const parentBundle=validateBundle(findingSource.bundle),repairInput=prior?.previous_repair_input??recheck.repair_input;
             const finding=(await c.query<{ref:string;requirement_ref:string;obligation_ref:string;
               baseline_sha:string;candidate_sha:string}>(`SELECT result->'finding'->>'ref' AS ref,
                      result->'finding'->'basis'->>'requirement_ref' AS requirement_ref,
@@ -323,9 +349,9 @@ export class Runtime {
             // 任务声明和旧 Run 标记均不能替代原 Finding 动作中的冻结业务义务。
             requireThat(finding?.ref===recheck.finding_ref&&finding.requirement_ref===recheck.requirement_ref&&
               finding.obligation_ref===recheck.obligation_ref&&finding.baseline_sha===recheck.baseline.commit&&
-              finding.candidate_sha===recheck.repair_input.commit&&digest(parentBundle)===recheck.original_bundle_digest&&
+              finding.candidate_sha===repairInput.commit&&digest(parentBundle)===recheck.original_bundle_digest&&
               digest(parentBundle.product_binding?.baseline??null)===digest(recheck.baseline)&&
-              digest(parentBundle.product_binding?.candidate??null)===digest(recheck.repair_input)&&
+              digest(parentBundle.product_binding?.candidate??null)===digest(repairInput)&&
               digest(parentBundle.review_request?.requirements??null)===digest(request.requirements)&&
               digest(parentBundle.materials.filter(item=>item.kind==="REGISTERED_RULE_EXCERPT"))===
                 digest(bundle.materials.filter(item=>item.kind==="REGISTERED_RULE_EXCERPT"))&&
@@ -556,9 +582,9 @@ export class Runtime {
     command:{command_id:string;based_on_decision_revision:number}){
     if(this.config.repairRecheckClosure!=="SCOPED_NATIVE_QA_V1"||row.bundle.task_mode!=="RELEASE_VERIFICATION")return;
     const bundle=row.bundle,source=bundle.repair_recheck_source,state=row.state;
-    if(source?.schema_version!==4&&source?.schema_version!==5)return;
+    if(!source||source.schema_version!==4&&!isSaasRepairRecheckResult(source.schema_version))return;
     const proof=repairRecheckReadStatus(bundle,state);
-    const outcomes=source.schema_version===5?[saasR6RecheckVerdict.preserved]:mlInvalidImageRecheckVerdict.outcomes;
+    const outcomes=isSaasRepairRecheckResult(source.schema_version)?[saasR6RecheckVerdict.preserved]:mlInvalidImageRecheckVerdict.outcomes;
     if(proof.status!=="REPAIR_RECHECK_READ_COMPLETE"||typeof proof.verdict_material_ref!=="string"||
       !outcomes.some(verdict=>verdict===proof.business_verdict))return;
     const receipt={command_id:command.command_id,based_on_decision_revision:command.based_on_decision_revision,
@@ -685,7 +711,8 @@ export class Runtime {
         options: { temperature: 0, seed: this.config.model.seed ?? 19, num_ctx: 16384, num_predict: this.config.model.maxOutputTokens },
         keep_alive: "5m", messages: [
           { role: "system", content: recheck ? (recheck.schema_version===6?saasR6DiagnosticPrompt:
-            isRepairRecheckDiagnostic(recheck.schema_version)?repairRecheckDiagnosticPrompt:repairRecheckPrompt) :
+            recheck.schema_version===7?saasFollowUpRecheckPrompt:
+              isRepairRecheckDiagnostic(recheck.schema_version)?repairRecheckDiagnosticPrompt:repairRecheckPrompt) :
             (row.bundle.task_mode === "EVIDENCE_REVIEW" ? evidenceProfilePrompt + "\n" + evidenceShapeHint() :
               row.bundle.schema_version === 2 ? (promptProjection?.text??reviewPrompt) : this.config.plannerPrompt + "\n" + modelShapeHint()) },
           { role: "user", content: JSON.stringify({ context_view: modelView,

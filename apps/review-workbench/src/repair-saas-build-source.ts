@@ -4,12 +4,14 @@ import path from "node:path";
 import {pathToFileURL} from "node:url";
 import {readPhasePrivateFile} from "./phase-result-mcp.js";
 import {importScopedRepairBundle,reuseFrozenRepairRepository,type RepairGitIdentity} from "./repair-candidate.js";
+import {saasFollowUpTicket,verifyFollowUpCustody} from "./repair-follow-up-custody.js";
 import {verifySaasRepairCustody} from "./repair-saas-custody.js";
 
 const registration=new URL("../../../config/external-products.v1.json",import.meta.url);
 const fileInScope="src/genai_support/integrations/persistence.py";
 const maxTicket=65536;
 interface RecheckTicket {
+  classification:string;
   subject_digest:string;
   subject:{
     attempt_id:string;dispatch_id:string;reviewed_object_digest:string;
@@ -25,8 +27,8 @@ interface RecheckTicket {
 export async function prepareSaasRepairProductSource(ticketPath:string) {
   const filename=path.resolve(ticketPath),folder=path.dirname(filename);
   const bytes=await readPhasePrivateFile(filename,maxTicket);
-  const custody=await verifySaasRepairCustody(filename);
-  const {subject,subject_digest}:RecheckTicket=JSON.parse(bytes.toString("utf8"));
+  const {classification,subject,subject_digest}:RecheckTicket=JSON.parse(bytes.toString("utf8"));
+  const custody=await (classification===saasFollowUpTicket?verifyFollowUpCustody(filename):verifySaasRepairCustody(filename));
   if(custody.subject_digest!==subject_digest||path.basename(folder)!==subject.attempt_id||
     !(await readPhasePrivateFile(filename,maxTicket)).equals(bytes))
     throw new Error("REPAIR_SAAS_PRODUCT_TICKET_CHANGED");

@@ -210,17 +210,19 @@ test("客服诊断只在读齐当前 C1 原件后出示原动作；完整证据�
 });
 
 const databaseUrl=process.env.EGAP_VERIFY_TEST_DATABASE_URL;
-for(const scenario of ["complete","unknown","budget","native-closure","saas-r6-closure","saas-r6-diagnostic"] as const)test("PG 原件入库先于 C1 审查: "+scenario,
+for(const scenario of ["complete","unknown","budget","native-closure","saas-r6-closure","saas-r6-diagnostic","saas-r6-followup"] as const)test("PG 原件入库先于修复复验: "+scenario,
   {skip:!databaseUrl,timeout:15_000},async t=>{
-    const diagnostic=scenario==="saas-r6-diagnostic",saas=diagnostic||scenario==="saas-r6-closure";
-    const native=scenario==="saas-r6-closure"||scenario==="native-closure";
+    const followUp=scenario==="saas-r6-followup",diagnostic=scenario==="saas-r6-diagnostic";
+    const saas=diagnostic||scenario==="saas-r6-closure"||followUp;
+    const native=scenario==="saas-r6-closure"||scenario==="native-closure"||followUp;
     const {bundle}=scope(saas?"R6":native?"ML.INVALID_IMAGE":"ML.JOB_RECOVERY",diagnostic),source=bundle.repair_recheck_source;
     const pack=installedBusinessPack(saas?"saas-support":"ml-inference",native&&!saas?"local-advisory.v2":undefined);
     const nativeVerdict=saas?saasR6RecheckVerdict.preserved:"SCOPED_INVALID_IMAGE_BEHAVIOR_PRESERVED";
     if(native){
       source.schema_version=saas?5:4;
       const verdict=bundle.materials[1]!;
-      verdict.content=JSON.stringify({verdict:nativeVerdict,authority:saas?saasR6RecheckVerdict.authority:mlInvalidImageRecheckVerdict.authority,
+      verdict.content=JSON.stringify({verdict:followUp?saasR6RecheckVerdict.needsReview:nativeVerdict,
+        authority:saas?saasR6RecheckVerdict.authority:mlInvalidImageRecheckVerdict.authority,
         coverage:[],final_eligible:false,release_authorized:false});
       verdict.sha256=sha(verdict.content);
       source.materials[1]!.sha256=verdict.sha256;
@@ -245,6 +247,7 @@ for(const scenario of ["complete","unknown","budget","native-closure","saas-r6-c
       request_id:repairRecheckDiagnosticRequestId(parent.review_request!.request_id,source.permit_id)};
     source.original_bundle_digest=digest(parent);
     const calls:string[]=[];
+    const tasks=new Map([[source.review_run_id,bundle]]);
     const runtime=new Runtime({databaseUrl:databaseUrl!,registeredProject:project.profile,plannerPrompt:"fixture",
       model:{name:"unused",endpoint:"http://127.0.0.1:9",digest:sha("unused"),timeoutMs:1000,maxOutputTokens:128},
       repairRecheckIntake:"BOUND_ORIGINALS_V1",...(native?{repairRecheckClosure:"SCOPED_NATIVE_QA_V1" as const}:{}),
@@ -252,7 +255,7 @@ for(const scenario of ["complete","unknown","budget","native-closure","saas-r6-c
         async read(request){
           calls.push(request.operation_id);
           if(scenario==="unknown")throw new Error("FIXTURE_SOCKET_CLOSED");
-          const material=bundle.materials.find(m=>m.material_ref===request.material_ref)!;
+          const material=tasks.get(request.run_id)!.materials.find(m=>m.material_ref===request.material_ref)!;
           const fragment=material.content.split("\n").slice(request.start_line-1,request.end_line).join("\n");
           return {...request,content:fragment,segment_sha256:sha(fragment)};
         }}});
@@ -297,21 +300,58 @@ for(const scenario of ["complete","unknown","budget","native-closure","saas-r6-c
       assert.deepEqual(allowedReviewActions(bundle,state as unknown as RunState),["STOP"]);
     }
     if(native){
-      const command={command_id:String(state.next_command_id),based_on_decision_revision:Number(state.decision_basis_revision)};
-      const [result,replayed]=await Promise.all([runtime.decide(ids[1]!,command),runtime.decide(ids[1]!,command)]);
+      let target=source,snapshot=state;
+      if(followUp) {
+        // 夹具只模拟 C1 模型停止。当前 C2 的约束、原件登记和关闭由真实 Runtime 执行。
+        await runtime.store.pool.query("UPDATE verify_runtime.runs SET state=state || $2 WHERE id=$1",[ids[1],{status:"STOPPED"}]);
+        const next=structuredClone(bundle),c2=next.repair_recheck_source,evidence=sha("C2 native originals");
+        Object.assign(c2,{schema_version:7,review_run_id:randomUUID(),permit_id:randomUUID(),experiment_run_id:randomUUID(),
+          subject_digest:sha("C2 sealed ticket"),evidence_digest:evidence,repair_input:source.candidate,
+          candidate:{commit:"d".repeat(40),tree:source.baseline.tree},follow_up:{review_run_id:source.review_run_id,
+            bundle_digest:digest(bundle),permit_id:source.permit_id,subject_digest:source.subject_digest,
+            evidence_digest:source.evidence_digest,previous_repair_input:source.repair_input}});
+        next.candidate_sha=c2.candidate.commit;
+        next.product_binding!.candidate=c2.candidate;
+        next.review_request={...next.review_request!,predecessor_run_id:source.review_run_id,revision:4,
+          candidate:{...next.review_request!.candidate,commit:c2.candidate.commit}};
+        for(const material of next.materials) {
+          const suffix=material.material_ref.split(":").at(-1);
+          material.material_ref=`repair-recheck:${evidence}:${suffix}`;
+          material.git_commit=c2.candidate.commit;
+          material.provenance={candidate_sha:c2.candidate.commit,experiment_run_id:c2.experiment_run_id,permit_id:c2.permit_id,evidence_digest:evidence};
+          if(suffix==="verdict")material.content=JSON.stringify({verdict:nativeVerdict,authority:saasR6RecheckVerdict.authority,
+            coverage:[],final_eligible:false,release_authorized:false});
+          material.sha256=sha(material.content);
+        }
+        c2.materials=next.materials.map(({material_ref,sha256})=>({material_ref,sha256}));
+        ids.push(c2.review_run_id);
+        const limits={model_calls:2,reads:4,no_progress:2,plan_repairs:0};
+        const altered=structuredClone(next);
+        altered.repair_recheck_source.follow_up!.evidence_digest=sha("another C1");
+        await assert.rejects(runtime.acceptRun(altered,token,limits,c2.review_run_id,project.freezeTask(altered,repository)),
+          /REPAIR_RECHECK_FOLLOWUP_PREDECESSOR_CHANGED/);
+        tasks.set(c2.review_run_id,next);
+        await runtime.acceptRun(next,token,limits,c2.review_run_id,project.freezeTask(next,repository));
+        assert.equal((await runtime.intakeRepairRecheckOriginals(c2.review_run_id)).status,"INTAKE_ORIGINALS_COMPLETE");
+        target=c2;
+        snapshot=await runtime.reconcileProjection(c2.review_run_id);
+      }
+      const closureRun=target.review_run_id;
+      const command={command_id:String(snapshot.next_command_id),based_on_decision_revision:Number(snapshot.decision_basis_revision)};
+      const [result,replayed]=await Promise.all([runtime.decide(closureRun,command),runtime.decide(closureRun,command)]);
       assert.deepEqual(result,replayed);
       assert.equal(result.status,"SCOPED_RECHECK_RECORDED");
-      assert.equal((result.closure as Json).evidence_digest,source.evidence_digest);
-      assert.equal((result.closure as Json).candidate_sha,source.candidate.commit);
+      assert.equal((result.closure as Json).evidence_digest,target.evidence_digest);
+      assert.equal((result.closure as Json).candidate_sha,target.candidate.commit);
       assert.equal((result.closure as Json).business_verdict,nativeVerdict);
-      const stopped=await runtime.reconcileProjection(ids[1]!);
+      const stopped=await runtime.reconcileProjection(closureRun);
       assert.equal(stopped.status,"STOPPED");
       assert.equal(stopped.model_calls_used,0);
       assert.deepEqual(stopped.model_calls,[]);
       assert.deepEqual(stopped.current_candidate_coverage,[]);
       assert.equal((stopped.final_eligibility as Json).eligible,false);
-      const events=await runtime.store.pool.query("SELECT 1 FROM verify_runtime.events WHERE run_id=$1 AND kind='SCOPED_NATIVE_QA_RECHECK_RECORDED'",[ids[1]]);
+      const events=await runtime.store.pool.query("SELECT 1 FROM verify_runtime.events WHERE run_id=$1 AND kind='SCOPED_NATIVE_QA_RECHECK_RECORDED'",[closureRun]);
       assert.equal(events.rowCount,1);
-      await assert.rejects(runtime.decide(ids[1]!,{...command,based_on_decision_revision:command.based_on_decision_revision+1}),/COMMAND_ID_CONFLICT/);
+      await assert.rejects(runtime.decide(closureRun,{...command,based_on_decision_revision:command.based_on_decision_revision+1}),/COMMAND_ID_CONFLICT/);
     }
   });

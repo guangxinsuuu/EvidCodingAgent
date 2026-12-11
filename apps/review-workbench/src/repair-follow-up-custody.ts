@@ -1,12 +1,17 @@
 import pg from "pg";
+import path from "node:path";
 import {pathToFileURL} from "node:url";
-import {digest,type Json} from "@egap/verify-runtime/review-inputs";
+import {digest,saasR6RecheckVerdict,type Json} from "@egap/verify-runtime/review-inputs";
 import {assertLocalDatabase} from "./config.js";
 import {readPhasePrivateFile} from "./phase-result-mcp.js";
 import {assertRepairProvider,localRepairReservation,repairApprovalId,type RepairReviewObject,
   validateRepairDispatchReceipt} from "./repair-approvals.js";
+import {readSealedRepairCandidate} from "./repair-candidate.js";
+import {retainedRepairObligation} from "./repair-recheck.js";
 
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const r6SourcePath="src/genai_support/integrations/persistence.py";
+export const saasFollowUpTicket="LOCAL_LIVE_CODEX_SAAS_R6_FOLLOW_UP";
 function requireThat(ok:unknown,code:string):asserts ok {if(!ok)throw new Error(code);}
 
 /**
@@ -16,8 +21,8 @@ function requireThat(ok:unknown,code:string):asserts ok {if(!ok)throw new Error(
  */
 export async function verifyFollowUpCustody(filename:string) {
   const ticket=JSON.parse((await readPhasePrivateFile(filename,65536)).toString("utf8"));
-  const subject=ticket?.subject;
-  requireThat(ticket?.classification==="LOCAL_LIVE_CODEX_CALIBRATION_FOLLOW_UP"&&subject?.schema_version===2&&
+  const subject=ticket?.subject,saas=ticket?.classification===saasFollowUpTicket;
+  requireThat((saas||ticket?.classification==="LOCAL_LIVE_CODEX_CALIBRATION_FOLLOW_UP")&&subject?.schema_version===2&&
     typeof ticket.workbench_dsn_file==="string"&&ticket.subject_digest===digest(subject)&&
     typeof subject.reviewed_object_digest==="string"&&repairApprovalId.test(subject.reviewed_object_digest)&&
     typeof subject.attempt_id==="string"&&uuid.test(subject.attempt_id)&&
@@ -58,12 +63,34 @@ export async function verifyFollowUpCustody(filename:string) {
       digest(brief.source.candidate)===digest(source?.repair_input??null)&&Array.isArray(source.changed_paths)&&
       source.changed_paths.length&&source.changed_paths.every((changed:unknown)=>typeof changed==="string"&&review.allowed_paths.includes(changed)),
       "REPAIR_FOLLOWUP_CUSTODY_SCOPE_CONFLICT");
+    if(saas) {
+      const {recurrence,previous_repair_input}=followUp;
+      // 源码审批对应 C1 的特定失败。不能把原 C0 批准、其他 C1 实验或校准协议升级为 C2 授权。
+      requireThat(brief.source.product_id==="evid-support"&&brief.finding.requirement_ref==="R6"&&
+        brief.recheck.source_result_protocol==="saas-reevaluation-admission-v1"&&recurrence.verdict===saasR6RecheckVerdict.needsReview&&
+        followUp.model_reconciliation_required===false&&subject.kind==="LOCAL_REPAIR_RECHECK_SOURCE"&&subject.provider_mode==="live"&&
+        digest(retainedRepairObligation(brief))===digest(subject.retained_obligation??null)&&
+        digest(source.changed_paths)===digest([r6SourcePath])&&digest(review.allowed_paths)===digest([r6SourcePath])&&
+        ticket.prior_recheck_permit_id===recurrence.permit_id&&
+        [ticket.prior_recheck_ticket_file,ticket.prior_recheck_result_config_file,ticket.prior_recheck_worker_config_file]
+          .every(value=>typeof value==="string"&&path.isAbsolute(value))&&
+        digest(subject.prior_recheck)===digest({review_bundle_digest:brief.review_bundle_digest,
+          follow_up_brief_digest:followUp.brief_digest,evidence_digest:recurrence.evidence_digest,subject_digest:recurrence.subject_digest,
+          permit_id:recurrence.permit_id,experiment_run_id:recurrence.experiment_run_id,previous_repair_input}),
+        "REPAIR_FOLLOWUP_CUSTODY_SCOPE_CONFLICT");
+    }
     validateRepairDispatchReceipt(receipt);
     assertRepairProvider(review,receipt.provider);
     const proposal=receipt.result;
     requireThat(receipt.provider.execution_mode==="live"&&proposal.status==="CANDIDATE_PROPOSED"&&
       proposal.candidate_commit===source.candidate?.commit&&proposal.candidate_tree===source.candidate?.tree&&
       proposal.candidate_digest===source.candidate_digest,"REPAIR_FOLLOWUP_CUSTODY_CANDIDATE_CONFLICT");
+    if(saas) {
+      const {manifest}=await readSealedRepairCandidate(path.dirname(filename),proposal,{attempt_id:subject.attempt_id,
+        dispatch_id:subject.dispatch_id,reviewed_object_digest:subject.reviewed_object_digest});
+      requireThat(Array.isArray(manifest.changed)&&manifest.changed.length===1&&manifest.changed[0]?.path===r6SourcePath,
+        "REPAIR_FOLLOWUP_CUSTODY_CANDIDATE_CONFLICT");
+    }
     return {status:"REPAIR_FOLLOWUP_CUSTODY_VERIFIED",subject_digest:ticket.subject_digest,release_authorized:false};
   } finally { await client.end(); }
 }

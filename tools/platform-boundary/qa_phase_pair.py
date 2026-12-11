@@ -14,7 +14,7 @@ from native_platform_diagnosis import diagnose_native_platform
 from phase_action_settlement import settle_action
 from phase_review import SIDES
 from qa_approved_phase import ApprovedPhaseInstallation
-from saas_r6_repair_recheck import SaasAdmissionRepairRecheck
+from saas_r6_followup_recheck import open_r6_recheck
 from saas_transition_witness import read_paired_originals
 
 
@@ -96,12 +96,12 @@ def main():
     settings = {"check_resources": not reading and args.permit_id is None,
                 "permit_reader_dsn_file": args.permit_reader_dsn_file}
     if settling:
-        controller_type = SaasAdmissionRepairRecheck if recheck else ApprovedPhaseInstallation
+        controller_type = open_r6_recheck if recheck else ApprovedPhaseInstallation
         controller = controller_type(args.config.absolute(), check_resources=False)
         result = settle_action(controller, args.permit_id, args.action_id)
     elif recheck:
-        controller = SaasAdmissionRepairRecheck(args.config.absolute(), **settings,
-                                                 original_permit_reader_dsn_file=args.original_permit_reader_dsn_file)
+        controller = open_r6_recheck(args.config.absolute(), **settings,
+                                     original_permit_reader_dsn_file=args.original_permit_reader_dsn_file)
         result = controller.results(args.permit_id) if reading else run_approved_pair(controller, args.permit_id)
     else:
         def readback(permit_id):

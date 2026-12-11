@@ -37,15 +37,19 @@ def read_source_sha(repo, candidate):
     return sha256(content).hexdigest()
 
 
-def read_followup_source(filename, permit_id):
-    """同一独立 QA 摘要、已关闭许可和 C1 Git 文件共同限定新提案。"""
+def open_prior_recheck(filename):
+    """源入口只接受 C1 的只读安装，不借用原业务写连接。"""
     config = json.loads(read_private(filename, limit=16384))
     require(isinstance(config, dict) and set(config) == FIELDS and config["schema_version"] == 1 and
             all(isinstance(config[key], str) and Path(config[key]).is_absolute() for key in FIELDS - {"schema_version"}),
             "SAAS_R6_FOLLOWUP_CONFIG_INVALID")
-    trial = SaasAdmissionRepairRecheck(Path(config["recheck_config_file"]), check_resources=False,
+    return SaasAdmissionRepairRecheck(Path(config["recheck_config_file"]), check_resources=False,
                                       permit_reader_dsn_file=Path(config["permit_reader_dsn_file"]),
                                       original_permit_reader_dsn_file=Path(config["original_permit_reader_dsn_file"]))
+
+
+def prove_closed_counterexample(trial, permit_id):
+    """同一独立 QA 摘要、已关闭许可和 C1 Git 文件共同限定新提案和 C2 准入。"""
     snapshot = trial.store.snapshot(permit_id)
     # 回流读取允许观察在途操作。第二次修复只允许从已收尾、原 QA 可完整重建的实验发起。
     require(snapshot["permit"]["status"] == "REVOKED" and snapshot["actions"] and
@@ -72,7 +76,7 @@ if __name__ == "__main__":
     parser.add_argument("--permit-id", type=UUID, required=True)
     args = parser.parse_args()
     try:
-        print(json.dumps(read_followup_source(args.config, args.permit_id), allow_nan=False))
+        print(json.dumps(prove_closed_counterexample(open_prior_recheck(args.config), args.permit_id), allow_nan=False))
     except Exception:
         print('{"status":"SAAS_R6_FOLLOWUP_SOURCE_UNAVAILABLE"}')
         raise SystemExit(2) from None

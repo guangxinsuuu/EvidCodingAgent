@@ -4,7 +4,7 @@ import {realpath} from "node:fs/promises";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
 import {promisify} from "node:util";
-import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,isRepairRecheckDiagnostic,isSaasRepairRecheck,
+import {mlInvalidImageRecheckVerdict,saasR6RecheckVerdict,isRepairRecheckDiagnostic,isSaasRepairRecheck,isSaasRepairRecheckResult,
   type RepairRecheckProtocol} from "@egap/verify-runtime/review-inputs";
 import {createBoundedReadMcpServer,McpArchiveReader,type ArchiveRead,type ArchiveReadResult,type BoundedReadRegistry} from "./evidence-mcp.js";
 import {readPhasePrivateFile} from "./phase-result-mcp.js";
@@ -28,7 +28,7 @@ export interface RepairRecheckEvidenceBinding {
   permit_id:string;
   subject_digest:string;
   evidence_digest:string;
-  /** v1 脚本校准，v2 租约诊断，v3 租约 QA，v4 坏图 QA，v5 客服 QA，v6 客服诊断。 */
+  /** v1 脚本校准，v2 租约诊断，v3 租约 QA，v4 坏图 QA，v5 客服 QA，v6 客服诊断，v7 客服后续 QA。 */
   protocol:RepairRecheckProtocol;
   baseline:CommitIdentity;
   repair_input:CommitIdentity;
@@ -45,7 +45,7 @@ export interface RepairRecheckOriginalPort {
 export class LocalRepairRecheckOriginalPort implements RepairRecheckOriginalPort {
   constructor(private readonly ticketFile:string,private readonly protocol:RepairRecheckProtocol,private readonly runnerDigest?:string,
     private readonly saasResultConfig?:string) {
-    requireThat(path.isAbsolute(ticketFile)&&[1,2,3,4,5,6].includes(protocol)&&
+    requireThat(path.isAbsolute(ticketFile)&&[1,2,3,4,5,6,7].includes(protocol)&&
       (protocol===1?typeof runnerDigest==="string"&&hash.test(runnerDigest):runnerDigest===undefined)&&
       (isSaasRepairRecheck(protocol)?typeof saasResultConfig==="string"&&path.isAbsolute(saasResultConfig):saasResultConfig===undefined),
       "REPAIR_RECHECK_INSTALLATION_INVALID");
@@ -254,7 +254,7 @@ export class RegisteredRepairRecheckEvidence implements BoundedReadRegistry {
 }
 
 function completedQaParts(evidence:Json,binding:Readonly<RepairRecheckEvidenceBinding>):MaterialPart[] {
-  const live=binding.protocol>=3,invalidImage=binding.protocol===4,saas=binding.protocol===5;
+  const live=binding.protocol>=3,invalidImage=binding.protocol===4,saas=isSaasRepairRecheckResult(binding.protocol);
   const authority=saas?saasR6RecheckVerdict.authority:invalidImage?mlInvalidImageRecheckVerdict.authority:
     live?"ORIGINAL_COMPLETIONS_FROM_LOCAL_CODEX_REPAIR_CALIBRATION":"ORIGINAL_COMPLETIONS_FROM_LOCAL_SCRIPTED_REPAIR_CALIBRATION";
   const outcomes=saas?[saasR6RecheckVerdict.preserved,saasR6RecheckVerdict.needsReview]:invalidImage?mlInvalidImageRecheckVerdict.outcomes:
@@ -282,7 +282,7 @@ function completedQaParts(evidence:Json,binding:Readonly<RepairRecheckEvidenceBi
     ["verdict","独立 QA 的限定结论",{verdict:evidence.verdict,authority:evidence.authority,coverage:[],
       final_eligible:false,release_authorized:false}],
     ["baseline-qa","基线原始观察与 QA",evidence.independent_qa.baseline],
-    ["candidate-qa","C1 原始观察与 QA",evidence.independent_qa.candidate],
+    ["candidate-qa",binding.protocol===7?"C2 原始观察与 QA":"C1 原始观察与 QA",evidence.independent_qa.candidate],
   ];
 }
 

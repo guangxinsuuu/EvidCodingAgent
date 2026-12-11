@@ -12,7 +12,7 @@ from uuid import UUID
 
 from phase_evidence import canonical, digest, read_private, require
 from saas_r6_recheck_diagnostic import execution_status
-from saas_r6_repair_recheck import SCOPE_PATH, SIDES, SaasAdmissionRepairRecheck
+from saas_r6_repair_recheck import SCOPE_PATH, SIDES
 
 
 FIELDS = {"schema_version", "recheck_config_file", "permit_reader_dsn_file", "original_permit_reader_dsn_file"}
@@ -69,13 +69,16 @@ def project_originals(result, subject, repo):
 
 def read_originals(filename, permit_id, *, diagnostic=False):
     """受信配置指定原反例和本次复验的读取身份，分别重验两个许可。"""
+    # 后续准入也复用本模块的 QA 摘要。先定义原件投影，再装入两个执行协议的选择器。
+    from saas_r6_followup_recheck import open_r6_recheck
+
     config = json.loads(read_private(filename, limit=16384))
     require(isinstance(config, dict) and set(config) == FIELDS and config["schema_version"] == 1 and
             all(isinstance(config[key], str) and Path(config[key]).is_absolute() for key in FIELDS - {"schema_version"}),
             "SAAS_R6_RECHECK_RESULT_CONFIG_INVALID")
-    trial = SaasAdmissionRepairRecheck(Path(config["recheck_config_file"]), check_resources=False,
-                                      permit_reader_dsn_file=Path(config["permit_reader_dsn_file"]),
-                                      original_permit_reader_dsn_file=Path(config["original_permit_reader_dsn_file"]))
+    trial = open_r6_recheck(Path(config["recheck_config_file"]), check_resources=False,
+                           permit_reader_dsn_file=Path(config["permit_reader_dsn_file"]),
+                           original_permit_reader_dsn_file=Path(config["original_permit_reader_dsn_file"]))
     repo = json.loads(trial.ticket_bytes)["verified_git_repository"]
     if diagnostic:
         execution = execution_status(trial, permit_id)
