@@ -350,11 +350,64 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
         pull_request: randomInt(1000, 2 ** 31 - 1), source_repository_id: profile.repo, state: "open", draft,
         candidate_sha: candidate, target_sha: target, target_ref: "refs/heads/main" }, baseline, () => fetchCount - callsBefore, true);
     });
+    if (profile.product === "evid-support") await t.test("登记的 PR 能规划重评后重放，原受理义务仍待核对", async t => {
+      const install = String(randomInt(1000, 2 ** 31 - 1));
+      const installed = new ProjectReviewAdmission({ ...admission.profile, repository: { kind: "GITHUB_PULL_REQUEST",
+        installation_id: install, repository_id: profile.repo, repository_url: url, allowed_target_refs: ["refs/heads/main"] } });
+      // 新工况只改变原键查询的返回关系，生成真正独立的基线/候选 Git 对象。
+      git(repository, "switch", "--quiet", "--detach", baseline);
+      const oldOperation = `class IntegrationStore:
+    def operation(self, key):
+        with self.connect() as conn:
+            row = conn.execute('SELECT job_id FROM operation_keys WHERE key=%s', (key,)).fetchone()
+            return dict(row) if row else None
+`;
+      await writeFile(sourceFile, oldOperation);
+      const replayBase = commit("Keep the job recorded for an operation key");
+      const replayTarget = target;
+      await writeFile(sourceFile, oldOperation.replace("            return dict(row) if row else None", `            if row:
+                current = conn.execute('SELECT latest.job_id FROM support_jobs original JOIN support_jobs latest ON latest.ticket_id = original.ticket_id WHERE original.job_id=%s ORDER BY latest.ticket_revision DESC LIMIT 1', (row['job_id'],)).fetchone()
+                if current:
+                    row['job_id'] = current['job_id']
+            return dict(row) if row else None`));
+      const replayCandidate = commit("Read latest assessment when replaying an operation");
+      let assemblies = 0;
+      const launch: ReviewAssemblyOptions = { ...options, admission: installed, source: { repositoryUrl: url,
+        async fetchCommits(path, commits) {
+          assemblies++;
+          git(path, "-c", "protocol.file.allow=always", "fetch", "--quiet", "--no-tags", repository, ...commits);
+        } }, phasePlanning: true, request: { ...options.request,
+        requirements: [{ id: "R6", kind: "PRESERVE", statement: "The original key continues to return its original Job after J2.",
+          material_ref: "rule:R6", authority: "LOCAL_CALIBRATION", status: "CONFIRMED_LOCAL", owner_ref: "test-owner" }] } };
+      const defaultApp = new GitHubReleaseAssembler(launch);
+      const offApp = new GitHubReleaseAssembler({ ...launch, postReevaluationPlanning: false });
+      const replayApp = new GitHubReleaseAssembler({ ...launch, postReevaluationPlanning: true });
+      assert.deepEqual(defaultApp.scope, offApp.scope);
+      assert.notEqual(defaultApp.scope.profile_sha256, replayApp.scope.profile_sha256);
+      assert.throws(() => new GitHubReleaseAssembler({ ...launch, phasePlanning: false, postReevaluationPlanning: true }),
+        /GITHUB_ASSEMBLY_PROJECT_INVALID/);
+      const snapshot: GitHubPullRequestSnapshot = { installation_id: install, repository_id: profile.repo,
+        pull_request: randomInt(1000, 2 ** 31 - 1), source_repository_id: profile.repo, state: "open", draft: false,
+        candidate_sha: replayCandidate, target_sha: replayBase, target_ref: "refs/heads/main" };
+      for (const [instance, enabled] of [[defaultApp, false], [replayApp, true]] as const) {
+        const inputs = await instance.prepare({ snapshot, revision: 1, ...instance.scope }, null);
+        const replay = inputs.bundle.planning_contracts?.find(row => row.capability_ref === "experiment.post_reevaluation_replay");
+        assert.equal(Boolean(replay), enabled);
+        if (replay) assert.equal(replay.dispatch_enabled, false);
+        assert.equal(inputs.task.comparison.baseline.commit, replayBase);
+        assert.equal(inputs.task.comparison.candidate.commit, replayCandidate);
+      }
+      await t.test("签名 PR → Graph 选择 R6 重放 → QA 读取与人员交接", { skip: !databaseUrl || !graphPython }, async () => {
+        const before = assemblies;
+        await runLocalReview(replayApp, installed, snapshot, replayTarget, () => assemblies - before, "post-replay");
+      });
+    });
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
 async function runLocalReview(assembler: GitHubReleaseAssembler, admission: ProjectReviewAdmission,
-  original: GitHubPullRequestSnapshot, newTarget: string, assemblies: () => number, planPhase = false): Promise<void> {
+  original: GitHubPullRequestSnapshot, newTarget: string, assemblies: () => number,
+  planPhase: boolean | "post-replay" = false): Promise<void> {
   const inbox = new GitHubInbox(databaseUrl!);
   const reviews = new GitHubReviewStore(inbox);
   const publications = new GitHubPublicationStore(inbox);
@@ -377,7 +430,7 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
     const wire = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     const context = JSON.parse(wire.messages[1].content).context_view as Json;
     const phaseStep=modelRequests+(prerequisitePolicy&&modelRequests>=3 ? 1 : 0);
-    const action = planPhase ? phaseDecision(context, phaseStep) : { action_kind: "STOP", payload: { reason: "The release request has no approved verification requirements." },
+    const action = planPhase ? phaseDecision(context, phaseStep, planPhase === "post-replay") : { action_kind: "STOP", payload: { reason: "The release request has no approved verification requirements." },
       expected_information: "Record the missing requirements for a person to review.", rationale: "No rule was supplied.",
       hypothesis_refs: [], hypothesis_updates: [], requirement_refs: [], evidence_refs: [], decision_frame: {
         unresolved_questions: [{ id: "q:scope", question: "Which requirement should the change preserve?",
@@ -509,6 +562,24 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
 
     const preview = (reader = github, reviewScope = assembler.scope) =>
       previewCurrentPhasePlan(inbox, reader, admission, reviewScope, original.pull_request);
+    if (planPhase === "post-replay") {
+      const result = await readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, original.pull_request);
+      const phase = result.summary;
+      assert.equal(phase.review_run_id, first.run_id);
+      assert.equal(phase.observation_field, "original_job_reused");
+      assert.equal(phase.main_case, "after_reevaluation");
+      assert.equal(phase.control_case, "before_reevaluation");
+      assert.equal(phase.execution_authorized, false);
+      assert.equal(phase.business_verification, "NOT_RUN");
+      assert.ok((result.draft.binding.scope.sibling_obligations_without_a_plan as Json[])
+        .some(row => row.obligation_ref === "R6:NEW_FACTS_NEW_ASSESSMENT"));
+      await exerciseWorkbenchQA(inbox, phase, admission.profile,
+        async () => (await readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, original.pull_request)).draft,
+        moved => { snapshot = moved ? { ...original, target_sha: newTarget } : original; });
+      assert.equal(modelRequests, plannedCalls);
+      assert.equal(postCount, 1);
+      return;
+    }
     if (planPhase) {
       if(original.draft) {
         await assert.rejects(preview(),/GITHUB_PHASE_PREVIEW_SNAPSHOT_MISMATCH/);
@@ -886,7 +957,7 @@ async function exerciseWorkbenchQA(inbox: GitHubInbox, phase: Awaited<ReturnType
 }
 
 /** 固定 Provider 只推动原生 Graph 协议。没有在测试中直接写入已接受计划或当前候选结论。 */
-function phaseDecision(context: Json, call: number): Json {
+function phaseDecision(context: Json, call: number, postReplay = false): Json {
   const materials = context.material_index as Json[];
   const diff = materials.find(row => row.kind === "UNTRUSTED_DIFF")!.material_ref;
   const base = { requirement_refs: ["R6"], hypothesis_refs: ["H:usage"], evidence_refs: call > 2 ? [diff, "rule:R6"] : [diff],
@@ -896,8 +967,11 @@ function phaseDecision(context: Json, call: number): Json {
         evidence_refs: [diff] }], selected_question_id: "q:usage", outcome_branches: [
       { observation: "Rule and input are compatible", implication: "Draft a discriminating plan.", next_action: "PLAN_DRAFT" },
       { observation: "Preconditions remain unavailable", implication: "Retain that gap.", next_action: "STOP" }] } };
-  if (call === 1) return { ...base, action_kind: "UPDATE_DIRECTION", payload: { focus: "Review job admission around usage changes." },
-    hypothesis_refs: [], hypothesis_updates: [{ id: "H:usage", statement: "The revised comparison could change whether new work gets a new job.",
+  if (call === 1) return { ...base, action_kind: "UPDATE_DIRECTION", payload: { focus: postReplay ?
+    "Verify which Job the original operation key resolves to after J2." : "Review job admission around usage changes." },
+    hypothesis_refs: [], hypothesis_updates: [{ id: "H:usage", statement: postReplay ?
+      "The modified lookup can return J2 to the original request after a separate reassessment." :
+      "The revised comparison could change whether new work gets a new job.",
       status: "OPEN", evidence_refs: [diff] }] };
   if (call === 2 || call === 3) {
     const material = materials.find(row => row.kind === (call === 2 ? "REGISTERED_RULE_EXCERPT" : "STATIC_SOURCE_STRUCTURE"))!;
@@ -907,19 +981,25 @@ function phaseDecision(context: Json, call: number): Json {
     return { ...base, action_kind: "READ", payload: { window_ref: window.window_ref } };
   }
   const { requirement_refs: _requirements, hypothesis_refs: _hypotheses, hypothesis_updates: _updates, ...selectedBase } = base;
+  const capability = postReplay ? "experiment.post_reevaluation_replay" : "experiment.usage_reassessment";
   if (call === 4) return { ...selectedBase, action_kind: "SELECT_CAPABILITY", payload: { selection: {
-    capability_ref: "experiment.usage_reassessment", requirement_ref: "R6", hypothesis_ref: "H:usage", diff_ref: diff,
-    changed_fields: ["usage"], observation_field: "new_job_created",
+    capability_ref: capability, requirement_ref: "R6", hypothesis_ref: "H:usage", diff_ref: diff,
+    ...(postReplay ? { changed_fields: ["job_id"], observation_field: "original_job_reused", after_stage_ref: "observe.j2" } :
+      { changed_fields: ["usage"], observation_field: "new_job_created" }),
     reachability_reason: "Run both usage fixtures through the phase workflow and measure the job assigned after reevaluation.",
     discrimination_reason: "Contrast a late receipt with a post-claim event and compare exact B/C job observations." } } };
   if (call === 5) {
-    const phase = (context.planning_contracts as Json[]).find(row => row.capability_ref === "experiment.usage_reassessment")!;
+    const phase = (context.planning_contracts as Json[]).find(row => row.capability_ref === capability)!;
     return { ...selectedBase, action_kind: "PLAN_DRAFT", payload: { draft: {
       objective: "Distinguish new Job admission under both usage sequences.", plan_semantics_version: 2,
-      inputs: [{ name: "case", value: "post_claim_usage" }], control_inputs: [{ name: "case", value: "late_usage" }],
+      inputs: [postReplay ? { name: "replay_phase", value: "after_reevaluation" } : { name: "case", value: "post_claim_usage" }],
+      control_inputs: [postReplay ? { name: "replay_phase", value: "before_reevaluation" } : { name: "case", value: "late_usage" }],
       phase_stages: phase.stages, operator: "EQUALS", expected_value: "true", expected_baseline: "true", expected_candidate: "false",
       forecast_relation: "DIFFERENT", control_relation: "SAME", control_reason: "Both event variants have new sealed facts before reassessment.",
-      change_reason: "Compare the effect of the updated usage check on the explicitly requested new Job." } } };
+      change_reason: "Compare the effect of the updated usage check on the explicitly requested new Job.",
+      ...(postReplay ? { objective: "Use the exact original key on both sides of the J2 transition.",
+        control_relation: "DIFFERENT", control_reason: "Before J2 the latest and original Job are the same.",
+        change_reason: "After J2 only the candidate can replace the original stored Job." } : {}) } } };
   }
   const draft = (context.review_cycle as Json).draft as Json;
   return { ...selectedBase, requirement_refs: ["R6"], hypothesis_refs: ["H:usage"], action_kind: "ACCEPT_PLAN",

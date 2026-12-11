@@ -27,6 +27,7 @@ export interface ReviewAssemblyOptions {
   readonly admission: ProjectReviewAdmission;
   readonly request: ReviewRequestTemplate;
   readonly phasePlanning: boolean;
+  readonly postReevaluationPlanning?: boolean;
   readonly allowDraftAdvisory?: boolean;
   readonly planningPrerequisiteReads?: RuntimeConfig["planningPrerequisiteReads"];
   readonly python: string;
@@ -53,10 +54,12 @@ export class GitHubReleaseAssembler {
   get planningPrerequisiteReads() { return this.options.planningPrerequisiteReads; }
 
   constructor(private readonly options: ReviewAssemblyOptions) {
-    const { source, admission, request, phasePlanning, installedPlatformCommit, allowDraftAdvisory, planningPrerequisiteReads } = options;
+    const { source, admission, request, phasePlanning, postReevaluationPlanning, installedPlatformCommit, allowDraftAdvisory, planningPrerequisiteReads } = options;
     const repository = admission.profile.repository;
     if (repository.kind !== "GITHUB_PULL_REQUEST" || request.goal.trim() !== request.goal ||
         allowDraftAdvisory !== undefined && typeof allowDraftAdvisory !== "boolean" ||
+        postReevaluationPlanning !== undefined && typeof postReevaluationPlanning !== "boolean" ||
+        postReevaluationPlanning === true && (!repository.repository_url || admission.profile.product_id !== "evid-support" || !phasePlanning) ||
         planningPrerequisiteReads !== undefined && planningPrerequisiteReads !== "SINGLE_WINDOW_V1" ||
         repository.repository_url !== undefined && repository.repository_url !== source.repositoryUrl ||
         installedPlatformCommit !== undefined && (!repository.repository_url || !/^[a-f0-9]{40}$/.test(installedPlatformCommit) ||
@@ -76,6 +79,7 @@ export class GitHubReleaseAssembler {
     this.scope = Object.freeze({ scope_sha256: admission.scopeDigest, target_refs: repository.allowed_target_refs, ...draftPolicy,
       profile_sha256: digest({ profile: admission.profileDigest, request: this.#template, phasePlanning,
         ...draftPolicy,
+        ...(postReevaluationPlanning ? { post_reevaluation_planning: true } : {}),
         ...(planningPrerequisiteReads ? { planning_prerequisite_reads: planningPrerequisiteReads } : {}),
         ...(installedPlatformCommit ? { installed_platform_commit: installedPlatformCommit } : {}),
         ...(this.#changeIntents ? { change_intents: this.#changeIntents.catalogDigest } : {}) }) });
@@ -84,7 +88,7 @@ export class GitHubReleaseAssembler {
   /** 同仓库 Draft 只按显式咨询设置或原生证据预览装配；QA 准入另查 PR 就绪状态。 */
   async prepare(review: Pick<RegisteredPullRequestReview,"revision"|"scope_sha256"|"profile_sha256"|"snapshot">,
     predecessorRunId: string | null, purpose?: "GITHUB_NATIVE_EVIDENCE_PREVIEW"): Promise<FrozenReviewInputs> {
-    const { source, admission, phasePlanning, python, scratchDirectory, installedPlatformCommit } = this.options;
+    const { source, admission, phasePlanning, postReevaluationPlanning, python, scratchDirectory, installedPlatformCommit } = this.options;
     const registered = admission.profile.repository;
     const { snapshot } = review;
     if (registered.kind !== "GITHUB_PULL_REQUEST" || review.scope_sha256 !== this.scope.scope_sha256 ||
@@ -120,8 +124,10 @@ export class GitHubReleaseAssembler {
       // 从内容选择 pack 或更换来源。兼容旧配置只使用产品登记的静态 URL。
       const githubBinding=registered.repository_url ? {repository_url:registered.repository_url,
         installation_id:registered.installation_id,repository_id:registered.repository_id} : undefined;
+      // 项目选择是否登记重放能力，当前 PR 的 R6 要求决定这次任务是否需要它。
+      const replayPlanning = postReevaluationPlanning === true && request.requirements.some(row => row.id === "R6");
       await assembleBundle(python, requestFile, bundleFile, gitDirectory, admission.profile.product_id,
-        admission.profile.business_pack.knowledge, phasePlanning, githubBinding, installedPlatformCommit);
+        admission.profile.business_pack.knowledge, { phasePlanning, replayPlanning }, githubBinding, installedPlatformCommit);
       if ((await stat(bundleFile)).size > 2 * 1024 * 1024) throw new GitHubAppError("GITHUB_BUNDLE_TOO_LARGE", 409);
       const bundle = validateBundle(JSON.parse(await readFile(bundleFile, "utf8")), purpose);
       if (bundle.baseline_sha !== baseline || bundle.candidate_sha !== snapshot.candidate_sha ||
@@ -156,7 +162,7 @@ export async function previewPullRequest(assembler:GitHubReleaseAssembler,github
 }
 
 async function assembleBundle(python: string, requestFile: string, bundleFile: string, sourceDirectory: string,
-  productId: string, knowledge: { revision: string; sha256: string }, phasePlanning: boolean,
+  productId: string, knowledge: { revision: string; sha256: string }, planning: { phasePlanning: boolean; replayPlanning: boolean },
   githubBinding?: GitHubRepositoryBinding, installedPlatformCommit?: string): Promise<void> {
   try {
     // 子进程用已冻结的知识包摘要核对安装文件。旧目录 commit 仍是来源标识，
@@ -167,7 +173,8 @@ async function assembleBundle(python: string, requestFile: string, bundleFile: s
       "--input-provenance", "REGISTERED_EXTERNAL_PRODUCT",
       ...(githubBinding ? ["--github-repository",JSON.stringify(githubBinding)] : []),
       ...(installedPlatformCommit ? ["--installed-platform-commit", installedPlatformCommit] : []),
-      ...(phasePlanning ? ["--phase-planning"] : [])], { cwd: root, timeout: 65_000, maxBuffer: 32_768,
+      ...(planning.phasePlanning ? ["--phase-planning"] : []),
+      ...(planning.replayPlanning ? ["--post-reevaluation-planning"] : [])], { cwd: root, timeout: 65_000, maxBuffer: 32_768,
       env: { PATH: process.env["PATH"], LANG: "C.UTF-8" } });
   } catch (error) {
     const output = typeof error === "object" && error !== null && "stdout" in error ? error.stdout : undefined;

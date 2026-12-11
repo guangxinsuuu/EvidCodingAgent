@@ -150,10 +150,15 @@ export function phasePlanReviewScope(bundle:ReleaseBundle,state:RunState):Json|u
   const plan=draft?.phase_plan;
   if(!draft||!plan||!currentPlanReady(bundle,state))return;
   const contract=bundle.planning_contracts?.find(item=>digest(item)===plan.contract_digest);
-  const outputs=Array.isArray(contract?.outputs)?contract.outputs as Json[]:[];
-  const siblings=outputs.filter(output=>Array.isArray(output.requirement_refs)&&
+  // 一条规则可能有多个已安装的阶段接口。选中某个接口并不消除其它接口的验收义务。
+  const phaseContracts = [contract, ...(bundle.planning_contracts ?? []).filter(item => item !== contract &&
+    item.execution_mode === "DECLARED_PHASE_SEQUENCE" && Array.isArray(item.supported_requirements) &&
+    item.supported_requirements.includes(plan.requirement_ref))];
+  const outputs = phaseContracts.flatMap(item => Array.isArray(item?.outputs) ? item.outputs as Json[] : []);
+  const otherObservations=outputs.filter(output=>Array.isArray(output.requirement_refs)&&
     output.requirement_refs.includes(plan.requirement_ref)&&typeof output.obligation_ref==="string"&&
     output.obligation_ref!==plan.obligation_ref).map(output=>({obligation_ref:output.obligation_ref,observation_field:output.field}));
+  const siblings = [...new Map(otherObservations.map(item => [item.obligation_ref, item])).values()];
   return {authority:"CURRENT_SCOPED_PHASE_PLAN",draft_ref:draft.ref,draft_digest:draft.digest,
     comparison:{baseline_sha:bundle.baseline_sha,candidate_sha:bundle.candidate_sha},
     planned_observation:{requirement_ref:plan.requirement_ref,obligation_ref:plan.obligation_ref,observation_field:plan.observation_field,

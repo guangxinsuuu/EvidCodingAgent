@@ -92,9 +92,13 @@ export function buildGitHubPhasePlanPreview(snapshot: PhaseReviewSnapshot,
   const compilation = planningForBundle(bundle).compile(bundle, captured, state.planning_confirmation);
   const plan = compilation.phase_plan;
   const selection = currentSelection(bundle, state);
-  requireThat(compilation.status === "BOUND_PLAN" && plan && draft.compiled === null &&
+  requireThat(compilation.status === "BOUND_PLAN" && plan && draft.compiled === null,
+    "GITHUB_PHASE_PREVIEW_COMPILED_PLAN_MISMATCH");
+  // PostgreSQL JSONB 会省略未设置的字段。先对照实际保存的计划形状，再用编译原对象核对 Runtime 草案指纹。
+  const planOnWire = JSON.parse(JSON.stringify(plan)) as typeof plan;
+  requireThat(
     [draft.phase_plan, planned.result?.compiled_phase_plan, closed.result?.compiled_phase_plan]
-      .every(value => digest(value ?? null) === digest(plan)) &&
+      .every(value => digest(value ?? null) === digest(planOnWire)) &&
     [draft.planning_semantics, planned.result?.planning_semantics, closed.result?.planning_semantics]
       .every(value => digest(value ?? null) === digest(compilation.planning_semantics ?? null)) &&
     draft.digest === digest({ basis: reviewPlanBasis(bundle, state), draft: captured.payload.draft, compiled: null, phase: plan,
@@ -104,5 +108,5 @@ export function buildGitHubPhasePlanPreview(snapshot: PhaseReviewSnapshot,
   // 原摘要的字段保持稳定，同时交给独立原生准入端重算来源身份。
   const basis = { kind: "GITHUB_PHASE_PLAN_QA_PREVIEW", run_id: run.id, bundle_digest: run.bundle_digest,
     task, plan_digest: draft.digest, accepted_operation_id: closed.id, origins } as const;
-  return { status: "GITHUB_PHASE_PLAN_READY_FOR_QA_PREVIEW", binding_digest: digest(basis), basis, plan, planScope } as const;
+  return { status: "GITHUB_PHASE_PLAN_READY_FOR_QA_PREVIEW", binding_digest: digest(basis), basis, plan: planOnWire, planScope } as const;
 }

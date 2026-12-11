@@ -458,8 +458,11 @@ def assemble_review_request(root: Path, request: object, *, candidate_root: Path
             "planning_contract_ref": phase["id"], "catalog_origin": "LOCAL_TRUSTED_BINDING_CONTRACT_OVERLAY"})
         _require(len(json.dumps(bundle, ensure_ascii=False).encode()) <= MAX_BUNDLE_BYTES, "RELEASE_BUNDLE_TOO_LARGE")
     if post_reevaluation_planning:
-        # 独立本地实验有自己的取值时点和许可，不能用旧 retry 回执或 GitHub 咨询身份派发。
-        _require(product_id == "evid-support" and github_repository is None and "R6" in refs,
+        # GitHub 侧只给已登记的客服项目装配此能力。候选代码无权选择接口或派发执行。
+        # 本地与 GitHub 共用规划关系，实际重放仍需要精确阶段、原键及独立执行许可。
+        registered_github_replay = (input_provenance == "REGISTERED_EXTERNAL_PRODUCT" and phase_planning and
+                                    installed_knowledge_digest is not None)
+        _require(product_id == "evid-support" and "R6" in refs and (github_repository is None or registered_github_replay),
                  "POST_REEVALUATION_LOCAL_R6_REVIEW_REQUIRED")
         path = ROOT / "protocols/verify-agent/capabilities/phase-post-reevaluation-replay.v1.json"
         _require(not path.is_symlink(), "POST_REEVALUATION_CONTRACT_SYMLINK")
@@ -504,7 +507,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--installed-knowledge-digest", help="已登记项目的安装知识清单 SHA-256")
     parser.add_argument("--installed-platform-commit", help="App 安装资产的定版源码提交")
     parser.add_argument("--phase-planning", action="store_true", help="显式登记固定阶段实验的规划接口；不授予派发权限")
-    parser.add_argument("--post-reevaluation-planning", action="store_true", help="在本地 R6 审查中加入 J2 完成后原键重放的规划接口")
+    parser.add_argument("--post-reevaluation-planning", action="store_true", help="在 R6 审查中加入 J2 完成后原键重放的规划接口")
     parser.add_argument("--catalog-commit", default=CATALOG_COMMIT,
                         help="受信安装侧登记的规则目录提交；默认保留本地校准目录版本")
     parser.add_argument("--input-provenance", choices=["LOCAL_COMMITTED_RELEASE", "CALIBRATION_SYNTHETIC", "REGISTERED_EXTERNAL_PRODUCT"], default="LOCAL_COMMITTED_RELEASE")
