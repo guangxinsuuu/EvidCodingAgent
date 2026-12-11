@@ -59,9 +59,9 @@ function id(request:FastifyRequest):string {
   if(typeof value!=="string"||!repairApprovalId.test(value))throw new ReviewError("REPAIR_REVIEW_NOT_FOUND",404);
   return value;
 }
-function safe(handler:(request:FastifyRequest)=>Promise<unknown>) {
+function safe(handler:(request:FastifyRequest,reply:FastifyReply)=>Promise<unknown>) {
   return async(request:FastifyRequest,reply:FastifyReply)=>{
-    try{return await handler(request);}catch(error) {
+    try{return await handler(request,reply);}catch(error) {
       if(error instanceof ReviewError)return reply.code(error.status).send({error_code:error.code});
       return reply.code(500).send({error_code:"REPAIR_REVIEW_UNAVAILABLE"});
     }
@@ -75,12 +75,23 @@ export function registerRepairReviewRoutes(app:FastifyInstance,store:RepairAppro
     const view=await store.view(id(request),actor(request));
     return {...view,...(resultReaders?.has(view.approval_id)&&view.outcome?.result.status==="CANDIDATE_PROPOSED"?{recheck_view_available:true}:{})};
   }));
-  app.get("/api/v1/repair-approvals/:id/recheck",{exposeHeadRoute:false},safe(async request=>{
+  app.get("/api/v1/repair-approvals/:id/recheck",{exposeHeadRoute:false},safe(async (request,reply)=>{
     // 先检查人员的项目和审查范围，之后才打开独立 QA 原件读取端口。
     const view=await store.view(id(request),actor(request)),read=resultReaders?.get(view.approval_id);
     if(!read||view.outcome?.result.status!=="CANDIDATE_PROPOSED")throw new ReviewError("REPAIR_RECHECK_NOT_REGISTERED",404);
-    const audit=await read(AbortSignal.timeout(25_000)).catch(()=>{throw new ReviewError("REPAIR_RECHECK_ORIGINALS_UNAVAILABLE",503);});
-    return candidateReadback(view,audit);
+    // 原件重验最多 25 秒。已授权的这条读取单独延长响应连接，保留入站请求的原有时限。
+    // 客户端离开后取消读取，让下一次请求可以获取原审查的租约。
+    const disconnected=new AbortController();
+    const onClose=()=>{if(!reply.raw.writableEnded)disconnected.abort();};
+    reply.raw.once("close",onClose);
+    reply.raw.setTimeout(28_000);
+    try {
+      const signal=AbortSignal.any([AbortSignal.timeout(25_000),disconnected.signal]);
+      const audit=await read(signal).catch(()=>{throw new ReviewError("REPAIR_RECHECK_ORIGINALS_UNAVAILABLE",503);});
+      return candidateReadback(view,audit);
+    } finally {
+      reply.raw.off("close",onClose);
+    }
   }));
   app.post("/api/v1/repair-approvals/:id/decision",safe(request=>store.decide(id(request),actor(request),request.body)));
   app.post("/api/v1/repair-approvals/:id/revoke",safe(request=>store.revoke(id(request),actor(request),request.body)));

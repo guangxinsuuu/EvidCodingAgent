@@ -241,6 +241,10 @@ export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMod
         "REPAIR_RECHECK_WORKER_FOLLOWUP_SOURCE_CHANGED");
       previousTask=bundle as RepairRecheckReviewBundle;
     }
+    // 历史核对先固定 Runtime 的只读截面，再重新授权原生原件。装配会复核原件摘要，
+    // 随后比较整份 Bundle 和派发身份；这条路径只需重建一次完整的原许可链。
+    const auditSnapshot=mode==="audit"?await lease.auditSnapshot(predecessorRun):undefined;
+    if(auditSnapshot)await fence();
     const original=await port.loadOriginal(permitId);
     const binding=bindOriginal(original,runId,permitId,protocol);
     const registry=new RegisteredRepairRecheckEvidence(binding,port,fence);
@@ -250,13 +254,13 @@ export async function runLocalRepairRecheckReview(filename:string,mode:ReviewMod
     const nativeUnsettled=diagnostic?JSON.parse(scope.content).unsettled_actions as string[]:[];
     const registeredTask=project.freezeTask(task,originalTask.source);
     if(mode==="audit"||mode==="draft-follow-up"||mode==="load-follow-up") {
-      const snapshot=await lease.auditSnapshot(predecessorRun),state=snapshot.row.state as unknown as RunState;
+      const snapshot=auditSnapshot??await lease.auditSnapshot(predecessorRun),state=snapshot.row.state as unknown as RunState;
       requireThat(state.run_id===runId&&digest(snapshot.row.bundle)===snapshot.row.bundle_digest&&
         snapshot.row.bundle_digest===digest(task)&&digest(state.review_task??null)===digest(registeredTask),
         "REPAIR_RECHECK_WORKER_AUDIT_SCOPE_CHANGED");
-      // 重验实际来源的当前授权，再输出同一截面的只读事实。无需为历史结果创建新的 Runtime 或模型调用。
-      await registry.snapshot(runId);
       if(mode!=="audit") {
+        // 后续批准需要一个重新授权的可执行交接，原结论的只读显示使用上面的已核验原件。
+        await registry.snapshot(runId);
         const proof=await port.loadFollowUpSource(permitId);
         await fence();
         const draft=buildRepairFollowUpDraft(task,brief,state,snapshot,proof);

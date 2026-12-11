@@ -179,10 +179,10 @@ function apiErrorText(error) {
   return messages[error.code] || (error.status === 409 ? '材料状态或提交标识发生冲突。请刷新版本后重新核对。' : error.status === 403 ? '当前身份没有操作权限，或会话校验失败。' : error.status === 401 ? '访问码无效或登录已失效。' : `请求未完成（${error.code || error.status || '连接异常'}）。`);
 }
 /** GET 仅用于展示；POST 带 CSRF，命令的 actor 一律由服务器会话决定。 */
-async function api(path, { method = 'GET', body, version = 'v1' } = {}) {
+async function api(path, { method = 'GET', body, version = 'v1', timeoutMs = method === 'GET' ? 15000 : 20000 } = {}) {
   const controller = new AbortController();
   // 超时只停止浏览器等待，不假定服务器操作已经取消；写请求必须保留原幂等键。
-  const timeout = setTimeout(() => controller.abort(), method === 'GET' ? 15000 : 20000);
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     let response;
     try {
@@ -455,7 +455,8 @@ function repairResultPanel(view) {
     read.disabled = true;
     output.replaceChildren(el('p', {}, '正在核对独立 QA 回执。'));
     try {
-      const result = await api(`/repair-approvals/${encodeURIComponent(view.approval_id)}/recheck`);
+      // 服务端有 25 秒重验原许可和两侧 QA。留出响应传输时间，普通读取继续使用短超时。
+      const result = await api(`/repair-approvals/${encodeURIComponent(view.approval_id)}/recheck`, { timeoutMs: 30000 });
       const labels = {SCOPED_REEVALUATION_ADMISSION_PRESERVED: '本次重评受理检查通过',
         SCOPED_R6_RECHECK_REQUIRES_REVIEW: '本次重评受理检查需复核', REPAIR_RECHECK_PENDING: '证据尚未结算',
         REPAIR_RECHECK_RECONCILIATION_REQUIRED: '原操作待对账'};

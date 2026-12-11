@@ -72,13 +72,14 @@ test("workflow list and detail omit an absent flash instead of passing null to n
   assert.equal(run("walk(main).some(node=>node===null||node===undefined||node===false)"), false);
 });
 
-test("C1 复验面板只在显式点击后读取当前批准的原件，失权时替换旧结论", async () => {
+test("复验面板点击后读取当前批准的原件，等待完整服务端审计窗口，失权时替换旧结论", async () => {
   const { run } = browserHarness();
-  run(`globalThis.paths=[]; globalThis.failed=false; globalThis.action=null;
-    api=async path=>{paths.push(path);if(failed)throw new Error('REPAIR_RECHECK_ORIGINALS_UNAVAILABLE');
-      return {status:action?'REPAIR_RECHECK_RECONCILIATION_REQUIRED':'SCOPED_REEVALUATION_ADMISSION_PRESERVED',
+  run(`globalThis.paths=[]; globalThis.delays=[]; globalThis.failed=false; globalThis.action=null;
+    setTimeout=(_fn,delay)=>{delays.push(delay);return 1;};
+    fetch=async path=>{paths.push(path);if(failed)throw new Error('REPAIR_RECHECK_ORIGINALS_UNAVAILABLE');
+      return {ok:true,json:async()=>({status:action?'REPAIR_RECHECK_RECONCILIATION_REQUIRED':'SCOPED_REEVALUATION_ADMISSION_PRESERVED',
         ...(action?{unsettled_action_count:1,unsettled_action_ids:[action]}:{}),obligation_ref:'R6:NEW_FACTS_NEW_ASSESSMENT',
-        candidate_sha:'c'.repeat(40),review_run_id:'fixture-review',evidence_digest:'d'.repeat(64)};};
+        candidate_sha:'c'.repeat(40),review_run_id:'fixture-review',evidence_digest:'d'.repeat(64)})};};
     globalThis.walk=node=>[node,...(node.children||[]).flatMap(walk)];
     globalThis.recheckPanel=repairResultPanel({approval_id:'a'.repeat(64)});
     globalThis.readResult=walk(recheckPanel).find(node=>node.tag==='button');`);
@@ -86,7 +87,8 @@ test("C1 复验面板只在显式点击后读取当前批准的原件，失权�
   run("readResult.events.click()");
   assert.equal(run("readResult.disabled"),true);
   await settle();
-  assert.equal(run("paths[0]"),`/repair-approvals/${"a".repeat(64)}/recheck`);
+  assert.equal(run("paths[0]"),`/api/v1/repair-approvals/${"a".repeat(64)}/recheck`);
+  assert.equal(run("delays[0]"),30000);
   assert.equal(run("walk(recheckPanel).some(node=>node.text==='本次重评受理检查通过')"),true);
   assert.equal(run("readResult.disabled"),false);
   run("action='d0871c47-46d2-4902-8f39-8aa9f7f0a2cb';readResult.events.click()");
@@ -99,6 +101,8 @@ test("C1 复验面板只在显式点击后读取当前批准的原件，失权�
   assert.equal(run("walk(recheckPanel).some(node=>node.text==='本次重评受理检查通过')"),false);
   assert.equal(run("walk(recheckPanel).some(node=>node.text===action)"),false);
   assert.equal(run("walk(recheckPanel).some(node=>node.text==='当前无法核对复验原件，可以稍后重试。')"),true);
+  run("failed=false;void api('/session');");
+  assert.equal(run("delays.at(-1)"),15000);
 });
 
 /** 用真正的服务端模板绘制表单，防止测试与前端一起沿用已经失效的旧枚举。 */
