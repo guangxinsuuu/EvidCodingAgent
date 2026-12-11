@@ -8,7 +8,7 @@ import type { previewNativeR6Evidence } from "./native-evidence-preview.js";
 import { snapshotDigest } from "./review-store.js";
 
 type MatchedEvidence = Awaited<ReturnType<typeof previewNativeR6Evidence>>;
-type CheckPort = Pick<GitHubClient, "readPullRequest" | "createAdvisoryCheck" | "findAdvisoryCheck">;
+type CheckPort = Pick<GitHubClient, "readPullRequest" | "createAdvisoryCheck" | "findAdvisoryCheck" | "updateR6EvidenceCheck">;
 interface CheckTarget {
   readonly app_id: string;
   readonly installation_id: string;
@@ -24,18 +24,22 @@ interface CheckIntent {
   readonly delivery_id: string;
   readonly evidence_digest: string;
   readonly post_replay_evidence_digest?: string;
+  readonly supplement_of?: { readonly approval_sha256: string; readonly check_id: string };
   readonly check_name: typeof r6EvidenceCheckName;
   readonly conclusion: "action_required";
   readonly request: AdvisoryCheck;
 }
 interface CheckRow {
+  readonly operation_sha256: string;
   readonly approval_sha256: string;
   readonly intent: CheckIntent;
   readonly state: "DISPATCHED" | "UNKNOWN" | "CONFIRMED";
   readonly check_id: string | null;
 }
 type CurrentObservation = { generation: string; blocked: boolean; snapshot: GitHubPullRequestSnapshot | null; delivery_id: string | null };
-const readRow = "approval_sha256,intent,state,check_id";
+const readRow = "operation_sha256,approval_sha256,intent,state,check_id";
+const supplementOperation = (original: string) => digest(["github-r6-evidence-check-supplement.v1", original]);
+const releaseLine = "Release authorization: none.";
 
 /** 只接受安装配置提供的 HTTPS origin，Check 的具体路由由服务端根据已核对的标识生成。 */
 export function evidenceWorkbenchOrigin(value: string): string {
@@ -83,34 +87,47 @@ export class GitHubNativeR6Checks {
     if (this.#workbenchOrigin && !evidence.repair_review_ref)
       throw new GitHubAppError("GITHUB_NATIVE_R6_WORKBENCH_REVIEW_UNBOUND", 409);
     // 两条义务来自同一审批和候选。链接固定各自的摘要，页面按摘要核对读回内容。
-    const details = this.#workbenchOrigin ? { details_url: `${this.#workbenchOrigin}/#/repairs/${evidence.repair_review_ref}` +
-      `/recheck/${candidate.commit}/${evidence.evidence_digest}` +
-      (replay ? `/post-replay/${replay.evidence_sha256}` : "") } : {};
-    // 保留原派发身份。补充证据改变待批准的内容，但不能为同一受理证据再创建一条 Check。
+    const details = this.#workbenchOrigin ? `${this.#workbenchOrigin}/#/repairs/${evidence.repair_review_ref}` +
+      `/recheck/${candidate.commit}/${evidence.evidence_digest}` : undefined;
+    // 原操作由受理证据确定。较晚的重放证据只允许补写已确认的 Check，使用独立的派发记录。
     const operationSha = digest(["github-r6-evidence-check.v1", this.target, candidate.commit, evidence.evidence_digest]);
     const title = evidence.scoped_verdict === saasR6RecheckVerdict.preserved ?
       "Reevaluation admission preserved" : "Reevaluation admission needs review";
     // 只投影核验后的标识和固定文案。QA 原件、日志、账号和模型输出留在实验账本。
-    const summary = [
+    const lines = [
       `Independent local QA evidence for PR #${source.pull_request} and \`${evidence.obligation_ref}\`.`,
       `Scoped observation: \`${evidence.scoped_verdict}\`. Human review is required.`,
       `Baseline \`${baseline.commit}\` · Candidate \`${candidate.commit}\` · Target \`${source.target_commit}\`.`,
       `Rule SHA-256 \`${evidence.rule_sha256}\` · Evidence SHA-256 \`${evidence.evidence_digest}\`.`,
-      ...(replay ? [
-        `Post-reevaluation replay for \`${replay.obligation_ref}\`: \`${replay.status}\`.`,
-        `Observed replay job: ${replay.cases.map(row => `\`${row.case}=${row.returned_job}\``).join(" · ")}.`,
-        `Replay evidence SHA-256 \`${replay.evidence_sha256}\`.`,
-      ] : []),
-      "Release authorization: none.",
-    ].join("\n\n");
-    const intent: CheckIntent = { target: this.target, profile_sha256: evidence.profile_sha256,
+    ];
+    const initial: CheckIntent = { target: this.target, profile_sha256: evidence.profile_sha256,
       snapshot_sha256: evidence.snapshot_sha256, access_generation: observed.generation, delivery_id: observed.delivery_id,
-      evidence_digest: evidence.evidence_digest, ...(replay ? { post_replay_evidence_digest: replay.evidence_sha256 } : {}),
+      evidence_digest: evidence.evidence_digest,
       check_name: r6EvidenceCheckName, conclusion: "action_required",
       request: { kind: "R6_EVIDENCE", external_id: `egap-r6-evidence:${operationSha}`, candidate_sha: candidate.commit,
-        title: `R6 evidence for PR #${source.pull_request} · ${title}`, summary, ...details } };
-    return { status: "GITHUB_R6_CHECK_PREVIEWED", approval_sha256: digest(intent), operation_sha256: operationSha, intent,
-      check_published: false, final_eligible: false, release_authorized: false } as const;
+        title: `R6 evidence for PR #${source.pull_request} · ${title}`, summary: [...lines, releaseLine].join("\n\n"),
+        ...(details ? { details_url: details } : {}) } };
+    const preview = (operation: string, intent: CheckIntent) => ({
+      status: "GITHUB_R6_CHECK_PREVIEWED", approval_sha256: digest(intent), operation_sha256: operation, intent,
+      check_published: false, final_eligible: false, release_authorized: false } as const);
+    if (!replay) return preview(operationSha, initial);
+
+    const supplemented: CheckIntent = { ...initial, post_replay_evidence_digest: replay.evidence_sha256,
+      request: { ...initial.request, summary: [...lines,
+        `Post-reevaluation replay for \`${replay.obligation_ref}\`: \`${replay.status}\`.`,
+        `Observed replay job: ${replay.cases.map(row => `\`${row.case}=${row.returned_job}\``).join(" · ")}.`,
+        `Replay evidence SHA-256 \`${replay.evidence_sha256}\`.`, releaseLine].join("\n\n"),
+        ...(details ? { details_url: `${details}/post-replay/${replay.evidence_sha256}` } : {}) } };
+    const original = await this.readOperation(operationSha);
+    if (!original || original.intent.post_replay_evidence_digest) return preview(operationSha, supplemented);
+
+    // 相同快照可能重投。允许用最新签名投递绑定补写，但原权威、正文、候选和访问代次均须相同。
+    if (digest({ ...initial, delivery_id: original.intent.delivery_id }) !== original.approval_sha256)
+      throw new GitHubAppError("GITHUB_NATIVE_R6_CHECK_SUPPLEMENT_SCOPE_MISMATCH", 409);
+    if (original.state !== "CONFIRMED" || !original.check_id)
+      throw new GitHubAppError("GITHUB_NATIVE_R6_INITIAL_CHECK_UNSETTLED", 409);
+    return preview(supplementOperation(operationSha), { ...supplemented,
+      supplement_of: { approval_sha256: original.approval_sha256, check_id: original.check_id } });
   }
 
   /** 重新匹配证据后提交。仓库撤权与 PR 刷新使用同样的锁顺序，已派发的记录只允许查询。 */
@@ -120,6 +137,7 @@ export class GitHubNativeR6Checks {
     if (preview.approval_sha256 !== approval) throw new GitHubAppError("GITHUB_NATIVE_R6_CHECK_APPROVAL_MISMATCH", 409);
     if (snapshotDigest(await this.github.readPullRequest(this.target.pull_request)) !== intent.snapshot_sha256)
       throw new GitHubAppError("GITHUB_PR_SNAPSHOT_MOVED", 409);
+    if (intent.supplement_of) await this.assertSupplementTarget(intent.supplement_of, operation, approval);
     const previous = await this.inbox.transaction(async client => {
       const access = (await client.query<{ generation: string; blocked: boolean }>(`
         SELECT generation::text,blocked FROM egap_github_app.repository_access
@@ -146,11 +164,17 @@ export class GitHubNativeR6Checks {
         throw new GitHubAppError("GITHUB_NATIVE_R6_CHECK_SLOT_ALREADY_DISPATCHED", 409);
       return this.read(approval, client);
     });
-    if (previous) return this.view(previous, "NOT_REQUESTED");
+    if (previous) {
+      const successor = await this.readSupplement(previous);
+      return successor ? this.priorVersion(previous, successor) : this.view(previous, "NOT_REQUESTED");
+    }
 
     // 锁释放后才访问网络。进程退出或响应不明时，派发凭据仍在数据库，后来者只能读原 Check。
     let checkId: string;
-    try { checkId = await this.github.createAdvisoryCheck(intent.request); }
+    try {
+      checkId = intent.supplement_of ? await this.github.updateR6EvidenceCheck(intent.supplement_of.check_id, intent.request) :
+        await this.github.createAdvisoryCheck(intent.request);
+    }
     catch { return this.view(await this.settle(approval, null), "NOT_REQUESTED"); }
     return this.view(await this.settle(approval, checkId), "WRITE_RECEIPT_VERIFIED");
   }
@@ -158,10 +182,14 @@ export class GitHubNativeR6Checks {
   /** 读取已冻结的 Check 身份。原 PR 移走以后仍可对账，回执仍归属于原提交。 */
   async reconcile(approval: string) {
     const row = await this.read(approval);
+    const successor = await this.readSupplement(row);
+    if (successor) return this.priorVersion(row, successor);
     let checkId: string | null;
     try { checkId = await this.github.findAdvisoryCheck(row.intent.request); }
     catch { return this.view(await this.settle(approval, null), "UNAVAILABLE"); }
     if (!checkId) return this.view(await this.settle(approval, null), "NOT_OBSERVED");
+    if (row.intent.supplement_of && row.intent.supplement_of.check_id !== checkId)
+      return this.view(await this.settle(approval, null), "UNAVAILABLE");
     return this.view(await this.settle(approval, checkId), "READBACK_VERIFIED");
   }
 
@@ -183,6 +211,8 @@ export class GitHubNativeR6Checks {
     `, [proof.delivery_id, proof.signature_sha256, proof.installation_id, proof.repository_id, proof.pull_request, proof.action]);
     if (verified.rowCount !== 1) throw new GitHubAppError("GITHUB_NATIVE_R6_SIGNED_DELIVERY_NOT_FOUND", 409);
     const receipt = { delivery_id: proof.delivery_id, remote_delivery_id: proof.remote_id, signed_delivery_verified: true } as const;
+    const successor = await this.readSupplement(row);
+    if (successor) return { ...this.priorVersion(row, successor), ...receipt, current_candidate: null };
     if (row.state !== "CONFIRMED") return { ...this.view(row, "NOT_REQUESTED"), ...receipt, current_candidate: null };
     if (await this.github.findAdvisoryCheck(intent.request) !== row.check_id)
       throw new GitHubAppError("GITHUB_NATIVE_R6_CHECK_READBACK_MISMATCH", 409);
@@ -215,6 +245,47 @@ export class GitHubNativeR6Checks {
     return row;
   }
 
+  /** 原派发记录与补写分别存放在同一账本中，内容和批准摘要单独复核。 */
+  private async readOperation(operation: string): Promise<CheckRow | undefined> {
+    const row = (await this.inbox.pool.query<CheckRow>(`
+      SELECT ${readRow} FROM egap_github_app.r6_evidence_checks
+      WHERE operation_sha256=$1 AND intent->'target'=$2::jsonb
+    `, [operation, this.target])).rows[0];
+    if (row && digest(row.intent) !== row.approval_sha256)
+      throw new GitHubAppError("GITHUB_NATIVE_R6_CHECK_INTENT_CHANGED", 409);
+    return row;
+  }
+
+  private async readSupplement(row: CheckRow): Promise<CheckRow | undefined> {
+    if (row.intent.post_replay_evidence_digest) return;
+    const next = await this.readOperation(supplementOperation(row.operation_sha256));
+    if (next && (next.intent.supplement_of?.approval_sha256 !== row.approval_sha256 ||
+        next.intent.supplement_of?.check_id !== row.check_id))
+      throw new GitHubAppError("GITHUB_NATIVE_R6_CHECK_SUPPLEMENT_SCOPE_MISMATCH", 409);
+    return next;
+  }
+
+  /** 先确认远端仍是原回执。若另一工作者已登记同一补写，走原操作对账。 */
+  private async assertSupplementTarget(base: NonNullable<CheckIntent["supplement_of"]>, operation: string, approval: string) {
+    const existing = await this.readOperation(operation);
+    if (existing) {
+      if (existing.approval_sha256 !== approval)
+        throw new GitHubAppError("GITHUB_NATIVE_R6_CHECK_SLOT_ALREADY_DISPATCHED", 409);
+      return;
+    }
+    const original = await this.read(base.approval_sha256);
+    const current = await this.github.findAdvisoryCheck(original.intent.request).catch(() => null);
+    if (current === base.check_id) return;
+    if ((await this.readOperation(operation))?.approval_sha256 !== approval)
+      throw new GitHubAppError("GITHUB_NATIVE_R6_CHECK_UPDATE_TARGET_UNVERIFIED", 409);
+  }
+
+  private priorVersion(original: CheckRow, successor: CheckRow) {
+    return { ...this.view(original, "NOT_REQUESTED"),
+      status: successor.state === "CONFIRMED" ? "GITHUB_R6_CHECK_SUPERSEDED_BY_SUPPLEMENT" : "GITHUB_R6_CHECK_SUPPLEMENT_PENDING",
+      supplement_approval_sha256: successor.approval_sha256, supplement_dispatch_state: successor.state } as const;
+  }
+
   private async settle(approval: string, checkId: string | null) {
     if (checkId === null) {
       await this.inbox.pool.query(`UPDATE egap_github_app.r6_evidence_checks SET state='UNKNOWN'
@@ -224,7 +295,8 @@ export class GitHubNativeR6Checks {
     // 对账和 POST 的回执可同时到达。重复确认同一个 ID，异 ID 保留原确认并报告冲突。
     const row = (await this.inbox.pool.query<CheckRow>(`
       UPDATE egap_github_app.r6_evidence_checks SET state='CONFIRMED',check_id=$2,confirmed_at=COALESCE(confirmed_at,clock_timestamp())
-      WHERE approval_sha256=$1 AND (check_id IS NULL OR check_id=$2) RETURNING ${readRow}
+      WHERE approval_sha256=$1 AND (check_id IS NULL OR check_id=$2)
+        AND (NOT (intent ? 'supplement_of') OR intent->'supplement_of'->>'check_id'=$2) RETURNING ${readRow}
     `, [approval, checkId])).rows[0];
     if (!row) throw new GitHubAppError("GITHUB_NATIVE_R6_CHECK_RECEIPT_CONFLICT", 409);
     return row;
@@ -236,6 +308,7 @@ export class GitHubNativeR6Checks {
       check_id: row.check_id, check_name: row.intent.check_name, candidate_sha: row.intent.request.candidate_sha,
       evidence_digest: row.intent.evidence_digest,
       ...(row.intent.post_replay_evidence_digest ? { post_replay_evidence_digest: row.intent.post_replay_evidence_digest } : {}),
+      ...(row.intent.supplement_of ? { original_approval_sha256: row.intent.supplement_of.approval_sha256 } : {}),
       remote_observation: remote, check_published: row.state === "CONFIRMED",
       final_eligible: false, release_authorized: false } as const;
   }

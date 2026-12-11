@@ -299,3 +299,11 @@ ProofGate 用真实 Git 对象和两份原件验证同一候选的本地模拟 P
 已见付款候选的第一次修订复跑 `a4588263-fbf7-4446-9cc6-d60e1ffdbca4` 取得 R2 和 R4 原件，方向仍停留在 R2，两次把已支持的观察申报为缺口。六次实际调用共 56,307 输入及 4,106 输出 token，停在 `CHECK_REPAIR_LIMIT`，无接受计划或实验。账本摘要 `e60dcf497e3b27fd1945f6d5ef6a14f6dd69b27a37664298adb0d5611b18781b`。这次复跑使用了收紧方向门禁前的协议。
 
 对完整、已读的 B/C 原件，运行时可在复核基线中识别已校准的窗口等价式，并定位到付款集合真正变化的输入和观察。先读付款规则，再由 Agent 提案更新当前方向。规则绑定要求 `UNPAID` 工况的 `decision.billing_paid` 为 `null`，`PAID` 保留为稳定对照。R2 继续作为审查义务。任一额外行为改动会退回一般调查。真实 PostgreSQL 回归验证错方向拒绝与计划接受。完整 Runtime 与协议测试 601 项通过，一项要求独立数据库角色的用例在本地套件未启用。
+
+收紧后，已见候选 Run `6e2408c1-ad63-4c7c-af73-246e8f918ed8` 实际从 R2 切换到 R4。模型随后仍提出人工确认窗口行为，Run 停在 `CLARIFICATION_REQUIRED`，没有选中能力或执行实验。五次调用为 41,539 输入及 3,174 输出 token，账本摘要 `1be58dfd21d0598b0ea5f8de6466cb11e70c0f7885101e82518ba9174552923e`。
+
+## 重放证据晚于首条 Check
+
+先发布受理证据时，账本保留当时准确的 PR、批准摘要与 Check ID。重放原件就绪后，新批准同时锁定原 Check 和两份证据。先读回原内容，再将补写登记为独立操作，使用相同的远端 Check ID 更新摘要与链接。补写保持 `action_required`。原批准可审计其补写状态，原响应丢失时按补写期望内容与原 Check ID 对账。不同证据争用同一补写槽会被拒绝。[GitHub Checks 更新接口](https://docs.github.com/en/rest/checks/runs?apiVersion=2026-03-10#update-a-check-run)
+
+本地联调使用候选 `ff1a7db1403e25a52b163c7129f5cdd9c00d81a1` 的真实 Git、受理 QA 和重放原件，经真实验签收件与 PostgreSQL 账本进入 GitHub 测试端口。一次创建与一次补写请求都在测试端口生效后断开响应。并发重入与重启读回仍是同一 Check，旧批准显示已补写，两份精确证据摘要及工作台链接齐全。最新回执摘要 `67d79a83c362191f81c576707ad0efcc9f31880e80bd93488cec76c8752f024b`。38 项 GitHub App 回归通过。此次联调的实际业务原件保留在本地，Hosted Check 等待已登记私库及 Webhook 验收。

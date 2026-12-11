@@ -95,6 +95,14 @@ function advisoryCheckIdentity(check: AdvisoryCheck) {
   return native ? { name: r6EvidenceCheckName, conclusion: "action_required" } :
     { name: advisoryCheckName, conclusion: "neutral" };
 }
+
+/** 创建和补写使用同一固定检查名称、结论及长度边界。补写只更新证据正文和工作台链接。 */
+function advisoryCheckBody(check: AdvisoryCheck) {
+  if (!sha.test(check.candidate_sha) || check.title.length < 1 || check.title.length > 180 ||
+      Buffer.byteLength(check.summary) > 8192) throw new GitHubAppError("ADVISORY_CHECK_INVALID");
+  return { ...advisoryCheckIdentity(check), status: "completed", output: { title: check.title, summary: check.summary },
+    ...(check.details_url ? { details_url: check.details_url } : {}) };
+}
 const protectedFinalSummary="Protected Final verification recorded for the exact tested commit.";
 type FinalDispatchStart=Extract<Awaited<ReturnType<ProtectedFinalReleaseApprovals["beginPreparedCheck"]>>,{status:"FINAL_CHECK_DISPATCH_STARTED"}>;
 type InstallationToken = { token: string; expiry: number };
@@ -184,7 +192,7 @@ function signAppJwt(appId:string,signer:KeyObject):string {
 }
 
 /** 固定 API，禁止隐式重试/重定向；返回结果受字节上限约束。 */
-async function githubRequestJson(request:typeof fetch,path:string,token:string,method:"GET"|"POST",body?:object):Promise<unknown> {
+async function githubRequestJson(request:typeof fetch,path:string,token:string,method:"GET"|"POST"|"PATCH",body?:object):Promise<unknown> {
   let response:Response;
   try {
     response=await request(api+path,{
@@ -229,7 +237,7 @@ export function publicWebhookUrl(value:string):URL {
 
 /**
  * 受信 GitHub 适配器。按项目缩小安装令牌及读/写用途，App 私钥从不离开这一层。
- * readPullRequest / createAdvisoryCheck 都走固定 GitHub API。没有任意 URL、评论、提交或合并能力。
+ * readPullRequest 与咨询 Check 的创建及补写均走登记仓库的固定 GitHub API。
  */
 export class GitHubClient implements ProductGitSource {
   readonly #appId: string;
@@ -273,7 +281,7 @@ export class GitHubClient implements ProductGitSource {
 
   private jwt():string {return signAppJwt(this.#appId,this.#signer);}
 
-  private requestJson(path:string,token:string,method:"GET"|"POST",body?:object):Promise<unknown> {
+  private requestJson(path:string,token:string,method:"GET"|"POST"|"PATCH",body?:object):Promise<unknown> {
     return githubRequestJson(this.request,path,token,method,body);
   }
 
@@ -562,16 +570,26 @@ export class GitHubClient implements ProductGitSource {
 
   /** 仅发布咨询检查。固定名称与资格检查分开；尚未验证的项目永不会写 success。 */
   async createAdvisoryCheck(check: AdvisoryCheck): Promise<string> {
-    const identity = advisoryCheckIdentity(check);
-    if (!sha.test(check.candidate_sha) ||
-        check.title.length < 1 || check.title.length > 180 || Buffer.byteLength(check.summary) > 8192)
-      throw new GitHubAppError("ADVISORY_CHECK_INVALID");
+    const body = advisoryCheckBody(check);
     const value = await this.requestJson(`${this.#repositoryPath}/check-runs`, await this.token("checks"), "POST", {
-      ...identity, head_sha: check.candidate_sha, external_id: check.external_id,
-      status: "completed", output: { title: check.title, summary: check.summary },
-      ...(check.details_url ? { details_url: check.details_url } : {}),
+      ...body, head_sha: check.candidate_sha, external_id: check.external_id,
     });
     return this.checkReceipt(value, check);
+  }
+
+  /**
+   * GitHubNativeR6Checks 先复核原 Check 并登记补写账本，再调用此端口。
+   * 已有 Check 的数字 ID 来自原回执。响应须保持原 Check、App、提交和外部 ID。
+   */
+  async updateR6EvidenceCheck(checkId: string, check: AdvisoryCheck): Promise<string> {
+    if (check.kind !== "R6_EVIDENCE" || githubNumericId(checkId) !== checkId)
+      throw new GitHubAppError("GITHUB_R6_CHECK_UPDATE_TARGET_INVALID", 400);
+    const body = advisoryCheckBody(check);
+    const value = await this.requestJson(`${this.#repositoryPath}/check-runs/${checkId}`,
+      await this.token("checks"), "PATCH", body);
+    if (this.checkReceipt(value, check) !== checkId)
+      throw new GitHubAppError("GITHUB_R6_CHECK_UPDATE_RECEIPT_MISMATCH", 502);
+    return checkId;
   }
 
   /** UNKNOWN 按原 App、提交、检查名与外部操作身份对账，使用独立的 Checks read 令牌。 */

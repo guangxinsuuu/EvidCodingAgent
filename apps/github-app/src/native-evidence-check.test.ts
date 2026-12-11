@@ -40,9 +40,12 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
     requirement_ref: "R6", obligation_ref: "R6:NEW_FACTS_NEW_ASSESSMENT", scoped_verdict: "SCOPED_REEVALUATION_ADMISSION_PRESERVED",
     rule_sha256: "9".repeat(64), review_run_id: randomUUID(), evidence_digest: evidenceDigest, repair_review_ref: reviewRef,
     current_candidate_coverage_updated: false, check_published: false, final_eligible: false, release_authorized: false } as const);
-  let posts = 0, queries = 0;
+  let posts = 0, queries = 0, patches = 0;
+  const lateDigest = "a".repeat(64);
+  const lateLegacyUrl = `${workbenchOrigin}/#/repairs/${reviewRef}/recheck/${candidate}/${lateDigest}`;
+  const lateDetailsUrl = `${lateLegacyUrl}/post-replay/${replayDigest}`;
   let remoteReceipt: Record<string, unknown> | undefined;
-  let notVisible = true, wrongConclusion = false, wrongDetails = false, wrongReplaySummary = false;
+  let notVisible = true, wrongConclusion = false, wrongDetails = false, wrongReplaySummary = false, wrongCheckId = false;
   let proofDeliveryOverride: string | undefined, wrongSignature = false;
   let onPrRead: (() => Promise<void>) | undefined;
   const webhookUrl = "https://fixture.example.com/webhooks/github", remoteDeliveryId = "501";
@@ -83,20 +86,41 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
         assert.equal(body.name, r6EvidenceCheckName);
         assert.equal(body.head_sha, candidate);
         assert.equal(body.conclusion, "action_required");
-        assert.equal(body.details_url, detailsUrl);
+        const baseOnly = body.details_url === lateLegacyUrl;
+        assert.equal(body.details_url, baseOnly ? lateLegacyUrl : detailsUrl);
         assert.match(body.output.summary, /SCOPED_REEVALUATION_ADMISSION_PRESERVED/);
-        assert.match(body.output.summary, /SCOPED_COUNTEREXAMPLE/);
-        assert.match(body.output.summary, /late_usage=J2.+post_claim_usage=J2/);
+        if (baseOnly) assert.doesNotMatch(body.output.summary, /Post-reevaluation replay/);
+        else {
+          assert.match(body.output.summary, /SCOPED_COUNTEREXAMPLE/);
+          assert.match(body.output.summary, /late_usage=J2.+post_claim_usage=J2/);
+        }
         assert.match(body.output.summary, /Release authorization: none/);
-        remoteReceipt = { id: 701, app: { id: Number(appId) }, ...body };
+        remoteReceipt = { id: baseOnly ? 702 : 701, app: { id: Number(appId) }, ...body };
         // 服务端已经创建 Check，调用者的连接随后断开。任何再次 POST 都算重复写。
         throw new Error("simulated lost response");
+      }
+      if (path.pathname === "/repos/lab/support-test/check-runs/702") {
+        assert.equal(request?.method, "PATCH");
+        assert.equal(new Headers(request?.headers).get("authorization"), "Bearer synthetic_token_write");
+        assert.equal(remoteReceipt?.id, 702);
+        const body = JSON.parse(String(request?.body));
+        assert.equal(body.details_url, lateDetailsUrl);
+        assert.equal(body.name, r6EvidenceCheckName);
+        assert.equal(body.conclusion, "action_required");
+        assert.equal(body.head_sha, undefined);
+        assert.equal(body.external_id, undefined);
+        assert.match(body.output.summary, /SCOPED_COUNTEREXAMPLE/);
+        assert.match(body.output.summary, /Release authorization: none/);
+        patches++;
+        remoteReceipt = { ...remoteReceipt, ...body };
+        throw new Error("simulated lost update response");
       }
       assert.equal(path.pathname, `/repos/lab/support-test/commits/${candidate}/check-runs`);
       assert.equal(request?.method, "GET");
       assert.equal(new Headers(request?.headers).get("authorization"), "Bearer synthetic_token_read");
       assert.equal(path.searchParams.get("check_name"), r6EvidenceCheckName);
       const rows = notVisible ? [] : [{ ...remoteReceipt, ...(wrongConclusion ? { conclusion: "neutral" } : {}),
+        ...(wrongCheckId ? { id: 703 } : {}),
         ...(wrongDetails ? { details_url: legacyUrl } : {}),
         ...(wrongReplaySummary ? { output: { ...(remoteReceipt!.output as { title: string; summary: string }),
           summary: "missing supplemental scope" } } : {}) }];
@@ -218,6 +242,61 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
   proofDeliveryOverride = undefined;
   await assert.rejects(new GitHubNativeR6Checks(inbox, github, { ...checkTarget, app_id: "101" }).reconcile(preview.approval_sha256),
     /GITHUB_NATIVE_R6_CHECK_APPROVAL_NOT_REGISTERED/);
+  assert.equal(queries, 7);
+
+  // 先发一项受理证据。重放较晚到达时，必须用新批准补写原 Check，保留两个结算记录。
+  const early = { ...legacyEvidence, evidence_digest: lateDigest };
+  const late = { ...evidence, evidence_digest: lateDigest };
+  const earlyPreview = await checks.prepare(early);
+  await checks.publish(early, earlyPreview.approval_sha256);
+  assert.equal(posts, 2);
+  await assert.rejects(checks.prepare(late), /GITHUB_NATIVE_R6_INITIAL_CHECK_UNSETTLED/);
+  assert.equal((await checks.reconcile(earlyPreview.approval_sha256)).check_id, "702");
+  await assert.rejects(checks.prepare({ ...late, profile_sha256: "7".repeat(64) }),
+    /GITHUB_NATIVE_R6_CHECK_SUPPLEMENT_SCOPE_MISMATCH/);
+  const latePreview = await checks.prepare(late);
+  const lateApproval = latePreview.approval_sha256;
+  assert.deepEqual(latePreview.intent.supplement_of, { approval_sha256: earlyPreview.approval_sha256, check_id: "702" });
+  assert.notEqual(latePreview.operation_sha256, earlyPreview.operation_sha256);
+  assert.equal(latePreview.intent.request.external_id, earlyPreview.intent.request.external_id);
+
+  wrongCheckId = true;
+  await assert.rejects(checks.publish(late, lateApproval), /GITHUB_NATIVE_R6_CHECK_UPDATE_TARGET_UNVERIFIED/);
+  assert.equal(patches, 0);
+  wrongCheckId = false;
+  const patchesWithLostResponse = await Promise.all([checks.publish(late, lateApproval), checks.publish(late, lateApproval)]);
+  assert.equal(patches, 1);
+  assert.equal(posts, 2);
+  assert.ok(patchesWithLostResponse.every(row => row.status === "GITHUB_R6_CHECK_RECEIPT_PENDING"));
+  assert.equal((await checks.reconcile(earlyPreview.approval_sha256)).status, "GITHUB_R6_CHECK_SUPPLEMENT_PENDING");
+  wrongCheckId = true;
+  assert.equal((await afterRestart.reconcile(lateApproval)).remote_observation, "UNAVAILABLE");
+  wrongCheckId = false;
+  const attached = await afterRestart.reconcile(lateApproval);
+  assert.equal(attached.check_id, "702");
+  assert.equal(attached.original_approval_sha256, earlyPreview.approval_sha256);
+  assert.equal(attached.post_replay_evidence_digest, replayDigest);
+  assert.equal(attached.remote_observation, "READBACK_VERIFIED");
+  assert.equal((await checks.reconcile(earlyPreview.approval_sha256)).status, "GITHUB_R6_CHECK_SUPERSEDED_BY_SUPPLEMENT");
+  const earlier = await checks.publish(early, earlyPreview.approval_sha256);
+  const later = await checks.publish(late, lateApproval);
+  assert.equal(earlier.check_id, later.check_id);
+  assert.equal(posts, 2);
+  assert.equal(patches, 1);
+  const alternate = { ...late, post_reevaluation_replay: { ...late.post_reevaluation_replay, evidence_sha256: "f".repeat(64) } };
+  const alternatePreview = await checks.prepare(alternate);
+  await assert.rejects(checks.publish(alternate, alternatePreview.approval_sha256), /GITHUB_NATIVE_R6_CHECK_SLOT_ALREADY_DISPATCHED/);
+  assert.equal(patches, 1);
+
+  proofDeliveryOverride = latePreview.intent.delivery_id;
+  const updatedAudit = await checks.auditLive(lateApproval, await github.readDeliveryProof(remoteDeliveryId, webhookUrl));
+  assert.equal(updatedAudit.status, "GITHUB_LIVE_R6_EVIDENCE_VERIFIED");
+  assert.equal(updatedAudit.check_id, "702");
+  assert.equal(updatedAudit.final_eligible, false);
+  const historical = await checks.auditLive(earlyPreview.approval_sha256, await github.readDeliveryProof(remoteDeliveryId, webhookUrl));
+  assert.equal(historical.status, "GITHUB_R6_CHECK_SUPERSEDED_BY_SUPPLEMENT");
+  assert.equal(historical.supplement_approval_sha256, lateApproval);
+  proofDeliveryOverride = undefined;
 
   live = next;
   await observe();
@@ -229,6 +308,6 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
   };
   // GET 已经在途且仍返回旧 PR，数据库必须拒绝已撤销的仓库代次。
   await assert.rejects(checks.publish(nextEvidence, nextPreview.approval_sha256), /GITHUB_INSTALLATION_ACCESS_NOT_VERIFIED/);
-  assert.equal(posts, 1);
-  assert.equal(queries, 7);
+  assert.equal(posts, 2);
+  assert.equal(patches, 1);
 });
