@@ -6,6 +6,8 @@ import {validateLocalRepairPolicy,type RepairApprovalStore} from "./repair-appro
 import type {RepairResultReader} from "./repair-review-routes.js";
 import {loadGitHubRepairRecheckReader} from "./github-repair-recheck-reader.js";
 import {loadGitHubRepairSource} from "./github-repair-source.js";
+import {loadGitHubR6FollowUpReview} from "./github-r6-followup-review.js";
+import {followUpComparisonRepairAdapter} from "./repair-scope-request.js";
 
 /**
  * 私有 Workbench 配置 → 当前登记项目/原 QA → 待审对象。配置只指定已受信的
@@ -17,6 +19,21 @@ export async function installRepairReviews(store:RepairApprovalStore,entries:unk
   for(const raw of entries) {
     if(!raw||typeof raw!=="object"||Array.isArray(raw)||!Object.hasOwn(raw,"policy"))
       throw new Error("REPAIR_REVIEW_INSTALLATION_INVALID");
+    if(Object.hasOwn(raw,"github_r6_followup_review_file")) {
+      const filename:unknown=raw.github_r6_followup_review_file,policy=validateLocalRepairPolicy(raw.policy);
+      if(Object.keys(raw).length!==2||typeof filename!=="string"||!filename.trim()||filename.length>1024||
+        policy.provider?.adapter!==followUpComparisonRepairAdapter)
+        throw new Error("GITHUB_R6_FOLLOWUP_REVIEW_INSTALLATION_INVALID");
+      // C1 复验形成新的待审范围。由旧记录确认同一个负责人，必须等待这个新对象自己的决定。
+      await store.install(async()=>{
+        const next=await loadGitHubR6FollowUpReview(filename,AbortSignal.timeout(25_000));
+        if(next.approver_actor_id!==policy.approver_actor_id||!identities.some(({actor})=>
+          actor.id===next.approver_actor_id&&actor.tenant_id===next.brief.project.tenant_id&&actor.role==="SOURCE"))
+          throw new Error("REPAIR_APPROVER_NOT_REGISTERED");
+        return next.brief;
+      },policy);
+      continue;
+    }
     if(Object.hasOwn(raw,"github_repair_source_file")) {
       const filename:unknown=raw.github_repair_source_file;
       const hasResult=Object.hasOwn(raw,"github_recheck_result_file"),resultFile:unknown=raw.github_recheck_result_file;
