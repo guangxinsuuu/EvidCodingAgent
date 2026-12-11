@@ -256,10 +256,17 @@ async function renderRoute() {
   loading(main);
   try {
     if (kind === 'repairs' && state.session.repair_reviews_enabled) {
+      const expected = parts.length === 5 && parts[2] === 'recheck' && /^[a-f0-9]{64}$/.test(parts[1]) &&
+        /^[a-f0-9]{40}$/.test(parts[3]) && /^[a-f0-9]{64}$/.test(parts[4]) ?
+        { candidate_sha: parts[3], evidence_digest: parts[4] } : undefined;
+      if (parts.length > 2 && !expected) {
+        replaceContent(main, notice('无法识别此复验证据链接。', 'warn'));
+        return;
+      }
       const route = parts[1] ? `/repair-approvals/${encodeURIComponent(parts[1])}` : '/repair-approvals';
       const data = await api(route);
       if (version !== state.routeVersion) return;
-      if (parts[1]) renderRepairReview(main, data); else renderRepairList(main, data.items);
+      if (parts[1]) renderRepairReview(main, data, expected); else renderRepairList(main, data.items);
     } else if (kind === 'phase-plans' && state.session.phase_plan_reviews_enabled) {
       const route = parts[1] ? `/phase-plan-reviews/${encodeURIComponent(parts[1])}` : '/phase-plan-reviews';
       const data = await api(route);
@@ -465,15 +472,19 @@ function repairQaComparison(qa) {
   }))));
 }
 
-/** 只有该审批登记过独立复验入口才显示。点击后由后端复核原件权限及派发。 */
-function repairResultPanel(view) {
+/** 审查权限由 API 检查。来自 PR Check 的链接还校验点击后读到的候选和原件摘要。 */
+function repairResultPanel(view, expected) {
   const output = el('div', {'aria-live': 'polite'});
-  const read = button('读取复验结果', async () => {
+  const read = button(expected ? '核对 PR Check 的复验证据' : '读取复验结果', async () => {
     read.disabled = true;
     output.replaceChildren(el('p', {}, '正在核对独立 QA 回执。'));
     try {
       // 服务端有 25 秒重验原许可和两侧 QA。留出响应传输时间，普通读取继续使用短超时。
       const result = await api(`/repair-approvals/${encodeURIComponent(view.approval_id)}/recheck`, { timeoutMs: 30000 });
+      if (expected && (result.candidate_sha !== expected.candidate_sha || result.evidence_digest !== expected.evidence_digest)) {
+        output.replaceChildren(notice('PR Check 对应的候选或证据摘要已失配。', 'warn'));
+        return;
+      }
       const labels = {SCOPED_REEVALUATION_ADMISSION_PRESERVED: '本次重评受理检查通过',
         SCOPED_R6_RECHECK_REQUIRES_REVIEW: '本次重评受理检查需复核', REPAIR_RECHECK_PENDING: '证据尚未结算',
         REPAIR_RECHECK_RECONCILIATION_REQUIRED: '原操作待对账'};
@@ -493,7 +504,12 @@ function repairResultPanel(view) {
   return panel('独立复验', '', [read, output]);
 }
 
-function renderRepairReview(main, view) {
+function renderRepairReview(main, view, expected) {
+  const result = view.outcome?.result;
+  if (expected && (!view.recheck_view_available || result?.candidate_commit !== expected.candidate_sha)) {
+    replaceContent(main, notice('此审批缺少 PR Check 对应候选的独立复验入口。', 'warn'));
+    return;
+  }
   const reviewed = view.reviewed_object, brief = reviewed.brief;
   const followUp = brief.follow_up;
   const inputLabel = followUp ? '前次修复候选' : 'C0';
@@ -501,7 +517,6 @@ function renderRepairReview(main, view) {
   const approval = view.decision_record, revoked = view.revocation_record;
   const decision = approval?.decision === 'APPROVED' ? '已批准' : approval?.decision === 'REJECTED' ? '已拒绝' : '待审批';
   // 同一页面审阅首次修复和后续修复。新的候选还需要自己的独立复验。
-  const result = view.outcome?.result;
   const resultLabel = {
     CANDIDATE_PROPOSED: `已封存 ${outputLabel}${view.recheck_view_available ? '' : '，待独立复验'}`, NO_CHANGE_PROPOSED: '收到无修改提案',
     SCOPE_CHANGE_REQUEST: '收到范围变更请求', PROPOSAL_REJECTED: '提案未通过收集校验', UNKNOWN: '结果未知，待对账',
@@ -528,7 +543,7 @@ function renderRepairReview(main, view) {
     technicalDetails('上次独立观察与原件引用', followUp.recurrence)])] : []),
   panel('失败依据与复验要求', '', [technicalDetails('原 Finding 与观察', brief.finding),
     technicalDetails('独立复验绑定', brief.recheck)]),
-  ...(view.recheck_view_available ? [repairResultPanel(view)] : []),
+  ...(view.recheck_view_available ? [repairResultPanel(view, expected)] : []),
   panel('人员决定', '', [factList([['历史决定', decision], ['撤销', revoked ? date(revoked.recorded_at) : '未撤销'],
     ...(reviewed.continuation_of ? [['原修复审查', el('code', {}, reviewed.continuation_of)]] : []),
     ['执行', effect], ...(result?.candidate_commit ? [[`新候选 ${outputLabel}`, el('code', {}, result.candidate_commit)]] : []),

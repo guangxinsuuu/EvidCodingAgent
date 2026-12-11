@@ -81,8 +81,10 @@ export async function previewNativeR6Evidence(assembler: GitHubReleaseAssembler,
   if (snapshotSha !== snapshotDigest(await github.readPullRequest(pullRequest)))
     throw new GitHubAppError("GITHUB_PR_SNAPSHOT_MOVED", 409);
   if (task.source.kind !== "GITHUB_PULL_REQUEST") throw new GitHubAppError("GITHUB_NATIVE_R6_SUBJECT_MISMATCH", 409);
+  const reviewedObject = record(audit.repair_dispatch).reviewed_object_digest;
   return { status: "GITHUB_CURRENT_R6_OBSERVATION_MATCHED", source: task.source, comparison: task.comparison,
     snapshot_sha256: snapshotSha, scope_sha256, profile_sha256,
+    repair_review_ref: typeof reviewedObject === "string" && sha256.test(reviewedObject) ? reviewedObject : null,
     evidence_origin: "INDEPENDENT_LOCAL_NATIVE_QA", requirement_ref: requirement.id, obligation_ref: scope.obligation_ref,
     scoped_verdict: verdict, rule_sha256: rule.sha256, review_run_id: scope.review_run_id, evidence_digest: scope.evidence_digest,
     current_candidate_coverage_updated: false, check_published: false, final_eligible: false, release_authorized: false } as const;

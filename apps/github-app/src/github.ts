@@ -66,6 +66,7 @@ export interface AdvisoryCheck {
   readonly candidate_sha: string;
   readonly title: string;
   readonly summary: string;
+  readonly details_url?: string;
 }
 export type GitHubDeliveryProof=Omit<PullRequestDelivery,"body_sha256"|"signature_sha256"> & {
   readonly remote_id:string;readonly signature_sha256:string;
@@ -88,7 +89,7 @@ export const isAdvisoryCheckName = (name: unknown) => name === advisoryCheckName
 function advisoryCheckIdentity(check: AdvisoryCheck) {
   const native = check.kind === "R6_EVIDENCE";
   const prefix = native ? "egap-r6-evidence:" : "egap-advisory:";
-  if ((check.kind !== undefined && !native) || !check.external_id.startsWith(prefix) ||
+  if ((check.kind !== undefined && !native) || (check.details_url !== undefined && !native) || !check.external_id.startsWith(prefix) ||
       !/^[a-f0-9]{64}$/.test(check.external_id.slice(prefix.length)))
     throw new GitHubAppError("ADVISORY_CHECK_INVALID");
   return native ? { name: r6EvidenceCheckName, conclusion: "action_required" } :
@@ -568,6 +569,7 @@ export class GitHubClient implements ProductGitSource {
     const value = await this.requestJson(`${this.#repositoryPath}/check-runs`, await this.token("checks"), "POST", {
       ...identity, head_sha: check.candidate_sha, external_id: check.external_id,
       status: "completed", output: { title: check.title, summary: check.summary },
+      ...(check.details_url ? { details_url: check.details_url } : {}),
     });
     return this.checkReceipt(value, check);
   }
@@ -668,6 +670,7 @@ export class GitHubClient implements ProductGitSource {
         githubNumericId(value.app.id) !== this.#appId || value.name !== identity.name ||
         value.head_sha !== expected.candidate_sha || value.external_id !== expected.external_id ||
         value.conclusion !== identity.conclusion || value.status !== "completed" ||
+        (expected.details_url !== undefined && value.details_url !== expected.details_url) ||
         value.output.title !== expected.title || value.output.summary !== expected.summary)
       throw new GitHubAppError("GITHUB_CHECK_RECEIPT_MISMATCH", 502);
     return githubNumericId(value.id);

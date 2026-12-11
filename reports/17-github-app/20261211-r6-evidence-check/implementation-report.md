@@ -27,4 +27,12 @@ ProofGateAgent 的真实预检仍报告 `GITHUB_SOURCE_UNAVAILABLE`、`WEBHOOK_U
 
 审计核对本机验签指纹及已经结算的 Check，再比较当前 GitHub PR 与本机指针。没有 Check 回执时返回待对账。候选已更换时返回历史快照。该入口仅执行读取。改签名和借用另一条合法同 PR 投递都被拒绝。33 项 App 回归通过，两条原生结果均用模拟 GitHub 投递历史及真实 PostgreSQL 完成验收，私有回执位于 `artifacts/phase-experiments/20261211-native-r6-check-mlOQlw/validation.private.json`。
 
+## 从 Check 打开该次 QA 原件
+
+项目可在私有 App 配置登记 `evidence_workbench_origin`。Check 的 Details 链接由安装方登记的 HTTPS 地址和已核验的修复审批、候选及证据摘要生成，链接进入派发确认指纹和 GitHub 回执核对。Workbench 先检查登录身份和审批范围，再从原独立复验入口读取材料。候选不符时禁止发起原件读取，证据摘要不符时提示失配。
+
+53 项 App 和前端回归通过。两条模拟 Check 使用实际 C2/C3 QA 的审批引用生成链接。真实 Chrome 使用从 C3 Check 回执取得的路由进入本机工作台，点击后 6.6 秒显示两侧 QA 及两条原件引用。错误候选在原件读取前被拒绝，错误摘要时页面隐藏结果，另一租户请求原件返回 404。私有验收位于 `artifacts/phase-experiments/20261211-native-r6-check-KDrepz/`，GitHub Check 使用替身，Chrome、工作台和 QA 原件为实际组件。
+
+真实安装的仓库范围复查确认 `guangxinsuuu/EvidCodingAgent` 已获选中安装的源码和 Checks 权限，`guangxinsuuu/EvidSupportSUT` 仍待授权。启用 Framework 仓库的权限不足以访问客服业务候选。
+
 [操作员入口](../../../apps/github-app/src/main.ts) · [派发与对账](../../../apps/github-app/src/native-evidence-check.ts) · [验签与事务测试](../../../apps/github-app/src/native-evidence-check.test.ts)

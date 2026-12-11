@@ -4,11 +4,18 @@ import { test } from "node:test";
 import { GitHubClient, r6EvidenceCheckName, type GitHubPullRequestSnapshot } from "./github.js";
 import { GitHubInbox } from "./inbox.js";
 import { refreshNextPullRequest } from "./intake-worker.js";
-import { GitHubNativeR6Checks } from "./native-evidence-check.js";
+import { evidenceWorkbenchOrigin, GitHubNativeR6Checks } from "./native-evidence-check.js";
 import { GitHubReviewStore, snapshotDigest } from "./review-store.js";
 import { createGitHubApp } from "./server.js";
 
 const database = process.env["EGAP_GITHUB_TEST_DATABASE_URL"];
+const workbenchOrigin = "https://workbench.example.com";
+test("回流入口只允许安装方登记 HTTPS Workbench origin", () => {
+  assert.equal(evidenceWorkbenchOrigin(workbenchOrigin + "/"), workbenchOrigin);
+  for (const value of ["http://workbench.example.com", "https://workbench.example.com/redirect", "https://user@workbench.example.com",
+    "https://workbench.example.com#target", "https://workbench.example.com?key=secret"])
+    assert.throws(() => evidenceWorkbenchOrigin(value), /GITHUB_NATIVE_R6_WORKBENCH_ORIGIN_INVALID/);
+});
 
 test("PG 与验签入口：原生证据的精确批准只派发一次，结果未知后核对原 Check", { skip: !database }, async t => {
   const inbox = new GitHubInbox(database!);
@@ -16,6 +23,8 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
   const install = String(randomInt(2 ** 22, 2 ** 29)), repo = String(randomInt(2 ** 29, 2 ** 30));
   const route = `${install}:${repo}`;
   const appId = "100", pr = 7, candidate = "1".repeat(40), target = "2".repeat(40);
+  const reviewRef = "f".repeat(64), evidenceDigest = "c".repeat(64);
+  const detailsUrl = `${workbenchOrigin}/#/repairs/${reviewRef}/recheck/${candidate}/${evidenceDigest}`;
   const scope = { scope_sha256: "a".repeat(64), profile_sha256: "b".repeat(64), target_refs: ["refs/heads/main"] };
   let live: GitHubPullRequestSnapshot = { installation_id: install, repository_id: repo, pull_request: pr,
     state: "open", draft: true, candidate_sha: candidate, target_sha: target, target_ref: scope.target_refs[0]!,
@@ -27,11 +36,11 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
       candidate: { commit: live.candidate_sha, tree: "4".repeat(40) } },
     snapshot_sha256: snapshotDigest(live), scope_sha256: scope.scope_sha256, profile_sha256: scope.profile_sha256,
     requirement_ref: "R6", obligation_ref: "R6:NEW_FACTS_NEW_ASSESSMENT", scoped_verdict: "SCOPED_REEVALUATION_ADMISSION_PRESERVED",
-    rule_sha256: "9".repeat(64), review_run_id: randomUUID(), evidence_digest: "c".repeat(64),
+    rule_sha256: "9".repeat(64), review_run_id: randomUUID(), evidence_digest: evidenceDigest, repair_review_ref: reviewRef,
     current_candidate_coverage_updated: false, check_published: false, final_eligible: false, release_authorized: false } as const);
   let posts = 0, queries = 0;
   let remoteReceipt: Record<string, unknown> | undefined;
-  let notVisible = true, wrongConclusion = false;
+  let notVisible = true, wrongConclusion = false, wrongDetails = false;
   let proofDeliveryOverride: string | undefined, wrongSignature = false;
   let onPrRead: (() => Promise<void>) | undefined;
   const webhookUrl = "https://fixture.example.com/webhooks/github", remoteDeliveryId = "501";
@@ -72,6 +81,7 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
         assert.equal(body.name, r6EvidenceCheckName);
         assert.equal(body.head_sha, candidate);
         assert.equal(body.conclusion, "action_required");
+        assert.equal(body.details_url, detailsUrl);
         assert.match(body.output.summary, /Release authorization: none/);
         remoteReceipt = { id: 701, app: { id: Number(appId) }, ...body };
         // 服务端已经创建 Check，调用者的连接随后断开。任何再次 POST 都算重复写。
@@ -81,7 +91,8 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
       assert.equal(request?.method, "GET");
       assert.equal(new Headers(request?.headers).get("authorization"), "Bearer synthetic_token_read");
       assert.equal(path.searchParams.get("check_name"), r6EvidenceCheckName);
-      const rows = notVisible ? [] : [{ ...remoteReceipt, ...(wrongConclusion ? { conclusion: "neutral" } : {}) }];
+      const rows = notVisible ? [] : [{ ...remoteReceipt, ...(wrongConclusion ? { conclusion: "neutral" } : {}),
+        ...(wrongDetails ? { details_url: workbenchOrigin } : {}) }];
       queries++;
       return Response.json({ total_count: rows.length, check_runs: rows });
     });
@@ -105,7 +116,7 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
     assert.equal(await reviews.currentReview(`${route}:${pr}`, scope.scope_sha256), null, "Draft 保持普通规划停用");
   };
   const checkTarget = { app_id: appId, installation_id: install, repository_id: repo, pull_request: pr, scope_sha256: scope.scope_sha256 };
-  const checks = new GitHubNativeR6Checks(inbox, github, checkTarget);
+  const checks = new GitHubNativeR6Checks(inbox, github, checkTarget, workbenchOrigin);
   t.after(async () => {
     try {
       await api.close();
@@ -121,7 +132,12 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
   const evidence = matching();
   await assert.rejects(checks.prepare(evidence), /GITHUB_NATIVE_R6_CURRENT_DELIVERY_REQUIRED/);
   await observe();
+  await assert.rejects(checks.prepare({ ...evidence, repair_review_ref: null }), /GITHUB_NATIVE_R6_WORKBENCH_REVIEW_UNBOUND/);
+  const withoutLink = await new GitHubNativeR6Checks(inbox, github, checkTarget).prepare(evidence);
+  assert.equal(withoutLink.intent.request.details_url, undefined);
   const preview = await checks.prepare(evidence);
+  assert.equal(preview.intent.request.details_url, detailsUrl);
+  assert.notEqual(preview.approval_sha256, withoutLink.approval_sha256);
   assert.doesNotMatch(JSON.stringify(preview), /Untrusted private PR text/);
   await assert.rejects(checks.publish({ ...evidence, profile_sha256: "e".repeat(64) }, preview.approval_sha256),
     /GITHUB_NATIVE_R6_CHECK_APPROVAL_MISMATCH/);
@@ -139,6 +155,9 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
   wrongConclusion = true;
   assert.equal((await checks.reconcile(preview.approval_sha256)).remote_observation, "UNAVAILABLE");
   wrongConclusion = false;
+  wrongDetails = true;
+  assert.equal((await checks.reconcile(preview.approval_sha256)).remote_observation, "UNAVAILABLE");
+  wrongDetails = false;
 
   // 换候选后服务重启，保留原操作；回读永远使用原提交，当前候选不会从未知状态继承结果。
   live = { ...live, candidate_sha: "6".repeat(40) };
@@ -179,5 +198,5 @@ test("PG 与验签入口：原生证据的精确批准只派发一次，结果�
   // GET 已经在途且仍返回旧 PR，数据库必须拒绝已撤销的仓库代次。
   await assert.rejects(checks.publish(nextEvidence, nextPreview.approval_sha256), /GITHUB_INSTALLATION_ACCESS_NOT_VERIFIED/);
   assert.equal(posts, 1);
-  assert.equal(queries, 5);
+  assert.equal(queries, 6);
 });

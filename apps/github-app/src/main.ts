@@ -18,7 +18,7 @@ import { localGraphDriver } from "./graph-driver.js";
 import { GitHubInbox } from "./inbox.js";
 import { refreshNextPullRequest, type IntakeProject } from "./intake-worker.js";
 import {auditLiveAdvisory} from "./live-audit.js";
-import { GitHubNativeR6Checks } from "./native-evidence-check.js";
+import { evidenceWorkbenchOrigin, GitHubNativeR6Checks } from "./native-evidence-check.js";
 import { previewNativeR6Evidence, readNativeR6Audit } from "./native-evidence-preview.js";
 import { previewCurrentPhasePlan } from "./phase-preview.js";
 import {auditGitHubFinalChecks,auditGitHubFinalReservation,parseFinalPreviewRequest,previewGitHubFinal,qualifyGitHubFinal,
@@ -44,6 +44,7 @@ interface ProjectConfig {
   readonly comparison: RegisteredReviewProject["comparison"];
   readonly request: ReviewRequestTemplate;
   readonly change_intents_file?: string;
+  readonly evidence_workbench_origin?: string;
   readonly phase_planning: boolean;
   readonly limits: Limits;
 }
@@ -99,6 +100,11 @@ async function loadAppConfig(filename:string):Promise<AppConfig> {
       !/^[a-f0-9]{40}$/.test(config.installed_platform_commit)||config.installed_platform_commit==="0".repeat(40)))||
     (config.port!==undefined&&(!Number.isInteger(config.port)||config.port<0||config.port>65_535)))
     throw new GitHubAppError("GITHUB_APP_CONFIG_INVALID");
+  for (const project of config.projects) {
+    if (project.evidence_workbench_origin === undefined) continue;
+    if (typeof project.evidence_workbench_origin !== "string") throw new GitHubAppError("GITHUB_APP_CONFIG_INVALID");
+    evidenceWorkbenchOrigin(project.evidence_workbench_origin);
+  }
   return config;
 }
 
@@ -183,7 +189,7 @@ async function nativeR6Check(args: string[]) {
   try {
     const checks = new GitHubNativeR6Checks(inbox, github, { app_id: config.app_id, pull_request: pullRequest,
       installation_id: project.repository.installation_id, repository_id: project.repository.repository_id,
-      scope_sha256: projectAdmission(project, github.repositoryUrl).scopeDigest });
+      scope_sha256: projectAdmission(project, github.repositoryUrl).scopeDigest }, project.evidence_workbench_origin);
     if (mode === "audit") {
       const result = await checks.auditLive(approval!, await github.readDeliveryProof(delivery!, webhookUrl!));
       process.stdout.write(JSON.stringify(result) + "\n");

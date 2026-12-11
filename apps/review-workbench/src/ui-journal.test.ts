@@ -117,6 +117,26 @@ test("复验对照把观察缺失与观测到未建 Job 分开，并保留两侧
   assert.equal(run("walk(paired).some(node=>node.text?.includes('qa:baseline')&&node.text?.includes('qa:candidate'))"),true);
 });
 
+test("PR Check 链接只展示候选和证据摘要同时匹配的复验结果", async () => {
+  const { run } = browserHarness();
+  run(`globalThis.paths=[]; globalThis.sourceDigest='d'.repeat(64); globalThis.sourceCandidate='c'.repeat(40);
+    globalThis.walk=node=>[node,...(node.children||[]).flatMap(walk)];
+    fetch=async path=>{paths.push(path);return {ok:true,json:async()=>({status:'SCOPED_REEVALUATION_ADMISSION_PRESERVED',
+      candidate_sha:sourceCandidate,evidence_digest:sourceDigest,review_run_id:'fixture-review'})};};
+    globalThis.directPanel=repairResultPanel({approval_id:'a'.repeat(64)},{candidate_sha:sourceCandidate,evidence_digest:sourceDigest});
+    globalThis.read=walk(directPanel).find(node=>node.tag==='button');`);
+  assert.equal(run("paths.length"), 0);
+  run("read.events.click()");
+  await settle();
+  assert.equal(run("walk(directPanel).some(node=>node.text==='本次重评受理检查通过')"), true);
+  for (const override of ["sourceDigest='e'.repeat(64)", "sourceDigest='d'.repeat(64);sourceCandidate='b'.repeat(40)"]) {
+    run(override + ";read.events.click()");
+    await settle();
+    assert.equal(run("walk(directPanel).some(node=>node.text==='本次重评受理检查通过')"), false);
+    assert.equal(run("walk(directPanel).some(node=>node.text==='PR Check 对应的候选或证据摘要已失配。')"), true);
+  }
+});
+
 /** 用真正的服务端模板绘制表单，防止测试与前端一起沿用已经失效的旧枚举。 */
 function requestFormHarness(templates = ITEM_TEMPLATES) {
   const harness = browserHarness();

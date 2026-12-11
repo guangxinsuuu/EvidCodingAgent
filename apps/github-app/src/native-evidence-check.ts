@@ -36,6 +36,16 @@ interface CheckRow {
 type CurrentObservation = { generation: string; blocked: boolean; snapshot: GitHubPullRequestSnapshot | null; delivery_id: string | null };
 const readRow = "approval_sha256,intent,state,check_id";
 
+/** 只接受安装配置提供的 HTTPS origin，Check 的具体路由由服务端根据已核对的标识生成。 */
+export function evidenceWorkbenchOrigin(value: string): string {
+  let url: URL;
+  try { url = new URL(value); }
+  catch { throw new GitHubAppError("GITHUB_NATIVE_R6_WORKBENCH_ORIGIN_INVALID", 400); }
+  if (url.protocol !== "https:" || url.username || url.password || url.pathname !== "/" || url.search || url.hash)
+    throw new GitHubAppError("GITHUB_NATIVE_R6_WORKBENCH_ORIGIN_INVALID", 400);
+  return url.origin;
+}
+
 /**
  * 原生 QA 核对 → 操作员确认摘要 → PostgreSQL 先记录唯一派发 → GitHub Check → 按同一身份对账。
  * Webhook 处理只记录当前版本，Draft 可供操作员验收；既有规划 Check 仍由其独立队列管理。
@@ -43,10 +53,13 @@ const readRow = "approval_sha256,intent,state,check_id";
 export class GitHubNativeR6Checks {
   readonly #repository: [string, string];
   readonly #prKey: string;
+  readonly #workbenchOrigin?: string;
 
-  constructor(private readonly inbox: GitHubInbox, private readonly github: CheckPort, private readonly target: CheckTarget) {
+  constructor(private readonly inbox: GitHubInbox, private readonly github: CheckPort, private readonly target: CheckTarget,
+    workbenchOrigin?: string) {
     this.#repository = [target.installation_id, target.repository_id];
     this.#prKey = [...this.#repository, target.pull_request].join(":");
+    if (workbenchOrigin !== undefined) this.#workbenchOrigin = evidenceWorkbenchOrigin(workbenchOrigin);
   }
 
   /** 只读已验签收件建立的 PR 指针。Digest 绑定完整对外摘要及当时的版本、权限代次和安装修订。 */
@@ -61,6 +74,10 @@ export class GitHubNativeR6Checks {
       throw new GitHubAppError("GITHUB_NATIVE_R6_CURRENT_DELIVERY_REQUIRED", 409);
 
     const { baseline, candidate } = evidence.comparison;
+    if (this.#workbenchOrigin && !evidence.repair_review_ref)
+      throw new GitHubAppError("GITHUB_NATIVE_R6_WORKBENCH_REVIEW_UNBOUND", 409);
+    const details = this.#workbenchOrigin ? { details_url: `${this.#workbenchOrigin}/#/repairs/${evidence.repair_review_ref}` +
+      `/recheck/${candidate.commit}/${evidence.evidence_digest}` } : {};
     const operationSha = digest(["github-r6-evidence-check.v1", this.target, candidate.commit, evidence.evidence_digest]);
     const title = evidence.scoped_verdict === saasR6RecheckVerdict.preserved ?
       "Reevaluation admission preserved" : "Reevaluation admission needs review";
@@ -77,7 +94,7 @@ export class GitHubNativeR6Checks {
       evidence_digest: evidence.evidence_digest,
       check_name: r6EvidenceCheckName, conclusion: "action_required",
       request: { kind: "R6_EVIDENCE", external_id: `egap-r6-evidence:${operationSha}`, candidate_sha: candidate.commit,
-        title: `R6 evidence for PR #${source.pull_request} · ${title}`, summary } };
+        title: `R6 evidence for PR #${source.pull_request} · ${title}`, summary, ...details } };
     return { status: "GITHUB_R6_CHECK_PREVIEWED", approval_sha256: digest(intent), operation_sha256: operationSha, intent,
       check_published: false, final_eligible: false, release_authorized: false } as const;
   }
