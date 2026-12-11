@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { parseReviewRequest, type ReviewRequest, type ReviewTask } from "@egap/contracts";
-import { digest, ProjectReviewAdmission, validateBundle, type ReleaseBundle } from "@egap/verify-runtime";
+import { digest, ProjectReviewAdmission, validateBundle, type ReleaseBundle, type RuntimeConfig } from "@egap/verify-runtime";
 import { GitHubChangeIntents, type ChangeIntentStatus } from "./change-intent.js";
 import { GitHubAppError } from "./errors.js";
 import { initializeSource, pullRequestMergeBase, requireGitCommit, type ProductGitSource } from "./git-source.js";
@@ -28,6 +28,7 @@ export interface ReviewAssemblyOptions {
   readonly request: ReviewRequestTemplate;
   readonly phasePlanning: boolean;
   readonly allowDraftAdvisory?: boolean;
+  readonly planningPrerequisiteReads?: RuntimeConfig["planningPrerequisiteReads"];
   readonly python: string;
   readonly scratchDirectory: string;
   readonly changeIntents?: unknown;
@@ -48,11 +49,15 @@ export class GitHubReleaseAssembler {
   /** 独立复验使用项目注册身份。PR 请求模板与变更意图另有自己的准入指纹。 */
   get projectProfileSha256() { return this.options.admission.profileDigest; }
 
+  /** App Worker 使用与调度身份相同的受信 Runtime 配置。 */
+  get planningPrerequisiteReads() { return this.options.planningPrerequisiteReads; }
+
   constructor(private readonly options: ReviewAssemblyOptions) {
-    const { source, admission, request, phasePlanning, installedPlatformCommit, allowDraftAdvisory } = options;
+    const { source, admission, request, phasePlanning, installedPlatformCommit, allowDraftAdvisory, planningPrerequisiteReads } = options;
     const repository = admission.profile.repository;
     if (repository.kind !== "GITHUB_PULL_REQUEST" || request.goal.trim() !== request.goal ||
         allowDraftAdvisory !== undefined && typeof allowDraftAdvisory !== "boolean" ||
+        planningPrerequisiteReads !== undefined && planningPrerequisiteReads !== "SINGLE_WINDOW_V1" ||
         repository.repository_url !== undefined && repository.repository_url !== source.repositoryUrl ||
         installedPlatformCommit !== undefined && (!repository.repository_url || !/^[a-f0-9]{40}$/.test(installedPlatformCommit) ||
           installedPlatformCommit === "0".repeat(40)))
@@ -71,6 +76,7 @@ export class GitHubReleaseAssembler {
     this.scope = Object.freeze({ scope_sha256: admission.scopeDigest, target_refs: repository.allowed_target_refs, ...draftPolicy,
       profile_sha256: digest({ profile: admission.profileDigest, request: this.#template, phasePlanning,
         ...draftPolicy,
+        ...(planningPrerequisiteReads ? { planning_prerequisite_reads: planningPrerequisiteReads } : {}),
         ...(installedPlatformCommit ? { installed_platform_commit: installedPlatformCommit } : {}),
         ...(this.#changeIntents ? { change_intents: this.#changeIntents.catalogDigest } : {}) }) });
   }

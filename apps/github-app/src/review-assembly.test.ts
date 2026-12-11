@@ -198,6 +198,9 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
       const draftAdvisory=new GitHubReleaseAssembler({...options, request, changeIntents:catalog, allowDraftAdvisory:true});
       assert.equal(draftAdvisory.scope.scope_sha256,first.scope.scope_sha256);
       assert.notEqual(draftAdvisory.scope.profile_sha256,first.scope.profile_sha256);
+      const prerequisite=new GitHubReleaseAssembler({...options,request,changeIntents:catalog,planningPrerequisiteReads:"SINGLE_WINDOW_V1"});
+      assert.equal(prerequisite.scope.scope_sha256,first.scope.scope_sha256);
+      assert.notEqual(prerequisite.scope.profile_sha256,first.scope.profile_sha256);
       assert.equal((await prepare(draftAdvisory,draft)).inputs.task.comparison.candidate.commit,candidate);
       const draftEvidence = await match(audit, { async readPullRequest() { return draft; } });
       assert.equal(draftEvidence.evidence_digest, evidence);
@@ -292,7 +295,8 @@ for(const profile of appProjects)test("实际 Git + Python 装配绑定安装仓
       const installation = String(randomInt(1000, 2 ** 31 - 1));
       const installed = new ProjectReviewAdmission({ ...admission.profile, repository: { kind: "GITHUB_PULL_REQUEST",
         installation_id: installation, repository_id: profile.repo, repository_url: url, allowed_target_refs: ["refs/heads/main"] } });
-      const planned = new GitHubReleaseAssembler({ ...options, admission: installed, phasePlanning: true, allowDraftAdvisory:draft, request: { ...options.request,
+      const planned = new GitHubReleaseAssembler({ ...options, admission: installed, phasePlanning: true, allowDraftAdvisory:draft,
+        ...(draft?{planningPrerequisiteReads:"SINGLE_WINDOW_V1"} as const:{}), request: { ...options.request,
         requirements: [{ id: "R6", kind: "PRESERVE", statement: "Preserve explicit reassessment when facts change.",
           material_ref: "rule:R6", authority: "LOCAL_CALIBRATION", status: "CONFIRMED_LOCAL", owner_ref: "test-owner" }] } });
       const callsBefore = fetchCount;
@@ -310,6 +314,9 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
   const publications = new GitHubPublicationStore(inbox);
   let snapshot = original;
   let modelRequests = 0, postCount = 0;
+  const prerequisitePolicy=assembler.planningPrerequisiteReads;
+  // 夹具源码结构只有一页。Draft 路径自动取证，已就绪的对照路径保留原模型 READ。
+  const plannedCalls=prerequisitePolicy ? 5 : 6;
   let published: AdvisoryCheck | undefined;
   // GitHub 与模型提供方使用固定替身；HTTP、Git 对象、装配器、数据库与 LangGraph 都是真实执行。
   const model = createServer(async (req, res) => {
@@ -323,7 +330,8 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
     modelRequests++;
     const wire = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     const context = JSON.parse(wire.messages[1].content).context_view as Json;
-    const action = planPhase ? phaseDecision(context, modelRequests) : { action_kind: "STOP", payload: { reason: "The release request has no approved verification requirements." },
+    const phaseStep=modelRequests+(prerequisitePolicy&&modelRequests>=3 ? 1 : 0);
+    const action = planPhase ? phaseDecision(context, phaseStep) : { action_kind: "STOP", payload: { reason: "The release request has no approved verification requirements." },
       expected_information: "Record the missing requirements for a person to review.", rationale: "No rule was supplied.",
       hypothesis_refs: [], hypothesis_updates: [], requirement_refs: [], evidence_refs: [], decision_frame: {
         unresolved_questions: [{ id: "q:scope", question: "Which requirement should the change preserve?",
@@ -336,6 +344,7 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
   });
   await new Promise<void>(ready => model.listen(0, "127.0.0.1", ready));
   const runtime = new Runtime({ databaseUrl: databaseUrl!, plannerPrompt: "Github integration fixture",
+    ...(prerequisitePolicy?{planningPrerequisiteReads:prerequisitePolicy}:{}),
     registeredProject: admission.profile, model: { name: "github-test-model", digest: "4".repeat(64), timeoutMs: 5000,
       maxOutputTokens: 800, endpoint: `http://127.0.0.1:${(model.address() as AddressInfo).port}` },
     registeredRunFence: { admit: reviews.admitRuntime.bind(reviews), mayDispatch: reviews.runtimeMayDispatch.bind(reviews),
@@ -415,7 +424,10 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
     assert.equal(assemblies(), 1, "恢复不能再次装配 Git 输入");
     const end = await runtime.reconcileProjection(first.run_id);
     assert.equal(end["status"], planPhase ? "PLANNED" : "STOPPED", JSON.stringify(end.latest_feedback));
-    assert.equal(modelRequests, planPhase ? 6 : 1);
+    assert.equal(modelRequests, planPhase ? plannedCalls : 1);
+    const prerequisiteReads=(end.read_receipts as Json[]).filter(row=>row.read_origin==="PLANNING_PREREQUISITE");
+    assert.equal(prerequisiteReads.length,prerequisitePolicy ? 1 : 0);
+    if(prerequisiteReads.length)assert.match(String(prerequisiteReads[0]!.material_ref),/^structure:/);
     assert.equal(end["stop_reason"], planPhase ? "SCOPED_PLAN_ACCEPTED" : "The release request has no approved verification requirements.");
     assert.deepEqual(end["current_candidate_coverage"], []);
     const usage = (await runtime.store.pool.query("SELECT applied,usage FROM verify_runtime.calls WHERE run_id=$1 ORDER BY created_at,id", [first.run_id])).rows[0];
@@ -459,7 +471,7 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
         assert.equal(ready.revision,first.revision+1);
         assert.notEqual(ready.run_id,first.run_id,"就绪之后使用新审查身份，不能继承草稿计划");
         assert.equal((await auditLiveAdvisory(inbox,github,scope,proof)).status,"GITHUB_REVIEW_SUPERSEDED");
-        assert.equal(modelRequests,6);
+        assert.equal(modelRequests,plannedCalls);
         assert.equal(postCount,1);
         return;
       }

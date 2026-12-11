@@ -51,6 +51,7 @@ interface ProjectConfig {
   readonly evidence_workbench_origin?: string;
   readonly phase_planning: boolean;
   readonly allow_draft_advisory?: boolean;
+  readonly planning_prerequisite_reads?: RuntimeConfig["planningPrerequisiteReads"];
   readonly limits: Limits;
 }
 
@@ -112,7 +113,8 @@ async function loadAppConfig(filename:string):Promise<AppConfig> {
   if(!config||!Array.isArray(config.projects)||config.projects.length<1||
     config.projects.some(project=>!project||
       (project.change_intents_file!==undefined&&(typeof project.change_intents_file!=="string"||!project.change_intents_file.trim()))||
-      (project.allow_draft_advisory!==undefined&&typeof project.allow_draft_advisory!=="boolean"))||
+      (project.allow_draft_advisory!==undefined&&typeof project.allow_draft_advisory!=="boolean")||
+      (project.planning_prerequisite_reads!==undefined&&project.planning_prerequisite_reads!=="SINGLE_WINDOW_V1"))||
     (config.installed_platform_commit!==undefined&&(typeof config.installed_platform_commit!=="string"||
       !/^[a-f0-9]{40}$/.test(config.installed_platform_commit)||config.installed_platform_commit==="0".repeat(40)))||
     (config.port!==undefined&&(!Number.isInteger(config.port)||config.port<0||config.port>65_535)))
@@ -159,6 +161,7 @@ async function buildAssembler(config:AppConfig,configFilename:string,project:Pro
   const admission=projectAdmission(project,github.repositoryUrl);
   const assembler=new GitHubReleaseAssembler({admission,source:github,request:project.request,phasePlanning:project.phase_planning,
     python,scratchDirectory,changeIntents,...(project.allow_draft_advisory===true?{allowDraftAdvisory:true}:{}),
+    ...(project.planning_prerequisite_reads?{planningPrerequisiteReads:project.planning_prerequisite_reads}:{}),
     ...(config.installed_platform_commit?{installedPlatformCommit:config.installed_platform_commit}:{})});
   return {admission,assembler};
 }
@@ -646,6 +649,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       const github = new GitHubClient(config.app_id, pem, project.repository);
       const {admission,assembler}=await buildAssembler(config,path,project,github,scratchDirectory);
       const runtime = new Runtime({ databaseUrl, model: config.model, plannerPrompt, registeredProject: admission.profile,
+        ...(assembler.planningPrerequisiteReads?{planningPrerequisiteReads:assembler.planningPrerequisiteReads}:{}),
         registeredRunFence: { admit: reviews.admitRuntime.bind(reviews), mayDispatch: reviews.runtimeMayDispatch.bind(reviews),
           leaseCurrent:reviews.runtimeLeaseCurrent.bind(reviews) } });
       runtimeByScope.set(assembler.scope.scope_sha256, runtime);

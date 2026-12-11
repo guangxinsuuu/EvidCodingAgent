@@ -165,3 +165,9 @@ C2 创建验证 Run `4d7025b1-2c1d-532f-bb2a-52d1b4414de3`，直接前驱为 C1 
 GitHub App 测试 36 项全部通过。新增用例实际完成本机签名 HTTP、Git 装配、PostgreSQL、LangGraph 及丢响应后的原 Check 查询，GitHub 与模型回复采用替身。Draft 产生咨询 Check，QA 拒绝该草稿的计划入口，随后的就绪投递建立新审查并使原报告成为历史。
 
 真实只读检查确认私有客服仓库 `main` 仍是 `76076dd17368a8cf5627e45758db25300b2a2bd2`，没有开放 PR。ProofGateAgent 的账号安装有效，针对客服仓库的授权、Webhook URL 和签名密钥仍未核验通过。实际托管 PR 的配置和投递验收仍待授权。
+
+## App 项目可以启用前置证据读取
+
+运营方可在单个项目设置 `planning_prerequisite_reads` 为 `SINGLE_WINDOW_V1`。同一设置进入调度指纹和 Runtime 配置，旧调度条目不能由不同配置的 Worker 领取。租约、准确 PR 修订、来源核对及 READ 额度继续生效，模型保留选择调查方向和实验的职责。
+
+36 项 App 测试全部通过。已启用的 Draft 流程通过本机签名 Webhook、准确 Git B/C、实际数据库与 LangGraph，使用五次模型调用以及一次 Runtime 源码结构取证，产出咨询 Check。对照流程保留六次模型请求。仍以原 Check 身份处理丢响应，PR 就绪后重新登记，QA 的草稿限制继续适用。GitHub 与模型提供方采用替身。
