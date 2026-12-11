@@ -12,6 +12,7 @@ import {localRepairReservation,RepairApprovalStore,repairApprovalId,validateLoca
 import {exportPhaseRepairBrief,readLocalRepairProject} from "./repair-brief.js";
 import {loadGitHubRepairSource} from "./github-repair-source.js";
 import {loadGitHubR6FollowUpReview} from "./github-r6-followup-review.js";
+import {GitBaselineRestorePort,gitBaselineRestoreAdapter} from "./git-baseline-restore.js";
 import {followUpComparisonRepairAdapter} from "./repair-scope-request.js";
 import {reuseFrozenRepairRepository} from "./repair-candidate.js";
 import {saasFollowUpTicket} from "./repair-follow-up-custody.js";
@@ -25,7 +26,7 @@ function exact(value:unknown,keys:readonly string[]):boolean{
     keys.every(key=>Object.hasOwn(value,key));
 }
 type RepairConfig = {
-  provider:LocalCodexConfig;workbench_dsn_file:string;
+  provider:LocalCodexConfig|{kind:"GIT_BASELINE_LINE_RESTORE"};workbench_dsn_file:string;
   source_checkout:string;attempt_root:string;policy:unknown;approval_id:string;continuation_of?:string;
 }&({schema_version:1;phase_worker_config_file:string;saas_repair_project_file?:string}|
   {schema_version:2;repair_recheck_worker_config_file:string}|
@@ -44,18 +45,22 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
     (await readPhasePrivateFile(path.resolve(path.dirname(filename),name),65536)).toString("utf8").trim();
   const config:RepairConfig=JSON.parse(await read(filename));
   const followUp=config?.schema_version===2,github=config?.schema_version===3,githubFollowUp=config?.schema_version===4;
+  const restore=exact(config?.provider,["kind"])&&"kind" in config.provider&&config.provider.kind==="GIT_BASELINE_LINE_RESTORE";
+  const coder=config?.provider as LocalCodexConfig;
   const fields=["schema_version","provider",...(argv[0]==="identify"?[]:[
     github?"github_repair_source_file":githubFollowUp?"github_r6_followup_review_file":
       followUp?"repair_recheck_worker_config_file":"phase_worker_config_file",
     "workbench_dsn_file","source_checkout","attempt_root","policy","approval_id",
     ...(github&&argv[0]==="prepare-recheck"?["github_original_phase_file"]:[]),
     ...(config?.schema_version===1&&config.saas_repair_project_file!==undefined?["saas_repair_project_file"]:[]),
-    ...(!github&&!githubFollowUp&&config?.continuation_of!==undefined?["continuation_of"]:[])])];
-  if(!exact(config,fields)||(config.schema_version!==1&&!followUp&&!github&&!githubFollowUp)||!exact(config.provider,["docker_binary","docker_socket","image_id","model",
-    ...(config.provider?.source_context!==undefined?["source_context"]:[])])||
-    !exact(config.provider.model,["endpoint","name","digest","timeoutMs","maxOutputTokens",...(config.provider.model?.seed!==undefined?["seed"]:[])]))
+    ...(!github&&config?.continuation_of!==undefined?["continuation_of"]:[])])];
+  const validProvider=restore?githubFollowUp:exact(coder,["docker_binary","docker_socket","image_id","model",
+    ...(coder?.source_context!==undefined?["source_context"]:[])])&&
+    exact(coder.model,["endpoint","name","digest","timeoutMs","maxOutputTokens",...(coder.model?.seed!==undefined?["seed"]:[])]);
+  if(!exact(config,fields)||(config.schema_version!==1&&!followUp&&!github&&!githubFollowUp)||!validProvider||
+    (githubFollowUp&&argv[0]!=="identify"&&Boolean(config.continuation_of)!==restore))
     throw new Error("REPAIR_CODEX_CONFIG_INVALID");
-  const provider=new LocalCodexProposalPort(config.provider);
+  const provider=restore?new GitBaselineRestorePort():new LocalCodexProposalPort(coder);
   if(argv[0]==="identify"){
     process.stdout.write(JSON.stringify({status:"REPAIR_CODEX_PROVIDER_IDENTITY",provider:provider.identity,repair_authorized:false})+"\n");
     return;
@@ -81,7 +86,8 @@ export async function codexLocalRepairMain(argv=process.argv.slice(2)):Promise<v
     if(!githubFollowUpFile)return runLocalRepairRecheckReview(followUpFile!,"load-follow-up",new AbortController().signal);
     // C2 的源码负责人和比较材料必须与当前独立复验一致，所有模型请求仍由既有编码 Worker 派发。
     const current=await loadGitHubR6FollowUpReview(githubFollowUpFile,AbortSignal.timeout(25_000));
-    if(policy.approver_actor_id!==current.approver_actor_id||provider.identity.adapter!==followUpComparisonRepairAdapter)
+    if(policy.approver_actor_id!==current.approver_actor_id||
+      ![followUpComparisonRepairAdapter,gitBaselineRestoreAdapter].includes(provider.identity.adapter))
       throw new Error("REPAIR_CODEX_FOLLOWUP_SOURCE_CHANGED");
     return current;
   };

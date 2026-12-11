@@ -8,6 +8,7 @@ import {loadGitHubRepairRecheckReader} from "./github-repair-recheck-reader.js";
 import {loadGitHubRepairSource} from "./github-repair-source.js";
 import {loadGitHubR6FollowUpReview} from "./github-r6-followup-review.js";
 import {followUpComparisonRepairAdapter} from "./repair-scope-request.js";
+import {gitBaselineRestoreAdapter} from "./git-baseline-restore.js";
 
 /**
  * 私有 Workbench 配置 → 当前登记项目/原 QA → 待审对象。配置只指定已受信的
@@ -21,8 +22,9 @@ export async function installRepairReviews(store:RepairApprovalStore,entries:unk
       throw new Error("REPAIR_REVIEW_INSTALLATION_INVALID");
     if(Object.hasOwn(raw,"github_r6_followup_review_file")) {
       const filename:unknown=raw.github_r6_followup_review_file,policy=validateLocalRepairPolicy(raw.policy);
-      if(Object.keys(raw).length!==2||typeof filename!=="string"||!filename.trim()||filename.length>1024||
-        policy.provider?.adapter!==followUpComparisonRepairAdapter)
+      const restored=policy.provider?.adapter===gitBaselineRestoreAdapter,continuation:unknown=raw.continuation_of;
+      if(Object.keys(raw).length!==2+Number(restored)||typeof filename!=="string"||!filename.trim()||filename.length>1024||
+        (!restored&&policy.provider?.adapter!==followUpComparisonRepairAdapter)||(restored&&typeof continuation!=="string"))
         throw new Error("GITHUB_R6_FOLLOWUP_REVIEW_INSTALLATION_INVALID");
       // C1 复验形成新的待审范围。由旧记录确认同一个负责人，必须等待这个新对象自己的决定。
       await store.install(async()=>{
@@ -31,7 +33,7 @@ export async function installRepairReviews(store:RepairApprovalStore,entries:unk
           actor.id===next.approver_actor_id&&actor.tenant_id===next.brief.project.tenant_id&&actor.role==="SOURCE"))
           throw new Error("REPAIR_APPROVER_NOT_REGISTERED");
         return next.brief;
-      },policy);
+      },policy,undefined,restored?String(continuation):undefined);
       continue;
     }
     if(Object.hasOwn(raw,"github_repair_source_file")) {

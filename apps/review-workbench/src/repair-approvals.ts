@@ -4,6 +4,7 @@ import {digest} from "@egap/verify-runtime/review-inputs";
 import {ReviewError,type Actor} from "./types.js";
 import type {LocalRepairBrief} from "./repair-follow-up.js";
 import {parseGitHubRepairBrief,type GitHubRepairBrief,type GitHubRepairSource} from "./github-repair-source.js";
+import {gitBaselineRestoreAdapter,hasScopedR6Regression} from "./git-baseline-restore.js";
 import {usesVerifiedRepairBehavior} from "./repair-behavior-context.js";
 import {anchoredScopeRepairAdapter,followUpComparisonRepairAdapter,followUpRestoreRepairAdapter,isRepairScopeRequest,
   referenceScopeRepairAdapter,usesCheckedScopeAdapter,type RepairScopeRequest} from "./repair-scope-request.js";
@@ -252,7 +253,7 @@ export class RepairApprovalStore {
     expectedId?:string,continuationOf?:string):Promise<string> {
     const base=makeReviewObject(brief,policy);
     requireThat(continuationOf===undefined||repairApprovalId.test(continuationOf),"REPAIR_CONTINUATION_ID_INVALID",400);
-    requireThat(base.approved_provider?.adapter!==followUpRestoreRepairAdapter||continuationOf,
+    requireThat(![followUpRestoreRepairAdapter,gitBaselineRestoreAdapter].includes(base.approved_provider?.adapter??"")||continuationOf,
       "REPAIR_CONTINUATION_PRIOR_OUTCOME_REQUIRED");
     const reviewed:RepairReviewObject={...base,...(continuationOf?{continuation_of:continuationOf}:{})},id=digest(reviewed);
     requireThat(expectedId===undefined||id===expectedId,"REPAIR_REVIEW_OBJECT_CONFLICT");
@@ -278,7 +279,10 @@ export class RepairApprovalStore {
   /** 仅一次续单。原尝试已结算且未生成候选，新通道和原代码范围仍交同一负责人确认。 */
   private async assertContinuation(c:PoolClient,priorId:string,next:RepairReviewObject) {
     const before=await this.lock(c,priorId),prior=before.reviewed_object;
-    const restore=prior.approved_provider?.adapter===followUpComparisonRepairAdapter&&next.approved_provider?.adapter===followUpRestoreRepairAdapter&&
+    const restoreAdapter=next.approved_provider?.adapter;
+    const restore=prior.approved_provider?.adapter===followUpComparisonRepairAdapter&&
+      (restoreAdapter===followUpRestoreRepairAdapter||restoreAdapter===gitBaselineRestoreAdapter&&
+        hasScopedR6Regression(prior.brief.follow_up?.recurrence.observations))&&
       prior.brief.follow_up&&next.brief.follow_up&&prior.brief.recheck.source_result_protocol==="saas-reevaluation-admission-v1"&&
       prior.brief.finding.requirement_ref==="R6"&&prior.brief.finding.obligation_ref==="R6:NEW_FACTS_NEW_ASSESSMENT"&&
       digest(prior.brief)===digest(next.brief);

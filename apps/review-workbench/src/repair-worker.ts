@@ -7,6 +7,7 @@ import {assertRepairProvider,localRepairReservation,validateRepairDispatchReceip
 import {freezeRepairCandidate,prepareRepairWorkspace,readApprovedComparison,readSealedRepairCandidate,validateRepairEdits,
   type ApprovedComparisonDelta,type RepairWorkspace} from "./repair-candidate.js";
 import {observedContractRepairContext,type ScopedRepairBehavior} from "./repair-behavior-context.js";
+import {gitBaselineRestoreContext} from "./git-baseline-restore.js";
 import {anchoredScopeRepairContext,checkedScopeRepairContext,comparisonScopeRepairContext,coordinateScopeRepairContext,followUpComparisonRepairContext,followUpRestoreRepairContext,referenceScopeRepairContext,usesCheckedScopeContext,isRepairScopeRequest,
   type RepairScopeRequest} from "./repair-scope-request.js";
 
@@ -25,7 +26,8 @@ export interface CodingProposalPort {
   identity:RepairDispatchReceipt["provider"];
   readonly sourceContext?:"VERSIONED_DIFF_V1"|"VERSIONED_FOLLOWUP_V1"|"VERSIONED_FOLLOWUP_V2"|
     typeof observedContractRepairContext|typeof checkedScopeRepairContext|typeof anchoredScopeRepairContext|typeof referenceScopeRepairContext|
-    typeof coordinateScopeRepairContext|typeof comparisonScopeRepairContext|typeof followUpComparisonRepairContext|typeof followUpRestoreRepairContext;
+    typeof coordinateScopeRepairContext|typeof comparisonScopeRepairContext|typeof followUpComparisonRepairContext|
+    typeof followUpRestoreRepairContext|typeof gitBaselineRestoreContext;
   propose(input:CodingInput,signal:AbortSignal):Promise<{proposal:unknown;usage:RepairDispatchReceipt["usage"]}>;
 }
 /** 适配器可能已收取模型回执，但后续的提案格式或沙盒终态失败。原消耗独立结算。 */
@@ -92,7 +94,7 @@ export async function runLocalRepair(store:RepairApprovalStore,approvalId:string
   assertRepairProvider(reviewed,providerIdentity);
   // 新材料范围需要由当前批准明确绑定。旧编码通道不能读取后续复验原件。
   const compareFollowUp=provider.sourceContext===followUpComparisonRepairContext;
-  const restoreFollowUp=provider.sourceContext===followUpRestoreRepairContext;
+  const restoreFollowUp=provider.sourceContext===followUpRestoreRepairContext||provider.sourceContext===gitBaselineRestoreContext;
   const followUpContext=compareFollowUp||restoreFollowUp||provider.sourceContext==="VERSIONED_FOLLOWUP_V1"||provider.sourceContext==="VERSIONED_FOLLOWUP_V2";
   if(Boolean(reviewed.brief.follow_up)!==followUpContext)
     throw new Error("REPAIR_FOLLOWUP_PROVIDER_CONTEXT_MISMATCH");
