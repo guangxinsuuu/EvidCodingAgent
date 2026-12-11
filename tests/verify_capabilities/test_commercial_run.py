@@ -1,5 +1,6 @@
 """Operator component run recovery with deterministic process doubles. Actual containers are exercised separately."""
 import json
+from hashlib import sha256
 from pathlib import Path
 import sys
 import tempfile
@@ -9,6 +10,8 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/verify-capabilities"))
 import commercial_run as runner
+import commercial_result as result_reader
+from commercial_fixture import load_contract
 
 
 class CommercialRunTest(unittest.TestCase):
@@ -31,6 +34,7 @@ class CommercialRunTest(unittest.TestCase):
                      "change_relation": {"expected_baseline": {"primary": ["USAGE_COMPLETENESS"]},
                                          "expected_candidate": {"primary": []}}}
         binding = {"run_id": "local-fixture", "baseline_sha": "b" * 40, "candidate_sha": "c" * 40, "plan": self.plan,
+                   "bundle_digest": "d" * 64, "draft_digest": "f" * 64,
                    "normative_assertion": {"id": "R3:RECONCILIATION_REQUIRES_EVIDENCE", "observation_field": "decision.missing_evidence",
                                            "operator": "CONTAINS", "expected_value": "USAGE_COMPLETENESS"},
                    "control_comparisons": {"baseline_primary_to_control": "DIFFERENT", "candidate_primary_to_control": "SAME",
@@ -71,3 +75,30 @@ class CommercialRunTest(unittest.TestCase):
             with self.assertRaisesRegex(runner.EvidenceError, "COMMERCIAL_RUN_ALREADY_REGISTERED_UNSETTLED"):
                 self.execute()
             self.assertEqual(process.call_count, 2)
+
+    def test_read_only_result_is_pinned_and_rechecks_the_original_four_outputs(self):
+        # 固定最小合法输出；与所选 missing_evidence 无关的内容不得进入 Agent 取证材料。
+        defaults = {"string": "FIXTURE_PRIVATE_CONTEXT", "string[]": [], "boolean": False}
+        ready = {row["field"].removeprefix("decision."): None if row.get("nullable") else
+                 row["enum"][0] if "enum" in row else defaults[row["type"]] for row in load_contract()["outputs"]}
+        needs = {**ready, "missing_evidence": ["USAGE_COMPLETENESS"]}
+        with patch.object(runner, "observe", side_effect=[needs, ready, ready, ready]):
+            observed = self.execute()
+        result_file = self.experiment / "result.private.json"
+        original = sha256(result_file.read_bytes()).hexdigest()
+        with patch.object(result_reader, "checked_sources", return_value=self.source.return_value), \
+                patch.object(runner, "docker_capture", side_effect=AssertionError("READ_MUST_NOT_DISPATCH")):
+            read = lambda expected: result_reader.read_result(self.approval, self.root, self.experiment, expected)
+            packet = read(original)
+            self.assertEqual(packet["evidence_sha256"], observed["evidence_sha256"])
+            self.assertEqual([row["observed_value"] for row in packet["observations"]], [["USAGE_COMPLETENESS"], [], [], []])
+            self.assertNotIn("FIXTURE_PRIVATE_CONTEXT", json.dumps(packet))
+            self.assertTrue(packet["assessment"]["scoped_counterexample"])
+            self.assertEqual(packet["current_candidate_coverage"], [])
+            self.assertFalse(packet["final_eligible"])
+            with self.assertRaisesRegex(runner.EvidenceError, "COMMERCIAL_RESULT_ORIGINAL_MISMATCH"):
+                read("0" * 64)
+            observation = self.experiment / "candidate-primary-observation.private.json"
+            observation.write_text(json.dumps({"observed_output": needs, "observation_sha256": runner.digest(needs)}))
+            with self.assertRaisesRegex(runner.EvidenceError, "COMMERCIAL_RESULT_OBSERVATION_MISMATCH"):
+                read(original)

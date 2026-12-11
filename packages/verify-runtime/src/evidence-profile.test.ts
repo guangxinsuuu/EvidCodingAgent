@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Ajv2020 } from "ajv/dist/2020.js";
-import { evidenceReviewDigest, parseEvidenceReviewInput, parseEvidenceDecisionProposal } from "@egap/contracts";
+import { componentObservationKind, evidenceReviewDigest, parseComponentEvidenceReviewInput, parseEvidenceReviewInput, parseEvidenceDecisionProposal } from "@egap/contracts";
 import { buildEvidenceResponse, evidenceProposalError, evidenceModelSchema } from "./evidence-profile.js";
 import { contextView } from "./context.js";
 import { sha } from "./types.js";
@@ -21,6 +21,30 @@ test("EVIDENCE_REVIEW strict input has no fake baseline/diff and validates every
     const changed=structuredClone(b);mutate(changed);assert.throws(()=>parseEvidenceReviewInput(changed));
   }
   const view=contextView(b,evidenceState());assert.equal(JSON.stringify(view).includes("customer_reply_draft"),false);
+});
+test("组件证据使用试验身份，只有本轮实际 MCP 原件能支持补证提案",()=>{
+  const {b,s,p}=setup();
+  const target={tenant_id:b.tenant_id,historical_run_id:b.historical_run_id,experiment_id:"isolated-01",
+    accepted_binding_sha256:"a".repeat(64),subject_sha256:"b".repeat(64),evidence_sha256:"c".repeat(64)};
+  const content=JSON.stringify({field:"decision.usage_within_limit",observed:[null,true,true,true]});
+  const material={material_ref:"component:observed",kind:componentObservationKind,title:"隔离观察",content,sha256:sha(content),
+    provenance:{...target,candidate_sha:b.candidate_sha,source_ref:"component:readback",source_sha256:sha(content)}};
+  const task={...b,scope:"LOCAL_COMPONENT_OBSERVATION",source_bundle_id:b.historical_run_id,materials:[material],
+    request_items:[{...b.request_items[0]!,kind:componentObservationKind,target}]};
+  const parsed=parseComponentEvidenceReviewInput(task);
+  assert.throws(()=>parseEvidenceReviewInput(task));
+  assert.throws(()=>parseComponentEvidenceReviewInput({...task,request_items:[{...task.request_items[0],target:{...target,job_id:"fake"}}]}));
+  assert.throws(()=>parseComponentEvidenceReviewInput({...task,materials:[{...material,provenance:{...material.provenance,evidence_sha256:"1".repeat(64)}}]}));
+  p.payload.items=[{...p.payload.items[0]!,evidence_refs:[material.material_ref],
+    supporting_locations:[{material_ref:material.material_ref,receipt_ref:"read:one",start_line:1,end_line:1}]}];
+  s.read_receipts=[{...s.read_receipts[0],material_ref:material.material_ref,source_sha256:material.sha256,
+    content,fragment_sha256:sha(content),end_line:1,status:"COMPLETED",transport:"MCP_ARCHIVE"}];
+  assert.equal(evidenceProposalError(parsed,s,p),"EVIDENCE_RECEIPT_LOCATION_INVALID");
+  s.read_receipts[0]!.transport="MCP_COMPONENT_RESULT";
+  assert.equal(evidenceProposalError(parsed,s,p),null);
+  const response=buildEvidenceResponse(parsed,s,p,"component-op");
+  assert.equal(response.qa_acceptance,"NOT_EVALUATED");
+  assert.deepEqual(contextView(parsed,s).current_candidate_coverage,[]);
 });
 test("逐项响应保留缺原件且只成为PROPOSED，关联通过不代替QA语义接受",()=>{
   const {b,s,p}=setup(); assert.equal(evidenceProposalError(b,s,p),null);

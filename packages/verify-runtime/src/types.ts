@@ -8,7 +8,7 @@ import { validateSourceStructures } from "./source-investigation.js";
 import {validatePhaseResultBinding,type PhaseResultTaskBinding,type PhaseResultSourcePort} from "./phase-result-source.js";
 import {validateRepairRecheckSource,type RepairRecheckSourceBinding,type RepairRecheckSourcePort} from "./repair-recheck-source.js";
 import { parseReviewRequest, type ReviewRequest, type ReviewTask, type ReviewDecisionProposal,
-  type DecisionProposal, type HypothesisUpdate, type EvidenceReviewInput, type EvidenceDecisionProposal } from "@egap/contracts";
+  type DecisionProposal, type HypothesisUpdate, type ReviewableEvidenceInput, type EvidenceDecisionProposal } from "@egap/contracts";
 
 export type Json = Record<string, unknown>;
 export interface Material {
@@ -36,7 +36,7 @@ export interface ReleaseBundle {
   /** 新候选的独立复验原件。保留比较基线、修复输入和本次验证的不同身份。 */
   repair_recheck_source?:RepairRecheckSourceBinding;
 }
-export type RuntimeBundle = ReleaseBundle | EvidenceReviewInput;
+export type RuntimeBundle = ReleaseBundle | ReviewableEvidenceInput;
 export type RuntimeProposal = DecisionProposal | EvidenceDecisionProposal | ReviewDecisionProposal;
 /** 仅冻结档案的有界读接口；MCP adapter 不获得数据库事务或写入工作台的权限。 */
 export interface EvidenceReadPort {
@@ -49,6 +49,8 @@ export interface RuntimeConfig {
     serverProfileDigest?:string };
   plannerPrompt: string;
   evidenceReadPort?: EvidenceReadPort;
+  /** 组件续查的可信 Worker 绑定唯一 Run 和原件任务。HTTP/模型无法从历史审查切换到该范围。 */
+  componentEvidenceReview?: { runId: string; inputSha256: string };
   sourceReader?: SourceReader;
   phaseResultSource?:PhaseResultSourcePort;
   /** 仅 GitHub 结果 Worker 为一份准确结果安装。Runtime 要求同时存在登记 PR 当前修订的事务屏障。 */

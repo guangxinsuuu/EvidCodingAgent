@@ -257,3 +257,11 @@ App 的 Check 准备和派发使用同一个 PR、原复验和重放原件。批
 已读源码精确对比单处枚举 guard 与调用关系，允许从登记输入中推导受影响工况与稳定对照。草案需要给出基线主组与对照、候选主组与对照、两版对照的各自预测。接收端拒绝彼此冲突的关系，并限制 Decimal 为精确文本或显式空值、缺项列表为实际消费函数中的业务码。模型视图只展示本轮已选观测和必要输入，原 Schema、完整权威状态、原提案和回执仍由 Runtime 登记。
 
 人工校准 Provider Run `ecea1a1b-8bc1-4e61-945e-2813f745331e` 经真实 Graph、PostgreSQL 和正式交接读取三组预测。隔离容器的四份真实观察逐项验证这些预测并取得同一 R3 反例。第二次命令读回原材料，仍为四份派发。试验绑定 `1c3bf8b22d6dd8f513197a89cb1ec54f2fb93fd0e8c8c80eb337c541bcbbe1c8`，实测摘要 `ef6dda77e4204871d0bc3d5e1aad2002a0aad88fbf47821a1b1d10a1ea3b1e13`。本轮 213 项 TypeScript 与实际 PostgreSQL、Git、LangGraph 组合回归，14 项商业能力 Python 回归全部通过。
+
+## 真实模型计划的四组实测与回流
+
+在已见用量状态样本上，真实 7B Run `4696cd86-56d6-4920-990a-9e274be70224` 选中 `decision.usage_within_limit`，并明确接受 `OPEN` 主组、`SEALED` 对照。六次调用为 62,675 输入及 3,676 输出 token，原账本摘要 `12030ca1fe7d8ad9d7e45e4617baa45c7dc9514a9142aec554ae208b2fcee293`。受信命令按原计划产生四份条件观察，两次读回未新增派发。主组 B 为 `null`，C 为 `true`，两侧对照均为 `true`。模型预测 B 和 C 均为 `true`，所以基线预测与基线主组到对照的关系失配。该提案的规则断言来源是模型，保留为观察差异，未登记独立规则反例。实测摘要 `fff15aa589b6def182db26ab41b2450d939bffb656ba247f409501f4e838b924`。
+
+`commercial_result.py` 使用原计划的 PostgreSQL 账本、操作员固定的结果摘要和准确 Git 对象，重建四份派发与观测后再计算比较结果。`commercial-result-review.ts` 将选定的观测装配成带试验身份的证据请求，通过 `component.results.read` 交给同一 Verify Graph。原计划、执行记录以及证据审查之间使用各自身份。缺失或变化的原件会停止审查，MCP 只给登记试验的已授权行范围。
+
+实际组件审查 Run `dcd688f2-b5c2-57b3-805a-5d3a623b7b3a` 完成一份精确 MCP 读取和一次证据提案，共 9,854 输入及 816 输出 token。关联状态为 `BOUND`，模型输出 `PARTIAL` 并漏报已读的具体观测值。这轮完成了实际组件证据回流，模型解释仍需复核。重启与只读审计保留原 Run、事件序号、读回执和全部用量。审计摘要 `bc6007be4ef9f18dbe3de6f803017ca6f25ed95ee34cd549f6721ac31505d988`。QA、原生业务覆盖和 Final 保留待验。

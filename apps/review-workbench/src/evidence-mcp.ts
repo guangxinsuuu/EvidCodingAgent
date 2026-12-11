@@ -1,6 +1,6 @@
 import Fastify from "fastify";
 import { createHash, timingSafeEqual } from "node:crypto";
-import type { EvidenceMaterial } from "@egap/contracts";
+import type { EvidenceMaterial, EvidenceObjectTarget } from "@egap/contracts";
 
 const VERSION = "2025-06-18";
 const digest = (v: string): string => createHash("sha256").update(v).digest("hex");
@@ -9,6 +9,7 @@ const readScopes={
   phase_result:{name:"egap-paired-phase-results",list:"phase.results.list",read:"phase.results.read"},
   repair_recheck:{name:"egap-repair-recheck-results",list:"repair.recheck.list",read:"repair.recheck.read"},
   post_replay:{name:"egap-r6-post-replay-originals",list:"repair.replay.list",read:"repair.replay.read"},
+  component_result:{name:"egap-commercial-component-results",list:"component.results.list",read:"component.results.read"},
 } as const;
 type ReadScope=keyof typeof readScopes;
 type ReadTool=(typeof readScopes)[ReadScope]["read"];
@@ -34,9 +35,9 @@ const readSchema = { type: "object", additionalProperties: false,
  * 缓存按材料字节/范围而非模型自选 nonce；不把工作流状态混进永不过期的材料缓存。
  */
 export class RegisteredArchive {
-  private readonly scopes = new Map<string, Map<string, EvidenceMaterial>>();
+  private readonly scopes = new Map<string, Map<string, EvidenceMaterial<EvidenceObjectTarget>>>();
   private readonly cache = new Map<string, ArchiveReadResult>();
-  register(runId: string, materials: EvidenceMaterial[]): void {
+  register(runId: string, materials: EvidenceMaterial<EvidenceObjectTarget>[]): void {
     const next = new Map(materials.map(m => [m.material_ref, structuredClone(m)]));
     if (next.size !== materials.length || materials.some(m => digest(m.content) !== m.sha256)) throw new Error("INVALID_ARCHIVE_REGISTRATION");
     const prior = this.scopes.get(runId);
