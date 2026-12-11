@@ -81,7 +81,7 @@
     "support:stop:legacy": "services/genai-support-sut/.venv/bin/python tools/support-lab.py stop",
     "support:down:legacy": "services/genai-support-sut/.venv/bin/python tools/support-lab.py down",
     "test:support:live:legacy": "services/genai-support-sut/.venv/bin/python tools/support-lab.py test",
-    "support:build": "python3 tools/product-boundary/product.py build",
+    "support:build": "python3 tools/product-boundary/product_build.py",
     "review:assemble": "tools/registry/.venv/bin/python -m tools.registry.release_assembler",
     "sources:up": "python3 tools/source-platform/host.py up",
     "sources:publish": "python3 tools/source-platform/host.py publish",

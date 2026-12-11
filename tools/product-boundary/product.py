@@ -70,17 +70,13 @@ def build_context(repo: Path, commit: str, destination: Path) -> dict:
         files.append({"path": path, "blob": blob.decode(), "sha256": hashlib.sha256(raw).hexdigest(), "mode": mode.decode()})
     if not (destination / "Dockerfile").is_file():
         raise MaterialError("PRODUCT_DOCKERFILE_REQUIRED")
-    # Git 不记录目录权限。Docker COPY 会保留子目录权限，所以要在冻结上下文中统一目录模式，
-    # 让以非 root UID 运行的镜像能导入源码。build() 的外层临时目录仍保持私有。
-    for directory, _, _ in os.walk(destination):
-        Path(directory).chmod(0o755)
     return {"repository_url": git.profile["repository_url"], "commit": commit,
             "tree": git._git("rev-parse", commit + "^{tree}").decode().strip(), "files": files,
             "bytes": total, "scope": "LOCAL_SYNTHETIC_PRODUCT"}
 
 
-def build(repo: Path, commit: str, *, no_cache: bool = False) -> dict:
-    """冻结 Git 输入并登记新的构建。build-status 查询同一 tag，未知结果不会自动重建。"""
+def build(repo: Path, commit: str) -> dict:
+    """构建前登记操作；未知结果不由此入口自动重试，build-status 查询同一 tag。"""
     operation = uuid4().hex
     BUILDS.mkdir(parents=True, exist_ok=True)
     record_path = BUILDS / (operation + ".json")
@@ -90,16 +86,11 @@ def build(repo: Path, commit: str, *, no_cache: bool = False) -> dict:
         context.mkdir()
         source = build_context(repo, commit, context)
         record = {"schema_version": 1, "operation_id": operation, "tag": tag, "status": "BUILDING", "source": source,
-                  "cache_policy": "BYPASS" if no_cache else "REUSE_ALLOWED",
                   "egap_commit": deployment.command(["git", "rev-parse", "HEAD"]), "host_source_sha256": sha(Path(__file__))}
         deployment.save(record_path, record)
-        # 历史缓存可能留有旧的目录权限。由显式新操作跳过缓存，保留旧镜像与回执以便对账。
-        command = ["docker", "build"]
-        if no_cache:
-            command.append("--no-cache")
-        command.extend(["--build-arg", "PRODUCT_REVISION=" + commit, "--tag", tag, str(context)])
         try:
-            result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=600,
+            result = subprocess.run(["docker", "build", "--build-arg", "PRODUCT_REVISION=" + commit,
+                "--tag", tag, str(context)], cwd=ROOT, capture_output=True, text=True, timeout=600,
                 env={key:value for key,value in os.environ.items() if key in SYSTEM_ENV})
         except subprocess.TimeoutExpired:
             record["status"] = "UNKNOWN"
@@ -247,7 +238,6 @@ def main() -> int:
     parser.add_argument("action", choices=("setup", "build", "build-status", "up", "start", "status", "smoke", "stop", "down"))
     parser.add_argument("--product-repo", type=Path)
     parser.add_argument("--commit")
-    parser.add_argument("--no-cache", action="store_true", help="build 创建新构建记录，并跳过历史 Docker 构建缓存")
     parser.add_argument("--image")
     parser.add_argument("--operation")
     parser.add_argument("--deployment")
@@ -264,8 +254,6 @@ def main() -> int:
     parser.add_argument("--network-pool", help="由操作员指定的本机实验私网 CIDR，供该部署单独分配子网")
     parser.add_argument("--no-select", action="store_true", help="启动但不替换默认 active 部署")
     args = parser.parse_args()
-    if args.no_cache and args.action != "build":
-        parser.error("--no-cache requires build")
     if args.action == "setup":
         uv = ROOT / "tmp/genai-tooling/bin/uv"
         if not uv.is_file():
@@ -276,7 +264,7 @@ def main() -> int:
     elif args.action == "build":
         if not args.product_repo or not args.commit:
             raise MaterialError("PRODUCT_REPO_AND_COMMIT_REQUIRED")
-        result = build(args.product_repo, args.commit, no_cache=args.no_cache)
+        result = build(args.product_repo, args.commit)
     elif args.action == "build-status":
         result = reconcile_build(args.operation or "")
     elif args.action == "up":

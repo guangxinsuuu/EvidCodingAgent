@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 import deployment
 import product
+import product_build
 from tools.registry.reference_resolver import MaterialError
 
 
@@ -54,7 +55,7 @@ class BuildContextTests(unittest.TestCase):
         commit = self.commit()
         previous = os.umask(0o077)
         try:
-            product.build_context(self.repo, commit, self.context)
+            product_build.build_context(self.repo, commit, self.context)
         finally:
             os.umask(previous)
 
@@ -69,10 +70,10 @@ class BuildContextTests(unittest.TestCase):
         docker_reply = subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
         docker = Mock(return_value=docker_reply)
         with (patch.object(product, "BUILDS", builds), patch.object(deployment, "command", return_value="a" * 40),
-              patch.object(product, "subprocess", SimpleNamespace(run=docker)),
+              patch.object(product_build, "subprocess", SimpleNamespace(run=docker)),
               patch.object(product, "reconcile_build") as reconcile):
-            product.build(self.repo, commit)
-            product.build(self.repo, commit, no_cache=True)
+            product_build.build(self.repo, commit)
+            product_build.build(self.repo, commit, no_cache=True)
 
         first, second = (call.args[0] for call in docker.call_args_list)
         self.assertEqual(first[:3], ["docker", "build", "--build-arg"])
