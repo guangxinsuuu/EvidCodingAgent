@@ -585,8 +585,8 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
         scenario_specs_sha256: "4".repeat(64), recorded_executor_sha256: "5".repeat(64),
         observations: ["late_usage", "post_claim_usage"].map(label =>
           ({ case: label, before_reevaluation: true, after_reevaluation: preserved,
-            early_operation_ref: randomUUID(), early_receipt_sha256: "6".repeat(64),
-            late_operation_ref: randomUUID(), late_receipt_sha256: "7".repeat(64) })) });
+            early_operation_ref: digest([marker, label, "early"]), early_receipt_sha256: "6".repeat(64),
+            late_operation_ref: digest([marker, label, "late"]), late_receipt_sha256: "7".repeat(64) })) });
       const packet = { schema_version: 1, status: "POST_REPLAY_PLAN_COMPARED_WITH_ORIGINALS", run_id: phase.review_run_id,
         baseline_sha: phase.baseline_sha, candidate_sha: phase.candidate_sha, scope: "GUARDED_NATIVE_TRIALS_FOR_ACCEPTED_PLAN",
         executed_by_this_plan: true, final_eligible: false, release_authorized: false, current_candidate_coverage: [],

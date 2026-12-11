@@ -5,7 +5,6 @@ import type { GitHubInbox } from "./inbox.js";
 import { withCurrentGitHubReplay, type BoundGitHubReplay } from "./native-replay-preview.js";
 
 const hash = /^[a-f0-9]{64}$/;
-const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 function requireThat(value: unknown, code = "GITHUB_R6_REPLAY_FINDING_EVIDENCE_MISMATCH"): asserts value {
   if (!value) throw new GitHubAppError(code, 409);
@@ -65,7 +64,8 @@ function assessReplayFinding({ current: { draft, summary }, original, view }: Bo
     const observations = cases.map((observed, index) => {
       const row = rows[index]!;
       const operationRefs = [row.early_operation_ref, row.late_operation_ref];
-      requireThat(operationRefs.every(ref => typeof ref === "string" && uuid.test(ref)) &&
+      // 原生实验账本用请求身份的摘要标识操作。同一个 Job 可以返回相同正文，因此只要求操作 ID 各自唯一。
+      requireThat(operationRefs.every(ref => typeof ref === "string" && hash.test(ref)) &&
         [row.early_receipt_sha256, row.late_receipt_sha256].every(value => typeof value === "string" && hash.test(value)));
       for (const ref of operationRefs as string[]) {
         requireThat(!allOperations.has(ref));
