@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import pg from "pg";
 import { ProjectReviewAdmission, Runtime, type RegisteredReviewProject, type RuntimeConfig } from "@egap/verify-runtime";
-import { digest, materialReadWindows, readWindowGaps, validateBundle, verifyLocalModelIdentity,
+import { digest, materialReadWindows, readWindowGaps, validateBundle,
   type Json, type RepairRecheckSourcePort } from "@egap/verify-runtime/review-inputs";
 import { createVerifyServer } from "@egap/verify-runtime/server";
 import { assertLocalDatabase } from "./config.js";
@@ -127,7 +127,6 @@ export async function runGitHubRepairRecheckGraph(filename: string, mode: "run" 
       async authorize(bundle) { await fence(); const receipt = await source.authorize(bundle); await fence(); return receipt; },
       async read(input) { await fence(); const receipt = await source.read(input); await fence(); return receipt; } };
     const model = config.model as RuntimeConfig["model"];
-    if (mode === "run") await verifyLocalModelIdentity(model, signal);
     runtime = new Runtime({ databaseUrl, model, plannerPrompt: "GITHUB_REPAIR_RECHECK_V1",
       registeredProject: project.profile, githubRepairRecheckBinding: source.identity.binding_digest,
       repairRecheckSource: fenced, repairRecheckIntake: "BOUND_ORIGINALS_V1", repairRecheckClosure: "SCOPED_NATIVE_QA_V1" });

@@ -623,7 +623,11 @@ export class Runtime {
     const bundle=row.bundle,source=bundle.repair_recheck_source,state=row.state;
     if(!source||source.schema_version!==4&&!isSaasRepairRecheckResult(source.schema_version))return;
     const proof=repairRecheckReadStatus(bundle,state);
-    const outcomes=isSaasRepairRecheckResult(source.schema_version)?[saasR6RecheckVerdict.preserved]:mlInvalidImageRecheckVerdict.outcomes;
+    const outcomes=isSaasRepairRecheckResult(source.schema_version)?
+      [saasR6RecheckVerdict.preserved,
+        // GitHub 的限定失败交源码负责人。已经读齐的独立 QA 无需模型再投票，缺证仍不会通过。
+        ...(this.config.githubRepairRecheckBinding?[saasR6RecheckVerdict.needsReview]:[])]:
+      mlInvalidImageRecheckVerdict.outcomes;
     if(proof.status!=="REPAIR_RECHECK_READ_COMPLETE"||typeof proof.verdict_material_ref!=="string"||
       !outcomes.some(verdict=>verdict===proof.business_verdict))return;
     const receipt={command_id:command.command_id,based_on_decision_revision:command.based_on_decision_revision,
