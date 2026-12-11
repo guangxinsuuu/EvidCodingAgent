@@ -203,16 +203,18 @@ async function previewPr(args:string[],kind:"inputs"|"qa"|"r6-evidence"|"native-
 async function reviewNativePhaseResult(args: string[]) {
   const [mode, ...rest] = args;
   const usage = () => new GitHubAppError("GITHUB_PHASE_RESULT_REVIEW_USAGE", 400);
-  if (mode !== "intake" && mode !== "investigate") throw usage();
+  if (mode !== "intake" && mode !== "investigate" && mode !== "recover") throw usage();
   let values;
   try {
     values = parseArgs({ args: rest, strict: true, allowPositionals: false, options: {
       config: { type: "string" }, "pull-request": { type: "string" }, "native-config": { type: "string" },
-      "permit-id": { type: "string" }, "permit-reader-dsn-file": { type: "string" } } }).values;
+      "permit-id": { type: "string" }, "permit-reader-dsn-file": { type: "string" },
+      "recovery-call-id": { type: "string" } } }).values;
   } catch { throw usage(); }
   const { config: configPath, "pull-request": selector, "native-config": nativeConfig,
-    "permit-id": permitId, "permit-reader-dsn-file": readerFile } = values;
-  if (!configPath || !selector || !nativeConfig || !permitId || !readerFile) throw usage();
+    "permit-id": permitId, "permit-reader-dsn-file": readerFile, "recovery-call-id": recoveryCallId } = values;
+  if (!configPath || !selector || !nativeConfig || !permitId || !readerFile ||
+      (mode === "recover") !== Boolean(recoveryCallId)) throw usage();
   const { filename, config, project, pullRequest, github } = await openPrCommand(configPath, selector);
   if (!project.phase_planning || project.product_id !== "evid-support") throw usage();
   const installationFile = resolve(nativeConfig), reader = resolve(readerFile);
@@ -225,7 +227,8 @@ async function reviewNativePhaseResult(args: string[]) {
       installationFile, permitId, model: config.model,
       graphPython: config.graph_python ?? join(root, "services", "verify-agent", ".venv", "bin", "python"),
       readPlan: () => readCurrentPhasePlanForQA(inbox, github, admission, assembler.scope, pullRequest),
-      readOriginal: () => readGitHubNativePhaseResult(installationFile, permitId, reader, true) }, mode);
+      readOriginal: () => readGitHubNativePhaseResult(installationFile, permitId, reader, true) },
+    mode === "recover" ? { recovery_call_id: recoveryCallId! } : mode);
     process.stdout.write(JSON.stringify(value) + "\n");
   } finally {
     await inbox.close();

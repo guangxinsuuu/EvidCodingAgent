@@ -6,6 +6,7 @@ export const saasAdmissionClosureProfile = "saas-reevaluation-admission-closure-
 export const saasAdmissionRecoveryProfile = "saas-reevaluation-admission-recovery-v1" as const;
 export const saasWordingReviewProfile = "saas-wording-review-v1" as const;
 export const mlSettlementFindingReviewProfile = "ml-settlement-finding-v2" as const;
+export type SaasAdmissionRecoveryReason = "MODEL_RECONCILIATION_UNAVAILABLE" | "MODEL_EXECUTION_UNCERTAIN";
 type SaasAdmissionFollowupProfile = typeof saasAdmissionClosureProfile | typeof saasAdmissionRecoveryProfile;
 type SaasAdmissionProfile = typeof saasAdmissionReviewProfile | SaasAdmissionFollowupProfile;
 type SaasPhaseResultProfile = SaasAdmissionProfile | typeof saasWordingReviewProfile;
@@ -80,13 +81,14 @@ export function phaseResultBinding(bundle:ReleaseBundle):PhaseResultTaskBinding|
 }
 
 /** 工作台启动与 Runtime 登记均复核旧 Run 和新任务之间的准确原件。 */
-export function validateSaasAdmissionFollowupPredecessor(previous:ReleaseBundle,state:RunState,next:ReleaseBundle):void {
+export function validateSaasAdmissionFollowupPredecessor(previous:ReleaseBundle,state:RunState,next:ReleaseBundle,
+  recoveryReason:SaasAdmissionRecoveryReason="MODEL_RECONCILIATION_UNAVAILABLE"):void {
   const prior=previous.phase_result_source,current=next.phase_result_source;
   const recovery=current?.review_profile===saasAdmissionRecoveryProfile;
   requireThat(prior?.review_profile===saasAdmissionReviewProfile&&isSaasAdmissionFollowupProfile(current?.review_profile)&&current&&
     prior.review_run_id===state.run_id&&prior.review_run_id!==current.review_run_id&&
     !state.review_cycle?.registered_finding_ref&&
-    (recovery ? state.status==="BLOCKED"&&state.stop_reason==="MODEL_RECONCILIATION_UNAVAILABLE" :
+    (recovery ? state.status==="BLOCKED"&&state.stop_reason===recoveryReason :
       state.status==="STOPPED"&&state.stop_reason==="NO_PROGRESS_LIMIT"&&
       state.latest_feedback?.status==="CACHE_REUSED"&&state.no_progress>=state.limits.no_progress),
     recovery?"PHASE_WORKER_ADMISSION_RECOVERY_NOT_APPLICABLE":"PHASE_WORKER_ADMISSION_CLOSURE_NOT_APPLICABLE");
@@ -104,17 +106,22 @@ export function validateSaasAdmissionClosurePredecessor(previous:ReleaseBundle,s
 
 /**
  * 仅受信 Worker 启动和 Runtime 登记可检查恢复窗口。原调用按原 ID 保留 UNKNOWN，
- * 已收到回复或还有其他在途动作时停止。Runtime 在新 Run 的登记事务里锁定原行。
+ * 已收到回复或还有其他在途动作时停止。GitHub 操作员也可从确定已耗尽客户端期限、
+ * 未收到响应头的调用发起新调查。原费用仍未知，Runtime 在新 Run 登记事务锁定原行。
  */
-export async function requireUnresolvedSaasModelCall(client:Pick<PoolClient,"query">,runId:string,callId:string):Promise<void> {
+export async function requireUnresolvedSaasModelCall(client:Pick<PoolClient,"query">,runId:string,callId:string,
+  reason:SaasAdmissionRecoveryReason="MODEL_RECONCILIATION_UNAVAILABLE"):Promise<void> {
   requireThat(uuid(runId)&&uuid(callId),"PHASE_WORKER_ADMISSION_RECOVERY_CALL_REQUIRED");
   const result=await client.query(`
     SELECT c.id FROM verify_runtime.calls c
       JOIN verify_runtime.outbox o ON o.id=c.id AND o.run_id=c.run_id
      WHERE c.run_id=$1 AND c.id=$2 AND c.status='UNKNOWN'
-       AND c.error_code='MODEL_RECONCILIATION_UNAVAILABLE' AND c.deadline<=now()
+       AND c.error_code=$3 AND c.deadline<=now()
        AND NOT c.applied AND c.raw_response IS NULL AND c.proposal IS NULL
-       AND c.usage IS NULL AND c.transport_observation IS NULL
+       AND c.usage IS NULL
+       AND (c.error_code='MODEL_RECONCILIATION_UNAVAILABLE' AND c.transport_observation IS NULL
+         OR c.error_code='MODEL_EXECUTION_UNCERTAIN' AND c.transport_observation @> $4::jsonb
+           AND jsonb_typeof(c.transport_observation->'dispatch_started_elapsed_ms')='number')
        AND o.kind='MODEL' AND o.status='UNKNOWN'
        AND EXISTS (SELECT 1 FROM verify_runtime.events e WHERE e.run_id=c.run_id
          AND e.kind='MODEL_UNKNOWN' AND e.payload->>'model_call_id'=c.id::text
@@ -125,7 +132,9 @@ export async function requireUnresolvedSaasModelCall(client:Pick<PoolClient,"que
        AND NOT EXISTS (SELECT 1 FROM verify_runtime.operations op WHERE op.run_id=c.run_id
          AND op.status IN ('QUEUED','DISPATCHED','UNKNOWN'))
      FOR SHARE OF c,o
-  `,[runId,callId]);
+  `,[runId,callId,reason,{schema_version:1,clock_basis:"CLIENT_MONOTONIC_ELAPSED_MS",
+    outcome:"FAILED",phase:"AWAITING_RESPONSE_HEADERS",failure_code:"MODEL_TRANSPORT_TIMEOUT",
+    response_bytes_received:0,http_status:null,response_headers_elapsed_ms:null,first_body_byte_elapsed_ms:null}]);
   requireThat(result.rowCount===1,"PHASE_WORKER_ADMISSION_RECOVERY_CALL_UNAVAILABLE",409);
 }
 

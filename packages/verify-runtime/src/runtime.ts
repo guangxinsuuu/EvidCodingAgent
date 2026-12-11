@@ -300,18 +300,23 @@ export class Runtime {
                 old.requester_ref,phase.parent_run_id,scope])).rows;
               requireThat(previous.length===1,"PHASE_WORKER_ADMISSION_CLOSURE_HISTORY_REQUIRED",409);
               const history=previous[0]!,prior=validateBundle(history.bundle);
-              if(this.project) {
-                requireThat(history.state.identities?.registered_review_profile_sha256===this.project.profileDigest&&
-                  digest(this.project.admit(prior,history.state.review_task).source)===digest(task?.source),
-                  "PHASE_WORKER_ADMISSION_CLOSURE_PROJECT_CHANGED",409);
-              }
+              const reason=this.config.githubPhaseResultBinding&&history.state.stop_reason==="MODEL_EXECUTION_UNCERTAIN" ?
+                "MODEL_EXECUTION_UNCERTAIN" : "MODEL_RECONCILIATION_UNAVAILABLE";
               requireThat(digest(prior)===history.bundle_digest&&assessPhaseFinding(prior,history.state).basis?.independent_admission_witness,
                 "PHASE_WORKER_ADMISSION_CLOSURE_ORIGINALS_REQUIRED",409);
-              validateSaasAdmissionFollowupPredecessor(prior,history.state,bundle);
+              validateSaasAdmissionFollowupPredecessor(prior,history.state,bundle,reason);
+              if(this.project) {
+                // 原件逐项相等后，只为核验历史任务重建旧绑定。当前 Runtime 的准入仍固定新 Run。
+                const priorProject=this.config.githubPhaseResultBinding ?
+                  new ProjectReviewAdmission(this.project.profile,digest(prior.phase_result_source)) : this.project;
+                requireThat(history.state.identities?.registered_review_profile_sha256===priorProject.profileDigest&&
+                  digest(priorProject.admit(prior,history.state.review_task).source)===digest(task?.source),
+                "PHASE_WORKER_ADMISSION_CLOSURE_PROJECT_CHANGED",409);
+              }
               if(phase.review_profile===saasAdmissionRecoveryProfile) {
                 requireThat(phase.recovery_call_id&&this.config.phaseResultSource?.identity.binding_digest===digest(phase),
                   "PHASE_WORKER_ADMISSION_RECOVERY_SOURCE_REQUIRED",403);
-                await requireUnresolvedSaasModelCall(c,history.state.run_id,phase.recovery_call_id);
+                await requireUnresolvedSaasModelCall(c,history.state.run_id,phase.recovery_call_id,reason);
               }
             }
           }

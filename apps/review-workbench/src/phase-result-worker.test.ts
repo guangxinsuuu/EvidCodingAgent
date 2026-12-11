@@ -8,7 +8,8 @@ import path from "node:path";
 import {createServer} from "node:http";
 import type {AddressInfo} from "node:net";
 import {ProjectReviewAdmission,Runtime,type RuntimeConfig,type RegisteredReviewProject} from "@egap/verify-runtime";
-import {digest,installedBusinessPack,saasAdmissionReviewProfile,saasAdmissionClosureProfile,saasAdmissionRecoveryProfile,type Json} from "@egap/verify-runtime/review-inputs";
+import {digest,installedBusinessPack,requireUnresolvedSaasModelCall,
+  saasAdmissionReviewProfile,saasAdmissionClosureProfile,saasAdmissionRecoveryProfile,type Json} from "@egap/verify-runtime/review-inputs";
 import {PhaseResultLease,phaseLaunchCredential} from "./phase-result-launch-store.js";
 import {loadPhaseResultWorker} from "./phase-result-config.js";
 import {runPhaseResultWorker,phaseWorkerSummary,type PhaseResultWorkerInput} from "./phase-result-worker.js";
@@ -239,6 +240,23 @@ for(const scenario of ["closure","recovery"] as const)test(
     await updateState(priorId,{model_calls_used:1});
     const blocked=await runPhaseResultWorker(input,"status",options);
     assert.equal(blocked.run_status,"BLOCKED");assert.equal(blocked.pending_reconciliation,true);
+    await runtime.store.transaction(async client=>{
+      // 在隔离事务检查新 GitHub 超时策略。回滚后继续验证本机 Worker 原有的崩溃恢复。
+      await client.query("SAVEPOINT timeout_receipt_fixture");
+      const reason="MODEL_EXECUTION_UNCERTAIN";
+      const timeout={schema_version:1,clock_basis:"CLIENT_MONOTONIC_ELAPSED_MS",phase:"AWAITING_RESPONSE_HEADERS",
+        outcome:"FAILED",failure_code:"MODEL_TRANSPORT_TIMEOUT",dispatch_started_elapsed_ms:1.2,
+        response_bytes_received:0,http_status:null,response_headers_elapsed_ms:null,first_body_byte_elapsed_ms:null};
+      await client.query("UPDATE verify_runtime.calls SET error_code=$2,transport_observation=$3 WHERE id=$1",[callId,reason,timeout]);
+      await client.query(`UPDATE verify_runtime.events SET payload=payload||$2::jsonb
+        WHERE run_id=$1 AND kind='MODEL_UNKNOWN' AND payload->>'model_call_id'=$3`,[priorId,{reason},callId]);
+      await assert.rejects(requireUnresolvedSaasModelCall(client,priorId,callId),/RECOVERY_CALL_UNAVAILABLE/);
+      await requireUnresolvedSaasModelCall(client,priorId,callId,reason);
+      await client.query("UPDATE verify_runtime.calls SET transport_observation=$2 WHERE id=$1",
+        [callId,{...timeout,phase:"READING_RESPONSE_BODY",response_bytes_received:12,http_status:200}]);
+      await assert.rejects(requireUnresolvedSaasModelCall(client,priorId,callId,reason),/RECOVERY_CALL_UNAVAILABLE/);
+      await client.query("ROLLBACK TO SAVEPOINT timeout_receipt_fixture");
+    });
     const recovery={...followup,permitReaderDsnFile:path.join(privateRoot,"observer.private"),recoveryCallId:callId};
     native.execution_permission_current_status="ACTIVE";
     await assert.rejects(runPhaseResultWorker(recovery,"run",options),/RECOVERY_PERMIT_NOT_REVOKED/);

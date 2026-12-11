@@ -527,6 +527,11 @@ async function exerciseNativeResultFence(inbox: GitHubInbox, scope: ReviewScope,
       assert.equal(await old.mayDispatch(client, id, scopeId), true);
     });
     await store.release(first);
+    await assert.rejects(store.claim({ ...registration, run_id: randomUUID() }), /GITHUB_RESULT_REVIEW_LEASE_UNAVAILABLE/);
+    const recovery = { previous_run_id: registration.run_id, model_call_id: randomUUID(), reason: "MODEL_EXECUTION_UNCERTAIN" } as const;
+    await assert.rejects(store.claim({ ...registration, run_id: randomUUID(), recovery }), /GITHUB_RESULT_RECOVERY_CALL_UNAVAILABLE/);
+    await assert.rejects(store.claim({ ...registration, run_id: randomUUID(), recovery, native_evidence_digest: "8".repeat(64) }),
+      /GITHUB_RESULT_RECOVERY_PREDECESSOR_UNAVAILABLE/);
     await assert.rejects(store.claim({ ...registration, native_evidence_digest: "8".repeat(64) }),
       /GITHUB_RESULT_REVIEW_LEASE_UNAVAILABLE/);
     const next = await store.claim(registration);

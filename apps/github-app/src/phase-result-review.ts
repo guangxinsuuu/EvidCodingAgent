@@ -2,8 +2,9 @@ import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { ProjectReviewAdmission, Runtime, digest, type RuntimeConfig } from "@egap/verify-runtime";
-import { phaseResultReadStatus, saasAdmissionReviewProfile, validateBundle, verifyLocalModelIdentity,
-  type Json, type PlanningConfirmation } from "@egap/verify-runtime/review-inputs";
+import { phaseResultReadStatus, saasAdmissionRecoveryProfile, saasAdmissionReviewProfile, validateBundle,
+  RuntimeError, validateSaasAdmissionFollowupPredecessor, verifyLocalModelIdentity, type Json, type PlanningConfirmation,
+  type RunState, type SaasAdmissionRecoveryReason } from "@egap/verify-runtime/review-inputs";
 import { createVerifyServer } from "@egap/verify-runtime/server";
 import { GitHubAppError } from "./errors.js";
 import type { GitHubInbox } from "./inbox.js";
@@ -26,9 +27,10 @@ interface ResultReviewInput {
   graphPython: string;
 }
 const limits = { model_calls: 2, reads: 8, no_progress: 2, plan_repairs: 0 } as const;
+type ResultReviewMode = "intake" | "investigate" | { recovery_call_id: string };
 
 /** App 当前 PR → 原 QA 结果 → 同父任务的新 Run → 四份 MCP 原件 → 有界结果调查。 */
-export async function runGitHubPhaseResultReview(input: ResultReviewInput, mode: "intake" | "investigate") {
+export async function runGitHubPhaseResultReview(input: ResultReviewInput, mode: ResultReviewMode) {
   // 使用结果 Worker 的已发布协议，保持历史本机 Worker 的字节身份和原预算。
   const [mcpApi, tasks, sourceApi, launch] = await Promise.all([
     import(new URL("../../review-workbench/dist/phase-result-mcp.js", import.meta.url).href) as Promise<typeof import("../../review-workbench/src/phase-result-mcp.js")>,
@@ -57,7 +59,11 @@ export async function runGitHubPhaseResultReview(input: ResultReviewInput, mode:
       original: { ...record, status: "PHASE_RESULT_HANDOFF_READY", evidence: translated,
       source_access: "REAUTHORIZED_FOR_THIS_READ_ONLY", evidence_digest: digest(translated) } };
   };
-  const { preview, original, reviewProfile } = await revalidateOriginal();
+  const { preview, original, reviewProfile: initialProfile } = await revalidateOriginal();
+  const recoveryCallId = typeof mode === "object" ? mode.recovery_call_id : undefined;
+  if (typeof mode === "object" && (!recoveryCallId || !/^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(recoveryCallId) ||
+      initialProfile !== saasAdmissionReviewProfile)) throw new GitHubAppError("GITHUB_RESULT_RECOVERY_SCOPE_INVALID", 409);
+  const reviewProfile = recoveryCallId ? saasAdmissionRecoveryProfile : initialProfile;
   const runId = tasks.phaseResultRunId(preview.review_run_id, input.permitId, reviewProfile);
   const lease = await launch.PhaseResultLease.acquire(input.databaseUrl, runId);
   const store = new GitHubPhaseResultReviewStore(input.inbox);
@@ -80,7 +86,8 @@ export async function runGitHubPhaseResultReview(input: ResultReviewInput, mode:
       baseline_sha: parent.baseline_sha, candidate_sha: parent.candidate_sha,
       plan_binding_digest: String(original.evidence.plan_binding_digest),
       permit_binding_digest: String(original.evidence.permit_binding_digest), evidence_digest: original.evidence_digest,
-      ...(reviewProfile ? { review_profile: reviewProfile } : {}) };
+      ...(reviewProfile ? { review_profile: reviewProfile } : {}),
+      ...(recoveryCallId ? { recovery_call_id: recoveryCallId } : {}) };
     const registry = new mcpApi.RegisteredPhaseResults({ async readFresh() {
       await lease.assertHeld();
       if (signal.aborted) throw new GitHubAppError("GITHUB_RESULT_REVIEW_LEASE_LOST", 409);
@@ -100,6 +107,26 @@ export async function runGitHubPhaseResultReview(input: ResultReviewInput, mode:
     } });
     registry.register(grant);
     const bundle = await tasks.assemblePhaseResultTask(parent, grant, registry);
+    let recovery;
+    if (recoveryCallId) {
+      // 新审查重读同一许可原件，只接已阻塞且证据一致的调查。原调用和旧配额一直留在前驱账本。
+      const previousId = tasks.phaseResultRunId(grant.parent_run_id, grant.permit_id, saasAdmissionReviewProfile);
+      const previous = await lease.parent(previousId).catch((error: unknown) => {
+        if (error instanceof Error && error.message === "PHASE_WORKER_PARENT_NOT_FOUND")
+          throw new GitHubAppError("GITHUB_RESULT_RECOVERY_PREDECESSOR_UNAVAILABLE", 409);
+        throw error;
+      });
+      const prior = validateBundle(previous.bundle), state = previous.state as unknown as RunState;
+      const reason: SaasAdmissionRecoveryReason = state.stop_reason === "MODEL_EXECUTION_UNCERTAIN" ?
+        "MODEL_EXECUTION_UNCERTAIN" : "MODEL_RECONCILIATION_UNAVAILABLE";
+      if (digest(prior) !== previous.bundle_digest) throw new GitHubAppError("GITHUB_RESULT_RECOVERY_PREDECESSOR_CHANGED", 409);
+      try { validateSaasAdmissionFollowupPredecessor(prior, state, bundle, reason); }
+      catch (error) {
+        if (error instanceof RuntimeError) throw new GitHubAppError(error.code, error.statusCode);
+        throw error;
+      }
+      recovery = { previous_run_id: previousId, model_call_id: recoveryCallId, reason };
+    }
     const bound = digest(bundle.phase_result_source);
     const project = new ProjectReviewAdmission(input.project.profile, bound);
     const task = project.freezeTask(bundle, parentTask.source);
@@ -111,7 +138,7 @@ export async function runGitHubPhaseResultReview(input: ResultReviewInput, mode:
     claim = await store.claim({ run_id: runId, parent_run_id: grant.parent_run_id, permit_id: input.permitId,
       scope_sha256: input.scope.scope_sha256, profile_sha256: input.scope.profile_sha256,
       snapshot_sha256: current.draft.binding.snapshot_sha256, parent_bundle_digest: saved.bundle_digest,
-      native_evidence_digest: preview.evidence_digest, task });
+      native_evidence_digest: preview.evidence_digest, task, ...(recovery ? { recovery } : {}) });
     const owned = claim;
     timer = setInterval(() => {
       renewing ??= store.renew(owned).then(active => { if (!active) controller.abort(); })
@@ -144,7 +171,7 @@ export async function runGitHubPhaseResultReview(input: ResultReviewInput, mode:
     // 恢复时原件已读且模型已有消耗，intake 会直接返回。仍可继续同一预算内的调查。
     const pending = [...ready.model_calls as Json[], ...ready.operations as Json[]].some(item =>
       ["UNKNOWN", "DISPATCHED", "RESERVED", "QUEUED"].includes(String(item.status)));
-    if (mode === "investigate" && ready.status === "ACTIVE" && !pending && !signal.aborted &&
+    if (mode !== "intake" && ready.status === "ACTIVE" && !pending && !signal.aborted &&
         (intake.status === "INTAKE_ORIGINALS_COMPLETE" ||
           Number(ready.model_calls_used) > 0 && phaseResultReadStatus(bundle,
             ready as unknown as Parameters<typeof phaseResultReadStatus>[1]).status === "PAIRED_RESULTS_READ_COMPLETE")) {
@@ -157,6 +184,7 @@ export async function runGitHubPhaseResultReview(input: ResultReviewInput, mode:
     const result = await runtime.reconcileProjection(runId);
     const assessment = result.phase_evidence_assessment as Json | undefined;
     return { status: "GITHUB_NATIVE_RESULT_REVIEW_RECORDED", run_id: runId, parent_run_id: grant.parent_run_id,
+      ...(recovery ? { recovery } : {}),
       native_evidence_digest: preview.evidence_digest, result_materials_digest: grant.evidence_digest,
       intake_status: intake.status, run_status: result.status, stop_reason: result.stop_reason,
       reads_used: result.reads_used, model_calls_used: result.model_calls_used,

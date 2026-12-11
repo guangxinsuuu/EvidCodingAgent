@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { ReviewTask } from "@egap/contracts";
 import { digest, type RuntimeConfig } from "@egap/verify-runtime";
+import { requireUnresolvedSaasModelCall, RuntimeError, type SaasAdmissionRecoveryReason } from "@egap/verify-runtime/review-inputs";
 import type { PoolClient } from "pg";
 import { GitHubAppError } from "./errors.js";
 import type { GitHubInbox } from "./inbox.js";
@@ -15,6 +16,7 @@ export interface GitHubPhaseResultRegistration {
   parent_bundle_digest: string;
   native_evidence_digest: string;
   task: ReviewTask;
+  recovery?: { previous_run_id: string; model_call_id: string; reason: SaasAdmissionRecoveryReason };
 }
 interface ClaimedResult {
   registration: GitHubPhaseResultRegistration;
@@ -29,6 +31,9 @@ export class GitHubPhaseResultReviewStore {
   async migrate(): Promise<void> {
     await this.inbox.transaction(async client => {
       await client.query("SELECT pg_advisory_xact_lock(671894245)");
+      const { rows: [migration] } = await client.query<{ ready: boolean }>(
+        "SELECT to_regclass('egap_github_app.phase_result_review_permit_slot') IS NOT NULL AS ready");
+      if (migration?.ready) return;
       await client.query(`
         CREATE TABLE IF NOT EXISTS egap_github_app.phase_result_reviews (
           run_id uuid PRIMARY KEY,
@@ -38,9 +43,13 @@ export class GitHubPhaseResultReviewStore {
           lease_id uuid,
           lease_until timestamptz,
           superseded_at timestamptz,
-          runtime_admitted boolean NOT NULL DEFAULT false,
-          UNIQUE (parent_run_id, permit_id)
-        )
+          runtime_admitted boolean NOT NULL DEFAULT false
+        );
+        ALTER TABLE egap_github_app.phase_result_reviews
+          ADD COLUMN IF NOT EXISTS is_recovery boolean NOT NULL DEFAULT false,
+          DROP CONSTRAINT IF EXISTS phase_result_reviews_parent_run_id_permit_id_key;
+        CREATE UNIQUE INDEX phase_result_review_permit_slot
+          ON egap_github_app.phase_result_reviews(parent_run_id, permit_id, is_recovery);
       `);
     });
   }
@@ -79,14 +88,32 @@ export class GitHubPhaseResultReviewStore {
     const binding = structuredClone(registration), lease = randomUUID();
     await this.inbox.transaction(async client => {
       if (!await this.currentParent(client, binding)) throw new GitHubAppError("GITHUB_RESULT_PARENT_NOT_CURRENT", 409);
+      if (binding.recovery) {
+        // 同一许可只有一次补评。前驱必须是本 App 登记的原 Run，且已无活动领取者。
+        const { previous_run_id, model_call_id, reason } = binding.recovery;
+        const previous = await client.query(`
+          SELECT 1 FROM egap_github_app.phase_result_reviews
+          WHERE run_id=$1 AND parent_run_id=$2 AND permit_id=$3 AND NOT is_recovery
+            AND runtime_admitted AND superseded_at IS NULL AND (lease_id IS NULL OR lease_until<=clock_timestamp())
+            AND binding - 'run_id' - 'task' = $4::jsonb - 'run_id' - 'task' - 'recovery'
+            AND binding->'task'->'source' = $4::jsonb->'task'->'source' FOR SHARE
+        `, [previous_run_id, binding.parent_run_id, binding.permit_id, binding]);
+        if (previous.rowCount !== 1) throw new GitHubAppError("GITHUB_RESULT_RECOVERY_PREDECESSOR_UNAVAILABLE", 409);
+        try { await requireUnresolvedSaasModelCall(client, previous_run_id, model_call_id, reason); }
+        catch (error) {
+          if (error instanceof RuntimeError && error.code === "PHASE_WORKER_ADMISSION_RECOVERY_CALL_UNAVAILABLE")
+            throw new GitHubAppError("GITHUB_RESULT_RECOVERY_CALL_UNAVAILABLE", 409);
+          throw error;
+        }
+      }
       const row = await client.query(`
-        INSERT INTO egap_github_app.phase_result_reviews AS r(run_id,parent_run_id,permit_id,binding,lease_id,lease_until)
-        VALUES($1,$2,$3,$4,$5,clock_timestamp()+$6::int*interval '1 second')
-        ON CONFLICT (parent_run_id,permit_id) DO UPDATE SET lease_id=EXCLUDED.lease_id,lease_until=EXCLUDED.lease_until
+        INSERT INTO egap_github_app.phase_result_reviews AS r(run_id,parent_run_id,permit_id,binding,lease_id,lease_until,is_recovery)
+        VALUES($1,$2,$3,$4,$5,clock_timestamp()+$6::int*interval '1 second',$7)
+        ON CONFLICT (parent_run_id,permit_id,is_recovery) DO UPDATE SET lease_id=EXCLUDED.lease_id,lease_until=EXCLUDED.lease_until
         WHERE r.run_id=EXCLUDED.run_id AND r.binding=EXCLUDED.binding AND r.superseded_at IS NULL AND
           (r.lease_id IS NULL OR r.lease_until<=clock_timestamp())
         RETURNING run_id
-      `, [binding.run_id, binding.parent_run_id, binding.permit_id, binding, lease, leaseSeconds]);
+      `, [binding.run_id, binding.parent_run_id, binding.permit_id, binding, lease, leaseSeconds, Boolean(binding.recovery)]);
       if (row.rowCount !== 1) throw new GitHubAppError("GITHUB_RESULT_REVIEW_LEASE_UNAVAILABLE", 409);
     });
     return { registration: binding, lease_id: lease };
