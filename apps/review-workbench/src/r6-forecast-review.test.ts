@@ -1,38 +1,13 @@
 import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {test} from "node:test";
-import {digest,replayCaseScope} from "@egap/verify-runtime/review-inputs";
+import type {ForecastFollowup,ForecastReviewInput} from "@egap/contracts";
+import {assessForecastFollowup,buildForecastTask,digest,type RunState,type Json} from "@egap/verify-runtime/review-inputs";
 import {compareR6Forecast} from "./r6-forecast-review.js";
 
+import {forecastFixture as given} from "./r6-forecast-test-fixture.js";
+
 const hex=(n:string)=>digest(n),git=(n:string)=>hex(n).slice(0,40);
-function given(unmatched=false){
-  const row=(label:string,before:boolean|null,after:boolean|null)=>({case:label,before_reevaluation:before,after_reevaluation:after,
-    early_job_role:before===null?null:before?"J1":"J2",observed_job_role:after===null?null:after?"J1":"J2",
-    status:after===null?"INCOMPLETE":before&&after?"SCOPED_PRESERVED":"SCOPED_COUNTEREXAMPLE",gaps:after===null?["observe.j2"]:[],
-    receipt_set_sha256:digest([label,before,after]),failed_checks:[...(before===false?["early_retry_reuses_original_job"]:[]),
-      ...(after===false?["ordinary_retries_reuse_original_job"]:[])]});
-  const side=(name:string,observations:ReturnType<typeof row>[])=>({commit:git(name),tree:git(name+"-tree"),trial_id:"r6-replay-"+hex(name).slice(0,24),
-    observations,recorded_executor_sha256:hex("runner"),scenario_specs_sha256:hex("cases"),originals_sha256:digest(observations)});
-  const b=side("B",[row("late_usage",null,null),row("post_claim_usage",true,true)]);
-  const c=side("C1",[row("late_usage",true,false),row("post_claim_usage",false,false)]);
-  const previous={commit:git("C0"),tree:git("C0-tree")};
-  const raw={schema_version:1,status:"SEALED_REPAIR_CASES_READ_FROM_NATIVE_ORIGINALS",scope:replayCaseScope,run_id:randomUUID(),sides:{baseline:b,candidate:c},
-    repair_input:previous,repair_subject_sha256:hex("repair"),baseline_sha:b.commit,candidate_sha:c.commit,
-    case_verdicts:{late_usage:"INCONCLUSIVE",post_claim_usage:"COUNTEREXAMPLE"},source_approval_sha256:hex("approval"),
-    source_finding:"replay-finding:"+hex("finding"),original_comparison_sha256:hex("comparison"),accepted_plan_binding_sha256:hex("previous plan"),
-    execution_permit_id:randomUUID(),execution_permit_binding_sha256:hex("permit"),execution_permission_now:"REVOKED",
-    release_authorized:false,current_candidate_coverage:[],final_eligible:false};
-  const source={...raw,readback_sha256:digest(raw)};
-  const baseline=unmatched?previous:{commit:b.commit,tree:b.tree};
-  const binding={run_id:randomUUID(),baseline_sha:baseline.commit,candidate_sha:c.commit,
-    product_binding:{product_id:"evid-support",baseline,candidate:{tree:c.tree,commit:c.commit}},
-    plan:{requirement_ref:"R6",main_case:"after_reevaluation",control_case:"before_reevaluation",observation_field:"original_job_reused",
-      required_predecessor_stage:"observe.j2",normative_assertion:{expected_value:"true"},expected_baseline:"false",expected_candidate:"true",control_relation:"SAME"}};
-  const review={status:"POST_REPLAY_PLAN_REVALIDATED_FOR_OBSERVATION",binding_digest:digest(binding),binding,execution_authorized:false,release_authorized:false};
-  const installation={mode:"FROZEN_READBACK" as const,file:"/installation/archive",run_id:raw.run_id,execution_permit_id:raw.execution_permit_id,
-    readback_sha256:source.readback_sha256,repair_subject_sha256:raw.repair_subject_sha256};
-  return {review,source,installation};
-}
 test("预测、真实行为与缺项分别对照；两个阶段都失败仍能符合 SAME 预测",()=>{
   const {review,source,installation}=given(),out=compareR6Forecast(review,source,installation);
   assert.deepEqual(out.cases.map(r=>[r.baseline.after_forecast,r.candidate.after_forecast,r.control_relation_forecast,r.paired_business_observation]),[
@@ -57,4 +32,45 @@ test("独立来源指纹、许可及作用域必须同时匹配；不同工况�
     assert.throws(()=>compareR6Forecast(review,source,{...installation,...changed}),/FORECAST_ORIGINAL_NOT_BOUND/);
   source.sides.baseline.observations.reverse();
   assert.throws(()=>compareR6Forecast(review,source,installation),/NATIVE_REPLAY_RESULT_SCOPE_MISMATCH/);
+});
+
+// 只构造 Gate 实际读取的 Run 字段。TCP、SQLite 回执和 PostgreSQL 结算另有集成测试。
+function forecastReadState(task:ForecastReviewInput,change:Json={}):RunState {
+  const m=task.materials[0]!;
+  return {candidate_epoch:1,read_receipts:[{status:"COMPLETED",transport:"MCP_PLAN_FORECAST",candidate_epoch:1,
+    material_ref:m.material_ref,start_line:1,end_line:1,content:m.content,source_sha256:m.sha256,fragment_sha256:m.sha256,
+    receipt_ref:"read:"+randomUUID(),proves_scoped_execution_observations:false,...change}]} as unknown as RunState;
+}
+function taskForComparison(unmatched:boolean) {
+  const {review,source,installation}=given(unmatched);
+  const report=compareR6Forecast(review,source,installation);
+  return {report,task:buildForecastTask(report)};
+}
+
+test("下一项调查只引用本轮完整读取的对应工况及阶段，保留其他可选调查",()=>{
+  const {task,report}=taskForComparison(false),state=forecastReadState(task),receipt=String(state.read_receipts[0]!.receipt_ref);
+  const pick:ForecastFollowup={row_ref:"post_claim_usage.candidate",receipt_ref:receipt,observed_after:"DID_NOT_REUSE",next_step:"TRACE_CANDIDATE_RETURN"};
+  const {proposal}=assessForecastFollowup(task,state,pick);
+  assert(proposal);assert.equal(proposal.source_receipt_set_sha256,report.cases[1]!.candidate.receipt!.receipt_set_sha256);
+  assert.deepEqual([proposal.application,proposal.dispatch_authorized,proposal.current_candidate_coverage,proposal.release_authorized],
+    ["PROPOSAL_ONLY",false,[],false]);
+  assert(assessForecastFollowup(task,state,{...pick,next_step:"REVIEW_PAIRED_CASE"}).proposal);
+  assert(assessForecastFollowup(task,state,{...pick,row_ref:"late_usage.baseline",observed_after:"UNOBSERVED",next_step:"COMPLETE_MISSING_OBSERVATION"}).proposal);
+  assert.equal(assessForecastFollowup(task,state,{...pick,row_ref:"late_usage.candidate",next_step:"REVIEW_PAIRED_CASE"}).issue,"CHOOSE_A_STEP_SUPPORTED_BY_THIS_CASE_AND_SIDE");
+  assert.equal(assessForecastFollowup(task,state,{...pick,observed_after:"REUSED"}).issue,"CHECK_AFTER_VALUE_AND_VERSION_FOR_SELECTED_ROW");
+  assert.equal(assessForecastFollowup(task,state,{...pick,receipt_ref:"read:"+randomUUID()}).issue,"CITE_CURRENT_COMPARISON_READ");
+  for(const wrong of [{transport:"MCP_COMPONENT_RESULT"},{candidate_epoch:2},{end_line:2},{content:"partial"},{source_sha256:hex("old")}]) {
+    const other=forecastReadState(task,wrong);
+    assert.equal(assessForecastFollowup(task,other,{...pick,receipt_ref:String(other.read_receipts[0]!.receipt_ref)}).issue,"CITE_CURRENT_COMPARISON_READ");
+  }
+  assert.throws(()=>buildForecastTask({...report,source_mode:"LIVE_READBACK"}),/FORECAST_FOLLOWUP_INPUT_INVALID/);
+});
+
+test("缺少 C0 时只能提出获取准确基线；B 的材料与 C1 的反例均不能代替 C0",()=>{
+  const {task}=taskForComparison(true),state=forecastReadState(task),read=String(state.read_receipts[0]!.receipt_ref);
+  const payload:ForecastFollowup={row_ref:"late_usage.baseline",receipt_ref:read,observed_after:"VERSION_NOT_TESTED",next_step:"OBTAIN_MATCHING_BASELINE"};
+  const decision=assessForecastFollowup(task,state,payload);
+  assert(decision.proposal);assert.equal(decision.proposal.source_receipt_set_sha256,null);
+  assert.equal(assessForecastFollowup(task,state,{...payload,observed_after:"UNOBSERVED"}).issue,"CHECK_AFTER_VALUE_AND_VERSION_FOR_SELECTED_ROW");
+  assert.equal(assessForecastFollowup(task,state,{...payload,row_ref:"post_claim_usage.candidate",observed_after:"DID_NOT_REUSE",next_step:"TRACE_CANDIDATE_RETURN"}).issue,"COMPARISON_NEEDS_ITS_REQUESTED_BASELINE");
 });

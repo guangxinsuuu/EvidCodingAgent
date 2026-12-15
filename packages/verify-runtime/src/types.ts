@@ -60,6 +60,8 @@ export interface RuntimeConfig {
   evidenceReadPort?: EvidenceReadPort;
   /** 仅有来源端持久回执的可信组件 Worker 可启用。重用原 Run 的预算、材料和候选绑定。 */
   componentReadReceiptRecovery?:"MCP_READ_RECEIPT_V1";
+  /** 受信 Worker 在重新取得规划账本及独立来源后绑定这一份预测对照。 */
+  forecastEvidenceReview?:{runId:string;inputSha256:string};
   /** 组件续查的可信 Worker 绑定唯一 Run 和原件任务。HTTP/模型无法从历史审查切换到该范围。 */
   componentEvidenceReview?: { runId: string; inputSha256: string };
   /** 相同的独立读取边界，绑定原生重放对照的专用 MCP 来源。 */

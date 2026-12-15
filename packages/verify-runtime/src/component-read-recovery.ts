@@ -1,6 +1,6 @@
 import {randomUUID} from "node:crypto";
 import type {PoolClient} from "pg";
-import {lookupComponentKind} from "@egap/contracts";
+import {lookupComponentKind,forecastMaterialKind} from "@egap/contracts";
 import {Store,type RunRow} from "./store.js";
 import {digest,requireThat,sha,type EvidenceReadPort,type Json,type RunState} from "./types.js";
 
@@ -21,6 +21,7 @@ export function recoverableReadBlock(state:RunState) {
 
 interface RecoveryOptions {
   store:Store;configDigest:string;binding:{runId:string;inputSha256:string};
+  source:"LOOKUP_COMPONENT"|"PLAN_FORECAST";
   lookup:NonNullable<EvidenceReadPort["lookupReceipt"]>;
   authorize:()=>Promise<boolean>;
   feedback:(row:RunRow,result:Json)=>void;
@@ -35,9 +36,11 @@ async function pending(c:PoolClient,row:RunRow,config:RecoveryOptions) {
   const {state,bundle}=row;
   if (!recoverableReadBlock(state) || state.run_id!==config.binding.runId || state.config_digest!==config.configDigest ||
       state.read_receipts.length || state.limits.reads!==1 || state.reads_used!==1 ||
-      bundle.task_mode!=="EVIDENCE_REVIEW" || bundle.scope!=="LOCAL_COMPONENT_OBSERVATION" || digest(bundle)!==config.binding.inputSha256) return;
+      bundle.task_mode!=="EVIDENCE_REVIEW" || digest(bundle)!==config.binding.inputSha256) return;
+  const forecast=config.source==="PLAN_FORECAST";
+  if(bundle.scope!==(forecast?"LOCAL_PLAN_FORECAST_REVIEW":"LOCAL_COMPONENT_OBSERVATION"))return;
   const material=bundle.materials[0];
-  if(bundle.materials.length!==1 || material?.kind!==lookupComponentKind || sha(material.content)!==material.sha256) return;
+  if(bundle.materials.length!==1 || material?.kind!==(forecast?forecastMaterialKind:lookupComponentKind) || sha(material.content)!==material.sha256) return;
   const result=await c.query<PendingRead>(`SELECT o.id,o.proposal,o.result FROM verify_runtime.operations o
     JOIN verify_runtime.outbox b ON b.id=o.id AND b.run_id=o.run_id
     WHERE o.run_id=$1 AND o.status='UNKNOWN' AND b.kind='READ' AND b.status='UNKNOWN'
@@ -98,10 +101,12 @@ export async function recoverComponentRead(options:RecoveryOptions):Promise<stri
       await c.query("UPDATE verify_runtime.operations SET result=result||$2::jsonb WHERE id=$1",[stored.op.id,{receipt_reconciliation:marker}]);
     } else {
       const {input,material,content}=stored;
+      const forecast=options.source==="PLAN_FORECAST";
       const receipt={status:"COMPLETED",receipt_ref:"read:"+stored.op.id,material_ref:input.material_ref,candidate_epoch:row.state.candidate_epoch,
         start_line:input.start_line,end_line:input.end_line,source_sha256:input.sha256,fragment_sha256:sha(content),content,
-        evidence_kind:"CURRENT_COMPONENT_OBSERVATION",transport:"MCP_COMPONENT_RESULT",provenance:material.provenance,
-        proves_scoped_execution_observations:true,proves_current_business_behavior:false,proves_full_business_correctness:false,
+        evidence_kind:forecast?"HISTORICAL_PLAN_FORECAST_COMPARISON":"CURRENT_COMPONENT_OBSERVATION",
+        transport:forecast?"MCP_PLAN_FORECAST":"MCP_COMPONENT_RESULT",provenance:material.provenance,
+        proves_scoped_execution_observations:!forecast,proves_current_business_behavior:false,proves_full_business_correctness:false,
         reconciliation:{protocol:componentReadRecovery,operation_id:stored.op.id,request_sha256:digest(input),binding_sha256:binding.inputSha256,
           prior_error_code:stored.op.result.error_code,attempts:marker.attempts}};
       row.state.status="ACTIVE";row.state.stop_reason=null;

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { DecisionProposalError,evidenceDecisionProposalSchema, evidenceReviewDigest, isJobFollowupKind, jobFollowupKinds, lookupComponentKind, nativeJobGapKind, nativeReplayObservationKind, type EvidenceDecisionProposal, type EvidenceResponse,
+import {assessForecastFollowup,readForecast} from "./business-packs/saas-forecast-followup.js";
+import { forecastMaterialKind,DecisionProposalError,evidenceDecisionProposalSchema, evidenceReviewDigest, isJobFollowupKind, jobFollowupKinds, lookupComponentKind, nativeJobGapKind, nativeReplayObservationKind, type EvidenceDecisionProposal, type EvidenceResponse,
   type ReviewableEvidenceInput, type EvidenceMaterial, type EvidenceRequestItem, type EvidenceObjectTarget,
   type EvidenceDisposition, type ValidatedEvidenceResponseItem } from "@egap/contracts";
 import { digest, sha, type Json, type RunState } from "./types.js";
@@ -21,7 +22,7 @@ function matchesItem(material: ReadableMaterial, item: ReadableItem): boolean {
     material.provenance[key as keyof typeof material.provenance] === value);
 }
 function receiptsFor(material: ReadableMaterial, state: RunState): Json[] {
-  const transport = isJobFollowupKind(material.kind) ? "MCP_JOB_FOLLOWUP" : material.kind === nativeJobGapKind ? "MCP_NATIVE_JOB_GAP" : material.kind === nativeReplayObservationKind ? "MCP_NATIVE_REPLAY_RESULT" : "MCP_COMPONENT_RESULT";
+  const transport = material.kind===forecastMaterialKind?"MCP_PLAN_FORECAST":isJobFollowupKind(material.kind) ? "MCP_JOB_FOLLOWUP" : material.kind === nativeJobGapKind ? "MCP_NATIVE_JOB_GAP" : material.kind === nativeReplayObservationKind ? "MCP_NATIVE_REPLAY_RESULT" : "MCP_COMPONENT_RESULT";
   return state.read_receipts.filter(r => r.material_ref === material.material_ref && r.source_sha256 === material.sha256 &&
     r.candidate_epoch === state.candidate_epoch &&
     (!("experiment_id" in material.provenance) || r.status === "COMPLETED" && r.transport === transport &&
@@ -186,14 +187,24 @@ function evidenceActionSpace(bundle: ReviewableEvidenceInput, state: RunState) {
     const service=followupServices.find(s=>jobFollowupKinds[s]===i.item.kind)!;
     i.allowed_dispositions=[(observed[service] as Json).presence==="NO_OBSERVATION"?"PARTIAL":"PROVIDED"];
   }
-  const canPropose=items.every(i=>i.ready) && (bundle.scope === "LOCAL_ARCHIVED_EVIDENCE" || observed !== undefined);
-  const allowed_actions=[...(windows.length?["READ"]:[]),"CLARIFY",...(canPropose?["PROPOSE_EVIDENCE_RESPONSE"]:[]),"STOP"];
+  const forecast=bundle.scope==="LOCAL_PLAN_FORECAST_REVIEW";
+  const canPropose=items.every(i=>i.ready) && (forecast?Boolean(readForecast(bundle,state)):bundle.scope === "LOCAL_ARCHIVED_EVIDENCE" || observed !== undefined);
+  const allowed_actions=[...(windows.length?["READ"]:[]),"CLARIFY",...(canPropose?[forecast?"PROPOSE_FOLLOWUP":"PROPOSE_EVIDENCE_RESPONSE"]:[]),"STOP"];
   return {items,materials,windows,canPropose,allowed_actions,observed};
 }
 /** 同一 Graph 的 profile 投影：目录先入上下文；正文只能经受控 READ 回执进入。 */
 export function evidenceContext(bundle: ReviewableEvidenceInput, state: RunState): Json {
   const {materials,...task}=bundle,space=evidenceActionSpace(bundle,state);
   const observed = space.observed, feedback=state.latest_feedback;
+  if(bundle.scope==="LOCAL_PLAN_FORECAST_REVIEW") {
+    const facts=readForecast(bundle,state);
+    return {profile:"PREDICTION_FOLLOWUP",goal:bundle.goal,requirement:"R6: the original operation key should reuse J1.",
+      candidate:bundle.candidate_sha,allowed_actions:space.allowed_actions,read_windows:space.windows,
+      ...(facts?{comparison:{source_mode:facts.source_mode,comparison_scope:facts.comparison_scope,receipt_ref:facts.read_ref,
+        rows:facts.rows.map(({receipt_set_sha256,...r})=>({...r,has_native_receipt:receipt_set_sha256!==null}))}}:{}),
+      ...(feedback?.status==="REJECTED"||feedback?.status==="INVALID"?{revision:{code:feedback.error_code??"INVALID_FORMAT",issues:feedback.validation_issues}}:{}),
+      business_dispatch:false,release_authorized:false};
+  }
   if (bundle.reviewed_policy.policy_id===lookupControlProfile && bundle.scope==="LOCAL_COMPONENT_OBSERVATION") {
     // 首轮只给版本、条款与可读窗口。读取后返回实际值和对照预期，修订只提示重查的列，不把判词写给模型。
     return {profile:"EVIDENCE_REVIEW",task:{goal:task.goal,candidate:task.candidate_sha,obligation:task.obligation_id},
@@ -246,6 +257,13 @@ export function evidenceModelSchema(bundle?: ReviewableEvidenceInput, state?: Ru
     let payload=branch.then.properties.payload;
     if(space&&!space.allowed_actions.includes(action)) return [];
     if(action==="READ"&&space) payload={oneOf:space.windows.map(w=>exactObject(w))};
+    if(action==="PROPOSE_FOLLOWUP"&&bundle?.scope==="LOCAL_PLAN_FORECAST_REVIEW"&&state) {
+      const comparison=readForecast(bundle,state);
+      if(!comparison)return [];
+      const props=payload.properties as Json;
+      props.receipt_ref={const:comparison.read_ref};
+      props.row_ref={type:"string",enum:comparison.rows.map(row=>row.row_ref)};
+    }
     if(action==="PROPOSE_EVIDENCE_RESPONSE"&&space) {
       const payloadProps=payload.properties as Json;
       const baseItem=(payloadProps.items as Json).items as Json;
@@ -350,6 +368,9 @@ function validExternalMessageId(value: unknown): value is string | number {
  * 模型不能拿邻近 Job、早期阶段或仅看目录的材料来补齐必需项。
  */
 export function evidenceProposalError(bundle: ReviewableEvidenceInput, state: RunState, p: EvidenceDecisionProposal): string | null {
+  if(p.action_kind==="PROPOSE_FOLLOWUP")return bundle.scope==="LOCAL_PLAN_FORECAST_REVIEW"?
+    assessForecastFollowup(bundle,state,p.payload).issue??null:"FORECAST_FOLLOWUP_SCOPE_INVALID";
+  if(bundle.scope==="LOCAL_PLAN_FORECAST_REVIEW"&&p.action_kind==="PROPOSE_EVIDENCE_RESPONSE")return "FORECAST_FOLLOWUP_SCOPE_INVALID";
   if (p.action_kind === "READ") {
     const m = bundle.materials.find(m => m.material_ref === p.payload.material_ref);
     if (!m) return "MATERIAL_ACCESS_DENIED";

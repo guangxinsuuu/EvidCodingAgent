@@ -131,6 +131,7 @@
         "READ",
         "CLARIFY",
         "PROPOSE_EVIDENCE_RESPONSE",
+        "PROPOSE_FOLLOWUP",
         "STOP"
       ]
     },
@@ -393,6 +394,15 @@
           }
         }
       }
+    },
+    {
+      "if":{"properties":{"action_kind":{"const":"PROPOSE_FOLLOWUP"}}},
+      "then":{"properties":{"payload":{"type":"object","additionalProperties":false,"properties":{
+        "row_ref":{"enum":["late_usage.baseline","late_usage.candidate","post_claim_usage.baseline","post_claim_usage.candidate"]},
+        "receipt_ref":{"type":"string","pattern":"^read:[a-f0-9-]{36}$"},
+        "observed_after":{"enum":["REUSED","DID_NOT_REUSE","UNOBSERVED","VERSION_NOT_TESTED"]},
+        "next_step":{"enum":["OBTAIN_MATCHING_BASELINE","COMPLETE_MISSING_OBSERVATION","TRACE_CANDIDATE_RETURN","REVIEW_PAIRED_CASE"]}
+      },"required":["row_ref","receipt_ref","observed_after","next_step"]}}}
     },
     {
       "if": {

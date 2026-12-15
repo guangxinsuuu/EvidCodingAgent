@@ -32,6 +32,8 @@ import { Store, type RunRow } from "./store.js";
 import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequirements, modelBodySchema, modelShapeHint } from "./context.js";
 import {verifiedReadReceipt} from "./working-evidence.js";
 import {componentReadRecovery,componentRecoveryBudget,recoverableReadBlock,recoverComponentRead} from "./component-read-recovery.js";
+import {forecastProfile,forecastPrompt,buildForecastTask,assessForecastFollowup} from "./business-packs/saas-forecast-followup.js";
+import {parseForecastReviewInput} from "@egap/contracts";
 import {materialReadWindows,readWindowGaps} from "./read-windows.js";
 import {singlePlanningPrerequisite} from "./investigation-reading.js";
 import { boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
@@ -142,13 +144,19 @@ export class Runtime {
       config.componentEvidenceReview && isLookupProfile(config.plannerPrompt) && config.evidenceReadPort?.lookupReceipt &&
       config.assertEvidenceDispatchAllowed,"READ_RECOVERY_REQUIRES_BOUND_COMPONENT_READER",400);
     this.store = new Store(config.databaseUrl);
+    requireThat(!config.forecastEvidenceReview || !this.project&&!config.componentEvidenceReview&&!config.nativeReplayEvidenceReview&&
+      config.plannerPrompt===forecastProfile&&config.assertEvidenceDispatchAllowed&&config.evidenceReadPort?.lookupReceipt&&
+      /^[a-f0-9-]{36}$/.test(config.forecastEvidenceReview.runId)&&/^[a-f0-9]{64}$/.test(config.forecastEvidenceReview.inputSha256),
+      "FORECAST_REVIEW_REQUIRES_BOUND_READER",400);
     const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
       "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "phase-assertions.js", "plan-semantics.js", "capability-selection.js", "source-investigation.js", "read-windows.js", "investigation-reading.js", "phase-result-source.js", "paired-inputs.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
     modules["invocation-relevance.js"]=sha(readFileSync(new URL("invocation-relevance.js",import.meta.url),"utf8"));
     modules["structure-context.js"]=sha(readFileSync(new URL("structure-context.js",import.meta.url),"utf8"));
     modules["capability-gap.js"]=sha(readFileSync(new URL("capability-gap.js",import.meta.url),"utf8"));
     modules["working-evidence.js"]=sha(readFileSync(new URL("working-evidence.js",import.meta.url),"utf8"));
-    if(config.componentReadReceiptRecovery)
+    if(config.forecastEvidenceReview)
+      modules["business-packs/saas-forecast-followup.js"]=sha(readFileSync(new URL("business-packs/saas-forecast-followup.js",import.meta.url),"utf8"));
+    if(config.componentReadReceiptRecovery||config.forecastEvidenceReview)
       modules["component-read-recovery.js"]=sha(readFileSync(new URL("component-read-recovery.js",import.meta.url),"utf8"));
     modules["decision-prompt.js"]=sha(readFileSync(new URL("decision-prompt.js",import.meta.url),"utf8"));
     modules["phase-finding.js"]=sha(readFileSync(new URL("phase-finding.js",import.meta.url),"utf8"));
@@ -185,12 +193,13 @@ export class Runtime {
       model_action_encoding:config.reviewPlanningMode==="DIRECT_DRAFT"?null:modelActionEncoding,
       model_server_profile_sha256:config.model.serverProfileDigest??null,
       review_prompt_sha256: sha(config.reviewPlanningMode === "DIRECT_DRAFT" ? reviewPrompt : capabilityFirstPrompt), review_action_schema_sha256: digest(reviewDecisionProposalSchema), review_request_schema_sha256: digest(reviewRequestSchema),
-      evidence_prompt_sha256: sha(config.nativeReplayEvidenceReview ? replayReviewPrompt(config.plannerPrompt) :
+      evidence_prompt_sha256: sha(config.forecastEvidenceReview?forecastPrompt:config.nativeReplayEvidenceReview ? replayReviewPrompt(config.plannerPrompt) :
         config.componentEvidenceReview ? (isLookupProfile(config.plannerPrompt) ?
           componentSystemPrompt(config.plannerPrompt,componentEvidencePrompt)+"\n"+lookupShapeHint : componentEvidencePrompt) : evidenceProfilePrompt),
-      evidence_read_transport: config.nativeReplayEvidenceReview ? (config.plannerPrompt===jobFollowupProfile ? "MCP_JOB_FOLLOWUP" : config.plannerPrompt === jobGapProfile ? "MCP_NATIVE_JOB_GAP" : "MCP_NATIVE_REPLAY_RESULT") :
+      evidence_read_transport: config.forecastEvidenceReview?"MCP_PLAN_FORECAST":config.nativeReplayEvidenceReview ? (config.plannerPrompt===jobFollowupProfile ? "MCP_JOB_FOLLOWUP" : config.plannerPrompt === jobGapProfile ? "MCP_NATIVE_JOB_GAP" : "MCP_NATIVE_REPLAY_RESULT") :
         config.componentEvidenceReview ? "MCP_COMPONENT_RESULT" : config.evidenceReadPort ? "MCP_ARCHIVE" : "PINNED_MEMORY",
       ...(config.componentEvidenceReview ? {component_evidence_review: config.componentEvidenceReview} : {}),
+      ...(config.forecastEvidenceReview?{forecast_evidence_review:config.forecastEvidenceReview}:{}),
       ...(config.componentReadReceiptRecovery ? {component_read_receipt_recovery:config.componentReadReceiptRecovery} : {}),
       ...(config.nativeReplayEvidenceReview ? {native_replay_evidence_review: config.nativeReplayEvidenceReview} : {}),
       evidence_dispatch_fence: Boolean(config.assertEvidenceDispatchAllowed),
@@ -246,7 +255,7 @@ export class Runtime {
     id: string = randomUUID(), registeredTask?: unknown,executionLease?:string): Promise<string> {
     const envelope = input as {task_mode?:string;scope?:string}|null;
     const bundle = envelope?.task_mode === "EVIDENCE_REVIEW" ? (envelope.scope === "LOCAL_COMPONENT_OBSERVATION"
-      ? parseComponentEvidenceReviewInput(input) : envelope.scope === "LOCAL_NATIVE_REPLAY_OBSERVATION"
+      ? parseComponentEvidenceReviewInput(input) : envelope.scope==="LOCAL_PLAN_FORECAST_REVIEW"?parseForecastReviewInput(input): envelope.scope === "LOCAL_NATIVE_REPLAY_OBSERVATION"
         ? parseNativeReplayEvidenceReviewInput(input) : parseEvidenceReviewInput(input)) : validateBundle(input);
     if (this.config.githubPhaseResultBinding) {
       requireThat(bundle.task_mode === "RELEASE_VERIFICATION" && bundle.phase_result_source &&
@@ -519,6 +528,14 @@ export class Runtime {
   private async authorizeSources(bundle: RunRow["bundle"],id:string): Promise<Json[]> {
     const component = this.config.componentEvidenceReview;
     const nativeReplay = this.config.nativeReplayEvidenceReview;
+    if(bundle.task_mode==="EVIDENCE_REVIEW"&&bundle.scope==="LOCAL_PLAN_FORECAST_REVIEW"){
+      const installed=this.config.forecastEvidenceReview;
+      requireThat(installed?.runId===id&&installed.inputSha256===digest(bundle)&&this.config.assertEvidenceDispatchAllowed&&
+        digest(buildForecastTask(JSON.parse(bundle.materials[0]!.content)))===installed.inputSha256,"FORECAST_REVIEW_SCOPE_DENIED",403);
+      try {await this.config.assertEvidenceDispatchAllowed(id);} catch {throw new RuntimeError("SOURCE_FORECAST_UNAVAILABLE",503);}
+      return [];
+    }
+    requireThat(!this.config.forecastEvidenceReview,"FORECAST_REVIEW_SCOPE_DENIED",403);
     if (bundle.task_mode === "EVIDENCE_REVIEW" && bundle.scope !== "LOCAL_ARCHIVED_EVIDENCE") {
       const native = bundle.scope === "LOCAL_NATIVE_REPLAY_OBSERVATION";
       const binding = native ? nativeReplay : component;
@@ -599,7 +616,7 @@ export class Runtime {
           check_repair: { reserved_within_total: state.limits.plan_repairs ?? 0, used: state.review_repair?.attempts_used ?? state.check_repair?.attempts_used ?? 0 },
           profile: bundle.task_mode === "EVIDENCE_REVIEW" ? "EVIDENCE_REVIEW" : "READ_ONLY_DISCOVERY", pools: { CODING: 0, DISCOVERY: state.limits.model_calls - (state.limits.plan_repairs ?? 0) - (state.review_cycle ? 1 : 0),
             REVIEW_CLOSE: { limit: state.review_cycle ? 1 : 0, reserved: state.review_close_calls_reserved ?? 0 },
-            CHECK_REPAIR: state.limits.plan_repairs ?? 0, FINAL: 0, RECONCILIATION: this.config.componentReadReceiptRecovery ?
+            CHECK_REPAIR: state.limits.plan_repairs ?? 0, FINAL: 0, RECONCILIATION: this.config.componentReadReceiptRecovery||this.config.forecastEvidenceReview ?
               componentRecoveryBudget(ops.rows) : "LOCAL_STATE_ONLY", CLEANUP: "NO_SUT_RESOURCES" } },
         model_calls: calls.rows.map(call => ({ model_call_id: call.id, status: call.status, basis: call.basis, applied: call.applied,
           transport_observation:call.transport_observation })),
@@ -620,10 +637,17 @@ export class Runtime {
 
   /** 仅可信 Worker 在启动恢复时调用。HTTP 状态查询与模型都不能派发回执查询。 */
   async recoverUnknownComponentRead(id:string):Promise<string> {
-    const binding=this.config.componentEvidenceReview,port=this.config.evidenceReadPort;
-    requireThat(this.config.componentReadReceiptRecovery===componentReadRecovery&&binding?.runId===id&&port?.lookupReceipt,
+    requireThat(this.config.componentReadReceiptRecovery===componentReadRecovery,"READ_RECOVERY_NOT_INSTALLED",403);
+    return this.recoverUnknownEvidenceRead(id);
+  }
+  /** 只有启动时安装了持久 MCP 来源的两类任务能恢复；预测审查的回执始终标记为历史对照。 */
+  async recoverUnknownEvidenceRead(id:string):Promise<string> {
+    const forecast=this.config.forecastEvidenceReview;
+    const binding=forecast??(this.config.componentReadReceiptRecovery?this.config.componentEvidenceReview:undefined),port=this.config.evidenceReadPort;
+    requireThat(binding?.runId===id&&port?.lookupReceipt,
       "READ_RECOVERY_NOT_INSTALLED",403);
-    return recoverComponentRead({store:this.store,configDigest:this.configDigest,binding,lookup:port.lookupReceipt.bind(port),
+    return recoverComponentRead({store:this.store,configDigest:this.configDigest,binding,source:forecast?"PLAN_FORECAST":"LOOKUP_COMPONENT",
+      lookup:port.lookupReceipt.bind(port),
       authorize:()=>this.evidenceAuthorizationValid(id),
       feedback:(row,receipt)=>this.feedback(row.bundle,row.state,receipt,true)});
   }
@@ -897,7 +921,7 @@ export class Runtime {
       const request = { model: this.config.model.name, stream: false, format: modelBodySchema(row.bundle, s),
         options: { temperature: 0, seed: this.config.model.seed ?? 19, num_ctx: 16384, num_predict: this.config.model.maxOutputTokens },
         keep_alive: "5m", messages: [
-          { role: "system", content: recheck ? (recheck.schema_version===6?saasR6DiagnosticPrompt:
+          { role: "system", content: row.bundle.task_mode==="EVIDENCE_REVIEW"&&row.bundle.scope==="LOCAL_PLAN_FORECAST_REVIEW"?forecastPrompt:recheck ? (recheck.schema_version===6?saasR6DiagnosticPrompt:
             recheck.schema_version===7?saasFollowUpRecheckPrompt:
               isRepairRecheckDiagnostic(recheck.schema_version)?repairRecheckDiagnosticPrompt:repairRecheckPrompt) :
             (row.bundle.task_mode === "EVIDENCE_REVIEW" ? (row.bundle.scope === "LOCAL_NATIVE_REPLAY_OBSERVATION"
@@ -1481,6 +1505,12 @@ export class Runtime {
         s.status="STOPPED";s.stop_reason="SCOPED_FINDING_REGISTERED";reviewProgress=true;
         await this.store.event(c,s,"SCOPED_FINDING_REGISTERED",{finding_ref:ref,basis_ref:assessment.basis.ref,operation_id:opId});
       }
+      else if(p.action_kind==="PROPOSE_FOLLOWUP"&&row.bundle.task_mode==="EVIDENCE_REVIEW"&&row.bundle.scope==="LOCAL_PLAN_FORECAST_REVIEW"){
+        const {proposal}=assessForecastFollowup(row.bundle,s,p.payload);
+        requireThat(proposal,"FORECAST_FOLLOWUP_NOT_GROUNDED");
+        result={status:"PROPOSED",followup:proposal,trusted_finding:false};
+        s.status="PLANNED";s.stop_reason="INVESTIGATION_FOLLOWUP_PROPOSED";
+      }
       else if (p.action_kind === "PROPOSE_EVIDENCE_RESPONSE" && row.bundle.task_mode === "EVIDENCE_REVIEW") {
         const observed = observedComponent(row.bundle,s);
         const pairedReplay = observedNativeReplay(row.bundle,s);
@@ -1587,6 +1617,7 @@ export class Runtime {
         const phaseRead=bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.phase_result_source&&m.kind==="CURRENT_PHASE_RESULT";
         const recheckRead=bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.repair_recheck_source&&m.kind==="CURRENT_REPAIR_RECHECK";
         const componentRead=bundle.task_mode==="EVIDENCE_REVIEW"&&bundle.scope==="LOCAL_COMPONENT_OBSERVATION";
+        const forecastRead=bundle.task_mode==="EVIDENCE_REVIEW"&&bundle.scope==="LOCAL_PLAN_FORECAST_REVIEW";
         const nativeReplayRead=bundle.task_mode==="EVIDENCE_REVIEW"&&bundle.scope==="LOCAL_NATIVE_REPLAY_OBSERVATION";
         const gapRead=nativeReplayRead && m.kind===nativeJobGapKind;
         const followupRead=nativeReplayRead && isJobFollowupKind(m.kind);
@@ -1594,6 +1625,7 @@ export class Runtime {
           bundle.task_mode==="EVIDENCE_REVIEW" ? this.config.evidenceReadPort : undefined;
         requireThat(!recheckRead||readPort,"REPAIR_RECHECK_SOURCE_PORT_REQUIRED",403);
         requireThat(!componentRead||readPort,"COMPONENT_EVIDENCE_READER_REQUIRED",403);
+        requireThat(!forecastRead||readPort,"FORECAST_EVIDENCE_READER_REQUIRED",403);
         requireThat(!nativeReplayRead||readPort,"NATIVE_REPLAY_EVIDENCE_READER_REQUIRED",403);
         if (readPort) {
           let timeout: ReturnType<typeof setTimeout> | undefined;
@@ -1611,13 +1643,14 @@ export class Runtime {
           ...("origin" in p?{read_origin:p.origin}:{}),
           ...(sourceAuthorization.length ? { source_authorization: sourceAuthorization } : {}),
           source_sha256:m.sha256,fragment_sha256:sha(content),start_line:p.payload.start_line,end_line:p.payload.end_line,content,
-          evidence_kind:recheckRead ? "CURRENT_REPAIR_RECHECK_OBSERVATION" : phaseRead ? "CURRENT_PHASE_EXPERIMENT_OBSERVATION" :
+          evidence_kind:forecastRead?"HISTORICAL_PLAN_FORECAST_COMPARISON":recheckRead ? "CURRENT_REPAIR_RECHECK_OBSERVATION" : phaseRead ? "CURRENT_PHASE_EXPERIMENT_OBSERVATION" :
             componentRead ? "CURRENT_COMPONENT_OBSERVATION" : followupRead ? "ORIGINAL_JOB_SERVICE_SNAPSHOT" : gapRead ? "RECORDED_WAITING_JOB_OBSERVATION" : nativeReplayRead ? "CURRENT_NATIVE_REPLAY_COMPARISON" :
             bundle.task_mode === "EVIDENCE_REVIEW" ? "PINNED_ARCHIVED_EVIDENCE" : "PINNED_MATERIAL_EXCERPT",
-          transport:recheckRead ? "MCP_REPAIR_RECHECK" : phaseRead ? "MCP_PHASE_RESULT" : componentRead ? "MCP_COMPONENT_RESULT" :
+          transport:forecastRead?"MCP_PLAN_FORECAST":recheckRead ? "MCP_REPAIR_RECHECK" : phaseRead ? "MCP_PHASE_RESULT" : componentRead ? "MCP_COMPONENT_RESULT" :
             nativeReplayRead ? (followupRead ? "MCP_JOB_FOLLOWUP" : gapRead ? "MCP_NATIVE_JOB_GAP" : "MCP_NATIVE_REPLAY_RESULT") :
             bundle.task_mode === "EVIDENCE_REVIEW" && this.config.evidenceReadPort ? "MCP_ARCHIVE" : bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.external_sources&&sourceAuthorization.length ? "SOURCE_HTTP_REAUTHORIZED_SNAPSHOT" : "PINNED_MEMORY",
           ...(recheckRead||phaseRead||componentRead||nativeReplayRead ? {proves_scoped_execution_observations:true,proves_full_business_correctness:false} : {}),
+          ...(forecastRead?{proves_scoped_execution_observations:false,proves_full_business_correctness:false}:{}),
           ...( "provenance" in m ? {provenance:m.provenance} : {git_commit:m.git_commit}),proves_current_business_behavior:false};
         if (!(await this.evidenceAuthorizationValid(id))) {
           status="CANCELLED";result={status,error_code:"EVIDENCE_AUTHORIZATION_REVOKED",discarded_receipt:result};
@@ -1675,7 +1708,7 @@ export class Runtime {
 
   /** 撤销只改变当前 Run，保留所有已预留/已派发操作和实际用量。调用方持有 Run 锁。 */
   private async cancelActiveRun(client: PoolClient, state: RunState, reason: "OPERATOR_CANCELLED" | "REGISTERED_REVIEW_SUPERSEDED"): Promise<void> {
-    if (state.status !== "ACTIVE" && !(this.config.componentReadReceiptRecovery && recoverableReadBlock(state))) return;
+    if (state.status !== "ACTIVE" && !((this.config.componentReadReceiptRecovery||this.config.forecastEvidenceReview) && recoverableReadBlock(state))) return;
     state.status = "CANCELLED";
     state.stop_reason = reason;
     state.decision_basis_revision += 1;

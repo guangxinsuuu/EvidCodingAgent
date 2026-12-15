@@ -38,7 +38,14 @@ export type EvidenceReviewInput = EvidenceReviewTask<EvidenceTarget, "LOCAL_ARCH
 export type ComponentEvidenceReviewInput = EvidenceReviewTask<ComponentEvidenceTarget, "LOCAL_COMPONENT_OBSERVATION">;
 /** 原生 R6 对照有独立的证据种类，归属仍绑定同一计划及完整试验身份。 */
 export type NativeReplayEvidenceReviewInput = EvidenceReviewTask<ComponentEvidenceTarget, "LOCAL_NATIVE_REPLAY_OBSERVATION">;
-export type ReviewableEvidenceInput = EvidenceReviewInput | ComponentEvidenceReviewInput | NativeReplayEvidenceReviewInput;
+/** 一份已接受计划与独立出具的历史观察之间的对照。该资料不能充当新计划执行原件。 */
+export type ForecastReviewInput=EvidenceReviewTask<ComponentEvidenceTarget,"LOCAL_PLAN_FORECAST_REVIEW">;
+export type ReviewableEvidenceInput = EvidenceReviewInput | ComponentEvidenceReviewInput | NativeReplayEvidenceReviewInput | ForecastReviewInput;
+export const forecastMaterialKind="PLAN_FORECAST_COMPARISON";
+export interface ForecastFollowup {
+  row_ref:string;receipt_ref:string;observed_after:"REUSED"|"DID_NOT_REUSE"|"UNOBSERVED"|"VERSION_NOT_TESTED";
+  next_step:"OBTAIN_MATCHING_BASELINE"|"COMPLETE_MISSING_OBSERVATION"|"TRACE_CANDIDATE_RETURN"|"REVIEW_PAIRED_CASE";
+}
 export const componentObservationKind = "COMPONENT_EXPERIMENT_OBSERVATIONS";
 export const lookupComponentKind = "ORIGINAL_KEY_COMPONENT_OBSERVATIONS";
 type LookupJob = "J1" | "J2" | "OTHER" | "NO_ROW" | "UNOBSERVED";
@@ -110,6 +117,7 @@ export interface ReplayJobGapAssessment {
 export type EvidenceDecisionProposal = EvidenceDecisionBasis & (
   | { action_kind: "READ"; payload: { material_ref: string; start_line: number; end_line: number } }
   | { action_kind: "CLARIFY"; payload: { question: string } }
+  | { action_kind:"PROPOSE_FOLLOWUP";payload:ForecastFollowup }
   | { action_kind: "PROPOSE_EVIDENCE_RESPONSE"; payload: { items: EvidenceResponseItem[]; summary: string;
       native_replay_assessment?: NativeReplayAssessment; replay_case_assessment?: ReplayCaseAssessment; replay_job_gap_assessment?: ReplayJobGapAssessment;
       job_followup_assessment?: JobFollowupAssessment; lookup_assessment?:LookupComponentAssessment } }
@@ -133,7 +141,8 @@ const componentTarget = { tenant_id: text(), historical_run_id: text(), experime
   accepted_binding_sha256: hash, subject_sha256: hash, evidence_sha256: hash };
 function inputSchema(scope: ReviewableEvidenceInput["scope"], target: Record<string, unknown>) {
   const exactExperiment = scope !== "LOCAL_ARCHIVED_EVIDENCE";
-  const kind = !exactExperiment ? text() : scope === "LOCAL_COMPONENT_OBSERVATION" ? {enum:[componentObservationKind,lookupComponentKind]} :
+  const kind = !exactExperiment ? text() : scope==="LOCAL_PLAN_FORECAST_REVIEW" ? {const:forecastMaterialKind} :
+    scope === "LOCAL_COMPONENT_OBSERVATION" ? {enum:[componentObservationKind,lookupComponentKind]} :
     {enum:[nativeReplayObservationKind,nativeJobGapKind,...Object.values(jobFollowupKinds)]};
   const maxNative = scope === "LOCAL_NATIVE_REPLAY_OBSERVATION" ? 2 : 1;
   const schema = object({ schema_version: { const: 2 }, task_mode: { const: "EVIDENCE_REVIEW" }, scope: { const: scope },
@@ -159,6 +168,7 @@ const ajv = new Ajv2020({ strict: true, allErrors: true, coerceTypes: false, use
 const validateInput = ajv.compile<EvidenceReviewInput>(inputSchema("LOCAL_ARCHIVED_EVIDENCE", archiveTarget));
 const validateComponentInput = ajv.compile<ComponentEvidenceReviewInput>(inputSchema("LOCAL_COMPONENT_OBSERVATION", componentTarget));
 const validateNativeReplayInput = ajv.compile<NativeReplayEvidenceReviewInput>(inputSchema("LOCAL_NATIVE_REPLAY_OBSERVATION", componentTarget));
+const validateForecastInput=ajv.compile<ForecastReviewInput>(inputSchema("LOCAL_PLAN_FORECAST_REVIEW",componentTarget));
 function freezeTree<T>(value: T): T {
   if (value !== null && typeof value === "object") { for (const child of Object.values(value)) freezeTree(child); Object.freeze(value); }
   return value;
@@ -182,7 +192,11 @@ export function parseNativeReplayEvidenceReviewInput(value: unknown): NativeRepl
   if (!validateNativeReplayInput(value)) throw new DecisionProposalError((validateNativeReplayInput.errors ?? []).slice(0, 8).map(e => ({ keyword: e.keyword, path: e.instancePath })));
   return checkExperimentEvidenceInput(value);
 }
-function checkExperimentEvidenceInput<Input extends ComponentEvidenceReviewInput | NativeReplayEvidenceReviewInput>(value: Input): Input {
+export function parseForecastReviewInput(value:unknown):ForecastReviewInput {
+  if(!validateForecastInput(value))throw new DecisionProposalError((validateForecastInput.errors??[]).slice(0,8).map(e=>({keyword:e.keyword,path:e.instancePath})));
+  return checkExperimentEvidenceInput(value);
+}
+function checkExperimentEvidenceInput<Input extends ComponentEvidenceReviewInput | NativeReplayEvidenceReviewInput | ForecastReviewInput>(value: Input): Input {
   if (value.continuation || value.source_bundle_id !== value.historical_run_id) invalid();
   const paired=value.materials.some(m=>isJobFollowupKind(m.kind));
   if (value.materials.length!==(paired?2:1) || value.request_items.length!==value.materials.length ||

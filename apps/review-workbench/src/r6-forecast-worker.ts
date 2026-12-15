@@ -1,0 +1,127 @@
+import {randomBytes,randomUUID} from "node:crypto";
+import {readFile} from "node:fs/promises";
+import {isAbsolute,join} from "node:path";
+import {pathToFileURL} from "node:url";
+import type {ForecastFollowup} from "@egap/contracts";
+import {Runtime,type RuntimeConfig} from "@egap/verify-runtime";
+import {assessForecastFollowup,buildForecastTask,digest,forecastProfile,verifyLocalModelIdentity,type Json,type RunState} from "@egap/verify-runtime/review-inputs";
+import {createVerifyServer} from "@egap/verify-runtime/server";
+import {assertLocalDatabase} from "./config.js";
+import {createBoundedReadMcpServer,McpArchiveReader,RegisteredArchive} from "./evidence-mcp.js";
+import {launchGraph} from "./evidence-worker.js";
+import {McpReadJournal} from "./mcp-read-journal.js";
+import {reviewRunId} from "./native-replay-run-id.js";
+import {PhaseResultLease,phaseLaunchCredential,phasePrivateDirectory} from "./phase-result-launch-store.js";
+import {readPhasePrivateFile} from "./phase-result-mcp.js";
+import {PHASE_WORKER_ROOT} from "./phase-result-worker.js";
+import {reviewR6Forecast} from "./r6-forecast-review.js";
+
+const limits={model_calls:3,reads:1,no_progress:2};
+function check(v:unknown,code:string):asserts v {if(!v)throw new Error(code);}
+
+/**
+ * 规划与观察各自完成后，工作台将核实的对照经 MCP 交还同一个 Python Graph。
+ * 子任务在原规划库领取唯一身份与有限预算。状态读取只核对账本，不启动模型。
+ */
+export async function runForecastFollowup(filename:string,mode:"run"|"status",abort:AbortSignal) {
+  const config=await readPhasePrivateFile(filename,16_384),v=JSON.parse(config.toString("utf8")) as {
+    schema_version:number;forecast_config_file:string;expected_review_sha256:string;model:RuntimeConfig["model"]};
+  check(v&&Object.keys(v).length===4&&v.schema_version===1&&isAbsolute(v.forecast_config_file)&&
+    /^[a-f0-9]{64}$/.test(v.expected_review_sha256)&&v.model,"FORECAST_WORKER_CONFIG_INVALID");
+  const installed=await readPhasePrivateFile(v.forecast_config_file,16_384),ledgerFile=JSON.parse(installed.toString("utf8")).ledger_dsn_file;
+  check(typeof ledgerFile==="string"&&isAbsolute(ledgerFile),"FORECAST_WORKER_LEDGER_REQUIRED");
+  const credential=await readPhasePrivateFile(ledgerFile,16_384),databaseUrl=credential.toString("utf8").trim();
+  assertLocalDatabase(databaseUrl);
+  async function current(){
+    for(const [path,original] of [[filename,config],[v.forecast_config_file,installed],[ledgerFile,credential]] as const)
+      check(original.equals(await readPhasePrivateFile(path,16_384)),"FORECAST_WORKER_INSTALLATION_CHANGED");
+    const raw=await reviewR6Forecast(v.forecast_config_file);
+    check(raw.review_sha256===v.expected_review_sha256,"FORECAST_WORKER_SOURCE_CHANGED");
+    return raw;
+  }
+  const raw=await current(),task=buildForecastTask(raw),inputSha256=digest(task);
+  const id=reviewRunId(forecastProfile,task.historical_run_id,task.source_bundle_sha256);
+  const lease=await PhaseResultLease.acquire(databaseUrl,id),signal=AbortSignal.any([abort,lease.signal]);
+  const authorize=async()=>{signal.throwIfAborted();await lease.assertHeld();await current();signal.throwIfAborted();};
+  let journal:McpReadJournal|undefined,mcp:ReturnType<typeof createBoundedReadMcpServer>|undefined;
+  let runtime:Runtime|undefined,api:ReturnType<typeof createVerifyServer>|undefined;
+  async function snapshot(graphStarted:boolean,interrupted:boolean){
+    const {row,calls,operations,modelDecisions}=await lease.auditSnapshot(task.historical_run_id);
+    await authorize();
+    check(row.bundle_digest===inputSha256&&digest(row.bundle)===inputSha256,"FORECAST_WORKER_RUN_CHANGED");
+    const state=row.state as unknown as RunState,material=task.materials[0]!;
+    const reads=state.read_receipts.filter(r=>r.transport==="MCP_PLAN_FORECAST"&&r.status==="COMPLETED"&&r.material_ref===material.material_ref&&
+      r.source_sha256===material.sha256&&r.fragment_sha256===material.sha256&&r.content===material.content&&r.candidate_epoch===1&&
+      r.start_line===1&&r.end_line===1&&r.proves_scoped_execution_observations===false);
+    const approved=operations.filter(o=>o.status==="COMPLETED"&&o.action_kind==="PROPOSE_FOLLOWUP");
+    check(approved.length<=1&&reads.length===state.read_receipts.length&&reads.length<=1,"FORECAST_WORKER_RECEIPTS_CHANGED");
+    const op=approved[0];
+    if(op){
+      const checked=assessForecastFollowup(task,state,op.forecast_payload as unknown as ForecastFollowup);
+      check(reads.length===1&&checked.proposal&&op.followup&&digest(checked.proposal)===digest(op.followup)&&
+        state.status==="PLANNED"&&state.stop_reason==="INVESTIGATION_FOLLOWUP_PROPOSED"&&
+        calls.filter(c=>c.applied&&c.status==="COMPLETED"&&c.proposal_id===op.proposal_id).length===1,"FORECAST_WORKER_FOLLOWUP_CHANGED");
+    } else check(state.stop_reason!=="INVESTIGATION_FOLLOWUP_PROPOSED","FORECAST_WORKER_FOLLOWUP_CHANGED");
+    const sum=(k:string)=>calls.reduce((n,c)=>n+(Number(c.usage?.[k])||0),0);
+    return {status:"PLAN_FORECAST_FOLLOWUP_SNAPSHOT",run_id:id,plan_run_id:task.historical_run_id,candidate_sha:task.candidate_sha,
+      source_mode:raw.source_mode,review_sha256:v.expected_review_sha256,source_readback_sha256:task.source_bundle_sha256,
+      run_status:state.status,stop_reason:state.stop_reason,event_seq:state.event_seq,model_calls:state.model_calls_used,reads_used:state.reads_used,
+      exact_read_refs:reads.map(r=>r.receipt_ref),known_prompt_tokens:sum("prompt_tokens"),known_output_tokens:sum("output_tokens"),
+      model_decisions:modelDecisions,followup:op?.followup??null,graph_started:graphStarted,graph_interrupted:interrupted,
+      business_dispatched:false,current_candidate_coverage:[],final_eligible:false,release_authorized:false};
+  }
+  try {
+    if(mode==="status")return await snapshot(false,false);
+    if(await lease.exists()) {
+      const previous=await snapshot(false,false);
+      if(["STOPPED","PLANNED","CANCELLED"].includes(previous.run_status))return previous;
+    }
+    await verifyLocalModelIdentity(v.model,signal);
+    const directory=join(PHASE_WORKER_ROOT,"artifacts/forecast-followups",id);
+    await phasePrivateDirectory(directory);
+    journal=new McpReadJournal(directory,id,inputSha256,task.materials,limits.reads,authorize);
+    const archive=new RegisteredArchive(),bearer=randomBytes(32).toString("hex");
+    archive.register(id,task.materials);
+    mcp=createBoundedReadMcpServer(journal.wrap({async list(run){await authorize();return archive.list(run);},read:query=>archive.read(query)}),bearer,"forecast");
+    const origin=await mcp.listen({host:"127.0.0.1",port:0});
+    runtime=new Runtime({databaseUrl,model:v.model,plannerPrompt:forecastProfile,forecastEvidenceReview:{runId:id,inputSha256},
+      assertEvidenceDispatchAllowed:async run=>{check(run===id,"FORECAST_WORKER_RUN_CHANGED");await authorize();},
+      evidenceReadPort:new McpArchiveReader(origin+"/mcp",bearer,20_000,"forecast.read_comparison")});
+    const sources=[new URL(import.meta.url),new URL("r6-forecast-review.js",import.meta.url),new URL("evidence-mcp.js",import.meta.url),
+      new URL("mcp-read-journal.js",import.meta.url),new URL("native-replay-result-review.js",import.meta.url),
+      new URL("evidence-worker.js",import.meta.url),new URL("phase-result-launch-store.js",import.meta.url),
+      join(PHASE_WORKER_ROOT,"services/verify-agent/src/verify_agent/graph.py"),join(PHASE_WORKER_ROOT,"services/verify-agent/src/verify_agent/runtime_port.py")];
+    const code=digest(await Promise.all(sources.map(async f=>digest((await readFile(f)).toString("utf8")))));
+    const launch=await phaseLaunchCredential(directory,id,{worker:code,config_sha256:digest(v),inputSha256,limits,runtime_digest:runtime.configDigest},true);
+    await runtime.store.migrate();await runtime.acceptRun(task,launch.identity.token,limits,id);
+    let projection=await runtime.reconcileProjection(id);
+    if(projection.status==="BLOCKED"&&await runtime.recoverUnknownEvidenceRead(id)==="CONFIRMED")projection=await runtime.reconcileProjection(id);
+    if(projection.status!=="ACTIVE")return await snapshot(false,false);
+    api=createVerifyServer(runtime);const address=await api.listen({host:"127.0.0.1",port:0});
+    let interrupted=false;
+    const invoke=async()=>{
+      try {await launchGraph({runtime_origin:address,run_id:id,token_file:launch.tokenFile,output_file:join(directory,"graph."+randomUUID()+".private.json"),signal});}
+      catch {interrupted=true;}
+    };
+    await invoke();projection=await runtime.reconcileProjection(id);
+    if(projection.status==="BLOCKED"&&!signal.aborted&&await runtime.recoverUnknownEvidenceRead(id)==="CONFIRMED"){
+      await invoke();await runtime.reconcileProjection(id);
+    }
+    return await snapshot(true,interrupted);
+  } finally {
+    try {await api?.close();} finally {try {await mcp?.close();} finally {
+      try {journal?.close();} finally {try {await runtime?.close();} finally {await lease.close();}}
+    }}
+  }
+}
+
+if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
+  const controller=new AbortController(),stop=()=>controller.abort();process.once("SIGTERM",stop);process.once("SIGINT",stop);
+  void (async()=>{
+    const [mode,file]=process.argv.slice(2);check((mode==="run"||mode==="status")&&file&&isAbsolute(file)&&process.argv.length===4,"FORECAST_WORKER_ARGUMENTS_INVALID");
+    process.stdout.write(JSON.stringify(await runForecastFollowup(file,mode,controller.signal))+"\n");
+  })().catch(error=>{
+    const code=error instanceof Error&&/^[A-Z][A-Z0-9_]{2,100}$/.test(error.message)?error.message:"FORECAST_WORKER_UNAVAILABLE";
+    process.stderr.write(code+"\n");process.exitCode=2;
+  }).finally(()=>{process.off("SIGTERM",stop);process.off("SIGINT",stop);});
+}

@@ -7,10 +7,12 @@ import {join} from "node:path";
 import {test,type TestContext} from "node:test";
 import {evidenceReviewDigest as digest} from "@egap/contracts";
 import {Runtime} from "@egap/verify-runtime";
-import {assessLookup,buildLookupTask,lookupProfile,projectLookup,type Json} from "@egap/verify-runtime/review-inputs";
+import {assessLookup,buildForecastTask,buildLookupTask,forecastProfile,lookupProfile,projectLookup,type Json} from "@egap/verify-runtime/review-inputs";
 import {McpArchiveReader,RegisteredArchive,createBoundedReadMcpServer} from "./evidence-mcp.js";
 import {McpReadJournal} from "./mcp-read-journal.js";
 import {lookupReceiptFixture} from "./lookup-component-test-fixture.js";
+import {compareR6Forecast} from "./r6-forecast-review.js";
+import {forecastFixture} from "./r6-forecast-test-fixture.js";
 
 const db=process.env.EGAP_VERIFY_TEST_DATABASE_URL;
 const pgTest=(name:string,fn:(t:TestContext)=>Promise<void>)=>test(name,{skip:!db,timeout:30_000},fn);
@@ -29,8 +31,11 @@ async function close(server:Server) {
 }
 
 /** 真实 TCP 代理在读回执返回时断线。来源、SQLite、Runtime 和 PG 均用生产实现；模型是固定协议替身。 */
-async function setup(t:TestContext,loss:"BEFORE_READ"|"AFTER_READ"|"AFTER_CLAIM") {
-  const original=lookupReceiptFixture(),task=buildLookupTask(original),id=randomUUID(),material=task.materials[0]!;
+async function setup(t:TestContext,loss:"BEFORE_READ"|"AFTER_READ"|"AFTER_CLAIM",forecast=false) {
+  const original=lookupReceiptFixture(),componentTask=buildLookupTask(original);
+  const {review,source:historical,installation}=forecastFixture(true);
+  const task=forecast?buildForecastTask(compareR6Forecast(review,historical,installation)):componentTask;
+  const tool=forecast?"forecast.read_comparison":"component.results.read",id=randomUUID(),material=task.materials[0]!;
   const dir=await realpath(await mkdtemp(join(tmpdir(),"egap-component-recovery-"))),binding=digest(task),token=randomBytes(32).toString("hex");
   const control={allow:true,reads:0,queries:0,modelCalls:0,seenRef:"",pauseQuery:false,wrongHash:false};
   const queryStarted=deferred(),releaseQuery=deferred(),holdRead=deferred();
@@ -43,7 +48,7 @@ async function setup(t:TestContext,loss:"BEFORE_READ"|"AFTER_READ"|"AFTER_CLAIM"
       control.reads++;
       if(loss==="AFTER_CLAIM")throw new Error("SOURCE_INTERRUPTED");
       return archive.read(request);
-    }}),token,"component_result");
+    }}),token,forecast?"forecast":"component_result");
     target=await source.listen({host:"127.0.0.1",port:0})+"/mcp";
   }
   await startSource();
@@ -51,7 +56,7 @@ async function setup(t:TestContext,loss:"BEFORE_READ"|"AFTER_READ"|"AFTER_CLAIM"
     try {
       const chunks=[];for await(const chunk of req)chunks.push(Buffer.from(chunk));
       const raw=Buffer.concat(chunks),rpc=JSON.parse(raw.toString("utf8"));
-      const reading=rpc.params?.name==="component.results.read",looking=rpc.params?.name==="component.results.read.receipt";
+      const reading=rpc.params?.name===tool,looking=rpc.params?.name===tool+".receipt";
       if(reading&&loss==="BEFORE_READ"){res.destroy();return;}
       if (looking){control.queries++;queryStarted.resolve();if(control.pauseQuery)await releaseQuery.promise;}
       const result=await fetch(target,{method:"POST",headers:{authorization:"Bearer "+token,"content-type":"application/json",
@@ -74,14 +79,17 @@ async function setup(t:TestContext,loss:"BEFORE_READ"|"AFTER_READ"|"AFTER_CLAIM"
     const notes={unresolved_questions:["核对原键"],expected_information:"原操作回执",rationale:"核对同一业务原件"};
     const ref=JSON.stringify(prompt).match(/read:[0-9a-f-]{36}/)?.[0];
     if(ref)control.seenRef=ref;
-    const decision=ref?{...notes,action_kind:"PROPOSE_EVIDENCE_RESPONSE",payload:{receipt_ref:ref,lookup_assessment:assessLookup(projectLookup(original,task))}}:
+    const decision=ref?(forecast?{...notes,action_kind:"PROPOSE_FOLLOWUP",payload:{receipt_ref:ref,row_ref:"late_usage.baseline",
+      observed_after:"VERSION_NOT_TESTED",next_step:"OBTAIN_MATCHING_BASELINE"}}:
+      {...notes,action_kind:"PROPOSE_EVIDENCE_RESPONSE",payload:{receipt_ref:ref,lookup_assessment:assessLookup(projectLookup(original,componentTask))}}):
       {...notes,action_kind:"READ",payload:{material_ref:material.material_ref,start_line:1,end_line:1}};
     res.end(JSON.stringify({model:"component-test",done:true,message:{content:JSON.stringify(decision)},prompt_eval_count:40,eval_count:20}));
   });
   const endpoint=await listen(modelServer);
   const makeRuntime=()=>new Runtime({databaseUrl:db!,model:{endpoint,name:"component-test",digest:"a".repeat(64),timeoutMs:3000,maxOutputTokens:1600},
-    plannerPrompt:lookupProfile,componentReadReceiptRecovery:"MCP_READ_RECEIPT_V1",componentEvidenceReview:{runId:id,inputSha256:binding},
-    assertEvidenceDispatchAllowed:authorize,evidenceReadPort:new McpArchiveReader(origin+"/mcp",token,3000,"component.results.read")});
+    ...(forecast?{plannerPrompt:forecastProfile,forecastEvidenceReview:{runId:id,inputSha256:binding}}:
+      {plannerPrompt:lookupProfile,componentReadReceiptRecovery:"MCP_READ_RECEIPT_V1" as const,componentEvidenceReview:{runId:id,inputSha256:binding}}),
+    assertEvidenceDispatchAllowed:authorize,evidenceReadPort:new McpArchiveReader(origin+"/mcp",token,3000,tool)});
   let runtime=makeRuntime();
   t.after(async()=>{
     releaseQuery.resolve();
@@ -134,6 +142,18 @@ for(const [loss,expected] of [["BEFORE_READ","NOT_OBSERVED"],["AFTER_CLAIM","UNC
     const p=await h.runtime.reconcileProjection(h.id);assert.deepEqual(p.read_receipts,[]);assert.equal(p.status,"BLOCKED");assert.equal(p.reads_used,1);
     assert.equal(h.control.queries,1);assert.equal(h.control.reads,loss==="BEFORE_READ"?0:1);assert.equal(h.control.modelCalls,1);
   });
+
+pgTest("历史预测回读断线并重启，原回执仍只能用于提出下一项调查",async t=>{
+  const h=await setup(t,"AFTER_READ",true);await h.restart();
+  assert.equal(await h.runtime.recoverUnknownEvidenceRead(h.id),"CONFIRMED");
+  const state=await h.runtime.reconcileProjection(h.id),[receipt]=state.read_receipts as Json[];
+  assert.equal(receipt?.transport,"MCP_PLAN_FORECAST");assert.equal(receipt.proves_scoped_execution_observations,false);
+  assert.equal(receipt.proves_current_business_behavior,false);assert.equal(receipt.receipt_ref,"read:"+h.originalOp.operation_id);
+  assert.equal((await h.next()).status,"COMPLETED");assert.equal(h.control.seenRef,receipt.receipt_ref);
+  const after=await h.runtime.reconcileProjection(h.id);
+  assert.equal(after.stop_reason,"INVESTIGATION_FOLLOWUP_PROPOSED");assert.equal(after.model_calls_used,2);
+  assert.deepEqual(after.current_candidate_coverage,[]);assert.equal(h.control.reads,1);assert.equal(h.control.queries,1);
+});
 
 pgTest("回执在途时撤销：已封存原件不能重新激活任务",async t=>{
   const h=await setup(t,"AFTER_READ");h.control.pauseQuery=true;

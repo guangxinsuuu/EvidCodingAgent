@@ -32,4 +32,5 @@ export {repairRecheckReadStatus,validateRepairRecheckSource,repairRecheckDiagnos
 export {buildRetainedPhasePlanReview,buildPhasePlanForQAReview,type PhaseReviewSnapshot} from "./phase-handoff.js";
 export { buildGitHubPhasePlanPreview, readPhasePreviewSnapshot } from "./phase-plan-preview.js";
 export {buildPostReplayPlanReview} from "./post-replay-plan-handoff.js";
+export {forecastProfile,buildForecastTask,assessForecastFollowup} from "./business-packs/saas-forecast-followup.js";
 export { materialReadWindows, readWindowGaps } from "./read-windows.js";
