@@ -52,12 +52,14 @@ export async function verifyLocalModelIdentity(config:RuntimeConfig["model"],can
 }
 
 /**
- * Runtime 的 DISPATCHED 提交 → 此单次 POST → 原始响应回执。网络不在 DB 事务内。
+ * 身份 GET → beforeDispatch 最后复核来源、候选与租约并提交 DISPATCHED → 单次 POST → 原始回执。
+ * 准入回调拒绝时保留原错误和未派发状态，网络不在数据库事务内。
  * 返回 HTTP 状态、原响应及单调时钟观察；异常也携带已观察阶段，供 Runtime 独立落账。
  * null 表示未观察到该阶段；开始 POST 仅表示客户端尝试，不能据此断言 Provider 已执行。
  * 不重试、不跟重定向；超时/截断/连接中断不能证明未执行，调用者记 UNKNOWN。
  */
-export async function invokeLocalModel(config: RuntimeConfig["model"], requestText: string, cancelled?:AbortSignal): Promise<{
+export async function invokeLocalModel(config: RuntimeConfig["model"], requestText: string, cancelled?:AbortSignal,
+  beforeDispatch?:()=>Promise<void>): Promise<{
   raw: string; httpStatus: number; observation: ModelTransportObservation;
 }> {
   const started=performance.now();
@@ -66,9 +68,15 @@ export async function invokeLocalModel(config: RuntimeConfig["model"], requestTe
     phase:"VERIFYING_MODEL",outcome:"FAILED",failure_code:null,identity_check_elapsed_ms:null,
     dispatch_started_elapsed_ms:null,response_headers_elapsed_ms:null,first_body_byte_elapsed_ms:null,
     elapsed_ms:0,response_bytes_received:0,http_status:null};
+  let checkingAdmission=false;
   try {
     await verifyLocalModelIdentity(config,cancelled);
     observation.identity_check_elapsed_ms=elapsed();
+    if(beforeDispatch){
+      checkingAdmission=true;
+      await beforeDispatch();
+      checkingAdmission=false;
+    }
     observation.phase="AWAITING_RESPONSE_HEADERS";
     observation.dispatch_started_elapsed_ms=elapsed();
     const requestDeadline=AbortSignal.timeout(config.timeoutMs);
@@ -102,6 +110,7 @@ export async function invokeLocalModel(config: RuntimeConfig["model"], requestTe
     observation.phase="RESPONSE_COMPLETE";observation.outcome="COMPLETED";observation.elapsed_ms=elapsed();
     return { raw: Buffer.concat(chunks).toString("utf8"), httpStatus: response.status, observation };
   } catch(error) {
+    if(checkingAdmission)throw error;
     observation.elapsed_ms=elapsed();
     // 不序列化 Error.message/cause，避免远端文本、URL 或底层环境进入公共诊断。
     observation.failure_code=error instanceof RuntimeError ? error.code

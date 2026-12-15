@@ -420,6 +420,7 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
   let snapshot = original;
   let modelRequests = 0, postCount = 0;
   let beforeModelResponse:(()=>Promise<void>)|undefined;
+  let beforeModelIdentity:(()=>Promise<void>)|undefined;
   const prerequisitePolicy=assembler.planningPrerequisiteReads;
   // 夹具源码结构只有一页。Draft 路径自动取证，已就绪的对照路径保留原模型 READ。
   const plannedCalls=prerequisitePolicy ? 5 : 6;
@@ -428,6 +429,7 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
   const model = createServer(async (req, res) => {
     res.setHeader("content-type", "application/json");
     if (req.url === "/api/tags") {
+      if(beforeModelIdentity)await beforeModelIdentity();
       res.end(JSON.stringify({ models: [{ name: "github-test-model", digest: "4".repeat(64) }] }));
       return;
     }
@@ -809,6 +811,20 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
     const costs=await inbox.pool.query("SELECT status,applied,raw_response IS NOT NULL AS captured,usage->>'prompt_tokens' AS input,usage->>'output_tokens' AS output FROM verify_runtime.calls WHERE run_id=$1",[back.run_id]);
     assert.deepEqual(costs.rows,[{status:"COMPLETED",applied:false,captured:true,input:"42",output:"23"}]);
     assert.equal(modelRequests,3);assert.equal(postCount,1);
+    // 已预留，还在只读查询模型身份：新的签名 PR 投递到达后，旧提示词一次也不能发出。
+    let preflight:Json|undefined,replaced="";
+    assert(await plan(async(id,bearer)=>{
+      assert.equal(id,newerRun);
+      const s=await runtime.reconcileProjection(id);
+      beforeModelIdentity=async()=>{
+        beforeModelIdentity=undefined;snapshot=original;replaced=(await enqueue()).run_id;
+      };
+      preflight=await runtime.decide(id,{command_id:String(s.next_command_id),based_on_decision_revision:Number(s.decision_basis_revision)},bearer.split(".")[1]);
+    }));
+    assert.notEqual(replaced,"");assert.notEqual(replaced,newerRun);
+    assert.equal(preflight?.status,"CANCELLED");assert.equal(preflight.run_status,"CANCELLED");assert.equal(modelRequests,3);
+    const outstanding=(await inbox.pool.query("SELECT c.status,c.preparations,c.raw_response,c.usage,o.status outbox FROM verify_runtime.calls c JOIN verify_runtime.outbox o USING(id) WHERE c.run_id=$1",[newerRun])).rows;
+    assert.deepEqual(outstanding,[{status:"CANCELLED",preparations:1,raw_response:null,usage:null,outbox:"CANCELLED"}]);
   } finally {
     await receiver.close();
     await runtimeServer.close();

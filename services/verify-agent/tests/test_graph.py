@@ -218,13 +218,15 @@ class GraphTests(unittest.TestCase):
                 self.assertEqual(len(runtime.decisions), 1)
                 self.assertEqual(runtime.submissions, [])
 
-    def test_dispatched_waits_without_llm_polling(self):
-        runtime = FakeRuntime()
-        runtime.decide = lambda *args: {"status": "DISPATCHED", "model_call_id": "call:pending"}
-        report = run_agent(runtime, RUN_ID)
-        self.assertEqual(report["outcome"], "WAITING_RUNTIME")
-        self.assertEqual(runtime.gets, 2)
-        self.assertEqual(runtime.submissions, [])
+    def test_reserved_or_dispatched_waits_without_llm_polling(self):
+        for status in ("RESERVED", "DISPATCHED"):
+            with self.subTest(status=status):
+                runtime = FakeRuntime()
+                runtime.decide = lambda *args: {"status": status, "model_call_id": "call:pending"}
+                report = run_agent(runtime, RUN_ID)
+                self.assertEqual(report["outcome"], "WAITING_RUNTIME")
+                self.assertEqual(runtime.gets, 2)
+                self.assertEqual(runtime.submissions, [])
 
     def test_provider_rejection_consumes_authoritative_block_without_repair(self):
         """已知服务故障由 Runtime 裁定；Graph 不把 FAILED 当坏提案重新问模型。"""

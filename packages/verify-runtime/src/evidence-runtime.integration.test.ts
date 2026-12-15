@@ -12,10 +12,11 @@ const db=process.env["EGAP_VERIFY_TEST_DATABASE_URL"];
 const pgTest=(name:string,fn:(t:TestContext)=>Promise<void>)=>test(name,{skip:!db,timeout:25_000},fn);
 function deferred<T>() {let resolve!:(value:T)=>void;const promise=new Promise<T>(r=>{resolve=r;});return {promise,resolve};}
 /** HTTP provider 是协议夹具；Runtime、预算、事务和回执均真实落在专用 PostgreSQL。 */
-async function setup(t:TestContext, options:{read?:EvidenceReadPort["read"];authorize?:(id:string)=>Promise<void>;beforeReply?:()=>void}={}) {
+async function setup(t:TestContext, options:{read?:EvidenceReadPort["read"];authorize?:(id:string)=>Promise<void>;beforeReply?:()=>void;
+  beforeTags?:()=>Promise<void>}={}) {
   const bundle=evidenceFixture();let requests=0;
   const server=createServer(async(req,res)=>{
-    if(req.url==="/api/tags") {res.end(JSON.stringify({models:[{name:"evidence-test",digest:"a".repeat(64)}]}));return;}
+    if(req.url==="/api/tags") {await options.beforeTags?.();res.end(JSON.stringify({models:[{name:"evidence-test",digest:"a".repeat(64)}]}));return;}
     let raw="";for await(const chunk of req) raw+=String(chunk);
     const request=JSON.parse(raw) as {messages:{content:string}[]};requests+=1;
     const context=JSON.parse(request.messages[1]!.content).context_view as {read_receipts:Json[]};
@@ -54,6 +55,66 @@ pgTest("evidence profile:真实PG两轮READ→响应、预算、幂等及无QA�
   assert.equal(response.status,"PROPOSED");assert.equal(response.qa_acceptance,"NOT_EVALUATED");
   const projection=await runtime.projection(id);assert.equal(projection.status,"PLANNED");assert.equal(projection.stop_reason,"EVIDENCE_RESPONSE_PROPOSED");
   assert.equal(projection.model_calls_used,2);assert.equal(projection.reads_used,1);assert.deepEqual(projection.current_candidate_coverage,[]);
+});
+pgTest("模型身份查询、来源权限检查在途时均可撤销；未送提示词且保留原预留",async t=>{
+  for(const wait of ["identity","authorization"]){
+    const entered=deferred<void>(),resume=deferred<void>();
+    const hold=async()=>{entered.resolve();await resume.promise;};
+    const h=await setup(t,wait==="identity"?{beforeTags:hold}:{authorize:hold});
+    const p=await h.runtime.reconcileProjection(h.id),command={command_id:String(p.next_command_id),based_on_decision_revision:Number(p.decision_basis_revision)};
+    const pending=h.runtime.decide(h.id,command);
+    try{
+      await entered.promise;
+      const status=(await h.runtime.store.pool.query("SELECT c.status,o.status outbox FROM verify_runtime.calls c JOIN verify_runtime.outbox o USING(id) WHERE c.run_id=$1",[h.id])).rows[0];
+      assert.deepEqual(status,{status:"RESERVED",outbox:"PENDING"});
+      await h.runtime.cancel(h.id);
+    }finally{resume.resolve();}
+    const reply=await pending,final=await h.runtime.reconcileProjection(h.id);
+    assert.equal(reply.status,"CANCELLED");assert.equal(reply.run_status,"CANCELLED");assert.equal(h.requests(),0);
+    assert.equal(final.model_calls_used,1);assert.deepEqual(final.current_candidate_coverage,[]);
+    assert.equal((await h.runtime.store.pool.query("SELECT 1 FROM verify_runtime.events WHERE run_id=$1 AND kind='MODEL_DISPATCHED'",[h.id])).rowCount,0);
+  }
+});
+pgTest("准备租约失效后按原 command 接管，两个迟到 Worker 只能发出一次模型 POST",async t=>{
+  const first=deferred<void>(),second=deferred<void>(),goFirst=deferred<void>(),goSecond=deferred<void>();let checks=0;
+  const h=await setup(t,{authorize:async()=>{
+    if(++checks===1){first.resolve();await goFirst.promise;}else if(checks===2){second.resolve();await goSecond.promise;}
+  }});
+  const restart=new Runtime(h.runtime.config);t.after(()=>restart.close());
+  const state=await h.runtime.reconcileProjection(h.id),cmd={command_id:String(state.next_command_id),based_on_decision_revision:Number(state.decision_basis_revision)};
+  const one=h.runtime.decide(h.id,cmd);await first.promise;
+  await restart.store.pool.query("UPDATE verify_runtime.calls SET deadline=clock_timestamp()-interval '1 second' WHERE run_id=$1 AND status='RESERVED'",[h.id]);
+  const two=restart.decide(h.id,cmd);
+  try{
+    await second.promise;
+    const other=await h.runtime.decide(h.id,cmd);assert.equal(other.status,"RESERVED");assert.equal(checks,2);
+    goFirst.resolve();assert.equal((await one).status,"RESERVED");assert.equal(h.requests(),0);
+  }finally{goFirst.resolve();goSecond.resolve();}
+  const completed=await two;
+  assert.equal(completed.status,"COMPLETED");assert.equal(h.requests(),1);
+  const same=await restart.decide(h.id,cmd);assert.equal(same.model_call_id,completed.model_call_id);
+  const row=(await restart.store.pool.query("SELECT preparations,preparation_id,status FROM verify_runtime.calls WHERE id=$1",[completed.model_call_id])).rows[0];
+  assert.deepEqual(row,{preparations:2,preparation_id:null,status:"COMPLETED"});
+  assert.equal((await restart.reconcileProjection(h.id)).model_calls_used,1);
+});
+pgTest("模型派发前授权短暂中断保留预留，重试耗尽和明确撤权均无生成请求",async t=>{
+  for(const revoked of [false,true]){
+    let checks=0;
+    const h=await setup(t,{authorize:async()=>{checks++;if(revoked)throw new Error("EVIDENCE_REQUEST_NO_LONGER_DISPATCHABLE");
+      throw new RuntimeError("SOURCE_ACCESS_UNAVAILABLE",503);}});
+    const p=await h.runtime.reconcileProjection(h.id),cmd={command_id:String(p.next_command_id),based_on_decision_revision:Number(p.decision_basis_revision)};
+    const initial=await h.runtime.decide(h.id,cmd);
+    if(!revoked){
+      assert.equal(initial.status,"RESERVED");assert.equal((await h.runtime.decide(h.id,cmd)).status,"RESERVED");assert.equal(checks,1);
+      for(let n=0;n<2;n++){
+        await h.runtime.store.pool.query("UPDATE verify_runtime.calls SET deadline=clock_timestamp()-interval '1 second' WHERE id=$1",[initial.model_call_id]);
+        await h.runtime.decide(h.id,cmd);
+      }
+    }
+    const final=await h.runtime.reconcileProjection(h.id);
+    assert.equal(final.status,revoked?"CANCELLED":"STOPPED");assert.equal(final.stop_reason,revoked?"EVIDENCE_AUTHORIZATION_REVOKED":"SOURCE_ACCESS_UNAVAILABLE");
+    assert.equal(h.requests(),0);assert.equal(checks,revoked?1:3);assert.equal(final.model_calls_used,1);
+  }
 });
 pgTest("MCP等待不持有Run行锁，取消可以立即完成且迟到内容不能进入回执",async t=>{
   const entered=deferred<void>(),release=deferred<void>();let runtime!:Runtime,id!:string;

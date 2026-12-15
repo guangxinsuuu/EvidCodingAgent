@@ -50,6 +50,7 @@ import { admissionEffectPolicyDigest, validateAdmissionEffectPolicy } from "./bu
 import { freshSubmitPolicyDigest } from "./invocation-relevance.js";
 import { ProjectReviewAdmission } from "./registered-review.js";
 import { invokeLocalModel, validateModelConfig, ModelInvocationError, type ModelTransportObservation } from "./model.js";
+import {cancelReservedModels,ModelDispatchPreparation,type PreparationFailure} from "./model-dispatch.js";
 import { assessCheckQuality } from "./check-quality.js";
 import { assessCheckBinding } from "./check-binding.js";
 import { capabilityContract, capabilityContractDigest, phaseContract, planningForProduct, planningForBundle,
@@ -158,7 +159,7 @@ export class Runtime {
       [forecastProfile,forecastCatalogProfile,baselineHistoryProfile].includes(config.plannerPrompt??"")&&config.assertEvidenceDispatchAllowed&&config.evidenceReadPort?.lookupReceipt&&
       /^[a-f0-9-]{36}$/.test(config.forecastEvidenceReview.runId)&&/^[a-f0-9]{64}$/.test(config.forecastEvidenceReview.inputSha256),
       "FORECAST_REVIEW_REQUIRES_BOUND_READER",400);
-    const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
+    const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "model-dispatch.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
       "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "phase-assertions.js", "plan-semantics.js", "capability-selection.js", "source-investigation.js", "read-windows.js", "investigation-reading.js", "phase-result-source.js", "paired-inputs.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
     modules["invocation-relevance.js"]=sha(readFileSync(new URL("invocation-relevance.js",import.meta.url),"utf8"));
     modules["structure-context.js"]=sha(readFileSync(new URL("structure-context.js",import.meta.url),"utf8"));
@@ -1043,33 +1044,42 @@ export class Runtime {
         operation_id:operation.operation_id,operation_status:operation.status};
     }
     if (registered.status !== "RESERVED") return this.callProjection(registered);
-    const dispatch = await this.store.transaction(async c => {
-      const mayDispatch = await this.registeredReviewCurrent(c,id,executionLease);
-      const row = await this.store.lock(c, id);
-      if (!mayDispatch) await this.cancelActiveRun(c, row.state, "REGISTERED_REVIEW_SUPERSEDED");
-      const call = (await c.query<CallRow>("SELECT * FROM verify_runtime.calls WHERE id=$1", [registered.id])).rows[0]!;
-      if (call.status !== "RESERVED") return false;
-      if (row.state.status !== "ACTIVE" || row.state.config_digest !== this.configDigest || row.state.decision_basis_revision !== call.basis) {
-        await c.query("UPDATE verify_runtime.calls SET status='CANCELLED' WHERE id=$1", [call.id]);
-        await c.query("UPDATE verify_runtime.outbox SET status='CANCELLED' WHERE id=$1", [call.id]); return false;
-      }
-      await c.query("UPDATE verify_runtime.calls SET status='DISPATCHED',deadline=now()+$2*interval '1 millisecond' WHERE id=$1", [call.id, this.config.model.timeoutMs + 5000]);
-      await c.query("UPDATE verify_runtime.outbox SET status='DISPATCHED' WHERE id=$1", [call.id]);
-      await this.store.event(c, row.state, "MODEL_DISPATCHED", { model_call_id: call.id }); await this.store.save(c, row.state); return true;
+    const preparation=new ModelDispatchPreparation(this.store,id,registered.id,this.configDigest,this.config.model.timeoutMs,async c=>{
+      const current=await this.registeredReviewCurrent(c,id,executionLease),{state}=await this.store.lock(c,id);
+      if(!current)await this.cancelActiveRun(c,state,"REGISTERED_REVIEW_SUPERSEDED");
+      return state;
     });
-    if (!dispatch) return this.getCall(registered.id);
-    // 工作台属于另一个数据库；授权检查在事务外进行，不能把跨库读伪装成同一原子事务。
-    // 撤回与派发之间仍有真实竞态，返回端和工作台 inbox 会再次检查授权。
-    if (!(await this.evidenceAuthorizationValid(id))) {
-      await this.cancelEvidenceDispatch(id, registered.id); return this.getCall(registered.id);
+    if(!await preparation.claim())return this.getCall(registered.id,executionLease);
+    if(registered.request_text===null){
+      await preparation.settle({code:"MODEL_REQUEST_BYTES_UNAVAILABLE",retryable:false,revoked:false});
+      return this.getCall(registered.id,executionLease);
     }
+    // 身份 GET 和跨系统授权都可能等待。在所有等待之后按 PR、租约、预留和版本重新准入。
+    // 提交派发和远端收到 POST 之间仍有网络边界，跨过边界的请求继续按 UNKNOWN/原回执处理。
+    let dispatched=false;
     let raw: string, httpStatus: number, observation:ModelTransportObservation;
     try {
-      await this.sourceAccess(id);
-      requireThat(registered.request_text !== null, "MODEL_REQUEST_BYTES_UNAVAILABLE");
-      ({ raw, httpStatus, observation } = await invokeLocalModel(this.config.model, registered.request_text));
+      ({ raw, httpStatus, observation } = await invokeLocalModel(this.config.model, registered.request_text,undefined,async()=>{
+        let failure:PreparationFailure|undefined;
+        try{
+          const row=(await this.store.pool.query<{bundle:RunRow["bundle"]}>("SELECT bundle FROM verify_runtime.runs WHERE id=$1",[id])).rows[0];
+          requireThat(row,"RUN_NOT_FOUND",404);
+          await this.authorizeReadSources(row.bundle,id);
+        }catch(error){
+          const e=error instanceof RuntimeError?error:new RuntimeError("SOURCE_ACCESS_UNAVAILABLE",503);
+          failure={code:e.code,retryable:e.statusCode>=500,revoked:e.statusCode===403};
+        }
+        dispatched=await preparation.settle(failure);
+        if(!dispatched)throw new RuntimeError("MODEL_PREPARATION_NOT_DISPATCHED");
+      }));
     }
     catch(error) {
+      if(!dispatched){
+        if(error instanceof ModelInvocationError){
+          await preparation.settle({code:error.code,retryable:error.code!=="MODEL_DIGEST_DRIFT",revoked:false,transport:error.observation});
+        }else if(!(error instanceof RuntimeError&&error.code==="MODEL_PREPARATION_NOT_DISPATCHED"))throw error;
+        return this.getCall(registered.id,executionLease);
+      }
       if(error instanceof ModelInvocationError)await this.recordModelTransport(registered.id,error.observation);
       await this.markUnknown(id, registered.id, "MODEL_EXECUTION_UNCERTAIN"); return this.getCall(registered.id);
     }
@@ -1859,6 +1869,7 @@ export class Runtime {
     state.stop_reason = reason;
     state.decision_basis_revision += 1;
     await this.cancelQueuedReads(client,state.run_id);
+    await cancelReservedModels(client,state.run_id,reason);
     await this.store.event(client, state, "RUN_CANCELLED", reason === "OPERATOR_CANCELLED" ? {} : { reason });
     await this.store.save(client, state);
   }

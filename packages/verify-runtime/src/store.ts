@@ -17,7 +17,8 @@ export class Store {
         (SELECT count(*)=5 FROM information_schema.tables WHERE table_schema='verify_runtime'
           AND table_name IN ('runs','calls','operations','outbox','events'))
         AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='verify_runtime' AND table_name='calls' AND column_name='request_text')
-        AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='verify_runtime' AND table_name='calls' AND column_name='transport_observation')
+        AND (SELECT count(*)=3 FROM information_schema.columns WHERE table_schema='verify_runtime' AND table_name='calls'
+          AND column_name IN ('transport_observation','preparation_id','preparations'))
         AND (SELECT count(*)=3 FROM information_schema.columns WHERE table_schema='verify_runtime' AND table_name='operations'
           AND column_name IN ('deadline','read_preparation_id','read_preparations')) AS complete`);
       if (ready.rows[0]?.complete) return;
@@ -33,6 +34,8 @@ export class Store {
         created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(run_id,command_id));
       ALTER TABLE verify_runtime.calls ADD COLUMN IF NOT EXISTS request_text text;
       ALTER TABLE verify_runtime.calls ADD COLUMN IF NOT EXISTS transport_observation jsonb;
+      ALTER TABLE verify_runtime.calls ADD COLUMN IF NOT EXISTS preparation_id uuid;
+      ALTER TABLE verify_runtime.calls ADD COLUMN IF NOT EXISTS preparations integer NOT NULL DEFAULT 0;
       CREATE TABLE IF NOT EXISTS verify_runtime.operations (
         id uuid PRIMARY KEY, run_id uuid NOT NULL REFERENCES verify_runtime.runs(id), proposal_id uuid NOT NULL,
         operation_key text NOT NULL, proposal jsonb NOT NULL, status text NOT NULL, result jsonb,

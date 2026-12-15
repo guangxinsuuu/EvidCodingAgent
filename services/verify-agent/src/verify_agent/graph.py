@@ -122,7 +122,8 @@ max_iterations 只是进程保护，不增加模型/读取预算，也不把暂�
                                        operation_id=response["operation_id"], operation_status=response["operation_status"])}
             # FAILED 是已收到 Provider 拒绝；回读 Runtime 的 BLOCKED，不让模型自修服务故障。
             scoped_closures = {"SCOPED_RECHECK_RECORDED", "SCOPED_PHASE_PRESERVATION_RECORDED", "BASELINE_HISTORY_RECORDED"}
-            if status not in {"COMPLETED", "INVALID", "UNKNOWN", "BLOCKED", "DISPATCHED", "CANCELLED", "FAILED", *scoped_closures}:
+            # RESERVED 正在核对模型身份和当前来源权限。回读同一命令后由调度器等待或恢复。
+            if status not in {"COMPLETED", "INVALID", "UNKNOWN", "BLOCKED", "RESERVED", "DISPATCHED", "CANCELLED", "FAILED", *scoped_closures}:
                 raise ProtocolError("INVALID_MODEL_CALL_STATE")
             # 依据独立原件关闭验证时，Graph 回读 Runtime 终态。没有模型提案可提交。
             if status in scoped_closures and (response.get("run_status") != "STOPPED" or response.get("proposal") is not None):
