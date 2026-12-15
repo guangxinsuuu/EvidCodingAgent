@@ -96,6 +96,8 @@ export function projectNativeReplayReview(original: Json, graph: GraphSnapshot, 
   const hasResponse = state.status === "PLANNED" && state.stop_reason === "EVIDENCE_RESPONSE_PROPOSED";
   requireThat(responses.length === (hasResponse ? 1 : 0));
   let graphReview: { status: "NOT_PROPOSED"; qa_acceptance: "NOT_EVALUATED"; stop_reason?: "NO_PROGRESS_LIMIT" | "DISCOVERY_BUDGET_EXHAUSTED" } |
+    { status: "MATERIAL_SCOPE_MISMATCH"; qa_acceptance: "NOT_EVALUATED"; reported_disposition: "PROVIDED" | "PARTIAL";
+      expected_disposition: "PROVIDED" | "PARTIAL"; response_sha256: string; mcp_read_ref: string } |
     { status: "PROPOSED"; qa_acceptance: "NOT_EVALUATED"; disposition: "PROVIDED" | "PARTIAL"; response_sha256: string; mcp_read_ref: string }
     = { status: "NOT_PROPOSED", qa_acceptance: "NOT_EVALUATED" };
   if (state.status === "STOPPED" && (state.stop_reason === "NO_PROGRESS_LIMIT" || state.stop_reason === "DISCOVERY_BUDGET_EXHAUSTED"))
@@ -128,11 +130,16 @@ export function projectNativeReplayReview(original: Json, graph: GraphSnapshot, 
       row.read_receipt_refs[0] === ref && row.supporting_locations.length === 1 &&
       location?.material_ref === material.material_ref && location.start_line === 1 && location.end_line === 1 && receipts.length === 1);
     const required = facts.required_gap_refs;
-    if (casewise && Array.isArray(required) && required.length)
-      requireThat(row.validated_disposition === "PARTIAL" && Array.isArray(row.remaining_gaps) &&
-        evidenceReviewDigest([...row.remaining_gaps].sort()) === evidenceReviewDigest([...required].sort()));
     graphReview = { status: "PROPOSED", qa_acceptance: "NOT_EVALUATED", disposition: row.validated_disposition,
       response_sha256, mcp_read_ref: ref };
+    if (casewise) {
+      requireThat(Array.isArray(required) && Array.isArray(row.remaining_gaps));
+      const expected = required.length ? "PARTIAL" : "PROVIDED";
+      // 历史 Gate 若接受了凭空增加的缺项，继续展示原始响应和回执，同时阻止下游据此派发修复。
+      if (row.validated_disposition !== expected || evidenceReviewDigest([...row.remaining_gaps].sort()) !== evidenceReviewDigest([...required].sort()))
+        graphReview = {status:"MATERIAL_SCOPE_MISMATCH",qa_acceptance:"NOT_EVALUATED",reported_disposition:row.validated_disposition,
+          expected_disposition:expected,response_sha256,mcp_read_ref:ref};
+    }
   }
 
   const execution = facts.executed_by_this_plan === true ?

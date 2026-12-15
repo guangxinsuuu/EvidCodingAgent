@@ -433,6 +433,8 @@ function renderNativeReplayReview(main, view) {
   const repair = view.execution.origin === 'SEALED_REPAIR_RECHECK' ? view.execution.repair_recheck : undefined;
   const approval = view.execution.github_approval;
   const proposed = view.graph.status === 'PROPOSED';
+  const materialMismatch = view.graph.status === 'MATERIAL_SCOPE_MISMATCH';
+  const materialStatus = { PROVIDED: '已提供', PARTIAL: '部分提供' };
   const field = { comparison:'成对结论', baseline_before:'基线重评前', baseline_after:'基线重评后', candidate_before:'候选重评前', candidate_after:'候选重评后' };
   const evidenceValue = {PRESERVED:'保留约定行为',INCONCLUSIVE:'对照未定',COUNTEREXAMPLE:'限定反例',UNOBSERVED:'未取得观察',
     OTHER_CASE_J1:'另一工单的 J1',OTHER_CASE_J2:'另一工单的 J2',OTHER_UNATTRIBUTED_JOB:'Job 归属未定',J1:'本工单 J1',J2:'本工单 J2'};
@@ -459,9 +461,10 @@ function renderNativeReplayReview(main, view) {
       ...(original || repair ? [['执行许可', code(view.execution.permit_id)], ['许可绑定摘要', code(view.execution.permit_binding_sha256)]] : [])
     ])),
     panel('Verify Agent 回执', '', factList([
-      ['审查 Run', code(view.run_id)], ['证据响应', proposed ? ({ PROVIDED: '已提供', PARTIAL: '部分提供' }[view.graph.disposition]) :
+      ['审查 Run', code(view.run_id)], ['证据响应', proposed ? materialStatus[view.graph.disposition] : materialMismatch ? '历史响应与原件中的材料缺项不符，需复核' :
         ({ NO_PROGRESS_LIMIT: '连续提案未通过核对，审查已停止', DISCOVERY_BUDGET_EXHAUSTED: '审查额度已用完，尚无有效提案' }[view.graph.stop_reason] ?? '尚未提交')],
-      ...(proposed ? [['MCP 原件读取', code(view.graph.mcp_read_ref)], ['响应摘要', code(view.graph.response_sha256)]] : []),
+      ...(materialMismatch ? [['历史材料状态', materialStatus[view.graph.reported_disposition]], ['当前原件支持', materialStatus[view.graph.expected_disposition]]] : []),
+      ...(proposed || materialMismatch ? [['MCP 原件读取', code(view.graph.mcp_read_ref)], ['响应摘要', code(view.graph.response_sha256)]] : []),
       ...(view.final_model_disagreements ?? []).map(difference=>[
         (difference.case === 'late_usage' ? '迟到用量' : '申请后用量')+' · '+field[difference.field],
         '原件支持「'+evidenceValue[difference.observed]+'」，模型最后提议「'+evidenceValue[difference.proposed]+'」'

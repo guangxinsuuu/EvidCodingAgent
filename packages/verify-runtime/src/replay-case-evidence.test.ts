@@ -83,6 +83,23 @@ test("即使重新计算所有外层摘要，错报工况、未知伪作观察�
   }
 });
 
+test("每项都已取得时，反例仍属于完整材料；请求外缺项不能通过生成协议或 Runtime",()=>{
+  const {input,state}=scenario((source,missing)=>{
+    Object.assign(missing,{status:"SCOPED_PRESERVED",gaps:[],before_reevaluation:true,after_reevaluation:true,early_job_role:"J1",observed_job_role:"J1"});
+    (source.case_verdicts as Json).late_usage="COUNTEREXAMPLE";
+  });
+  const proposal=evidenceProposal(input,state), item=proposal.payload.items[0]!;
+  proposal.payload.replay_case_assessment={...correct,late_usage:{...correct.late_usage,baseline_before:"J1",baseline_after:"J1",comparison:"COUNTEREXAMPLE"}};
+  const check=new Ajv2020({strict:true}).compile(evidenceModelSchema(input,state));
+  const {schema_version,proposal_id,based_on_decision_revision,candidate_epoch,context_view_ref,...wire}=proposal;
+  assert.equal(evidenceProposalError(input,state,proposal),null);
+  assert.equal(check(wire),true);
+  item.proposed_disposition="PARTIAL"; item.remaining_gaps=["additional analysis requested"];
+  assert.equal(check(wire),false);
+  assert.equal(evidenceProposalError(input,state,proposal),"NATIVE_REPLAY_ASSESSMENT_MISMATCH");
+  assert.deepEqual(nativeReplayResponseIssues(input,state,proposal).map(row=>row.path),["/payload/items/0/proposed_disposition","/payload/items/0/remaining_gaps"]);
+});
+
 test("复核按工况并排给出原件；修订枚举只剔除已反驳值，仍由门禁判定其他答案",()=>{
   const original=scenario(), state=original.state;
   const input=parseNativeReplayEvidenceReviewInput({...original.input,reviewed_policy:{...original.input.reviewed_policy,policy_id:replayCaseFollowup}});

@@ -19,7 +19,7 @@ import { assessReviewBasis } from "./review-planning.js";
 import { buildEvidenceResponse, componentEvidencePrompt, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint,
   nativeReplayResponseIssues, observedComponent, observedNativeReplay } from "./evidence-profile.js";
 import { nativeReplayEvidencePrompt } from "./business-packs/saas-native-replay-evidence.js";
-import { caseFollowupPrompt, replayCaseFollowup, replayCaseProfile, replayCasePrompt } from "./business-packs/saas-replay-case-evidence.js";
+import { caseFollowupPrompt, caseMatrixPrompt, replayCaseFollowup, replayCaseMatrixProfile, replayCaseProfile, replayCasePrompt } from "./business-packs/saas-replay-case-evidence.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { PoolClient } from "pg";
@@ -58,6 +58,7 @@ type CallSnapshot = CallRow & { run_status: RunState["status"] };
 type BoundOriginalOrigin = "PHASE_RESULT_INTAKE" | "REPAIR_RECHECK_INTAKE";
 /** 把同一版提示词用于实际调用和运行身份的摘要，避免恢复时换用别的审查协议。 */
 function replayReviewPrompt(profile: string) {
+  if (profile === replayCaseMatrixProfile) return caseMatrixPrompt;
   if (profile === replayCaseFollowup) return caseFollowupPrompt;
   return profile === replayCaseProfile ? replayCasePrompt : nativeReplayEvidencePrompt;
 }

@@ -4,7 +4,7 @@ import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { evidenceReviewDigest, nativeReplayObservationKind, parseNativeReplayEvidenceReviewInput } from "@egap/contracts";
 import { Runtime, type RuntimeConfig } from "@egap/verify-runtime";
-import { nativeReplayPairIdentity, projectNativeReplayEvidence, replayCaseFollowup, replayCaseProfile, replayCaseScope, verifyLocalModelIdentity, type Json } from "@egap/verify-runtime/review-inputs";
+import { nativeReplayPairIdentity, projectNativeReplayEvidence, replayCaseFollowup, replayCaseMatrixProfile, replayCaseProfile, replayCaseScope, verifyLocalModelIdentity, type Json } from "@egap/verify-runtime/review-inputs";
 import { createVerifyServer } from "@egap/verify-runtime/server";
 import { assertLocalDatabase } from "./config.js";
 import { createBoundedReadMcpServer, McpArchiveReader, RegisteredArchive } from "./evidence-mcp.js";
@@ -19,16 +19,18 @@ const hash = /^[a-f0-9]{64}$/;
 // 一次 READ、一次解读、最多一次修正。重启恢复同一组额度，不重新发放。
 const limits = { model_calls: 3, reads: 1, no_progress: 2 };
 type SharedSettings = { comparison_config_file: string; expected_readback_sha256: string; model: RuntimeConfig["model"] };
-type Settings = SharedSettings & ({ schema_version: 1 } | { schema_version: 2 | 3; runtime_ledger_dsn_file: string } |
+type Settings = SharedSettings & ({ schema_version: 1 } | { schema_version: 2 | 3 | 5; runtime_ledger_dsn_file: string } |
   {schema_version:4; runtime_ledger_dsn_file:string; predecessor_review_run_id:string});
 
-function reviewRunId(profile:string, parent:string, readback:string) {
-  const key = evidenceReviewDigest([profile,parent,readback]);
+/** 同一份原件只有一个首审预算。改变提示协议仍竞争同一把锁和同一账本主键，已登记输入必须完全相同。 */
+export function reviewRunId(profile:string, parent:string, readback:string) {
+  const admissionProfile = profile === replayCaseMatrixProfile ? replayCaseProfile : profile;
+  const key = evidenceReviewDigest([admissionProfile,parent,readback]);
   return `${key.slice(0,8)}-${key.slice(8,12)}-5${key.slice(13,16)}-8${key.slice(17,20)}-${key.slice(20,32)}`;
 }
 
 /** 组合父计划和两侧原试验的身份。证据请求绑定本地已结算比较及新的只读子 Run。 */
-function buildTask(result: Json, parentBundleDigest: string, profile: string) {
+export function buildNativeReplayTask(result: Json, parentBundleDigest: string, profile: string) {
   const sides = result.sides as Json;
   const target = { tenant_id:"egap-local-native-replay", historical_run_id:String(result.run_id),
     ...nativeReplayPairIdentity(sides.baseline as Json, sides.candidate as Json, parentBundleDigest),
@@ -63,7 +65,8 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
   const settings = JSON.parse(config.toString("utf8")) as Settings;
   const github = settings?.schema_version === 2;
   const followup = settings?.schema_version === 4;
-  const recheck = settings?.schema_version === 3 || followup;
+  const matrix = settings?.schema_version === 5;
+  const recheck = settings?.schema_version === 3 || followup || matrix;
   if ((!github && !recheck && settings?.schema_version !== 1) || Object.keys(settings).length !== (followup ? 6 : github || recheck ? 5 : 4) ||
       typeof settings.comparison_config_file !== "string" || !isAbsolute(settings.comparison_config_file) ||
       typeof settings.expected_readback_sha256 !== "string" || !hash.test(settings.expected_readback_sha256) || !settings.model)
@@ -74,7 +77,8 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
   if (comparison.github !== github || comparison.recheck !== recheck || typeof databaseFile !== "string" || !isAbsolute(databaseFile))
     throw new Error("NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
   if (followup && comparison.settings.schema_version !== 3) throw new Error("REPLAY_CASE_PREDECESSOR_SCOPE_CHANGED");
-  const profile = followup ? replayCaseFollowup : recheck && comparison.settings.schema_version === 3 ? replayCaseProfile : recheck ? "SEALED_R6_REPAIR_RECHECK_REVIEW_V1" :
+  if (matrix && comparison.settings.schema_version !== 3) throw new Error("REPLAY_CASE_MATRIX_REQUIRES_CASE_SOURCE");
+  const profile = matrix ? replayCaseMatrixProfile : followup ? replayCaseFollowup : recheck && comparison.settings.schema_version === 3 ? replayCaseProfile : recheck ? "SEALED_R6_REPAIR_RECHECK_REVIEW_V1" :
     github ? "GITHUB_R6_NATIVE_REPLAY_RESULT_REVIEW_V1" : "LOCAL_R6_NATIVE_REPLAY_RESULT_REVIEW_V2";
   const database = await readPhasePrivateFile(databaseFile,16_384), databaseUrl = database.toString("utf8").trim();
   assertLocalDatabase(databaseUrl);
@@ -92,7 +96,7 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
   };
 
   const result = await readOriginal(abort);
-  const task = buildTask(result,String(comparison.plan.bundle_digest),profile), inputSha256 = evidenceReviewDigest(task);
+  const task = buildNativeReplayTask(result,String(comparison.plan.bundle_digest),profile), inputSha256 = evidenceReviewDigest(task);
   const id = reviewRunId(profile,task.historical_run_id,settings.expected_readback_sha256);
   const lease = await PhaseResultLease.acquire(databaseUrl,id);
   const signal = AbortSignal.any([abort,lease.signal]);
@@ -105,7 +109,7 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
       const priorId = reviewRunId(replayCaseProfile,task.historical_run_id,settings.expected_readback_sha256);
       if (priorId !== settings.predecessor_review_run_id) throw new Error("REPLAY_CASE_PREDECESSOR_SCOPE_CHANGED");
       const prior = await lease.settledParent(priorId);
-      const oldTask = buildTask(result,String(comparison.plan.bundle_digest),replayCaseProfile), previous = prior.state;
+      const oldTask = buildNativeReplayTask(result,String(comparison.plan.bundle_digest),replayCaseProfile), previous = prior.state;
       const original = oldTask.materials[0]!;
       const priorReads = previous.read_receipts;
       if (evidenceReviewDigest(oldTask) !== prior.bundle_digest || evidenceReviewDigest(prior.bundle) !== prior.bundle_digest ||
