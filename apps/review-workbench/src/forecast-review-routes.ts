@@ -4,10 +4,12 @@ import {evidenceReviewDigest as digest} from "@egap/contracts";
 import type {Actor} from "./types.js";
 import {readPhasePrivateFile} from "./phase-result-mcp.js";
 import {projectForecastHandoff} from "./r6-forecast-handoff.js";
+import {attachHistoryHandoff} from "./r6-history-handoff.js";
 
 const person=/^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,127}$/;
+type FrozenDetail=ReturnType<typeof projectForecastHandoff>&{history_supplement?:ReturnType<typeof attachHistoryHandoff>};
 export interface FrozenForecastSource {
-  tenant_id:string;reviewer_actor_id:string;run_id:string;read():Promise<ReturnType<typeof projectForecastHandoff>>;
+  tenant_id:string;reviewer_actor_id:string;run_id:string;read():Promise<FrozenDetail>;
 }
 export function visibleForecast(actor:Actor|null,s:FrozenForecastSource) {
   return actor?.role==="QA"&&actor.tenant_id===s.tenant_id&&actor.id===s.reviewer_actor_id;
@@ -16,16 +18,26 @@ export function visibleForecast(actor:Actor|null,s:FrozenForecastSource) {
 /** 浏览器只持冻结交接文件的受限来源。配置、分配人、原件摘要均须保持，移除安装后不再交付。 */
 export async function loadFrozenForecastSource(path:string):Promise<FrozenForecastSource> {
   const installed=await readPhasePrivateFile(path,8192),v=JSON.parse(installed.toString("utf8"));
-  if(!v||Object.keys(v).sort().join()!=="packet_file,packet_sha256,reviewer_actor_id,run_id,schema_version,tenant_id"||
-    v.schema_version!==1||typeof v.packet_file!=="string"||!isAbsolute(v.packet_file)||typeof v.packet_sha256!=="string"||!/^[a-f0-9]{64}$/.test(v.packet_sha256)||
+  const supplement=v?.schema_version===2,fields="packet_file,packet_sha256,reviewer_actor_id,run_id,schema_version,tenant_id";
+  const pinned=(path:unknown,hash:unknown)=>typeof path==="string"&&isAbsolute(path)&&typeof hash==="string"&&/^[a-f0-9]{64}$/.test(hash);
+  if(!v||![1,2].includes(v.schema_version)||Object.keys(v).sort().join()!==(supplement?"history_file,history_sha256,"+fields:fields)||
+    !pinned(v.packet_file,v.packet_sha256)||(supplement&&!pinned(v.history_file,v.history_sha256))||
     typeof v.tenant_id!=="string"||!person.test(v.tenant_id)||typeof v.reviewer_actor_id!=="string"||!person.test(v.reviewer_actor_id))
     throw new Error("FORECAST_REVIEW_REGISTRATION_INVALID");
-  async function read(){
+  async function read():Promise<FrozenDetail>{
     const raw=JSON.parse((await readPhasePrivateFile(v.packet_file,65_536)).toString("utf8"));
     if(digest(raw)!==v.packet_sha256)throw new Error("FORECAST_REVIEW_PACKET_CHANGED");
     const view=projectForecastHandoff(raw);
-    if(view.run_id!==v.run_id||!installed.equals(await readPhasePrivateFile(path,8192)))throw new Error("FORECAST_REVIEW_REGISTRATION_CHANGED");
-    return view;
+    if(view.run_id!==v.run_id)throw new Error("FORECAST_REVIEW_REGISTRATION_CHANGED");
+    // 两份原件各自有摘要，保留原调查当时的认识。移除安装或替换补件时一起停止交付。
+    let history:FrozenDetail["history_supplement"];
+    if(supplement){
+      const extra=JSON.parse((await readPhasePrivateFile(v.history_file,65_536)).toString("utf8"));
+      if(digest(extra)!==v.history_sha256)throw new Error("FORECAST_REVIEW_PACKET_CHANGED");
+      history=attachHistoryHandoff(view,extra);
+    }
+    if(!installed.equals(await readPhasePrivateFile(path,8192)))throw new Error("FORECAST_REVIEW_REGISTRATION_CHANGED");
+    return history?{...view,history_supplement:history}:view;
   }
   const view=await read();
   return {tenant_id:v.tenant_id,reviewer_actor_id:v.reviewer_actor_id,run_id:view.run_id,read};
@@ -38,7 +50,8 @@ export function registerForecastReviewRoutes(app:FastifyInstance,sources:Readonl
     for(const source of sources.values())if(visibleForecast(request.reviewActor,source)){
       // 安装撤回后，列表与详情都停止交付原候选信息。
       try{const v=await source.read();items.push({run_id:v.run_id,requested_baseline_sha:v.requested_baseline_sha,
-        candidate_sha:v.candidate_sha,comparison_scope:v.comparison_scope,as_of:v.as_of});}catch{continue;}
+        candidate_sha:v.candidate_sha,comparison_scope:v.comparison_scope,as_of:v.as_of,
+        ...(v.history_supplement?{has_baseline_history:true}:{})});}catch{continue;}
     }
     return {items};
   });

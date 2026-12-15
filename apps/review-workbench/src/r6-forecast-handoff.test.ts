@@ -9,18 +9,21 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
 import {evidenceReviewDigest as digest,type ForecastFollowup} from "@egap/contracts";
-import {buildForecastTask,forecastProfile} from "@egap/verify-runtime/review-inputs";
+import {baselineHistoryFacts,baselineHistoryProfile,buildForecastTask,forecastProfile} from "@egap/verify-runtime/review-inputs";
 import {loadFrozenForecastSource} from "./forecast-review-routes.js";
 import {reviewRunId} from "./native-replay-run-id.js";
 import {projectForecastHandoff} from "./r6-forecast-handoff.js";
 import {compareR6Forecast} from "./r6-forecast-review.js";
 import {forecastFixture} from "./r6-forecast-test-fixture.js";
+import {baselineHistoryFixture} from "./r6-baseline-history-test-fixture.js";
+import {compareR6BaselineHistory} from "./r6-baseline-history.js";
+import {attachHistoryHandoff} from "./r6-history-handoff.js";
 import {createReviewServer} from "./server.js";
 import {ReviewStore} from "./store.js";
 import type {Actor} from "./types.js";
 
-function packetFixture(unmatched:boolean,accepted:boolean){
-  const f=forecastFixture(unmatched),r=compareR6Forecast(f.review,f.source,f.installation);
+function packetFixture(unmatched:boolean,accepted:boolean,review?:ReturnType<typeof compareR6Forecast>){
+  const f=forecastFixture(unmatched),r=review??compareR6Forecast(f.review,f.source,f.installation);
   const task=buildForecastTask(r),read=randomUUID(),receipt="read:"+read;
   const row=unmatched?"late_usage.baseline":"post_claim_usage.candidate";
   const selection:ForecastFollowup={row_ref:row,observed_after:unmatched?"VERSION_NOT_TESTED":"DID_NOT_REUSE",receipt_ref:receipt,
@@ -41,6 +44,40 @@ function packetFixture(unmatched:boolean,accepted:boolean){
       turns:[turn,second]},unused_private_field:"private fixture note"};
   return {schema_version:1,kind:"FROZEN_R6_INVESTIGATION",comparison:r,investigation:s};
 }
+
+function supplementFixture(){
+  const f=baselineHistoryFixture();
+  const history=compareR6BaselineHistory(f.sources,f.prior,f.repairSpecs),facts=baselineHistoryFacts(history),ref="read:"+randomUUID();
+  const intake={run_id:reviewRunId(baselineHistoryProfile,facts.plan_run_id,facts.history_sha256),plan_run_id:facts.plan_run_id,
+    candidate_sha:facts.candidate_sha,review_sha256:facts.forecast_review_sha256,source_mode:"SEPARATE_NATIVE_RUNS",
+    source_readback_sha256:facts.history_sha256,run_status:"STOPPED",stop_reason:"HISTORICAL_BASELINE_OBSERVED",event_seq:5,
+    reads_used:1,model_calls:0,known_prompt_tokens:0,known_output_tokens:0,model_origin:null,followup:null,
+    exact_read_refs:[ref],baseline_history:{receipt_ref:ref,...facts},business_dispatched:false,release_authorized:false,
+    final_eligible:false,current_candidate_coverage:[]};
+  return {original:packetFixture(true,true,f.sources.comparison),extra:{schema_version:1,kind:"FROZEN_R6_BASELINE_SUPPLEMENT",history,intake}};
+}
+
+test("补件只绑定请求 C0 的原调查；重写保护字段、观察或来源都会拒绝",async t=>{
+  const {original,extra}=supplementFixture(),parent=projectForecastHandoff(original);
+  const v=attachHistoryHandoff(parent,extra);
+  assert.deepEqual(v.rows.map(x=>x.repair_before),[true,false]);assert.equal(v.requested_pair_executed,false);
+  assert.throws(()=>attachHistoryHandoff(projectForecastHandoff(packetFixture(false,false)),extra),/INVALID/);
+  for(const patch of [{release_authorized:true},{exact_read_refs:["read:"+randomUUID()]},{model_calls:1},
+    {baseline_history:{...extra.intake.baseline_history,identical_scenarios:true}}])
+    assert.throws(()=>attachHistoryHandoff(parent,{...extra,intake:{...extra.intake,...patch}}),/INVALID/);
+  const directory=await mkdtemp(join(await realpath(tmpdir()),"egap-qa-supplement-"));t.after(()=>rm(directory,{recursive:true,force:true}));
+  const registration_file=join(directory,"registration.private.json"),packet_file=join(directory,"original.private.json"),
+    history_file=join(directory,"history.private.json");
+  const registration={schema_version:2,tenant_id:"tenant",reviewer_actor_id:"qa",run_id:parent.run_id,
+    packet_sha256:digest(original),packet_file,history_sha256:digest(extra),history_file};
+  const put=(p:string,value:unknown)=>writeFile(p,JSON.stringify(value),{mode:0o600});
+  await put(packet_file,original);await put(history_file,extra);await put(registration_file,registration);
+  const source=await loadFrozenForecastSource(registration_file),detail=await source.read();
+  const {history_supplement:attached,...asOf}=detail;assert.deepEqual(attached,v);assert.deepEqual(asOf,parent);
+  await put(history_file,{...extra,invalid:true});await assert.rejects(source.read(),/PACKET_CHANGED/);
+  await put(history_file,extra);await put(registration_file,{...registration,reviewer_actor_id:"different"});
+  await assert.rejects(source.read(),/REGISTRATION_CHANGED/);
+});
 
 test("封存复盘逐格区分基线缺件与实际失败，复查获受理提案的业务前提",()=>{
   for(const unmatched of [false,true]){
@@ -110,7 +147,8 @@ test("只有分配的 QA 可以按登录会话读取原件，安装撤回或原�
 test("浏览器从登录进入分配的调查，显示缺基线并能返回列表",{
   skip:!process.env.EGAP_REVIEW_TEST_CHROME,timeout:45_000,
 },async t=>{
-  const data=packetFixture(true,true),view=projectForecastHandoff(data);
+  const {original,extra}=supplementFixture(),parent=projectForecastHandoff(original);
+  const view={...parent,history_supplement:attachHistoryHandoff(parent,extra)};
   const qa:Actor={id:"qa-browser",role:"QA",tenant_id:"browser-test",display_name:"实验 QA"};
   const reserve=createServer();reserve.listen(0,"127.0.0.1");await once(reserve,"listening");
   const address=reserve.address();assert.ok(address&&typeof address==="object");
@@ -161,6 +199,8 @@ test("浏览器从登录进入分配的调查，显示缺基线并能返回列�
   await until(async()=>await evaluate("document.querySelectorAll('tbody tr').length===4")?true:undefined);
   const text=String(await evaluate("document.querySelector('main').innerText"));
   assert.ok(text.includes("缺此版本原件")&&text.includes("已受理调查提案")&&text.includes(view.candidate_sha));
+  assert.ok(text.includes("补充取得的 C0 历史原件")&&text.includes(view.history_supplement.receipt_ref)&&
+    text.includes("2026-02-01T00:00:00Z")&&text.includes("同条件配对复验"));
   await evaluate("Array.from(document.querySelectorAll('a')).find(a=>a.textContent.includes('返回调查列表')).click()");
   await until(async()=>await evaluate("!!"+detailLink)?true:undefined);
 });

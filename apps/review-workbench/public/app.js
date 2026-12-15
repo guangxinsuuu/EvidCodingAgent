@@ -418,7 +418,7 @@ function renderForecastList(main,items) {
   main.replaceChildren(pageHeading('','实验预测复盘','查看分配给你的客服实验调查。'),
     panel('已封存的调查','',items.length?items.map(i=>el('div',{class:'evidence-item'},
       el('a',{href:'#/forecasts/'+i.run_id},short(i.requested_baseline_sha)+' → '+short(i.candidate_sha)),
-      el('p',{},i.comparison_scope==='SAME_CANDIDATE_ONLY'?'缺少本计划要求的基线原件':'基线和候选均有对应原件',' · ',date(i.as_of)))):el('p',{},'没有可查看的调查。')));
+      el('p',{},i.has_baseline_history?'另附 C0 历史观察，仍待同条件复验':i.comparison_scope==='SAME_CANDIDATE_ONLY'?'缺少本计划要求的基线原件':'基线和候选均有对应原件',' · ',date(i.as_of)))):el('p',{},'没有可查看的调查。')));
 }
 
 /** 将两侧实际阶段、模型原提案和门禁的决定并排展示。页面只读取固定时点的交接件。 */
@@ -437,7 +437,8 @@ function renderForecastReview(main,v) {
     el('tbody',{},v.rows.map(r=>el('tr',{},el('th',{scope:'row'},selected(r.row_ref)),el('td',{},r.expected_after?'重用 J1':'未重用 J1'),
       el('td',{},observed(r.before,r)),el('td',{},observed(r.after,r)),el('td',{},verdict[r.paired]))))));
   main.replaceChildren(pageHeading('','客服原请求重放','封存于 '+date(v.as_of),el('a',{href:'#/forecasts'},'返回调查列表')),
-    panel('计划和实际观察','', [table,factList([['计划基线',v.requested_baseline_sha],['原件基线',v.observed_baseline_sha],['候选版本',v.candidate_sha]])]),
+    panel('计划和实际观察',v.history_supplement?'下表保留模型作出决定时能看到的原件。':'', [table,factList([['计划基线',v.requested_baseline_sha],['原件基线',v.observed_baseline_sha],['候选版本',v.candidate_sha]])]),
+    ...(v.history_supplement?[renderBaselineSupplement(v.history_supplement,cases)]:[]),
     panel('Agent 的后续调查','', [notice(v.followup?'已受理调查提案 · '+steps[v.followup.next_step]:'本次调查结束，未形成可受理的后续动作。',v.followup?'':'warn'),
       ...v.turns.map((t,i)=>el('div',{class:'evidence-item'},el('strong',{},'第 '+(i+1)+' 轮 · ',
         t.action==='READ'?'读取对照原件':steps[t.selection?.next_step]??t.action??'模型返回'),
@@ -446,6 +447,18 @@ function renderForecastReview(main,v) {
     panel('证据来源','', [factList([['原件读取方式',v.source_mode==='LIVE_READBACK'?'封存前已实时回读':'封存前已核对指定归档'],
       ['规划 Run',v.plan_run_id],['业务观察 Run',v.source_run_id],['MCP 回执',v.exact_read_refs.join('、')||'未取得'],['原件摘要',v.source_readback_sha256],
       ['执行与发布','本交接没有授予执行或发布权限']])]));
+}
+
+/** 旧试验中的 C0 和修复试验中的 C1 各自标明账期与阶段，避免把两个归档显示成新完成的成对实验。 */
+function renderBaselineSupplement(h,cases) {
+  const state=v=>v===null?'缺阶段观察':v?'重用 J1':'未重用 J1';
+  return panel('补充取得的 C0 历史原件','两次独立实验。判断代码变更的影响仍需同条件配对复验。',[
+    ...h.rows.map(r=>el('div',{class:'evidence-item'},el('strong',{},cases[r.case]),
+      factList([['C0 重评前 → 后',state(r.prior_before)+' → '+state(r.prior_after)],
+        ['C1 重评前 → 后',state(r.repair_before)+' → '+state(r.repair_after)],
+        ['C0 / C1 账期起点',r.prior_period_start+' / '+r.repair_period_start],
+        ['变动的输入字段',r.changed_input_fields.join('、')||'无']]))),
+    factList([['执行器版本',h.same_executor?'相同':'不同'],['补证 Run',h.intake_run_id],['补证 MCP 回执',h.receipt_ref]])]);
 }
 
 function renderNativeReplayList(main, items) {

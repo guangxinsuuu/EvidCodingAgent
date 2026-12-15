@@ -47,6 +47,7 @@
     "review:r6-forecast": "pnpm --silent build && node apps/review-workbench/dist/r6-forecast-review.js",
     "review:r6-followup": "pnpm --silent build && node apps/review-workbench/dist/r6-forecast-worker.js",
     "review:r6-handoff": "pnpm --silent build && node apps/review-workbench/dist/r6-forecast-handoff.js",
+    "review:r6-history-handoff": "pnpm --silent build && node apps/review-workbench/dist/r6-history-handoff.js",
     "review:replay-job-gap": "tools/product-boundary/.venv/bin/python tools/platform-boundary/github_r6_replay_job_gap.py",
     "review:waiting-job-followup": "tools/product-boundary/.venv/bin/python tools/platform-boundary/github_r6_waiting_job_followup.py",
     "review:lookup-component": "tools/product-boundary/.venv/bin/python tools/platform-boundary/replay_lookup_component.py",

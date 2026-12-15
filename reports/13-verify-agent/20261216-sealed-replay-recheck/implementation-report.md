@@ -219,6 +219,8 @@ QA 通过本地 HTTP 查看相应证据及最后的模型分歧。已分配身�
 
 Runtime 对尚未发出的 READ 使用可过期的准备租约。Worker 等待来源授权时如发生撤回，只结算未派发动作。准备的进程退出后，新 Worker 可重领，已拿到旧租约的进程不能继续发送。丢失已经派发的回包时，按原操作查询回执。准备阶段的撤回、重启和来源短暂不可用均已由真实 PostgreSQL 测试覆盖。[GitHub CI](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49674791996)
 
+工作台通过 `pnpm review:r6-history-handoff` 独立封存了补件 `d04c4ea4291e9ca9471c1ed7091815dde66508e08397223b2681624787e67e45`。以指定 QA 登录后连续两次读取修复调查，均取得原调查的三次模型调用和补件的一张 MCP 回执。发布调查使用同一 C1，但不属于这份补件，详情保持其原有四行。匿名请求返回 401，另一租户访问两个详情均返回 404。两份原模型交接文件保留原摘要。历史 READ 丢包后复用旧回执的实库回归已通过。[GitHub CI](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49677497265)
+
 ## 阅读入口
 
 - `apps/review-workbench/src/github-replay-repair-custody.ts` 核对修复来源。随后 `tools/platform-boundary/github_r6_replay_recheck.py` 将封存票与本轮部署、许可和原批准关联。
