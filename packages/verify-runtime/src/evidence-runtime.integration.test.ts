@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { test, type TestContext } from "node:test";
 import { Runtime } from "./runtime.js";
 import type { EvidenceReadPort, Json } from "./types.js";
-import { sha } from "./types.js";
+import {RuntimeError,sha} from "./types.js";
 import { evidenceFixture, evidenceProposal, evidenceState } from "./evidence-test-fixture.js";
 
 const db=process.env["EGAP_VERIFY_TEST_DATABASE_URL"];
@@ -103,6 +103,79 @@ pgTest("恢复两项排队读取：等待首个回执时第二项仍可撤销，
   const events=await h.runtime.store.pool.query("SELECT payload->>'operation_id' AS op FROM verify_runtime.events WHERE run_id=$1 AND kind='READ_DISPATCHED'",[h.id]);
   assert.deepEqual(events.rows,[{op:ids[0]}]);
 });
+pgTest("在来源授权期间撤回，原件工具零次调用且原读取预留保留",async t=>{
+  const entered=deferred<void>(),resume=deferred<void>();
+  let checking=false,reads=0;
+  const h=await setup(t,{authorize:async()=>{if(checking){entered.resolve();await resume.promise;}},
+    read:async()=>{reads++;throw new Error("不应派发工具");}});
+  const proposal=await next(h.runtime,h.id);checking=true;
+  const pending=h.runtime.submit(h.id,proposal);
+  try{
+    await entered.promise;
+    const before=await h.runtime.reconcileProjection(h.id);
+    assert.equal((before.pending_operation as Json).status,"QUEUED");
+    assert.equal((await h.runtime.cancel(h.id)).status,"CANCELLED");
+  }finally{resume.resolve();}
+  const op=await pending,end=await h.runtime.reconcileProjection(h.id);
+  assert.equal(op.status,"CANCELLED");assert.equal((op.result as Json).dispatched,false);
+  assert.equal(reads,0);assert.equal(end.reads_used,1);assert.deepEqual(end.read_receipts,[]);
+  const dispatched=await h.runtime.store.pool.query("SELECT 1 FROM verify_runtime.events WHERE run_id=$1 AND kind='READ_DISPATCHED'",[h.id]);
+  assert.equal(dispatched.rowCount,0);
+});
+
+pgTest("授权准备超时后另一个 Runtime 接管同一操作，迟到的旧领取者无法派发",async t=>{
+  const first=deferred<void>(),second=deferred<void>(),releaseFirst=deferred<void>(),releaseSecond=deferred<void>();
+  let phase=false,checks=0;const calls:string[]=[];
+  const h=await setup(t,{authorize:async()=>{
+    if(!phase)return;
+    const attempt=++checks;
+    if(attempt===1){first.resolve();await releaseFirst.promise;}
+    else if(attempt===2){second.resolve();await releaseSecond.promise;}
+  },read:async req=>{calls.push(req.operation_id);const value=h.bundle.materials[0]!.content;
+    return {...req,content:value,segment_sha256:sha(value)};}});
+  const restart=new Runtime(h.runtime.config);t.after(()=>restart.close());
+  const proposal=await next(h.runtime,h.id);phase=true;
+  const sending=h.runtime.submit(h.id,proposal);await first.promise;
+  const op=(await restart.reconcileProjection(h.id)).pending_operation as Json;
+  // PostgreSQL 的时钟模拟原 Worker 超时。原始调用仍在运行，以覆盖迟到与接管交错。
+  await restart.store.pool.query("UPDATE verify_runtime.operations SET deadline=clock_timestamp()-interval '1 second' WHERE id=$1",[op.operation_id]);
+  const recovered=restart.projection(h.id);
+  try{
+    await second.promise;
+    // 同时第三位轮询者只能观察 QUEUED，不能再次核查来源，更不能派发 MCP。
+    const third=await restart.projection(h.id);assert.equal((third.pending_operation as Json).status,"QUEUED");assert.equal(checks,2);
+    releaseFirst.resolve();assert.equal((await sending).status,"QUEUED");assert.equal(calls.length,0);
+  }finally{releaseFirst.resolve();releaseSecond.resolve();}
+  const end=await recovered;
+  assert.deepEqual(calls,[op.operation_id]);assert.equal(end.reads_used,1);
+  assert.equal((end.read_receipts as Json[])[0]!.receipt_ref,"read:"+op.operation_id);
+  const stored=(await restart.store.pool.query("SELECT status,read_preparations,read_preparation_id FROM verify_runtime.operations WHERE id=$1",[op.operation_id])).rows[0];
+  assert.deepEqual(stored,{status:"COMPLETED",read_preparations:2,read_preparation_id:null});
+});
+
+pgTest("来源不可用在派发前有界重试；明确撤权和连续超限分别结算",async t=>{
+  for(const revoke of [false,true]){
+    let unavailable=false,checks=0,reads=0;
+    const h=await setup(t,{authorize:async()=>{if(unavailable){checks++;
+      throw revoke?new Error("EVIDENCE_REQUEST_NO_LONGER_DISPATCHABLE"):new RuntimeError("SOURCE_ACCESS_UNAVAILABLE",503);}},
+      read:async()=>{reads++;throw new Error("来源没有授权");}});
+    const p=await next(h.runtime,h.id);unavailable=true;
+    const op=await h.runtime.submit(h.id,p);
+    if(!revoke){
+      assert.equal(op.status,"QUEUED");
+      await h.runtime.projection(h.id);assert.equal(checks,1,"冷却期不能重复请求来源");
+      for(let i=0;i<2;i++){
+        await h.runtime.store.pool.query("UPDATE verify_runtime.operations SET deadline=clock_timestamp()-interval '1 second' WHERE id=$1",[op.operation_id]);
+        await h.runtime.projection(h.id);
+      }
+    }
+    const end=await h.runtime.reconcileProjection(h.id);
+    assert.equal(end.status,revoke?"CANCELLED":"STOPPED");
+    assert.equal(end.stop_reason,revoke?"EVIDENCE_AUTHORIZATION_REVOKED":"READ_AUTHORIZATION_ATTEMPTS_EXHAUSTED");
+    assert.equal(checks,revoke?1:3);assert.equal(reads,0);assert.equal(end.reads_used,1);assert.deepEqual(end.read_receipts,[]);
+  }
+});
+
 pgTest("错误MCP字节不能成为证据；不确定读取持有预算并阻塞后续动作",async t=>{
   const first=await setup(t,{read:async req=>({...req,content:"wrong bytes",segment_sha256:sha("wrong bytes")})});
   const op=await first.runtime.submit(first.id,await next(first.runtime,first.id));assert.equal(op.status,"REJECTED");assert.equal((op.result as Json).error_code,"MCP_READ_BINDING_INVALID");

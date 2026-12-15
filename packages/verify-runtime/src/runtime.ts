@@ -78,6 +78,9 @@ type IntakeRead = {
 } & ({origin:BoundOriginalOrigin} |
   ({origin:"PLANNING_PREREQUISITE"; window_ref:string; focus:string} & DecisionCommand));
 interface OperationRow { id: string; proposal: RuntimeProposal|IntakeRead; status: string; result: Json | null }
+// 准备阶段只查权限，允许崩溃后有界重领。写入 DISPATCHED 后只能等回执或按原 ID 对账。
+const maxReadPreparations=3;
+type ReadPreparation={id:string;token:string;epoch:number};
 
 /** 丢弃的原件只留给私有审计。兼容历史行，工作台和 Graph 都只收到原因与摘要。 */
 function visibleReceipt(result:Json|null):Json|null {
@@ -596,6 +599,20 @@ export class Runtime {
     requireThat(row, "RUN_NOT_FOUND", 404);
     this.assertProjectAccess(row.scope);
     return this.authorizeSources(row.bundle,id);
+  }
+  /** 归档工作台与事实来源使用各自的授权。明确撤回与暂时无法联系分别结算，避免把故障记作人员决议。 */
+  private async authorizeReadSources(bundle:RunRow["bundle"],id:string):Promise<Json[]> {
+    const receipts=await this.authorizeSources(bundle,id);
+    if(bundle.task_mode==="EVIDENCE_REVIEW"&&bundle.scope==="LOCAL_ARCHIVED_EVIDENCE"&&this.config.assertEvidenceDispatchAllowed){
+      try{await this.config.assertEvidenceDispatchAllowed(id);}
+      catch(error){
+        if(error instanceof RuntimeError)throw error;
+        if(error instanceof Error&&error.message==="EVIDENCE_REQUEST_NO_LONGER_DISPATCHABLE")
+          throw new RuntimeError("EVIDENCE_AUTHORIZATION_REVOKED",403);
+        throw new RuntimeError("SOURCE_ACCESS_UNAVAILABLE",503);
+      }
+    }
+    return receipts;
   }
   /** UNKNOWN 无自动补发。只恢复还未派发的 READ；GET 查询不产生新模型调用。 */
   async projection(id: string, options: { dispatchReads?: boolean; executionLease?:string|undefined } = {}): Promise<Json> {
@@ -1604,29 +1621,85 @@ export class Runtime {
     await this.drainReads(id,executionLease);
     return this.operation(id, admitted);
   }
-  /** 每次只领取最早的一项，后续 READ 留在 QUEUED，直到上一项回执入账并重新检查租约。 */
-  private async claimNextRead(id:string,executionLease?:string) {
+  /** 停止 Run 时原子撤回所有尚未跨过派发边界的 READ，包括正在事务外查权限的那一项。 */
+  private async cancelQueuedReads(client:PoolClient,id:string,onlyOperation?:string) {
+    await client.query(`WITH cancelled AS (
+      UPDATE verify_runtime.operations SET status='CANCELLED',read_preparation_id=NULL,deadline=NULL,
+        result='{"status":"CANCELLED","error_code":"AUTHORIZATION_REVOKED","dispatched":false}'::jsonb
+      WHERE run_id=$1 AND status='QUEUED' AND proposal->>'action_kind'='READ' AND ($2::uuid IS NULL OR id=$2) RETURNING id
+    ) UPDATE verify_runtime.outbox SET status='CANCELLED' WHERE id IN (SELECT id FROM cancelled)`,[id,onlyOperation??null]);
+  }
+
+  /** 准备可能在上游不可用或进程中断时耗尽。此时能确定工具请求尚未发出，记录明确的停止原因。 */
+  private async endReadPreparation(client:PoolClient,state:RunState,opId:string,error:string,revoke:boolean) {
+    const status=revoke?"CANCELLED":"REJECTED",result={status,error_code:error,dispatched:false};
+    await client.query("UPDATE verify_runtime.operations SET status=$2,result=$3,read_preparation_id=NULL,deadline=NULL WHERE id=$1",
+      [opId,status,result]);
+    await client.query("UPDATE verify_runtime.outbox SET status=$2 WHERE id=$1",[opId,revoke?"CANCELLED":"DONE"]);
+    state.status=revoke?"CANCELLED":"STOPPED";state.stop_reason=error;state.latest_feedback=result;state.decision_basis_revision++;
+    await this.cancelQueuedReads(client,state.run_id);
+    await this.store.event(client,state,"READ_STOPPED_BEFORE_DISPATCH",{operation_id:opId,error_code:error});
+    await this.store.save(client,state);
+  }
+
+  /** 只领取最早的 READ 以核对来源权限。保留 QUEUED/PENDING，暂时领取的标识只在数据库内流转。 */
+  private async prepareNextRead(id:string,executionLease?:string) {
     return this.store.transaction(async c => {
       const current = await this.registeredReviewCurrent(c,id,executionLease);
       const row = await this.store.lock(c, id);
       if (!current) await this.cancelActiveRun(c, row.state, "REGISTERED_REVIEW_SUPERSEDED");
-      const queued = await c.query<OperationRow>("SELECT * FROM verify_runtime.operations WHERE run_id=$1 AND proposal->>'action_kind'='READ' AND status IN ('QUEUED','DISPATCHED') ORDER BY created_at,id", [id]);
+      const queued = await c.query<OperationRow&{waiting:boolean;read_preparations:number}>(`SELECT *,COALESCE(deadline>clock_timestamp(),false) AS waiting
+        FROM verify_runtime.operations WHERE run_id=$1 AND proposal->>'action_kind'='READ' AND status IN ('QUEUED','DISPATCHED') ORDER BY created_at,id`, [id]);
       const inFlight=queued.rows.some(op=>op.status==="DISPATCHED");
       for (const op of queued.rows) {
         if (op.status!=="QUEUED") continue;
-        if (row.state.status !== "ACTIVE" || op.proposal.candidate_epoch !== row.state.candidate_epoch || row.state.config_digest !== this.configDigest) {
-          await c.query("UPDATE verify_runtime.operations SET status='CANCELLED',result=$2 WHERE id=$1", [op.id, {status:"CANCELLED",error_code:"AUTHORIZATION_REVOKED"}]);
-          await c.query("UPDATE verify_runtime.outbox SET status='CANCELLED' WHERE id=$1", [op.id]);
-          continue;
+        if (row.state.status !== "ACTIVE" || row.state.config_digest !== this.configDigest) {
+          await this.cancelQueuedReads(c,id);return null;
         }
-        if(inFlight)return null;
-        await c.query("UPDATE verify_runtime.operations SET status='DISPATCHED',deadline=now()+interval '30 seconds' WHERE id=$1", [op.id]);
-        await c.query("UPDATE verify_runtime.outbox SET status='DISPATCHED' WHERE id=$1", [op.id]);
-        await this.store.event(c, row.state, "READ_DISPATCHED", {operation_id:op.id});
+        if(op.proposal.candidate_epoch!==row.state.candidate_epoch){await this.cancelQueuedReads(c,id,op.id);continue;}
+        if(inFlight||op.waiting)return null;
+        if(op.read_preparations>=maxReadPreparations){
+          await this.endReadPreparation(c,row.state,op.id,"READ_AUTHORIZATION_ATTEMPTS_EXHAUSTED",false);return null;
+        }
+        const preparation:ReadPreparation={id:op.id,token:randomUUID(),epoch:row.state.candidate_epoch};
+        await c.query(`UPDATE verify_runtime.operations SET read_preparation_id=$2,read_preparations=read_preparations+1,
+          deadline=clock_timestamp()+interval '90 seconds' WHERE id=$1`,[op.id,preparation.token]);
+        await this.store.event(c, row.state, "READ_AUTHORIZATION_STARTED", {operation_id:op.id,attempt:op.read_preparations+1});
         await this.store.save(c,row.state);
-        return {op,bundle:row.bundle,epoch:row.state.candidate_epoch};
+        return {op,bundle:row.bundle,preparation};
       }
       return null;
+    });
+  }
+  /** 查完来源权限以后再锁注册审查和 Run。在这之前换 PR、撤回或换领都能阻止工具派发。 */
+  private async admitPreparedRead(id:string,p:ReadPreparation,error:RuntimeError|null,executionLease?:string) {
+    return this.store.transaction(async c=>{
+      const current=await this.registeredReviewCurrent(c,id,executionLease);
+      const {state}=await this.store.lock(c,id);
+      if(!current)await this.cancelActiveRun(c,state,"REGISTERED_REVIEW_SUPERSEDED");
+      const op=(await c.query<{read_preparations:number}>(`SELECT read_preparations FROM verify_runtime.operations
+        WHERE id=$1 AND run_id=$2 AND status='QUEUED' AND read_preparation_id=$3 AND deadline>clock_timestamp()`,
+      [p.id,id,p.token])).rows[0];
+      if(!op)return false;
+      if(state.status!=="ACTIVE"||state.config_digest!==this.configDigest){
+        await this.cancelQueuedReads(c,id);return false;
+      }
+      if(state.candidate_epoch!==p.epoch){await this.cancelQueuedReads(c,id,p.id);return false;}
+      if(error){
+        if(error.statusCode>=500&&op.read_preparations<maxReadPreparations){
+          await c.query(`UPDATE verify_runtime.operations SET read_preparation_id=NULL,deadline=clock_timestamp()+interval '5 seconds'
+            WHERE id=$1`,[p.id]);
+          await this.store.event(c,state,"READ_AUTHORIZATION_DEFERRED",{operation_id:p.id,error_code:error.code,attempt:op.read_preparations});
+          await this.store.save(c,state);
+        }else await this.endReadPreparation(c,state,p.id,error.statusCode>=500?"READ_AUTHORIZATION_ATTEMPTS_EXHAUSTED":error.code,
+          error.statusCode===403);
+        return false;
+      }
+      await c.query(`UPDATE verify_runtime.operations SET status='DISPATCHED',read_preparation_id=NULL,
+        deadline=clock_timestamp()+interval '30 seconds' WHERE id=$1`,[p.id]);
+      await c.query("UPDATE verify_runtime.outbox SET status='DISPATCHED' WHERE id=$1",[p.id]);
+      await this.store.event(c,state,"READ_DISPATCHED",{operation_id:p.id});await this.store.save(c,state);
+      return true;
     });
   }
   /**
@@ -1635,17 +1708,20 @@ export class Runtime {
    */
   private async drainReads(id: string,executionLease?:string): Promise<void> {
     for(;;){
-      const next=await this.claimNextRead(id,executionLease);
+      const next=await this.prepareNextRead(id,executionLease);
       if(!next)return;
-      const {op,bundle,epoch}=next;
+      const {op,bundle,preparation}=next,epoch=preparation.epoch;
       const p = op.proposal;
       if (p.action_kind !== "READ") continue;
       const m = bundle.materials.find(m => m.material_ref === p.payload.material_ref)!;
+      let sourceAuthorization:Json[]=[],authorizationError:RuntimeError|null=null;
+      try{
+        sourceAuthorization=await this.authorizeReadSources(bundle,id);
+      }catch(error){authorizationError=error instanceof RuntimeError?error:new RuntimeError("SOURCE_ACCESS_UNAVAILABLE",503);}
+      if(!await this.admitPreparedRead(id,preparation,authorizationError,executionLease))return;
       let status = "COMPLETED";
       let result: Json;
       try {
-        const sourceAuthorization = await this.authorizeSources(bundle,id);
-        requireThat(await this.evidenceAuthorizationValid(id), "EVIDENCE_AUTHORIZATION_REVOKED");
         const content = m.content.split("\n").slice(p.payload.start_line - 1, p.payload.end_line).join("\n");
         requireThat(Buffer.byteLength(content) <= 16_384, "FRAGMENT_TOO_LARGE");
         const phaseRead=bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.phase_result_source&&m.kind==="CURRENT_PHASE_RESULT";
@@ -1746,6 +1822,7 @@ export class Runtime {
     state.status = "CANCELLED";
     state.stop_reason = reason;
     state.decision_basis_revision += 1;
+    await this.cancelQueuedReads(client,state.run_id);
     await this.store.event(client, state, "RUN_CANCELLED", reason === "OPERATOR_CANCELLED" ? {} : { reason });
     await this.store.save(client, state);
   }

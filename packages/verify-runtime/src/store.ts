@@ -12,13 +12,14 @@ export class Store {
     // 迁移使用专用事务 advisory lock；已完整安装时直接返回，不反复 ALTER 持有排他表锁。
     await this.transaction(async c => {
       await c.query("SELECT pg_advisory_xact_lock(671894231)");
-      // 当前共有五张表；旧库必须安装传输观察列，历史调用保持 null，不编造旧耗时。
+      // 老库保留原操作与计量。未采用两阶段派发的历史行，准备次数从 0 开始。
       const ready = await c.query<{complete:boolean}>(`SELECT
         (SELECT count(*)=5 FROM information_schema.tables WHERE table_schema='verify_runtime'
           AND table_name IN ('runs','calls','operations','outbox','events'))
         AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='verify_runtime' AND table_name='calls' AND column_name='request_text')
         AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='verify_runtime' AND table_name='calls' AND column_name='transport_observation')
-        AND EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='verify_runtime' AND table_name='operations' AND column_name='deadline') AS complete`);
+        AND (SELECT count(*)=3 FROM information_schema.columns WHERE table_schema='verify_runtime' AND table_name='operations'
+          AND column_name IN ('deadline','read_preparation_id','read_preparations')) AS complete`);
       if (ready.rows[0]?.complete) return;
       await c.query(`CREATE SCHEMA IF NOT EXISTS verify_runtime;
       CREATE TABLE IF NOT EXISTS verify_runtime.runs (
@@ -37,6 +38,8 @@ export class Store {
         operation_key text NOT NULL, proposal jsonb NOT NULL, status text NOT NULL, result jsonb,
         created_at timestamptz NOT NULL DEFAULT now(), UNIQUE(run_id,proposal_id), UNIQUE(run_id,operation_key));
       ALTER TABLE verify_runtime.operations ADD COLUMN IF NOT EXISTS deadline timestamptz;
+      ALTER TABLE verify_runtime.operations ADD COLUMN IF NOT EXISTS read_preparation_id uuid;
+      ALTER TABLE verify_runtime.operations ADD COLUMN IF NOT EXISTS read_preparations integer NOT NULL DEFAULT 0;
       CREATE TABLE IF NOT EXISTS verify_runtime.outbox (
         id uuid PRIMARY KEY, run_id uuid NOT NULL REFERENCES verify_runtime.runs(id), kind text NOT NULL,
         status text NOT NULL, created_at timestamptz NOT NULL DEFAULT now());
