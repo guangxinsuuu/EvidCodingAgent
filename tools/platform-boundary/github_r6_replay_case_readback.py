@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
 
-from github_r6_replay_recheck import GitHubReplayRepairRecheck
+from github_r6_replay_runner import open_installation
 from github_r6_replay_observation_settlement import observation_receipt
 from guarded_phase import step_pool
 from phase_action_settlement import completed_original
@@ -179,7 +179,7 @@ def read_side(controller, permit, actions, side, reader_dsn):
 
 def read_cases(config, permit_id, reader):
     """只读入口重用原封存/审批核验；同一受信数据库里的一侧或一案缺证，不会替其他工况生成事实。"""
-    controller = GitHubReplayRepairRecheck(config, check_resources=False, permit_reader=reader)
+    controller = open_installation(config, permit_reader=reader)
     plan = controller.current_plan()
     permit = controller.scoped_permit(permit_id)
     snapshot = controller.store.snapshot(permit_id)

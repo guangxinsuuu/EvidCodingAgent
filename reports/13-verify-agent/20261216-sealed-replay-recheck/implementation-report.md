@@ -38,6 +38,12 @@
 
 QA 通过本地 HTTP 查看相应证据及最后的模型分歧。已分配身份返回 200，未登录返回 401，其他租户返回 404。两个 PostgreSQL 观察身份分别只能查询自己 Run 的视图，互查和基础账本读取均被数据库拒绝。浏览器点击流程、外部 GitHub PR Check、QA 签发、Final 和发布均未作为本轮验收结果。
 
+## 中断后的回执结算
+
+正式入口 `review:replay-repair-recheck` 接受两种安装。已有 V1 许可保持最初封存的执行器身份。新建 V2 许可时，另行绑定只读观察连接和长回执处理代码。新执行器可在观察首次完成时核对原文件，并在同一许可动作上登记有序摘要。
+
+`review:replay-repair-reconcile` 可在撤销后按动作 ID 分页检查已派发或结果未知的操作。隔离 PostgreSQL 验收覆盖了两个超过 32 KiB 的观察回执、一个缺原件的写操作和重复启动。逐文件核对后两个观察各结算一次。写操作维持 UNKNOWN，再次启动时账本事件、许可用量和业务请求次数均保持原值。伪造结果摘要被拒绝。对前述真实、已撤销的许可执行只读核对时，待结算动作为零。V2 的自动长回执路径目前以独立数据库实验验收。
+
 ## 阅读入口
 
 - `apps/review-workbench/src/github-replay-repair-custody.ts` 核对修复来源。随后 `tools/platform-boundary/github_r6_replay_recheck.py` 将封存票与本轮部署、许可和原批准关联。

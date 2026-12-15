@@ -95,7 +95,8 @@ export async function loadReplayRepairComparison(filename: string, bytes: Buffer
     requireThat(bytes.equals(await readPhasePrivateFile(filename, 16_384)), "REPLAY_REPAIR_SOURCE_CHANGED");
   };
   return { settings, plan: { bundle_digest: subject } as Json, github: false, recheck: true,
-    dependencies: casewise ? [reader,caseReader,join(root,"tools/platform-boundary/github_r6_replay_observation_settlement.py")] : [reader],
+    dependencies: casewise ? [reader,caseReader,...["github_r6_replay_observation_settlement.py","github_r6_replay_recovery.py",
+      "github_r6_replay_runner.py"].map(name=>join(root,"tools/platform-boundary",name))] : [reader],
     timeoutMs: 45_000, assertInstalled, async read(signal?: AbortSignal) {
       await assertInstalled();
       const { stdout } = await execute(join(root, "tools/product-boundary/.venv/bin/python"), [...(casewise ? [caseReader] : [reader,"results"]),
