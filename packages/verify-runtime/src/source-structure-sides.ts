@@ -12,6 +12,6 @@ export function comparedSource(structure:Material) {
         (bounds[0] as number)>=1&&(bounds[1] as number)>=(bounds[0] as number)&&(bounds[1] as number)<=base.length?
         base.slice(Number(bounds[0])-1,Number(bounds[1])):[row];
     });
-    return {base,head,baseMarker:rows[baseline]!,headMarker:rows[candidate]!};
+    return {header:rows[0]!,base,head,baseMarker:rows[baseline]!,headMarker:rows[candidate]!};
   } catch {return;}
 }

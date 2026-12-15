@@ -6,9 +6,11 @@
 from __future__ import annotations
 
 import ast
+from collections import Counter
 import difflib
 import hashlib
 import json
+from .returned_query import returned_query_projection
 
 PARSER = "python-ast-structure.v1"
 MAX_NODES = 12000
@@ -112,6 +114,9 @@ def _structure(source, changed):
         collect(tree)
     except RecursionError:
         return [{"status": "NESTING_LIMIT", "requires_source_read": True}]
+    # 后定义的同名方法可以遮住前一个版本。仍展示二者的源码坐标，
+    # 但选测不能从这种歧义自动绑定有效返回路径。
+    scope_counts = Counter(name for _, name in functions)
     selected = {}
     uncovered = []
     for line in sorted(changed):
@@ -129,7 +134,9 @@ def _structure(source, changed):
         if index >= MAX_SCOPES:
             rows.append({"status": "SCOPE_LIMIT", "omitted_scopes": len(selected) - index})
             break
+        projection = returned_query_projection(function) if scope_counts[name] == 1 and not function.decorator_list else None
         rows.append({"scope": name, "start_line": function.lineno, "end_line": function.end_lineno,
+                     **({"returned_query_projection": projection} if projection else {}),
                      **_definition_calls(function, _module_definitions(tree)),
                      "changed_lines": sorted(line for line in changed if function.lineno <= line <= function.end_lineno)[:50]})
         emitted = 0
@@ -214,7 +221,7 @@ def source_structure_material(change, materials, baseline_sha, candidate_sha):
                       "sha256": source["sha256"] if source else None})
         texts.append(source["content"] if source else "")
     changed = _changed_lines(*texts)
-    rows = [{"schema_version": 1, "parser": PARSER, "derived_sources": sides,
+    rows = [{"schema_version": 1, "parser": PARSER, "query_projection_version": 1, "derived_sources": sides,
              "definition_index": {side: _definition_index(text) for side, text in zip(("baseline", "candidate"), texts)},
              "authority": "STATIC_SYNTAX_NOT_EXECUTION_OR_BUSINESS_PROOF",
              "limitations": ["No call graph or dataflow proof", "Conditions may be unreachable; expressions may have side effects",
