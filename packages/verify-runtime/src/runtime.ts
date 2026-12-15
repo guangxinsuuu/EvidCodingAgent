@@ -20,6 +20,8 @@ import { buildEvidenceResponse, componentEvidencePrompt, evidenceProposalError, 
   nativeReplayResponseIssues, observedComponent, observedNativeReplay } from "./evidence-profile.js";
 import { nativeReplayEvidencePrompt } from "./business-packs/saas-native-replay-evidence.js";
 import { caseFollowupPrompt, caseMatrixPrompt, replayCaseFollowup, replayCaseMatrixProfile, replayCaseProfile, replayCasePrompt } from "./business-packs/saas-replay-case-evidence.js";
+import { jobGapProfile, jobGapPrompt } from "./business-packs/saas-replay-job-gap.js";
+import { nativeJobGapKind } from "@egap/contracts";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { PoolClient } from "pg";
@@ -58,6 +60,7 @@ type CallSnapshot = CallRow & { run_status: RunState["status"] };
 type BoundOriginalOrigin = "PHASE_RESULT_INTAKE" | "REPAIR_RECHECK_INTAKE";
 /** 把同一版提示词用于实际调用和运行身份的摘要，避免恢复时换用别的审查协议。 */
 function replayReviewPrompt(profile: string) {
+  if (profile === jobGapProfile) return jobGapPrompt;
   if (profile === replayCaseMatrixProfile) return caseMatrixPrompt;
   if (profile === replayCaseFollowup) return caseFollowupPrompt;
   return profile === replayCaseProfile ? replayCasePrompt : nativeReplayEvidencePrompt;
@@ -153,6 +156,7 @@ export class Runtime {
       "business-packs/saas-post-reevaluation-planning.js",
       "business-packs/saas-native-replay-evidence.js",
       "business-packs/saas-replay-case-evidence.js",
+      "business-packs/saas-replay-job-gap.js",
       "business-packs/saas-support-phase-fixtures.js", "business-packs/saas-reevaluation-admission-evidence.js",
       "business-packs/saas-support-admission-effect.js", "business-packs/ml-inference-planning.js",
       "business-packs/ml-lease-recovery-finding.js", "business-packs/ml-lease-settlement-evidence.js",
@@ -174,7 +178,7 @@ export class Runtime {
       review_prompt_sha256: sha(config.reviewPlanningMode === "DIRECT_DRAFT" ? reviewPrompt : capabilityFirstPrompt), review_action_schema_sha256: digest(reviewDecisionProposalSchema), review_request_schema_sha256: digest(reviewRequestSchema),
       evidence_prompt_sha256: sha(config.nativeReplayEvidenceReview ? replayReviewPrompt(config.plannerPrompt) :
         config.componentEvidenceReview ? componentEvidencePrompt : evidenceProfilePrompt),
-      evidence_read_transport: config.nativeReplayEvidenceReview ? "MCP_NATIVE_REPLAY_RESULT" :
+      evidence_read_transport: config.nativeReplayEvidenceReview ? (config.plannerPrompt === jobGapProfile ? "MCP_NATIVE_JOB_GAP" : "MCP_NATIVE_REPLAY_RESULT") :
         config.componentEvidenceReview ? "MCP_COMPONENT_RESULT" : config.evidenceReadPort ? "MCP_ARCHIVE" : "PINNED_MEMORY",
       ...(config.componentEvidenceReview ? {component_evidence_review: config.componentEvidenceReview} : {}),
       ...(config.nativeReplayEvidenceReview ? {native_replay_evidence_review: config.nativeReplayEvidenceReview} : {}),
@@ -510,6 +514,8 @@ export class Runtime {
       // 每次读取投影或消耗模型预算前复核原件；运行中若原件失效，旧回执也不能作为本次依据。
       requireThat(binding?.runId === id && digest(bundle) === binding.inputSha256 && this.config.assertEvidenceDispatchAllowed,
         native ? "NATIVE_REPLAY_EVIDENCE_SCOPE_DENIED" : "COMPONENT_EVIDENCE_REVIEW_SCOPE_DENIED",403);
+      if (native) requireThat((bundle.materials[0]?.kind === nativeJobGapKind) === (this.config.plannerPrompt === jobGapProfile) &&
+        (bundle.reviewed_policy.policy_id === jobGapProfile) === (this.config.plannerPrompt === jobGapProfile),"NATIVE_REPLAY_EVIDENCE_SCOPE_DENIED",403);
       try { await this.config.assertEvidenceDispatchAllowed(id); }
       catch { throw new RuntimeError(native ? "SOURCE_NATIVE_REPLAY_UNAVAILABLE" : "SOURCE_COMPONENT_EVIDENCE_UNAVAILABLE",503); }
       return [];
@@ -1549,6 +1555,7 @@ export class Runtime {
         const recheckRead=bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.repair_recheck_source&&m.kind==="CURRENT_REPAIR_RECHECK";
         const componentRead=bundle.task_mode==="EVIDENCE_REVIEW"&&bundle.scope==="LOCAL_COMPONENT_OBSERVATION";
         const nativeReplayRead=bundle.task_mode==="EVIDENCE_REVIEW"&&bundle.scope==="LOCAL_NATIVE_REPLAY_OBSERVATION";
+        const gapRead=nativeReplayRead && m.kind===nativeJobGapKind;
         const readPort=recheckRead ? this.config.repairRecheckSource : phaseRead ? this.config.phaseResultSource :
           bundle.task_mode==="EVIDENCE_REVIEW" ? this.config.evidenceReadPort : undefined;
         requireThat(!recheckRead||readPort,"REPAIR_RECHECK_SOURCE_PORT_REQUIRED",403);
@@ -1571,10 +1578,10 @@ export class Runtime {
           ...(sourceAuthorization.length ? { source_authorization: sourceAuthorization } : {}),
           source_sha256:m.sha256,fragment_sha256:sha(content),start_line:p.payload.start_line,end_line:p.payload.end_line,content,
           evidence_kind:recheckRead ? "CURRENT_REPAIR_RECHECK_OBSERVATION" : phaseRead ? "CURRENT_PHASE_EXPERIMENT_OBSERVATION" :
-            componentRead ? "CURRENT_COMPONENT_OBSERVATION" : nativeReplayRead ? "CURRENT_NATIVE_REPLAY_COMPARISON" :
+            componentRead ? "CURRENT_COMPONENT_OBSERVATION" : gapRead ? "RECORDED_WAITING_JOB_OBSERVATION" : nativeReplayRead ? "CURRENT_NATIVE_REPLAY_COMPARISON" :
             bundle.task_mode === "EVIDENCE_REVIEW" ? "PINNED_ARCHIVED_EVIDENCE" : "PINNED_MATERIAL_EXCERPT",
           transport:recheckRead ? "MCP_REPAIR_RECHECK" : phaseRead ? "MCP_PHASE_RESULT" : componentRead ? "MCP_COMPONENT_RESULT" :
-            nativeReplayRead ? "MCP_NATIVE_REPLAY_RESULT" :
+            nativeReplayRead ? (gapRead ? "MCP_NATIVE_JOB_GAP" : "MCP_NATIVE_REPLAY_RESULT") :
             bundle.task_mode === "EVIDENCE_REVIEW" && this.config.evidenceReadPort ? "MCP_ARCHIVE" : bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.external_sources&&sourceAuthorization.length ? "SOURCE_HTTP_REAUTHORIZED_SNAPSHOT" : "PINNED_MEMORY",
           ...(recheckRead||phaseRead||componentRead||nativeReplayRead ? {proves_scoped_execution_observations:true,proves_full_business_correctness:false} : {}),
           ...( "provenance" in m ? {provenance:m.provenance} : {git_commit:m.git_commit}),proves_current_business_behavior:false};

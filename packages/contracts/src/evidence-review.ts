@@ -41,6 +41,7 @@ export type NativeReplayEvidenceReviewInput = EvidenceReviewTask<ComponentEviden
 export type ReviewableEvidenceInput = EvidenceReviewInput | ComponentEvidenceReviewInput | NativeReplayEvidenceReviewInput;
 export const componentObservationKind = "COMPONENT_EXPERIMENT_OBSERVATIONS";
 export const nativeReplayObservationKind = "NATIVE_REPLAY_TIMING_COMPARISON";
+export const nativeJobGapKind = "NATIVE_REPLAY_JOB_GAP_OBSERVATION";
 export type EvidenceDisposition = "PROVIDED" | "PARTIAL" | "UNAVAILABLE" | "CONFLICTING";
 export type EvidenceUnavailableReason = "NOT_CAPTURED_IN_PINNED_ARCHIVE" | "NOT_FOUND_IN_AUTHORIZED_SOURCES" | "ACCESS_DENIED" | "SOURCE_UNREACHABLE";
 export interface EvidenceLocation { material_ref: string; receipt_ref: string; start_line: number; end_line: number }
@@ -80,11 +81,18 @@ export type ReplayCaseAssessment = Record<"late_usage" | "post_claim_usage", {
   baseline_before: ReplayJobRole; baseline_after: ReplayJobRole; candidate_before: ReplayJobRole; candidate_after: ReplayJobRole;
   comparison: "INCONCLUSIVE" | "COUNTEREXAMPLE" | "PRESERVED";
 }>;
+/** 首 Job 等待调查只判断原观察截面的模型传输和身份。后续能力仅允许查询已登记操作。 */
+export interface ReplayJobGapAssessment {
+  reply_bytes: "RECORDED" | "UNOBSERVED";
+  after_identity: "MATCHED" | "DIFFERENT" | "UNOBSERVED";
+  model_result: "UNCONFIRMED" | "CONFIRMED" | "REJECTED" | "UNOBSERVED";
+  next_read: "ORIGINAL_JOB_AND_GATEWAY" | "REGISTERED_MODEL_OUTLET";
+}
 export type EvidenceDecisionProposal = EvidenceDecisionBasis & (
   | { action_kind: "READ"; payload: { material_ref: string; start_line: number; end_line: number } }
   | { action_kind: "CLARIFY"; payload: { question: string } }
   | { action_kind: "PROPOSE_EVIDENCE_RESPONSE"; payload: { items: EvidenceResponseItem[]; summary: string;
-      native_replay_assessment?: NativeReplayAssessment; replay_case_assessment?: ReplayCaseAssessment } }
+      native_replay_assessment?: NativeReplayAssessment; replay_case_assessment?: ReplayCaseAssessment; replay_job_gap_assessment?: ReplayJobGapAssessment } }
   | { action_kind: "STOP"; payload: { reason: string } }
 );
 
@@ -105,7 +113,8 @@ const componentTarget = { tenant_id: text(), historical_run_id: text(), experime
   accepted_binding_sha256: hash, subject_sha256: hash, evidence_sha256: hash };
 function inputSchema(scope: ReviewableEvidenceInput["scope"], target: Record<string, unknown>) {
   const exactExperiment = scope !== "LOCAL_ARCHIVED_EVIDENCE";
-  const kind = exactExperiment ? { const: scope === "LOCAL_COMPONENT_OBSERVATION" ? componentObservationKind : nativeReplayObservationKind } : text();
+  const kind = !exactExperiment ? text() : scope === "LOCAL_COMPONENT_OBSERVATION" ? {const:componentObservationKind} :
+    {enum:[nativeReplayObservationKind,nativeJobGapKind]};
   const schema = object({ schema_version: { const: 2 }, task_mode: { const: "EVIDENCE_REVIEW" }, scope: { const: scope },
     tenant_id: text(), candidate_sha: commit, historical_run_id: text(), request_id: text(), request_spec_revision: revision,
     request_spec_sha256: hash, case_id: text(), case_scope_revision: revision, task_id: text(), obligation_id: text(),
@@ -154,7 +163,7 @@ export function parseNativeReplayEvidenceReviewInput(value: unknown): NativeRepl
 }
 function checkExperimentEvidenceInput<Input extends ComponentEvidenceReviewInput | NativeReplayEvidenceReviewInput>(value: Input): Input {
   const [item] = value.request_items, [material] = value.materials;
-  if (!item?.required || !material || value.continuation || value.source_bundle_id !== value.historical_run_id ||
+  if (!item?.required || !material || item.kind !== material.kind || value.continuation || value.source_bundle_id !== value.historical_run_id ||
       material.provenance.source_sha256 !== material.sha256 || Object.keys(item.target).some(key =>
         material.provenance[key as keyof ComponentEvidenceTarget] !== item.target[key as keyof ComponentEvidenceTarget])) invalid();
   return checkEvidenceInput(value);

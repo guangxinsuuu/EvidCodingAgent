@@ -4,7 +4,7 @@ import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { evidenceReviewDigest, nativeReplayObservationKind, parseNativeReplayEvidenceReviewInput } from "@egap/contracts";
 import { Runtime, type RuntimeConfig } from "@egap/verify-runtime";
-import { nativeReplayPairIdentity, projectNativeReplayEvidence, replayCaseFollowup, replayCaseMatrixProfile, replayCaseProfile, replayCaseScope, verifyLocalModelIdentity, type Json } from "@egap/verify-runtime/review-inputs";
+import { jobGapAssessment, jobGapProfile, nativeReplayPairIdentity, projectNativeReplayEvidence, projectReplayJobGap, replayCaseFollowup, replayCaseMatrixProfile, replayCaseProfile, replayCaseScope, verifyLocalModelIdentity, type Json } from "@egap/verify-runtime/review-inputs";
 import { createVerifyServer } from "@egap/verify-runtime/server";
 import { assertLocalDatabase } from "./config.js";
 import { createBoundedReadMcpServer, McpArchiveReader, RegisteredArchive } from "./evidence-mcp.js";
@@ -13,6 +13,7 @@ import { PhaseResultLease, phaseLaunchCredential } from "./phase-result-launch-s
 import { readPhasePrivateFile } from "./phase-result-mcp.js";
 import { PHASE_WORKER_ROOT as root } from "./phase-result-worker.js";
 import { loadNativeReplayComparison } from "./native-replay-comparison-source.js";
+import { buildJobGapTask, loadNativeJobGapSource, type GapSelector } from "./native-replay-job-gap-source.js";
 
 const sha = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
 const hash = /^[a-f0-9]{64}$/;
@@ -20,7 +21,19 @@ const hash = /^[a-f0-9]{64}$/;
 const limits = { model_calls: 3, reads: 1, no_progress: 2 };
 type SharedSettings = { comparison_config_file: string; expected_readback_sha256: string; model: RuntimeConfig["model"] };
 type Settings = SharedSettings & ({ schema_version: 1 } | { schema_version: 2 | 3 | 5; runtime_ledger_dsn_file: string } |
-  {schema_version:4; runtime_ledger_dsn_file:string; predecessor_review_run_id:string});
+  {schema_version:4; runtime_ledger_dsn_file:string; predecessor_review_run_id:string} |
+  ({schema_version:6; runtime_ledger_dsn_file:string} & GapSelector));
+
+function reviewPolicy(version:Settings["schema_version"], sourceVersion:unknown) {
+  switch (version) {
+    case 1: return "LOCAL_R6_NATIVE_REPLAY_RESULT_REVIEW_V2";
+    case 2: return "GITHUB_R6_NATIVE_REPLAY_RESULT_REVIEW_V1";
+    case 3: return sourceVersion === 3 ? replayCaseProfile : "SEALED_R6_REPAIR_RECHECK_REVIEW_V1";
+    case 4: return replayCaseFollowup;
+    case 5: return replayCaseMatrixProfile;
+    case 6: return jobGapProfile;
+  }
+}
 
 /** 同一份原件只有一个首审预算。改变提示协议仍竞争同一把锁和同一账本主键，已登记输入必须完全相同。 */
 export function reviewRunId(profile:string, parent:string, readback:string) {
@@ -66,20 +79,21 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
   const github = settings?.schema_version === 2;
   const followup = settings?.schema_version === 4;
   const matrix = settings?.schema_version === 5;
-  const recheck = settings?.schema_version === 3 || followup || matrix;
-  if ((!github && !recheck && settings?.schema_version !== 1) || Object.keys(settings).length !== (followup ? 6 : github || recheck ? 5 : 4) ||
+  const gap = settings?.schema_version === 6;
+  const recheck = settings?.schema_version === 3 || followup || matrix || gap;
+  if ((!github && !recheck && settings?.schema_version !== 1) || Object.keys(settings).length !== (gap ? 8 : followup ? 6 : github || recheck ? 5 : 4) ||
       typeof settings.comparison_config_file !== "string" || !isAbsolute(settings.comparison_config_file) ||
       typeof settings.expected_readback_sha256 !== "string" || !hash.test(settings.expected_readback_sha256) || !settings.model)
     throw new Error("NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
 
-  const comparison = await loadNativeReplayComparison(settings.comparison_config_file, settings.expected_readback_sha256);
+  const comparison = gap ? await loadNativeJobGapSource(settings.comparison_config_file,settings.expected_readback_sha256,settings) :
+    await loadNativeReplayComparison(settings.comparison_config_file, settings.expected_readback_sha256);
   const databaseFile = settings.schema_version === 1 ? comparison.settings.ledger_dsn_file : settings.runtime_ledger_dsn_file;
   if (comparison.github !== github || comparison.recheck !== recheck || typeof databaseFile !== "string" || !isAbsolute(databaseFile))
     throw new Error("NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
   if (followup && comparison.settings.schema_version !== 3) throw new Error("REPLAY_CASE_PREDECESSOR_SCOPE_CHANGED");
   if (matrix && comparison.settings.schema_version !== 3) throw new Error("REPLAY_CASE_MATRIX_REQUIRES_CASE_SOURCE");
-  const profile = matrix ? replayCaseMatrixProfile : followup ? replayCaseFollowup : recheck && comparison.settings.schema_version === 3 ? replayCaseProfile : recheck ? "SEALED_R6_REPAIR_RECHECK_REVIEW_V1" :
-    github ? "GITHUB_R6_NATIVE_REPLAY_RESULT_REVIEW_V1" : "LOCAL_R6_NATIVE_REPLAY_RESULT_REVIEW_V2";
+  const profile = reviewPolicy(settings.schema_version,comparison.settings.schema_version);
   const database = await readPhasePrivateFile(databaseFile,16_384), databaseUrl = database.toString("utf8").trim();
   assertLocalDatabase(databaseUrl);
 
@@ -96,8 +110,11 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
   };
 
   const result = await readOriginal(abort);
-  const task = buildNativeReplayTask(result,String(comparison.plan.bundle_digest),profile), inputSha256 = evidenceReviewDigest(task);
-  const id = reviewRunId(profile,task.historical_run_id,settings.expected_readback_sha256);
+  const task = gap ? buildJobGapTask(result) : buildNativeReplayTask(result,String(comparison.plan.bundle_digest),profile);
+  const inputSha256 = evidenceReviewDigest(task);
+  // 调查身份由父原件、工况、版本侧确定。替换报告摘要、配置文件或模型均不能再领一次这项调查的预算。
+  const admission = gap ? evidenceReviewDigest([settings.expected_readback_sha256,settings.side,settings.case_label,"observe.j1"]) : settings.expected_readback_sha256;
+  const id = reviewRunId(profile,task.historical_run_id,admission);
   const lease = await PhaseResultLease.acquire(databaseUrl,id);
   const signal = AbortSignal.any([abort,lease.signal]);
   let runtime: Runtime | undefined;
@@ -132,18 +149,23 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
       if (row.bundle_digest !== inputSha256 || evidenceReviewDigest(row.bundle) !== inputSha256)
         throw new Error("NATIVE_REPLAY_REVIEW_INPUT_CHANGED");
       const material = task.materials[0]!;
-      const reads = (row.state.read_receipts as Json[]).filter(receipt => receipt.transport === "MCP_NATIVE_REPLAY_RESULT" &&
+      const reads = (row.state.read_receipts as Json[]).filter(receipt => receipt.transport === (gap ? "MCP_NATIVE_JOB_GAP" : "MCP_NATIVE_REPLAY_RESULT") &&
         receipt.status === "COMPLETED" && receipt.candidate_epoch === 1 && receipt.start_line === 1 && receipt.end_line === 1 &&
-        receipt.material_ref === material.material_ref && receipt.fragment_sha256 === material.sha256);
+        receipt.material_ref === material.material_ref && receipt.fragment_sha256 === material.sha256 && receipt.source_sha256 === material.sha256 && receipt.content === material.content);
+      const response = operations.find(op=>op.status==="COMPLETED" && op.action_kind==="PROPOSE_EVIDENCE_RESPONSE");
+      const gapFacts = gap ? projectReplayJobGap(result,task) : undefined;
+      if (gap && (!gapFacts || response && (reads.length !== 1 || evidenceReviewDigest(response.job_gap_assessment) !== evidenceReviewDigest(jobGapAssessment(gapFacts)))))
+        throw new Error("NATIVE_JOB_GAP_RESPONSE_CHANGED");
       const sum = (field: string) => calls.reduce((total,call) => total + (Number(call.usage?.[field]) || 0),0);
       return {status:"NATIVE_REPLAY_RESULT_REVIEW_SNAPSHOT",run_id:id,parent_run_id:task.historical_run_id,candidate_sha:task.candidate_sha,
         readback_sha256:settings.expected_readback_sha256,run_status:row.state.status,stop_reason:row.state.stop_reason,event_seq:row.state.event_seq,
         ...(followup ? {predecessor_review_run_id:settings.predecessor_review_run_id,predecessor_model_calls:limits.model_calls} : {}),
-        ...(result.scope === replayCaseScope ? {repair_subject_sha256:result.repair_subject_sha256,case_verdicts:result.case_verdicts} :
+        ...(gap ? {diagnostic_original:gapFacts,witness_sha256:result.witness_sha256,verified_model_assessment:response?.job_gap_assessment ?? null} :
+          result.scope === replayCaseScope ? {repair_subject_sha256:result.repair_subject_sha256,case_verdicts:result.case_verdicts} :
           recheck ? {repair_recheck:result.repair_recheck} : {}),
         exact_mcp_read_refs:reads.map(receipt=>receipt.receipt_ref),model_calls:calls.length,known_prompt_tokens:sum("prompt_tokens"),
         known_output_tokens:sum("output_tokens"),model_decisions:modelDecisions,
-        evidence_response_proposed:operations.some(op=>op.status==="COMPLETED"&&op.action_kind==="PROPOSE_EVIDENCE_RESPONSE"),
+        evidence_response_proposed:!!response,
         graph_started:graphStarted,graph_interrupted:graphInterrupted,native_business_executed:false,
         current_candidate_coverage:[],qa_acceptance:"NOT_EVALUATED",final_eligible:false,release_authorized:false};
     };
@@ -164,17 +186,18 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
     mcp = createBoundedReadMcpServer({
       async list(runId) { await assertCurrent(); return archive.list(runId); },
       async read(input) { await assertCurrent(); return archive.read(input); },
-    },bearer,"native_replay_result");
+    },bearer,gap ? "native_job_gap" : "native_replay_result");
     const origin = await mcp.listen({host:"127.0.0.1",port:0});
     runtime = new Runtime({databaseUrl,model:settings.model,plannerPrompt:profile,
       nativeReplayEvidenceReview:{runId:id,inputSha256},
-      evidenceReadPort:new McpArchiveReader(origin+"/mcp",bearer,comparison.timeoutMs+3_000,"native.replay.results.read"),
+      evidenceReadPort:new McpArchiveReader(origin+"/mcp",bearer,comparison.timeoutMs+3_000,gap ? "native.replay.job_gap.read" : "native.replay.results.read"),
       async assertEvidenceDispatchAllowed(runId) {
         if (runId !== id) throw new Error("NATIVE_REPLAY_EVIDENCE_SCOPE_DENIED");
         await assertCurrent();
       }});
     const sources = [new URL(import.meta.url),new URL("evidence-mcp.js",import.meta.url),new URL("evidence-worker.js",import.meta.url),
       new URL("phase-result-launch-store.js",import.meta.url),new URL("native-replay-comparison-source.js",import.meta.url),
+      ...(gap ? [new URL("native-replay-job-gap-source.js",import.meta.url)] : []),
       ...comparison.dependencies,join(root,"tools/platform-boundary/saas_r6_post_reevaluation_originals.py"),
       join(root,"tools/platform-boundary/saas_r6_guarded_replay_readback.py"),
       join(root,"services/verify-agent/src/verify_agent/graph.py"),join(root,"services/verify-agent/src/verify_agent/runtime_port.py")];
