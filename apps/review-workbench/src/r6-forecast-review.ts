@@ -91,7 +91,7 @@ export function compareR6Forecast(review:Json,source:Json,installation:Settings[
 }
 
 /** 操作员入口。规划使用真实 PG 只读快照。归档模式必须显式指定独立摘要；实时模式没有降级回退。 */
-export async function reviewR6Forecast(filename:string) {
+export async function readR6ForecastSources(filename:string) {
   const config=await readPhasePrivateFile(filename,16_384),settings=installed(JSON.parse(config.toString("utf8")));
   const credential=await readPhasePrivateFile(settings.ledger_dsn_file,16_384),dsn=credential.toString("utf8").trim();
   assertLocalDatabase(dsn);
@@ -109,7 +109,12 @@ export async function reviewR6Forecast(filename:string) {
   const result=compareR6Forecast(plan,original,s);
   check(config.equals(await readPhasePrivateFile(filename,16_384))&&credential.equals(await readPhasePrivateFile(settings.ledger_dsn_file,16_384)),
     "FORECAST_INSTALLATION_CHANGED");
-  return result;
+  return {plan,original,comparison:result};
+}
+
+/** 常规预测审核只交付本次比较；需要追溯修复输入的安装者可用同一核验入口读取两项绑定来源。 */
+export async function reviewR6Forecast(filename:string) {
+  return (await readR6ForecastSources(filename)).comparison;
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   void (async()=>{

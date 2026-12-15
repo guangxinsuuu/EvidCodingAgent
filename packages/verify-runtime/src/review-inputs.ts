@@ -33,4 +33,5 @@ export {buildRetainedPhasePlanReview,buildPhasePlanForQAReview,type PhaseReviewS
 export { buildGitHubPhasePlanPreview, readPhasePreviewSnapshot } from "./phase-plan-preview.js";
 export {buildPostReplayPlanReview} from "./post-replay-plan-handoff.js";
 export {forecastProfile,forecastCatalogProfile,buildForecastTask,assessForecastFollowup,recordedForecastChoiceIssue} from "./business-packs/saas-forecast-followup.js";
+export {baselineHistoryProfile,buildBaselineHistoryTask,baselineHistoryFacts,observedBaselineHistory} from "./business-packs/saas-baseline-history.js";
 export { materialReadWindows, readWindowGaps } from "./read-windows.js";

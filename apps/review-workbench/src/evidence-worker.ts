@@ -22,7 +22,8 @@ export type GraphRunner = (launch: GraphLaunch) => Promise<void>;
 export async function launchGraph(launch: GraphLaunch): Promise<void> {
   if(launch.signal?.aborted)throw new Error("GRAPH_PROCESS_INTERRUPTED");
   const executable = resolve("services/verify-agent/.venv/bin/python");
-  const args = ["-m", "verify_agent", "--runtime", launch.runtime_origin, "--run-id", launch.run_id,
+  // 运行记录有专用路径，图进程无需在受信 Python 安装中写入字节码缓存。
+  const args = ["-B", "-m", "verify_agent", "--runtime", launch.runtime_origin, "--run-id", launch.run_id,
     "--token-file", launch.token_file, "--output", launch.output_file, "--max-iterations", "32"];
   // 避免继承调用者环境中的数据库、模型密钥或外部 tracing 出口。
   const env = { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: process.env.HOME ?? "", LANG: "en_US.UTF-8",

@@ -84,10 +84,10 @@ export class PhaseResultLease {
         "transport_observation->>'phase' AS transport_phase,transport_observation->>'failure_code' AS transport_failure "+
         "FROM verify_runtime.calls WHERE run_id=ANY($1::uuid[]) ORDER BY created_at,id",
         [[this.runId,parentRunId]])).rows;
-      const operations=(await this.client.query<{status:string;action_kind:string;finding_ref:string|null;basis_ref:string|null;
+      const operations=(await this.client.query<{id:string;origin:string|null;status:string;action_kind:string;finding_ref:string|null;basis_ref:string|null;
         proposal_id:string;error_code:string|null;job_gap_assessment:Json|null;job_followup_assessment:Json|null;lookup_assessment:Json|null;
         forecast_payload:Json|null;followup:Json|null}>(`
-        SELECT status,proposal_id::text,result->>'error_code' AS error_code,
+        SELECT id::text,proposal->>'origin' AS origin,status,proposal_id::text,result->>'error_code' AS error_code,
                proposal->>'action_kind' AS action_kind,proposal->'payload'->'replay_job_gap_assessment' AS job_gap_assessment,
                proposal->'payload'->'job_followup_assessment' AS job_followup_assessment,proposal->'payload'->'lookup_assessment' AS lookup_assessment,
                CASE WHEN proposal->>'action_kind'='PROPOSE_FOLLOWUP' THEN proposal->'payload' END AS forecast_payload,result->'followup' AS followup,

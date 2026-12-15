@@ -42,6 +42,7 @@ export type NativeReplayEvidenceReviewInput = EvidenceReviewTask<ComponentEviden
 export type ForecastReviewInput=EvidenceReviewTask<ComponentEvidenceTarget,"LOCAL_PLAN_FORECAST_REVIEW">;
 export type ReviewableEvidenceInput = EvidenceReviewInput | ComponentEvidenceReviewInput | NativeReplayEvidenceReviewInput | ForecastReviewInput;
 export const forecastMaterialKind="PLAN_FORECAST_COMPARISON";
+export const baselineHistoryKind="R6_REQUESTED_BASELINE_HISTORY";
 export interface ForecastFollowup {
   row_ref:string;receipt_ref:string;observed_after:"REUSED"|"DID_NOT_REUSE"|"UNOBSERVED"|"VERSION_NOT_TESTED";
   next_step:"OBTAIN_MATCHING_BASELINE"|"COMPLETE_MISSING_OBSERVATION"|"TRACE_CANDIDATE_RETURN"|"REVIEW_PAIRED_CASE";
@@ -141,7 +142,7 @@ const componentTarget = { tenant_id: text(), historical_run_id: text(), experime
   accepted_binding_sha256: hash, subject_sha256: hash, evidence_sha256: hash };
 function inputSchema(scope: ReviewableEvidenceInput["scope"], target: Record<string, unknown>) {
   const exactExperiment = scope !== "LOCAL_ARCHIVED_EVIDENCE";
-  const kind = !exactExperiment ? text() : scope==="LOCAL_PLAN_FORECAST_REVIEW" ? {const:forecastMaterialKind} :
+  const kind = !exactExperiment ? text() : scope==="LOCAL_PLAN_FORECAST_REVIEW" ? {enum:[forecastMaterialKind,baselineHistoryKind]} :
     scope === "LOCAL_COMPONENT_OBSERVATION" ? {enum:[componentObservationKind,lookupComponentKind]} :
     {enum:[nativeReplayObservationKind,nativeJobGapKind,...Object.values(jobFollowupKinds)]};
   const maxNative = scope === "LOCAL_NATIVE_REPLAY_OBSERVATION" ? 2 : 1;

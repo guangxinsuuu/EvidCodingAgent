@@ -7,6 +7,7 @@ import type {McpReadWitness} from "./mcp-read-journal.js";
 const VERSION = "2025-06-18";
 const digest = (v: string): string => createHash("sha256").update(v).digest("hex");
 const readScopes={
+  baseline_history:{name:"egap-r6-baseline-history",list:"forecast.list_baseline_history",read:"forecast.read_baseline_history"},
   forecast:{name:"egap-r6-plan-forecast",list:"forecast.list_registered",read:"forecast.read_comparison"},
   archive:{name:"egap-registered-archive",list:"evidence.list_registered",read:"evidence.read_registered"},
   phase_result:{name:"egap-paired-phase-results",list:"phase.results.list",read:"phase.results.read"},
