@@ -7,7 +7,9 @@
 """
 from __future__ import annotations
 
+from contextlib import closing, contextmanager
 from datetime import datetime, timezone
+import base64
 import fcntl
 import hashlib
 import hmac
@@ -107,6 +109,12 @@ class Outlet:
                   request_text TEXT NOT NULL, state TEXT NOT NULL, response_text TEXT, upstream_status INTEGER,
                   response_sha256 TEXT, admitted_at TEXT NOT NULL, finished_at TEXT, elapsed_ms INTEGER,
                   model_before TEXT, model_after TEXT, error_code TEXT);
+                CREATE TABLE IF NOT EXISTS response_checkpoints(operation_id TEXT PRIMARY KEY REFERENCES calls,
+                  received_at TEXT NOT NULL, binary_body BLOB);
+                CREATE TABLE IF NOT EXISTS post_identity_checks(operation_id TEXT NOT NULL REFERENCES calls,
+                  attempt INTEGER NOT NULL CHECK(attempt IN (1,2)), started_at TEXT NOT NULL, finished_at TEXT,
+                  outcome TEXT NOT NULL CHECK(outcome IN ('STARTED','MATCHED','TRANSIENT_FAILURE','FAILED','INTERRUPTED')),
+                  error_code TEXT, PRIMARY KEY(operation_id,attempt));
             """)
             conn.execute("BEGIN IMMEDIATE")
             previous = conn.execute("SELECT body FROM identity WHERE singleton=1").fetchone()
@@ -114,15 +122,24 @@ class Outlet:
                 raise ValueError("MODEL_OUTLET_IDENTITY_CHANGED")
             conn.execute("INSERT OR IGNORE INTO identity VALUES(1,?)", (encode(identity).decode(),))
 
+    @contextmanager
     def connect(self):
-        conn = sqlite3.connect(self.database, timeout=3)
-        conn.row_factory = sqlite3.Row
-        return conn
+        """SQLite 自身的上下文仅负责提交或回滚。每次短事务结束后同时释放连接和 WAL 读锁。"""
+        with closing(sqlite3.connect(self.database, timeout=3)) as conn:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys=ON")
+            with conn:
+                yield conn
 
     def recover(self):
-        """独占进程锁获得后调用；上进程未取得完整回执的请求只改 UNKNOWN，绝不补发。"""
+        """取得本实例进程锁后结算中断。已保存的回复仍作为原件；重启时的模型身份无法证明历史身份。"""
         with self.connect() as conn:
-            conn.execute("UPDATE calls SET state='UNKNOWN',finished_at=?,error_code='OUTLET_RESTARTED' WHERE state='DISPATCHED'", (now(),))
+            at = now()
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("UPDATE post_identity_checks SET outcome='INTERRUPTED',finished_at=? WHERE outcome='STARTED'", (at,))
+            conn.execute("""UPDATE calls SET state='UNKNOWN',finished_at=?,error_code=CASE WHEN EXISTS
+                (SELECT 1 FROM response_checkpoints r WHERE r.operation_id=calls.operation_id)
+                THEN 'OUTLET_RESTARTED_AFTER_RESPONSE' ELSE 'OUTLET_RESTARTED' END WHERE state='DISPATCHED'""", (at,))
 
     def role(self, authorization):
         for role, key in (("PRODUCT", "product_token"), ("OBSERVER", "observer_token")):
@@ -162,16 +179,76 @@ class Outlet:
             raise Denied("MODEL_MESSAGES_INVALID", 422)
         return value
 
-    @staticmethod
-    def replay(row, request_hash):
+    def replay(self, conn, row, request_hash):
+        """同一请求可读已结算的原字节。老库的 UTF-8 正文仍可恢复；历史摘要不符时保留未确认。"""
         if row["request_sha256"] != request_hash:
             raise Denied("MODEL_OPERATION_CONFLICT", 409)
-        if row["state"] == "COMPLETE":
-            return 200, row["response_text"].encode()
-        if row["state"] == "REJECTED":
-            return row["upstream_status"], row["response_text"].encode()
-        # 包括 DISPATCHED：并发同 key 查询不能再发一次推理，也不能冒充同步已完成。
-        raise Denied("MODEL_RESULT_UNCONFIRMED_NO_RESEND", 503)
+        if row["state"] not in {"COMPLETE", "REJECTED"}:
+            raise Denied("MODEL_RESULT_UNCONFIRMED_NO_RESEND", 503)
+        raw = row["response_text"]
+        if raw is not None:
+            raw = raw.encode()
+        else:
+            checkpoint = conn.execute("SELECT binary_body FROM response_checkpoints WHERE operation_id=?", (row["operation_id"],)).fetchone()
+            raw = checkpoint[0] if checkpoint else None
+        if raw is None or digest(raw) != row["response_sha256"]:
+            raise Denied("MODEL_STORED_REPLY_UNVERIFIABLE", 503)
+        return row["upstream_status"], raw
+
+    def capture_response(self, operation_id, request_hash, status, response, started):
+        """POST 返回后，先原子登记原字节。4xx 已能结算；200 仍需核对回复与调用后的模型身份。"""
+        try:
+            text = response.decode("utf-8")
+        except UnicodeDecodeError:
+            text = None
+        at = now()
+        state = "DISPATCHED" if status == 200 else "REJECTED" if 400 <= status < 500 else "UNKNOWN"
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            changed = conn.execute("""UPDATE calls SET upstream_status=?,response_sha256=?,response_text=?,state=?,
+                finished_at=?,elapsed_ms=?,error_code=? WHERE operation_id=? AND request_sha256=?
+                AND state='DISPATCHED' AND upstream_status IS NULL""", (status, digest(response), text, state,
+                None if state == "DISPATCHED" else at, round((time.monotonic()-started)*1000),
+                "PROVIDER_RESULT_UNCONFIRMED" if state == "UNKNOWN" else None, operation_id, request_hash))
+            if changed.rowcount != 1:
+                raise Denied("MODEL_RESPONSE_CHECKPOINT_CONFLICT", 503)
+            # UTF-8 正文直接使用 calls.response_text。非文本原件单独保留，避免替换无效字符而改变摘要。
+            conn.execute("INSERT INTO response_checkpoints VALUES(?,?,?)", (operation_id, at, response if text is None else None))
+        return state
+
+    def confirm_after_response(self, operation_id, request_hash, started):
+        """同一进程仅能再尝试一次只读 tags。最终身份和 COMPLETE 同事务落账，进程重启不会跨时点补认。"""
+        for attempt in (1, 2):
+            with self.connect() as conn:
+                inserted = conn.execute("""INSERT INTO post_identity_checks(operation_id,attempt,started_at,outcome)
+                    SELECT operation_id,?,?,'STARTED' FROM calls WHERE operation_id=? AND request_sha256=?
+                    AND state='DISPATCHED' AND upstream_status=200 AND response_sha256 IS NOT NULL""",
+                    (attempt, now(), operation_id, request_hash))
+                if inserted.rowcount != 1:
+                    raise Denied("MODEL_RESPONSE_CHECKPOINT_CONFLICT", 503)
+            try:
+                after = self.model_identity()
+            except Exception as exc:
+                transient = isinstance(exc, (socket.gaierror, TimeoutError, ConnectionError, http.client.IncompleteRead))
+                code = exc.code if isinstance(exc, Denied) else type(exc).__name__
+                with self.connect() as conn:
+                    conn.execute("""UPDATE post_identity_checks SET finished_at=?,outcome=?,error_code=?
+                        WHERE operation_id=? AND attempt=? AND outcome='STARTED'""",
+                        (now(), "TRANSIENT_FAILURE" if transient else "FAILED", code, operation_id, attempt))
+                if transient and attempt == 1:
+                    continue
+                raise
+            with self.connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                at = now()
+                check = conn.execute("""UPDATE post_identity_checks SET finished_at=?,outcome='MATCHED'
+                    WHERE operation_id=? AND attempt=? AND outcome='STARTED'""", (at, operation_id, attempt))
+                call = conn.execute("""UPDATE calls SET state='COMPLETE',model_after=?,finished_at=?,elapsed_ms=?
+                    WHERE operation_id=? AND request_sha256=? AND state='DISPATCHED'""",
+                    (encode(after).decode(), at, round((time.monotonic()-started)*1000), operation_id, request_hash))
+                if check.rowcount != 1 or call.rowcount != 1:
+                    raise Denied("MODEL_RESPONSE_CHECKPOINT_CONFLICT", 503)
+            return
 
     def invoke(self, operation_id, raw):
         self.live()
@@ -179,14 +256,14 @@ class Outlet:
         request_hash = digest(raw)
         with self.connect() as conn:
             old = conn.execute("SELECT * FROM calls WHERE operation_id=?", (operation_id,)).fetchone()
-        if old:
-            return self.replay(old, request_hash)
+            if old:
+                return self.replay(conn, old, request_hash)
         before = self.model_identity()
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             old = conn.execute("SELECT * FROM calls WHERE operation_id=?", (operation_id,)).fetchone()
             if old:
-                return self.replay(old, request_hash)
+                return self.replay(conn, old, request_hash)
             if conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0] >= self.config["max_calls"]:
                 raise Denied("MODEL_BUDGET_EXHAUSTED", 429)
             if conn.execute("SELECT COUNT(*) FROM calls WHERE state='DISPATCHED'").fetchone()[0]:
@@ -194,40 +271,44 @@ class Outlet:
             conn.execute("INSERT INTO calls(operation_id,request_sha256,request_text,state,admitted_at,model_before) VALUES(?,?,?,'DISPATCHED',?,?)",
                          (operation_id, request_hash, raw.decode(), now(), encode(before).decode()))
         started = time.monotonic()
-        status, response, after, state, error = None, None, None, "UNKNOWN", None
         try:
             status, response = self.provider.request("POST", "/v1/chat/completions", raw)
-            # 完整拒绝保留其正文与成本空缺；5xx 可能出现在推理以后，仍为 UNKNOWN。
-            if 400 <= status < 500:
-                state = "REJECTED"
-            elif status == 200:
-                body = parse(response)
-                after = self.model_identity()
-                if not isinstance(body, dict) or body.get("model") != self.config["model_name"]:
-                    raise ValueError("MODEL_RESPONSE_IDENTITY_MISMATCH")
-                state = "COMPLETE"
-            else:
-                error = "PROVIDER_RESULT_UNCONFIRMED"
+            state = self.capture_response(operation_id, request_hash, status, response, started)
+            if state == "REJECTED":
+                return status, response
+            if state == "UNKNOWN":
+                raise Denied("MODEL_RESULT_UNCONFIRMED_NO_RESEND", 503)
+            body = parse(response)
+            if not isinstance(body, dict) or body.get("model") != self.config["model_name"]:
+                raise Denied("MODEL_RESPONSE_IDENTITY_MISMATCH", 503)
+            self.confirm_after_response(operation_id, request_hash, started)
         except Exception as exc:
-            error = exc.code if isinstance(exc, Denied) else type(exc).__name__
-        finally:
+            # 收到回复后任何失败均保留原件。进程被杀时不执行此段，由下一进程的 recover 结算。
+            code = exc.code if isinstance(exc, Denied) else type(exc).__name__
             with self.connect() as conn:
-                conn.execute("UPDATE calls SET state=?,response_text=?,upstream_status=?,response_sha256=?,finished_at=?,elapsed_ms=?,model_after=?,error_code=? WHERE operation_id=?",
-                    (state, response.decode(errors="replace") if response is not None else None, status,
-                     digest(response) if response is not None else None, now(), round((time.monotonic()-started)*1000),
-                     encode(after).decode() if after else None, error, operation_id))
-        if state not in {"COMPLETE", "REJECTED"}:
-            raise Denied("MODEL_RESULT_UNCONFIRMED_NO_RESEND", 503)
+                conn.execute("""UPDATE calls SET state='UNKNOWN',finished_at=?,elapsed_ms=?,error_code=?
+                    WHERE operation_id=? AND request_sha256=? AND state='DISPATCHED'""",
+                    (now(), round((time.monotonic()-started)*1000), code, operation_id, request_hash))
+            raise Denied("MODEL_RESULT_UNCONFIRMED_NO_RESEND", 503) from None
         return status, response
 
     def observation(self, operation_id):
         """仅 Handler 的 OBSERVER 路由可调用；允许过期后读取原件用于有界对账。"""
         with self.connect() as conn:
+            conn.execute("BEGIN")
             row = conn.execute("SELECT * FROM calls WHERE operation_id=?", (operation_id,)).fetchone()
             used = conn.execute("SELECT COUNT(*) FROM calls").fetchone()[0]
+            checkpoint = conn.execute("SELECT * FROM response_checkpoints WHERE operation_id=?", (operation_id,)).fetchone()
+            checks = conn.execute("""SELECT attempt,started_at,finished_at,outcome,error_code FROM post_identity_checks
+                WHERE operation_id=? ORDER BY attempt""", (operation_id,)).fetchall()
         if not row:
             raise Denied("MODEL_OPERATION_NOT_OBSERVED", 404)
         record = dict(row)
+        if checkpoint:
+            record["response_received_at"] = checkpoint["received_at"]
+            record["post_identity_checks"] = [dict(check) for check in checks]
+            if checkpoint["binary_body"] is not None:
+                record["response_base64"] = base64.b64encode(checkpoint["binary_body"]).decode("ascii")
         return {"schema_version": 1, "deployment_id": self.config["deployment_id"], "operation": record,
                 "model_name": self.config["model_name"], "model_digest": self.config["model_digest"],
                 "budget": {"reserved_calls": used, "max_calls": self.config["max_calls"],

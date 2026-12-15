@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 from datetime import datetime
 from hashlib import sha256
 import json
@@ -21,6 +23,15 @@ from saas_r6_post_reevaluation_replay import SCOPE_KEYS
 def wire_digest(operation, field):
     """按出口登记的实际字节核对请求或回复。只有正文和摘要同时缺失时才能报告未观察到。"""
     body, expected = operation.get(field + "_text"), operation.get(field + "_sha256")
+    binary = operation.get("response_base64") if field == "response" else None
+    if binary is not None:
+        require(body is None and isinstance(binary, str), "REPLAY_GAP_MODEL_BYTES_CHANGED")
+        try:
+            raw = base64.b64decode(binary, validate=True)
+        except (ValueError, binascii.Error):
+            require(False, "REPLAY_GAP_MODEL_BYTES_CHANGED")
+        require(sha256(raw).hexdigest() == expected, "REPLAY_GAP_MODEL_BYTES_CHANGED")
+        return expected
     if body is None and expected is None:
         return None
     require(isinstance(body, str) and sha256(body.encode()).hexdigest() == expected, "REPLAY_GAP_MODEL_BYTES_CHANGED")

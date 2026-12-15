@@ -6,7 +6,7 @@ from copy import deepcopy
 from hashlib import sha256
 import unittest
 
-from github_r6_replay_job_gap import last_poll_observation, project_waiting_job
+from github_r6_replay_job_gap import last_poll_observation, project_waiting_job, wire_digest
 from phase_evidence import EvidenceError, digest
 from saas_r6_post_reevaluation_replay import SCOPE_KEYS
 
@@ -74,6 +74,13 @@ class WaitingJobOriginalTests(unittest.TestCase):
         for status in (True, None, "200", 600):
             with self.subTest(status=status), self.assertRaisesRegex(EvidenceError,"STATUS_INVALID"):
                 project_waiting_job(basis,case,job,{**observed,"model_originals":[{"http_status":status}]})
+
+    def test_binary_reply_can_only_use_one_representation_and_the_saved_byte_digest(self):
+        op={"response_text":None,"response_base64":"/wA=","response_sha256":sha256(bytes([255,0])).hexdigest()}
+        self.assertEqual(wire_digest(op,"response"),op["response_sha256"])
+        for field,value in (("response_text","replacement"),("response_base64","not base64"),("response_sha256","e"*64)):
+            with self.subTest(field=field), self.assertRaises(EvidenceError):
+                wire_digest({**op,field:value},"response")
 
     def test_last_poll_has_its_own_named_and_hashed_original(self):
         with TemporaryDirectory() as directory:

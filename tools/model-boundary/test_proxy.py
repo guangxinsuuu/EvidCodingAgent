@@ -1,9 +1,13 @@
 """真实 SQLite/HTTP 的边界与恢复测试；Provider 替身不算真实模型质量证明。"""
+import base64
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import http.client
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -27,9 +31,19 @@ class Provider:
         self.drift = False
         self.wait = None
         self.entered = threading.Event()
+        self.after_outcomes = []
+        self.after_reads = 0
+        self.reply = None
 
     def request(self, method, path, raw=None, **_):
         if method == "GET":
+            if self.calls:
+                self.after_reads += 1
+                if self.after_outcomes:
+                    outcome = self.after_outcomes.pop(0)
+                    if isinstance(outcome, Exception):
+                        raise outcome
+                    return outcome
             return 200, encode({"models":[{"name":"qwen2:7b", "digest": "c"*64 if self.drift else "b"*64}]})
         self.calls += 1
         self.entered.set()
@@ -37,6 +51,8 @@ class Provider:
             self.wait.wait(3)
         if self.fail:
             raise TimeoutError("simulated unknown")
+        if self.reply is not None:
+            return self.reply
         return 200, encode({"model":"qwen2:7b", "id":"native-response", "usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5},
             "choices":[{"finish_reason":"stop", "message":{"content":'{"customer_reply_draft":"Synthetic reply"}'}}]})
 
@@ -71,6 +87,83 @@ class OutletTests(unittest.TestCase):
         self.assertEqual(self.provider.calls, 1)
         self.assertEqual(restored.observation("a"*32)["operation"]["state"], "UNKNOWN")
         self.assertEqual(restored.observation("a"*32)["budget"]["reserved_calls"], 1)
+
+    def test_metadata_retry_preserves_original_failure_and_only_one_real_post(self):
+        self.provider.after_outcomes=[socket.gaierror()]
+        first=self.outlet.invoke("a"*32,BODY)
+        record=self.outlet.observation("a"*32)["operation"]
+        self.assertEqual((record["state"],self.provider.calls,self.provider.after_reads),("COMPLETE",1,2))
+        self.assertEqual([entry["outcome"] for entry in record["post_identity_checks"]],["TRANSIENT_FAILURE","MATCHED"])
+        self.assertEqual(record["post_identity_checks"][0]["error_code"],"gaierror")
+        self.assertLessEqual(record["response_received_at"], record["post_identity_checks"][0]["started_at"])
+        self.assertEqual(self.outlet.invoke("a"*32,BODY),first)
+        self.assertEqual((self.provider.calls,self.provider.after_reads),(1,2))
+
+    def test_identity_drift_and_exhausted_read_budget_preserve_the_http_reply(self):
+        for index, (failures,expected) in enumerate([
+            ([(200,encode({"models":[]}))],["FAILED"]),
+            ([TimeoutError(),socket.gaierror()],["TRANSIENT_FAILURE","TRANSIENT_FAILURE"])]):
+            operation=f"{index:032x}"
+            provider=Provider()
+            provider.after_outcomes=failures
+            outlet=Outlet(CONFIG,self.path,provider=provider)
+            with self.assertRaisesRegex(Denied,"NO_RESEND"):
+                outlet.invoke(operation,BODY)
+            record=outlet.observation(operation)["operation"]
+            self.assertEqual([check["outcome"] for check in record["post_identity_checks"]],expected)
+            self.assertEqual((record["state"],record["upstream_status"],record["model_after"]),("UNKNOWN",200,None))
+            self.assertEqual(digest(record["response_text"].encode()),record["response_sha256"])
+            outlet.recover()
+            with self.assertRaisesRegex(Denied,"NO_RESEND"):
+                outlet.invoke(operation,BODY)
+            self.assertEqual(provider.calls,1)
+
+    def test_process_exit_after_response_before_identity_preserves_original_bytes_and_spend(self):
+        # 在独立 Python 进程直接退出，绕过所有异常处理。父进程重开同一 SQLite，用原 ID 对账。
+        child = """
+import os, sys
+from proxy import Outlet, parse
+from test_proxy import BODY, Provider
+class ExitDuringTags(Provider):
+    def request(self, method, path, raw=None, **kw):
+        if method == 'GET' and self.calls:
+            os._exit(43)
+        return super().request(method,path,raw,**kw)
+Outlet(parse(sys.stdin.buffer.read()),sys.argv[1],provider=ExitDuringTags()).invoke('a'*32,BODY)
+"""
+        process=subprocess.run([sys.executable,"-c",child,str(self.path)],input=encode(CONFIG),
+                               cwd=Path(__file__).resolve().parent,timeout=10)
+        self.assertEqual(process.returncode,43)
+        pending=self.outlet.observation("a"*32)["operation"]
+        self.assertEqual((pending["state"],pending["post_identity_checks"][0]["outcome"]),("DISPATCHED","STARTED"))
+        self.outlet.recover()
+        self.outlet.recover()
+        observed=self.outlet.observation("a"*32)
+        row=observed["operation"]
+        self.assertEqual((row["state"],row["error_code"],row["post_identity_checks"][0]["outcome"]),
+                         ("UNKNOWN","OUTLET_RESTARTED_AFTER_RESPONSE","INTERRUPTED"))
+        self.assertEqual(row["response_sha256"],digest(row["response_text"].encode()))
+        self.assertIsNone(row["model_after"])
+        self.assertEqual(observed["budget"]["reserved_calls"],1)
+        with self.assertRaisesRegex(Denied,"NO_RESEND"):
+            self.outlet.invoke("a"*32,BODY)
+        self.assertEqual((self.provider.calls,self.provider.after_reads),(0,0))
+
+    def test_binary_rejection_replays_exact_bytes_and_unverifiable_legacy_response_is_withheld(self):
+        self.provider.reply=(422,bytes([255,0,32]))
+        original=self.outlet.invoke("a"*32,BODY)
+        row=self.outlet.observation("a"*32)["operation"]
+        self.assertIsNone(row["response_text"])
+        self.assertEqual(base64.b64decode(row["response_base64"],validate=True),original[1])
+        self.assertEqual(self.outlet.invoke("a"*32,BODY),original)
+        self.assertEqual((self.provider.calls,self.provider.after_reads),(1,0))
+        with self.outlet.connect() as conn:
+            conn.execute("""INSERT INTO calls(operation_id,request_sha256,request_text,state,admitted_at,
+                upstream_status,response_text,response_sha256) VALUES(?,?,?,'REJECTED','historical',422,?,?)""",
+                ("b"*32,digest(BODY),BODY.decode(),original[1].decode(errors="replace"),digest(original[1])))
+        with self.assertRaisesRegex(Denied,"STORED_REPLY_UNVERIFIABLE"):
+            self.outlet.invoke("b"*32,BODY)
+        self.assertEqual(self.provider.calls,1)
 
     def test_crash_after_registration_is_unknown_without_new_provider_call(self):
         with self.outlet.connect() as conn:
