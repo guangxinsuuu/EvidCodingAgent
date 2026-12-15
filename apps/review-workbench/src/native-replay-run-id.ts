@@ -1,9 +1,9 @@
 import {evidenceReviewDigest} from "@egap/contracts";
-import {jobGapProfile,replayCaseMatrixProfile,replayCaseProfile} from "@egap/verify-runtime/review-inputs";
+import {jobGapProfile,lookupControlProfile,lookupProfile,replayCaseMatrixProfile,replayCaseProfile} from "@egap/verify-runtime/review-inputs";
 
 /** 同一份原件只有一个首审预算。改变提示协议仍竞争同一把锁和同一账本主键，已登记输入必须完全相同。 */
 export function reviewRunId(profile:string, parent:string, readback:string) {
-  const admissionProfile = profile === replayCaseMatrixProfile ? replayCaseProfile : profile;
+  const admissionProfile = profile === replayCaseMatrixProfile ? replayCaseProfile : profile===lookupControlProfile ? lookupProfile : profile;
   const key = evidenceReviewDigest([admissionProfile,parent,readback]);
   return `${key.slice(0,8)}-${key.slice(8,12)}-5${key.slice(13,16)}-8${key.slice(17,20)}-${key.slice(20,32)}`;
 }

@@ -22,7 +22,7 @@ import { nativeReplayEvidencePrompt } from "./business-packs/saas-native-replay-
 import { caseFollowupPrompt, caseMatrixPrompt, replayCaseFollowup, replayCaseMatrixProfile, replayCaseProfile, replayCasePrompt } from "./business-packs/saas-replay-case-evidence.js";
 import { jobGapProfile, jobGapPrompt } from "./business-packs/saas-replay-job-gap.js";
 import { isJobFollowupKind,lookupComponentKind,nativeJobGapKind } from "@egap/contracts";
-import {lookupIssues,lookupProfile,lookupPrompt,lookupShapeHint} from "./business-packs/saas-lookup-component.js";
+import {componentSystemPrompt,isLookupProfile,lookupControlProfile,lookupIssues,lookupShapeHint} from "./business-packs/saas-lookup-component.js";
 import {jobFollowupProfile,jobFollowupPrompt} from "./business-packs/saas-job-followup.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -180,7 +180,8 @@ export class Runtime {
       model_server_profile_sha256:config.model.serverProfileDigest??null,
       review_prompt_sha256: sha(config.reviewPlanningMode === "DIRECT_DRAFT" ? reviewPrompt : capabilityFirstPrompt), review_action_schema_sha256: digest(reviewDecisionProposalSchema), review_request_schema_sha256: digest(reviewRequestSchema),
       evidence_prompt_sha256: sha(config.nativeReplayEvidenceReview ? replayReviewPrompt(config.plannerPrompt) :
-        config.componentEvidenceReview ? (config.plannerPrompt===lookupProfile ? lookupPrompt+"\n"+lookupShapeHint : componentEvidencePrompt) : evidenceProfilePrompt),
+        config.componentEvidenceReview ? (isLookupProfile(config.plannerPrompt) ?
+          componentSystemPrompt(config.plannerPrompt,componentEvidencePrompt)+"\n"+lookupShapeHint : componentEvidencePrompt) : evidenceProfilePrompt),
       evidence_read_transport: config.nativeReplayEvidenceReview ? (config.plannerPrompt===jobFollowupProfile ? "MCP_JOB_FOLLOWUP" : config.plannerPrompt === jobGapProfile ? "MCP_NATIVE_JOB_GAP" : "MCP_NATIVE_REPLAY_RESULT") :
         config.componentEvidenceReview ? "MCP_COMPONENT_RESULT" : config.evidenceReadPort ? "MCP_ARCHIVE" : "PINNED_MEMORY",
       ...(config.componentEvidenceReview ? {component_evidence_review: config.componentEvidenceReview} : {}),
@@ -521,8 +522,9 @@ export class Runtime {
         (bundle.reviewed_policy.policy_id === jobGapProfile) === (this.config.plannerPrompt === jobGapProfile) &&
         isJobFollowupKind(bundle.materials[0]?.kind)===(this.config.plannerPrompt===jobFollowupProfile) &&
         (bundle.reviewed_policy.policy_id===jobFollowupProfile)===(this.config.plannerPrompt===jobFollowupProfile),"NATIVE_REPLAY_EVIDENCE_SCOPE_DENIED",403);
-      if (!native) requireThat((bundle.materials[0]?.kind===lookupComponentKind)===(this.config.plannerPrompt===lookupProfile) &&
-        (bundle.reviewed_policy.policy_id===lookupProfile)===(this.config.plannerPrompt===lookupProfile),"COMPONENT_EVIDENCE_REVIEW_SCOPE_DENIED",403);
+      if (!native) requireThat((bundle.materials[0]?.kind===lookupComponentKind)===isLookupProfile(this.config.plannerPrompt) &&
+        isLookupProfile(bundle.reviewed_policy.policy_id)===isLookupProfile(this.config.plannerPrompt) &&
+        (!isLookupProfile(this.config.plannerPrompt) || bundle.reviewed_policy.policy_id===this.config.plannerPrompt),"COMPONENT_EVIDENCE_REVIEW_SCOPE_DENIED",403);
       try { await this.config.assertEvidenceDispatchAllowed(id); }
       catch { throw new RuntimeError(native ? "SOURCE_NATIVE_REPLAY_UNAVAILABLE" : "SOURCE_COMPONENT_EVIDENCE_UNAVAILABLE",503); }
       return [];
@@ -882,8 +884,8 @@ export class Runtime {
               isRepairRecheckDiagnostic(recheck.schema_version)?repairRecheckDiagnosticPrompt:repairRecheckPrompt) :
             (row.bundle.task_mode === "EVIDENCE_REVIEW" ? (row.bundle.scope === "LOCAL_NATIVE_REPLAY_OBSERVATION"
               ? replayReviewPrompt(this.config.plannerPrompt) : row.bundle.scope === "LOCAL_COMPONENT_OBSERVATION"
-                ? (this.config.plannerPrompt===lookupProfile?lookupPrompt:componentEvidencePrompt) : evidenceProfilePrompt) + "\n" +
-                  (this.config.plannerPrompt===lookupProfile?lookupShapeHint:evidenceShapeHint(this.config.plannerPrompt===jobFollowupProfile)) :
+                ? componentSystemPrompt(this.config.plannerPrompt,componentEvidencePrompt) : evidenceProfilePrompt) + "\n" +
+                  (isLookupProfile(this.config.plannerPrompt)?lookupShapeHint:evidenceShapeHint(this.config.plannerPrompt===jobFollowupProfile)) :
               row.bundle.schema_version === 2 ? (promptProjection?.text??reviewPrompt) : this.config.plannerPrompt + "\n" + modelShapeHint()) },
           { role: "user", content: JSON.stringify({ context_view: modelView,
             execution_limits: { model_calls_remaining_after_this: s.limits.model_calls - s.model_calls_used,
@@ -1282,7 +1284,7 @@ export class Runtime {
         if (error === "DIRECTION_DIRECT_OBSERVATION_REQUIRED") result.correction = "Use a listed direction_requirement_refs value for the source change. Keep all other obligations open.";
         if (error === "FOCUSED_RULE_READ_REQUIRED") result.correction = "Use the READ window for the rule selected by the current question. The other requirements remain open.";
         if (error==="LOOKUP_ASSESSMENT_MISMATCH" && row.bundle.task_mode==="EVIDENCE_REVIEW" && p.schema_version===2 && p.action_kind==="PROPOSE_EVIDENCE_RESPONSE") {
-          result.issues=lookupIssues(observedComponent(row.bundle,s)!,p.payload.lookup_assessment);
+          result.issues=lookupIssues(observedComponent(row.bundle,s)!,p.payload.lookup_assessment,this.config.plannerPrompt===lookupControlProfile);
           result.correction="Recheck the indicated source cells against the original key rule; preserve the supported fields.";
         }
         if (error === "NATIVE_REPLAY_ASSESSMENT_MISMATCH" && row.bundle.task_mode === "EVIDENCE_REVIEW" && p.schema_version === 2) {

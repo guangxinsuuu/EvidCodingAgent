@@ -3,7 +3,7 @@ import {randomUUID} from "node:crypto";
 import {test} from "node:test";
 import {Ajv2020} from "ajv/dist/2020.js";
 import {parseEvidenceDecisionProposal,type LookupComponentAssessment} from "@egap/contracts";
-import {assessLookup,buildLookupTask,lookupIssues,lookupScope,projectLookup} from "./business-packs/saas-lookup-component.js";
+import {assessLookup,buildLookupTask,lookupControlProfile,lookupIssues,lookupRevisionSchema,lookupScope,projectLookup} from "./business-packs/saas-lookup-component.js";
 import {buildEvidenceResponse,evidenceContext,evidenceModelSchema,evidenceProposalError,expandLookupAnswer,observedComponent} from "./evidence-profile.js";
 import {evidenceFixture,evidenceProposal,evidenceState} from "./evidence-test-fixture.js";
 import {digest,sha,type Json} from "./types.js";
@@ -74,4 +74,24 @@ test("登记拒绝候选替换、未知正文、判词注入及无效数据库�
   for (const mutate of [(v:Json)=>{v.release_authorized=true;},(v:Json)=>{v.component_verdict="PRESERVED";},(v:Json)=>{v.expected_job="J2";}])
     assert.throws(()=>fixture("J2",mutate));
   const {source,input}=fixture();assert.throws(()=>projectLookup({...source,candidate_sha:"c".repeat(40)},input));
+});
+
+test("新对照视图把探针布尔值还原为响应，修正只锁定同一回执下模型自己提交过的正确字段",()=>{
+  const {source,state,receipt}=fixture();
+  const input=buildLookupTask(source,lookupControlProfile),fresh=evidenceContext(input,state);
+  assert.ok(!("observed_component" in fresh));assert.equal(JSON.stringify(fresh).includes("OPERATION_KEY_CONFLICT"),false);
+  state.read_receipts=[receipt];
+  const view=evidenceContext(input,state).observed_component as {observations:Json[];control_expectations:Json};
+  assert.ok(view.observations.every(row=>row.changed_request_actual===view.control_expectations.changed_request_actual));
+  assert.equal(JSON.stringify(view).includes("LATER_REGRESSION"),false);
+  const prior={...trueMismatch,controls:"FAILED",conclusion:"BASELINE_UNSUITABLE"};
+  const item={read_receipt_refs:[receipt.receipt_ref]};
+  state.latest_feedback={error_code:"LOOKUP_ASSESSMENT_MISMATCH",rejected_action:{action_kind:"PROPOSE_EVIDENCE_RESPONSE",payload:{lookup_assessment:prior,items:[item]}}};
+  const schema=new Ajv2020({strict:true}).compile(evidenceModelSchema(input,state));
+  const {schema_version,proposal_id,based_on_decision_revision,candidate_epoch,context_view_ref,...header}=evidenceProposal(input,state);
+  const wire=(assessment:Json)=>({...header,payload:{lookup_assessment:assessment,receipt_ref:receipt.receipt_ref}});
+  assert.equal(schema(wire({...trueMismatch})),true);assert.equal(schema(wire({...trueMismatch,baseline_before:"OTHER"})),false);
+  assert.equal(schema(wire({...trueMismatch,controls:"FAILED",conclusion:"CONTROL_FAILED"})),true);
+  item.read_receipt_refs=["read:other"];
+  const definition={type:"object",properties:{}};assert.equal(lookupRevisionSchema(definition,state.latest_feedback,observedComponent(input,state)!),definition);
 });
