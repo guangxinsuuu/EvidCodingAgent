@@ -10,6 +10,9 @@ from unittest.mock import Mock, patch
 
 import saas_r6_post_reevaluation_replay as trial
 from saas_r6_post_reevaluation_originals import ReplayLedgerReader
+from github_r6_replay_recheck import recheck_run_id, recheck_verdict
+from github_r6_replay_case_readback import case_verdict, job_role
+from github_r6_replay_observation_settlement import observation_receipt
 
 
 SCOPE = {"tenant_id": "t", "customer_id": "customer", "subscription_id": "subscription", "invoice_id": "invoice",
@@ -38,6 +41,52 @@ def observations():
 
 
 class PostReplayTests(unittest.TestCase):
+    def test_each_comparison_retains_its_control_and_job_owner(self):
+        preserved = {"status": "SCOPED_PRESERVED", "before_reevaluation": True}
+        missing = {"status": "INCOMPLETE", "before_reevaluation": None}
+        early_failure = {"status": "INCOMPLETE", "before_reevaluation": False}
+        self.assertEqual(case_verdict(missing, early_failure), "INCONCLUSIVE")
+        self.assertEqual(case_verdict(preserved, early_failure), "COUNTEREXAMPLE")
+        self.assertEqual(case_verdict(preserved, missing), "INCONCLUSIVE")
+        self.assertEqual(case_verdict(preserved, preserved), "PRESERVED")
+        owners = {"linked": ("late_usage", "j2")}
+        self.assertEqual(job_role("linked", owners, "post_claim_usage"), "OTHER_CASE_J2")
+        self.assertEqual(job_role("unseen", owners, "post_claim_usage"), "OTHER_UNATTRIBUTED_JOB")
+
+    def test_long_observation_preserves_ordered_original_refs_and_excludes_writes(self):
+        action = {"operation_key": "late_usage.observe.j1.2", "purpose": "EXECUTE", "pool": "observations", "units": 1,
+                  "target_id": None, "descriptor": {"kind": "OBSERVE_JOB", "effect": "READ"}}
+        original = {"phase_operation_id": "original", "result_digest": "a" * 64, "evidence_refs": ["short"]}
+        self.assertEqual(observation_receipt(action, original), original)
+        original["evidence_refs"] = [str(i) + "x" * 1024 for i in range(40)]
+        compact = observation_receipt(action, original)
+        self.assertLess(len(str(compact)), 32768)
+        self.assertEqual(compact["evidence_count"], 40)
+        self.assertEqual(compact["evidence_index_sha256"], trial.digest(original["evidence_refs"]))
+        original["evidence_refs"].reverse()
+        self.assertNotEqual(compact, observation_receipt(action, original))
+        with self.assertRaisesRegex(Exception, "REPLAY_SETTLEMENT_ONLY_FOR_JOB_OBSERVATION"):
+            observation_receipt({**action, "descriptor": {"kind": "PRODUCT_REQUEST", "effect": "WRITE"}}, original)
+
+    def test_repair_recheck_separates_counterexamples_from_missing_or_noncomparable_observations(self):
+        preserved, broken = "SCOPED_PRESERVED", "SCOPED_COUNTEREXAMPLE"
+        for baseline, candidate, control, verdict in (
+                (preserved, preserved, True, "SCOPED_R6_REPLAY_PRESERVED"),
+                (preserved, broken, True, "SCOPED_R6_REPLAY_RECHECK_REQUIRES_REVIEW"),
+                (preserved, "INCOMPLETE", True, "SCOPED_R6_REPLAY_RECHECK_INCONCLUSIVE"),
+                (broken, preserved, True, "SCOPED_R6_REPLAY_RECHECK_INCONCLUSIVE"),
+                (preserved, broken, False, "SCOPED_R6_REPLAY_RECHECK_INCONCLUSIVE"),
+                (preserved, preserved, None, "SCOPED_R6_REPLAY_RECHECK_INCONCLUSIVE")):
+            with self.subTest(baseline=baseline, candidate=candidate, control=control):
+                comparison = None if control is None else {"before_reevaluation_control_preserved": control}
+                result = recheck_verdict(comparison, {"baseline": {"result": baseline}, "candidate": {"result": candidate}})
+                self.assertEqual(result, verdict)
+
+    def test_recheck_identity_survives_restart_and_changes_with_the_sealed_repair(self):
+        subject = "a" * 64
+        self.assertEqual(recheck_run_id(subject), recheck_run_id(subject))
+        self.assertNotEqual(recheck_run_id(subject), recheck_run_id("b" * 64))
+
     def test_requires_committed_j2_and_exact_original_http_request(self):
         old = observations()
         case = {"label": "late_usage", **SCOPE}
