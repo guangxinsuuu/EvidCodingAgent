@@ -31,6 +31,7 @@ import { parseReviewDecisionProposal, reviewDecisionProposalSchema, reviewReques
 import { Store, type RunRow } from "./store.js";
 import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequirements, modelBodySchema, modelShapeHint } from "./context.js";
 import {verifiedReadReceipt} from "./working-evidence.js";
+import {componentReadRecovery,componentRecoveryBudget,recoverableReadBlock,recoverComponentRead} from "./component-read-recovery.js";
 import {materialReadWindows,readWindowGaps} from "./read-windows.js";
 import {singlePlanningPrerequisite} from "./investigation-reading.js";
 import { boundPlanCloseContextVersion, phaseResultContextVersion, projectBoundPlanCloseContext, projectDecisionPrompt,
@@ -137,6 +138,9 @@ export class Runtime {
       config.evidenceReadPort && config.assertEvidenceDispatchAllowed &&
       /^[a-f0-9-]{36}$/.test(config.nativeReplayEvidenceReview.runId) && /^[a-f0-9]{64}$/.test(config.nativeReplayEvidenceReview.inputSha256),
       "NATIVE_REPLAY_EVIDENCE_REQUIRES_BOUND_READER",400);
+    requireThat(config.componentReadReceiptRecovery===undefined || config.componentReadReceiptRecovery===componentReadRecovery &&
+      config.componentEvidenceReview && isLookupProfile(config.plannerPrompt) && config.evidenceReadPort?.lookupReceipt &&
+      config.assertEvidenceDispatchAllowed,"READ_RECOVERY_REQUIRES_BOUND_COMPONENT_READER",400);
     this.store = new Store(config.databaseUrl);
     const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
       "evidence-profile.js", "review-profile.js", "review-planning.js", "phase-planning.js", "phase-assertions.js", "plan-semantics.js", "capability-selection.js", "source-investigation.js", "read-windows.js", "investigation-reading.js", "phase-result-source.js", "paired-inputs.js", "../../contracts/dist/review-request.js", "../../contracts/dist/review-decision.js", "../../contracts/dist/evidence-review.js", "../../contracts/dist/verify.js"].map(path => [path, sha(readFileSync(new URL(path, import.meta.url), "utf8"))]));
@@ -144,6 +148,8 @@ export class Runtime {
     modules["structure-context.js"]=sha(readFileSync(new URL("structure-context.js",import.meta.url),"utf8"));
     modules["capability-gap.js"]=sha(readFileSync(new URL("capability-gap.js",import.meta.url),"utf8"));
     modules["working-evidence.js"]=sha(readFileSync(new URL("working-evidence.js",import.meta.url),"utf8"));
+    if(config.componentReadReceiptRecovery)
+      modules["component-read-recovery.js"]=sha(readFileSync(new URL("component-read-recovery.js",import.meta.url),"utf8"));
     modules["decision-prompt.js"]=sha(readFileSync(new URL("decision-prompt.js",import.meta.url),"utf8"));
     modules["phase-finding.js"]=sha(readFileSync(new URL("phase-finding.js",import.meta.url),"utf8"));
     if(config.phaseResultClosure==="NATIVE_QUEUE_CAPACITY_PRESERVATION_V1")
@@ -185,6 +191,7 @@ export class Runtime {
       evidence_read_transport: config.nativeReplayEvidenceReview ? (config.plannerPrompt===jobFollowupProfile ? "MCP_JOB_FOLLOWUP" : config.plannerPrompt === jobGapProfile ? "MCP_NATIVE_JOB_GAP" : "MCP_NATIVE_REPLAY_RESULT") :
         config.componentEvidenceReview ? "MCP_COMPONENT_RESULT" : config.evidenceReadPort ? "MCP_ARCHIVE" : "PINNED_MEMORY",
       ...(config.componentEvidenceReview ? {component_evidence_review: config.componentEvidenceReview} : {}),
+      ...(config.componentReadReceiptRecovery ? {component_read_receipt_recovery:config.componentReadReceiptRecovery} : {}),
       ...(config.nativeReplayEvidenceReview ? {native_replay_evidence_review: config.nativeReplayEvidenceReview} : {}),
       evidence_dispatch_fence: Boolean(config.assertEvidenceDispatchAllowed),
       phase_result_source:config.phaseResultSource?.identity ?? null,
@@ -592,7 +599,8 @@ export class Runtime {
           check_repair: { reserved_within_total: state.limits.plan_repairs ?? 0, used: state.review_repair?.attempts_used ?? state.check_repair?.attempts_used ?? 0 },
           profile: bundle.task_mode === "EVIDENCE_REVIEW" ? "EVIDENCE_REVIEW" : "READ_ONLY_DISCOVERY", pools: { CODING: 0, DISCOVERY: state.limits.model_calls - (state.limits.plan_repairs ?? 0) - (state.review_cycle ? 1 : 0),
             REVIEW_CLOSE: { limit: state.review_cycle ? 1 : 0, reserved: state.review_close_calls_reserved ?? 0 },
-            CHECK_REPAIR: state.limits.plan_repairs ?? 0, FINAL: 0, RECONCILIATION: "LOCAL_STATE_ONLY", CLEANUP: "NO_SUT_RESOURCES" } },
+            CHECK_REPAIR: state.limits.plan_repairs ?? 0, FINAL: 0, RECONCILIATION: this.config.componentReadReceiptRecovery ?
+              componentRecoveryBudget(ops.rows) : "LOCAL_STATE_ONLY", CLEANUP: "NO_SUT_RESOURCES" } },
         model_calls: calls.rows.map(call => ({ model_call_id: call.id, status: call.status, basis: call.basis, applied: call.applied,
           transport_observation:call.transport_observation })),
         operations: ops.rows.map(op => ({ operation_id: op.id, status: op.status, action_kind: op.proposal.action_kind, result: op.result })),
@@ -609,6 +617,16 @@ export class Runtime {
   }
   /** Worker 对 UNKNOWN/待入库结果只对账，不触发任何新模型或 MCP 调用。 */
   async reconcileProjection(id: string): Promise<Json> { return this.projection(id, { dispatchReads: false }); }
+
+  /** 仅可信 Worker 在启动恢复时调用。HTTP 状态查询与模型都不能派发回执查询。 */
+  async recoverUnknownComponentRead(id:string):Promise<string> {
+    const binding=this.config.componentEvidenceReview,port=this.config.evidenceReadPort;
+    requireThat(this.config.componentReadReceiptRecovery===componentReadRecovery&&binding?.runId===id&&port?.lookupReceipt,
+      "READ_RECOVERY_NOT_INSTALLED",403);
+    return recoverComponentRead({store:this.store,configDigest:this.configDigest,binding,lookup:port.lookupReceipt.bind(port),
+      authorize:()=>this.evidenceAuthorizationValid(id),
+      feedback:(row,receipt)=>this.feedback(row.bundle,row.state,receipt,true)});
+  }
 
   /** 配对实验 Worker 核对原件，v5 也会核对已接受计划绑定的唯一规则。 */
   async intakePhaseResultOriginals(id:string,executionLease?:string):Promise<Json> {
@@ -1657,7 +1675,7 @@ export class Runtime {
 
   /** 撤销只改变当前 Run，保留所有已预留/已派发操作和实际用量。调用方持有 Run 锁。 */
   private async cancelActiveRun(client: PoolClient, state: RunState, reason: "OPERATOR_CANCELLED" | "REGISTERED_REVIEW_SUPERSEDED"): Promise<void> {
-    if (state.status !== "ACTIVE") return;
+    if (state.status !== "ACTIVE" && !(this.config.componentReadReceiptRecovery && recoverableReadBlock(state))) return;
     state.status = "CANCELLED";
     state.stop_reason = reason;
     state.decision_basis_revision += 1;
@@ -1666,6 +1684,6 @@ export class Runtime {
   }
 }
 
-export type { RuntimeConfig, EvidenceReadPort, Limits, ReleaseBundle } from "./types.js";
+export type { RuntimeConfig, EvidenceReadPort, EvidenceReadWitness, EvidenceReadSelector, Limits, ReleaseBundle } from "./types.js";
 export { digest, validateBundle } from "./types.js";
 export { ProjectReviewAdmission, installedBusinessPack, type RegisteredReviewProject } from "./registered-review.js";

@@ -1,6 +1,8 @@
 import Fastify from "fastify";
 import { createHash, timingSafeEqual } from "node:crypto";
 import type { EvidenceMaterial, EvidenceObjectTarget } from "@egap/contracts";
+import {evidenceReviewDigest} from "@egap/contracts";
+import type {McpReadWitness} from "./mcp-read-journal.js";
 
 const VERSION = "2025-06-18";
 const digest = (v: string): string => createHash("sha256").update(v).digest("hex");
@@ -26,6 +28,8 @@ export interface ArchiveReadResult {
 export interface BoundedReadRegistry {
   list(runId:string):object[]|Promise<object[]>;
   read(input:ArchiveRead):ArchiveReadResult|Promise<ArchiveReadResult>;
+  /** 仅具备独立持久回执的软件安装才声明此端口。模型的可选动作仍是 READ。 */
+  lookupReceipt?(input:ArchiveRead):Promise<McpReadWitness>;
 }
 const readSchema = { type: "object", additionalProperties: false,
   required: ["run_id", "operation_id", "material_ref", "sha256", "start_line", "end_line"], properties: {
@@ -118,12 +122,15 @@ export function createBoundedReadMcpServer(registry:BoundedReadRegistry,token:st
       { name: listTool, description: "列出该 Run 已登记且当前允许读取的材料；不扩展来源范围。", inputSchema: {
         type: "object", additionalProperties: false, required: ["run_id"], properties: { run_id: { type: "string" } } }, annotations: { readOnlyHint: true, openWorldHint: false } },
       { name: readTool, description: "读取已绑定材料的确切行范围，返回字节摘要；不执行实验或授予 PASS。", inputSchema: readSchema, annotations: { readOnlyHint: true, openWorldHint: false } },
+      ...(registry.lookupReceipt?[{name:readTool+".receipt",description:"查询原读取操作是否已封存，返回已登记的摘要。",inputSchema:readSchema,
+        annotations:{readOnlyHint:true,openWorldHint:false}}]:[]),
     ] };
     else if (msg.method === "tools/call") {
       try {
         const args = msg.params?.arguments as Record<string, unknown> | undefined;
         let body: unknown;
         if (msg.params?.name === readTool) body = await registry.read(args as unknown as ArchiveRead);
+        else if(registry.lookupReceipt&&msg.params?.name===readTool+".receipt")body=await registry.lookupReceipt(args as unknown as ArchiveRead);
         else if (msg.params?.name === listTool && args && Object.keys(args).length === 1 && typeof args.run_id === "string") body = { materials: await registry.list(args.run_id) };
         else return error(-32602, "Unknown tool or arguments");
         result = { content: [{ type: "text", text: JSON.stringify(body) }], structuredContent: body, isError: false };
@@ -167,7 +174,7 @@ export class McpArchiveReader {
     if (value.id !== id || value.error || !value.result) throw new Error("MCP_PROTOCOL_FAILED");
     return value.result;
   }
-  async read(input: ArchiveRead): Promise<ArchiveReadResult> {
+  private async initialize():Promise<void> {
     this.ready ??= (async () => {
       const init = await this.call("initialize", { protocolVersion: VERSION, capabilities: {}, clientInfo: { name: "egap-runtime", version: "0.1.0" } });
       if (init.protocolVersion !== VERSION) throw new Error("MCP_VERSION_MISMATCH");
@@ -177,11 +184,28 @@ export class McpArchiveReader {
       if (notified.status !== 202) throw new Error("MCP_INITIALIZATION_FAILED");
     })().catch(e => { this.ready = undefined; throw e; });
     await this.ready;
+  }
+  async read(input: ArchiveRead): Promise<ArchiveReadResult> {
+    await this.initialize();
     const result = await this.call("tools/call", { name: this.readTool, arguments: input });
     if (result.isError || !result.structuredContent) throw new Error("MCP_READ_REJECTED");
     const read = result.structuredContent as ArchiveReadResult;
     if (read.material_ref !== input.material_ref || read.sha256 !== input.sha256 || read.start_line !== input.start_line ||
       read.end_line !== input.end_line || typeof read.content !== "string" || digest(read.content) !== read.segment_sha256) throw new Error("MCP_READ_BINDING_MISMATCH");
     return read;
+  }
+
+  /** Runtime 以原 operation_id 精确对账；此调用没有后备 READ 路径。 */
+  async lookupReceipt(input:ArchiveRead):Promise<McpReadWitness> {
+    await this.initialize();
+    const result=await this.call("tools/call",{name:this.readTool+".receipt",arguments:input});
+    const r=result.structuredContent as McpReadWitness|undefined;
+    if(result.isError||!r||r.protocol!=="MCP_READ_RECEIPT_V1"||r.run_id!==input.run_id||r.operation_id!==input.operation_id||
+      !/^[a-f0-9]{64}$/.test(r.binding_sha256)||r.request_sha256!==evidenceReviewDigest(input)||
+      !["CONFIRMED","NOT_OBSERVED","UNCONFIRMED"].includes(r.state)||
+      !Object.keys(r).every(k=>["protocol","run_id","operation_id","binding_sha256","request_sha256","state","segment_sha256"].includes(k))||
+      (r.state==="CONFIRMED"?!/^[a-f0-9]{64}$/.test(r.segment_sha256??""):Object.hasOwn(r,"segment_sha256")))
+      throw new Error("MCP_RECEIPT_LOOKUP_UNVERIFIED");
+    return r;
   }
 }

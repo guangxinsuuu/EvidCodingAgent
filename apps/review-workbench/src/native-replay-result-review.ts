@@ -1,6 +1,6 @@
 import {reviewRunId,jobGapRunId} from "./native-replay-run-id.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { evidenceReviewDigest, nativeReplayObservationKind, parseNativeReplayEvidenceReviewInput } from "@egap/contracts";
@@ -8,7 +8,8 @@ import { Runtime, type RuntimeConfig } from "@egap/verify-runtime";
 import { jobGapAssessment, jobGapProfile, buildJobFollowupTask,jobFollowupAssessment,jobFollowupProfile,projectJobFollowup, nativeReplayPairIdentity, projectNativeReplayEvidence, projectReplayJobGap, replayCaseFollowup, replayCaseMatrixProfile, replayCaseProfile, replayCaseScope, verifyLocalModelIdentity, type Json } from "@egap/verify-runtime/review-inputs";
 import { createVerifyServer } from "@egap/verify-runtime/server";
 import { assertLocalDatabase } from "./config.js";
-import { createBoundedReadMcpServer, McpArchiveReader, RegisteredArchive } from "./evidence-mcp.js";
+import { createBoundedReadMcpServer, McpArchiveReader, RegisteredArchive,type BoundedReadRegistry } from "./evidence-mcp.js";
+import {McpReadJournal} from "./mcp-read-journal.js";
 import { launchGraph } from "./evidence-worker.js";
 import { PhaseResultLease, phaseLaunchCredential } from "./phase-result-launch-store.js";
 import { readPhasePrivateFile } from "./phase-result-mcp.js";
@@ -28,7 +29,7 @@ type Settings = SharedSettings & ({ schema_version: 1 } | { schema_version: 2 | 
   {schema_version:4; runtime_ledger_dsn_file:string; predecessor_review_run_id:string} |
   ({schema_version:6; runtime_ledger_dsn_file:string} & GapSelector) |
   ({schema_version:7; runtime_ledger_dsn_file:string} & JobFollowupSelector) |
-  ({schema_version:8; runtime_ledger_dsn_file:string} & LookupSelector));
+  ({schema_version:8|9; runtime_ledger_dsn_file:string} & LookupSelector));
 
 function reviewPolicy(version:Settings["schema_version"], sourceVersion:unknown) {
   switch (version) {
@@ -39,7 +40,7 @@ function reviewPolicy(version:Settings["schema_version"], sourceVersion:unknown)
     case 5: return replayCaseMatrixProfile;
     case 6: return jobGapProfile;
     case 7: return jobFollowupProfile;
-    case 8: return lookupProfile;
+    case 8: case 9: return lookupProfile;
   }
 }
 
@@ -84,7 +85,8 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
   const matrix = settings?.schema_version === 5;
   const gap = settings?.schema_version === 6;
   const serviceReview=settings?.schema_version===7;
-  const lookup=settings?.schema_version===8;
+  const recoverReads=settings?.schema_version===9;
+  const lookup=settings?.schema_version===8 || recoverReads;
   const recheck = settings?.schema_version === 3 || followup || matrix || gap || serviceReview || lookup;
   const limits=serviceReview ? {model_calls:4,reads:2,no_progress:2} : singleReadLimits;
   const transport=lookup ? "MCP_COMPONENT_RESULT" : serviceReview ? "MCP_JOB_FOLLOWUP" : gap ? "MCP_NATIVE_JOB_GAP" : "MCP_NATIVE_REPLAY_RESULT";
@@ -131,6 +133,7 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
   let runtime: Runtime | undefined;
   let api: ReturnType<typeof createVerifyServer> | undefined;
   let mcp: ReturnType<typeof createBoundedReadMcpServer> | undefined;
+  let journal:McpReadJournal|undefined;
   try {
     // 只有同一份原件、已关闭的 V1 和已用完的修正机会能产生唯一 V2。刷新配置或重启不会再领额度。
     if (followup) {
@@ -187,7 +190,9 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
           gap ? {diagnostic_original:gapFacts,witness_sha256:result.witness_sha256,verified_model_assessment:response?.job_gap_assessment ?? null} :
           result.scope === replayCaseScope ? {repair_subject_sha256:result.repair_subject_sha256,case_verdicts:result.case_verdicts} :
           recheck ? {repair_recheck:result.repair_recheck} : {}),
-        exact_mcp_read_refs:reads.map(receipt=>receipt.receipt_ref),model_calls:calls.length,known_prompt_tokens:sum("prompt_tokens"),
+        exact_mcp_read_refs:reads.map(receipt=>receipt.receipt_ref),
+        ...(recoverReads?{recovered_mcp_read_refs:reads.filter(r=>r.reconciliation).map(r=>r.receipt_ref)}:{}),
+        model_calls:calls.length,known_prompt_tokens:sum("prompt_tokens"),
         known_output_tokens:sum("output_tokens"),model_decisions:modelDecisions,
         evidence_response_proposed:!!response,
         graph_started:graphStarted,graph_interrupted:graphInterrupted,native_business_executed:false,
@@ -207,13 +212,23 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
     archive.register(id,task.materials);
     const bearer = randomBytes(32).toString("hex");
     // 授权在读取前重验，即使本地快照曾被缓存。模型只选择已登记的精确材料窗口。
-    mcp = createBoundedReadMcpServer({
+    const source:BoundedReadRegistry={
       async list(runId) { await assertCurrent(); return archive.list(runId); },
-      async read(input) { await assertCurrent(); return archive.read(input); },
-    },bearer,lookup ? "component_result" : serviceReview ? "job_followup" : gap ? "native_job_gap" : "native_replay_result");
+      // v9 的持久回执在来源读取前、封存前各自检查授权；旧协议在读取前检查。
+      async read(input) { if(!recoverReads)await assertCurrent(); return archive.read(input); },
+    };
+    if(recoverReads) {
+      // 每个真实试验的 Run 对应一份跨 Worker 重启的 SQLite 回执。启动配置沿用原试验身份和读取额度。
+      const journalDir=join(root,"artifacts/native-replay-read-receipts");
+      await mkdir(journalDir,{mode:0o700,recursive:true});
+      journal=new McpReadJournal(journalDir,id,inputSha256,task.materials,limits.reads,assertCurrent);
+    }
+    mcp = createBoundedReadMcpServer(journal?journal.wrap(source):source,bearer,
+      lookup ? "component_result" : serviceReview ? "job_followup" : gap ? "native_job_gap" : "native_replay_result");
     const origin = await mcp.listen({host:"127.0.0.1",port:0});
     runtime = new Runtime({databaseUrl,model:settings.model,plannerPrompt:profile,
       ...(lookup ? {componentEvidenceReview:{runId:id,inputSha256}} : {nativeReplayEvidenceReview:{runId:id,inputSha256}}),
+      ...(recoverReads ? {componentReadReceiptRecovery:"MCP_READ_RECEIPT_V1" as const} : {}),
       evidenceReadPort:new McpArchiveReader(origin+"/mcp",bearer,comparison.timeoutMs+3_000,lookup ? "component.results.read" : serviceReview ? "native.job.followup.read" : gap ? "native.replay.job_gap.read" : "native.replay.results.read"),
       async assertEvidenceDispatchAllowed(runId) {
         if (runId !== id) throw new Error("NATIVE_REPLAY_EVIDENCE_SCOPE_DENIED");
@@ -224,6 +239,7 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
       ...(gap ? [new URL("native-replay-job-gap-source.js",import.meta.url)] : []),
       ...(serviceReview ? [new URL("native-job-followup-source.js",import.meta.url)] : []),
       ...(lookup ? [new URL("lookup-component-source.js",import.meta.url),join(root,"packages/verify-runtime/dist/business-packs/saas-lookup-component.js")] : []),
+      ...(recoverReads ? [new URL("mcp-read-journal.js",import.meta.url)] : []),
       ...comparison.dependencies,join(root,"tools/platform-boundary/saas_r6_post_reevaluation_originals.py"),
       join(root,"tools/platform-boundary/saas_r6_guarded_replay_readback.py"),
       join(root,"services/verify-agent/src/verify_agent/graph.py"),join(root,"services/verify-agent/src/verify_agent/runtime_port.py")];
@@ -233,18 +249,33 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
       {worker,inputSha256,limits,configuration_sha256:sha(config),runtime_config_digest:runtime.configDigest},true);
     await runtime.store.migrate();
     await runtime.acceptRun(task,credential.identity.token,limits,id);
-    if ((await runtime.reconcileProjection(id)).status !== "ACTIVE") return await snapshot(false,false);
+    let projection=await runtime.reconcileProjection(id);
+    if(recoverReads && projection.status==="BLOCKED") {
+      await runtime.recoverUnknownComponentRead(id);
+      projection=await runtime.reconcileProjection(id);
+    }
+    if (projection.status !== "ACTIVE") return await snapshot(false,false);
     api = createVerifyServer(runtime);
     const address = await api.listen({host:"127.0.0.1",port:0});
     let interrupted = false;
-    try { await launchGraph({runtime_origin:address,run_id:id,token_file:credential.tokenFile,
-      output_file:join(directory,"graph."+randomUUID()+".private.json"),signal}); }
-    catch { interrupted = true; }
-    await runtime.reconcileProjection(id);
+    const runGraph=async()=>{
+      try { await launchGraph({runtime_origin:address,run_id:id,token_file:credential.tokenFile,
+        output_file:join(directory,"graph."+randomUUID()+".private.json"),signal}); }
+      catch { interrupted=true; }
+    };
+    await runGraph();
+    projection=await runtime.reconcileProjection(id);
+    // 来源已确认、HTTP 丢包时可在当前 Worker 内继续。额外这一轮沿用原预算；
+    // 新查询未确认或中断信号已到时，留给重启后的有界对账。
+    if(recoverReads && !signal.aborted && projection.status==="BLOCKED" &&
+        await runtime.recoverUnknownComponentRead(id)==="CONFIRMED") {
+      await runGraph();
+      await runtime.reconcileProjection(id);
+    }
     return await snapshot(true,interrupted);
   } finally {
     try { await api?.close(); } finally { try { await mcp?.close(); } finally {
-      try { await runtime?.close(); } finally { await lease.close(); }
+      try { journal?.close(); } finally { try { await runtime?.close(); } finally { await lease.close(); } }
     } }
   }
 }

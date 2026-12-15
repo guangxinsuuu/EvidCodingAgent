@@ -38,9 +38,18 @@ export interface ReleaseBundle {
 }
 export type RuntimeBundle = ReleaseBundle | ReviewableEvidenceInput;
 export type RuntimeProposal = DecisionProposal | EvidenceDecisionProposal | ReviewDecisionProposal;
+export interface EvidenceReadSelector {
+  run_id:string;operation_id:string;material_ref:string;sha256:string;start_line:number;end_line:number;
+}
+/** 来源的落盘回执只传关联身份和摘要。缺行与未完成的行都不能证明已成功读取。 */
+export interface EvidenceReadWitness {
+  protocol:"MCP_READ_RECEIPT_V1";run_id:string;operation_id:string;binding_sha256:string;request_sha256:string;
+  state:"CONFIRMED"|"UNCONFIRMED"|"NOT_OBSERVED";segment_sha256?:string;
+}
 /** 仅冻结档案的有界读接口；MCP adapter 不获得数据库事务或写入工作台的权限。 */
 export interface EvidenceReadPort {
-  read(request: { run_id: string; operation_id: string; material_ref: string; sha256: string; start_line: number; end_line: number }): Promise<{ material_ref: string; sha256: string; start_line: number; end_line: number; content: string; segment_sha256: string }>;
+  read(request:EvidenceReadSelector): Promise<{ material_ref: string; sha256: string; start_line: number; end_line: number; content: string; segment_sha256: string }>;
+  lookupReceipt?(request:EvidenceReadSelector):Promise<EvidenceReadWitness>;
 }
 export interface RuntimeConfig {
   databaseUrl: string;
@@ -49,6 +58,8 @@ export interface RuntimeConfig {
     serverProfileDigest?:string };
   plannerPrompt: string;
   evidenceReadPort?: EvidenceReadPort;
+  /** 仅有来源端持久回执的可信组件 Worker 可启用。重用原 Run 的预算、材料和候选绑定。 */
+  componentReadReceiptRecovery?:"MCP_READ_RECEIPT_V1";
   /** 组件续查的可信 Worker 绑定唯一 Run 和原件任务。HTTP/模型无法从历史审查切换到该范围。 */
   componentEvidenceReview?: { runId: string; inputSha256: string };
   /** 相同的独立读取边界，绑定原生重放对照的专用 MCP 来源。 */
