@@ -277,13 +277,15 @@ async function renderRoute() {
       if (version !== state.routeVersion) return;
       if (parts[1]) renderPhasePlanReview(main, data); else renderPhasePlanList(main, data.items);
     } else if (kind === 'native-replay') {
-      const investigation = parts.length === 4 && parts[2] === 'investigations' && parts[3];
+      const serviceFollowup=parts.length===5 && parts[4]==='followup' && parts[2]==='investigations' && !!parts[3];
+      const investigation = (parts.length === 4 || serviceFollowup) && parts[2] === 'investigations' && parts[3];
       if (parts.length > 2 && !investigation) { replaceContent(main, notice('无法识别此调查链接。', 'warn')); return; }
       const parentRoute = parts[1] ? `/native-replay-reviews/${encodeURIComponent(parts[1])}` : '/native-replay-reviews';
-      const route = investigation ? parentRoute + '/investigations/' + encodeURIComponent(investigation) : parentRoute;
+      const route = investigation ? parentRoute + '/investigations/' + encodeURIComponent(investigation)+(serviceFollowup?'/followup':'') : parentRoute;
       const data = await api(route, parts[1] ? { timeoutMs: 44000 } : undefined);
       if (version !== state.routeVersion) return;
-      if (investigation) renderJobGapReview(main, data, parts[1]);
+      if (serviceFollowup) renderJobServiceFollowup(main,data,parts[1],investigation);
+      else if (investigation) renderJobGapReview(main, data, parts[1]);
       else if (parts[1]) renderNativeReplayReview(main, data); else renderNativeReplayList(main, data.items);
     } else if (kind === 'wording' && state.session.wording_reviews_enabled) {
       const route = parts[1] ? `/wording-reviews/${encodeURIComponent(parts[1])}` : '/wording-reviews';
@@ -501,6 +503,34 @@ function renderJobGapReview(main, view, parent) {
       ['模型调用',String(graph.model_calls)],['MCP 读取',graph.mcp_read_ref?el('code',{},graph.mcp_read_ref):'尚无完整回执'],
       ...(graph.assessment?Object.entries(graph.assessment).map(([k,v])=>[fields[k],value(v)]):[]),
       ...graph.disagreements.map(row=>[fields[row.field],'原件支持「'+value(row.observed)+'」，模型提议「'+value(row.proposed)+'」']),
+      ['QA','未裁决']])),
+    ...(view.service_followup_available?[panel('后续观察','',[
+      el('a',{href:'#/native-replay/'+parent+'/investigations/'+view.run_id+'/followup'},'查看客服与 Gateway 的后续记录')])]:[]));
+}
+/** 两个来源保留各自的时点，分别展示 MCP 引用；模型尚未提交或未被接受时仍可看见原件。 */
+function renderJobServiceFollowup(main,view,parent,child) {
+  const graph=view.graph, names={support_progress:'客服进度',gateway_outcome:'Gateway 结果',draft_visibility:'两侧草稿',next_step:'后续调查'};
+  const labels={AWAITING_RECONCILIATION:'等待原操作对账',IN_PROGRESS:'处理中',FAILED:'已失败',DONE:'已完成',COMPLETE:'已完成',
+    UNCONFIRMED:'未确认',UNOBSERVED:'未观察到',NEITHER:'两侧均未见草稿',BOTH:'两侧均有草稿',SUPPORT_ONLY:'仅客服可见',
+    GATEWAY_ONLY:'仅 Gateway 可见',UNDETERMINED:'无法判断',TRACE_ORIGINAL_RECONCILIATION:'查询原操作对账',
+    INSPECT_DELIVERY:'核对交付记录',INSPECT_RECORDED_FAILURE:'调查已确认失败',OBTAIN_MISSING_OBSERVATION:'补充来源观察'};
+  const show=v=>labels[v]??v;
+  const sourcePanel=(title,side)=>{
+    const s=view[side],present=s.presence==='FOUND';
+    const rows=[['数据库观察时间',s.observed_at??'缺观察'],['限定查询',present?'找到原记录':s.presence==='NOT_VISIBLE_IN_SCOPE'?'该时点未见原记录':'未取得观察回执']];
+    if (present) rows.push(['原生状态',s.state],['保存草稿',s.has_draft?'有':'未见'],
+      ...(side==='support'?[['派发记录',s.outbox],['当前尝试',s.attempt_state??'未见'],['等待原操作对账',s.awaits_reconciliation?'是':'否']]:
+      [['Gateway 回执',s.has_gateway_receipt?'有':'未见']]));
+    rows.push(['MCP 回执',graph.mcp_read_refs[side]?el('code',{},graph.mcp_read_refs[side]):'尚未读取']);
+    return panel(title,'',factList(rows));
+  };
+  main.replaceChildren(pageHeading('','原工单后续对账','',el('a',{href:'#/native-replay/'+parent+'/investigations/'+child},'返回首个 Job 等待调查')),
+    panel('调查范围','',factList([['探针发起方',view.origin==='ACCEPTED_AGENT_REQUEST'?'已接收的 Agent 请求':'工程调查'],
+      ['被观察版本',el('code',{},view.version_sha)],['历史观察时间',view.original_observed_at],['原业务对照',view.historical_pair_verdict]])),
+    sourcePanel('客服库','support'),sourcePanel('Gateway 库','gateway'),panel('Verify Agent 复核','',factList([
+      ['调查状态',({PROPOSED:'已提交证据响应',STOPPED:'已停止，尚无有效响应',PENDING:'等待调查结算'})[graph.status]],['模型调用',String(graph.model_calls)],
+      ...(graph.assessment?Object.entries(graph.assessment).map(([key,value])=>[names[key],show(value)]):[]),
+      ...graph.disagreements.map(d=>[names[d.field],'原件支持「'+d.supported.map(show).join('、')+'」，模型提议「'+show(d.proposed)+'」']),
       ['QA','未裁决']])));
 }
 function renderPhasePlanReview(main, view) {

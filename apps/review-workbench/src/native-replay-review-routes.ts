@@ -39,7 +39,22 @@ export function registerNativeReplayReviewRoutes(app: FastifyInstance, sources: 
     if (request.url!==path+"/"+source.run_id+"/investigations/"+child.run_id)
       return reply.code(400).send({error_code:"NATIVE_REPLAY_REVIEW_ARGUMENTS_DENIED"});
     reply.raw.socket?.setTimeout?.(42_000);
-    try {return await child.readCurrent();}
+    try {
+      const current=await child.readCurrent();
+      return source.jobFollowups?.has(child.run_id)?{...current,service_followup_available:true}:current;
+    }
+    catch {return reply.code(503).send({error_code:"NATIVE_REPLAY_REVIEW_UNAVAILABLE"});}
+  });
+  // 固定关系由安装索引选择。URL 不接受单独的 probe、服务名、时间窗或任意数据库标识。
+  app.get<{Params:{run:string;child:string}}>(path+"/:run/investigations/:child/followup",{exposeHeadRoute:false},async(request,reply)=>{
+    const source=sources.get(request.params.run);
+    const followup=source?.jobFollowups?.get(request.params.child);
+    if (!source || !canReadNativeReplayReview(request.reviewActor,source) || !source.jobGaps?.has(request.params.child) || !followup)
+      return reply.code(404).send({error_code:"NATIVE_REPLAY_REVIEW_NOT_FOUND"});
+    if (request.url!==path+"/"+source.run_id+"/investigations/"+request.params.child+"/followup")
+      return reply.code(400).send({error_code:"NATIVE_REPLAY_REVIEW_ARGUMENTS_DENIED"});
+    reply.raw.socket?.setTimeout?.(42_000);
+    try {return await followup.readCurrent();}
     catch {return reply.code(503).send({error_code:"NATIVE_REPLAY_REVIEW_UNAVAILABLE"});}
   });
 }

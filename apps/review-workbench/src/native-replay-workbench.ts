@@ -7,6 +7,7 @@ import { readPhasePrivateFile } from "./phase-result-mcp.js";
 import { PHASE_WORKER_ROOT as root } from "./phase-result-worker.js";
 import { loadNativeReplayComparison } from "./native-replay-comparison-source.js";
 import {loadJobGapReviewSource, type JobGapReviewSource} from "./native-replay-job-gap-review.js";
+import {loadJobFollowupReviewSource,type ServiceReviewSource} from "./native-job-followup-review.js";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const hash = /^[a-f0-9]{64}$/;
@@ -90,6 +91,7 @@ export interface NativeReplayReviewSource extends ReviewIdentity {
   tenant_id: string;
   reviewer_actor_id: string;
   jobGaps?: ReadonlyMap<string, JobGapReviewSource>;
+  jobFollowups?:ReadonlyMap<string,ServiceReviewSource>;
   readCurrent(): Promise<ReturnType<typeof projectNativeReplayReview>>;
 }
 
@@ -105,13 +107,16 @@ export async function loadNativeReplayReviewSource(filename: string) {
   const installedPath = resolve(root, filename);
   const installed = await readPhasePrivateFile(installedPath, 16_384);
   const value: unknown = JSON.parse(installed.toString("utf8"));
-  requireThat(record(value) && (value.schema_version === 3 ? Object.keys(value).length===8 && Array.isArray(value.job_gap_review_files) &&
+  const services=record(value) && value.schema_version===4;
+  requireThat(record(value) && (services || value.schema_version === 3 ? Object.keys(value).length===(services?9:8) && Array.isArray(value.job_gap_review_files) &&
     value.job_gap_review_files.length>=1 && value.job_gap_review_files.length<=4 && value.job_gap_review_files.every(p=>typeof p==="string" && isAbsolute(p)) :
     Object.keys(value).length === 7 && (value.schema_version === 1 || value.schema_version === 2)) &&
     matches(value.run_id, uuid) && matches(value.readback_sha256, hash) && matches(value.tenant_id, person) &&
     matches(value.reviewer_actor_id, person) && typeof value.comparison_config_file === "string" &&
     isAbsolute(value.comparison_config_file) && typeof value.review_reader_dsn_file === "string" &&
     isAbsolute(value.review_reader_dsn_file), "NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
+  if (services) requireThat(Array.isArray(value.job_followup_files) && value.job_followup_files.length>=1 && value.job_followup_files.length<=4 &&
+    value.job_followup_files.every(p=>typeof p==="string" && isAbsolute(p)),"NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
   const identity = { run_id: value.run_id, readback_sha256: value.readback_sha256 };
   const comparisonPath = value.comparison_config_file, readerPath = value.review_reader_dsn_file;
   const comparison = await loadNativeReplayComparison(comparisonPath, identity.readback_sha256);
@@ -120,12 +125,20 @@ export async function loadNativeReplayReviewSource(filename: string) {
   assertLocalDatabase(databaseUrl);
   const installedFiles = [[installedPath, installed], [readerPath, reader]] as const;
   const jobGaps = new Map<string, JobGapReviewSource>();
+  const jobFollowups=new Map<string,ServiceReviewSource>();
   for (const file of (value.job_gap_review_files ?? []) as string[]) {
     const child=await loadJobGapReviewSource(file,{tenant_id:value.tenant_id,reviewer_actor_id:value.reviewer_actor_id,
       comparison_config_file:comparisonPath,readback_sha256:identity.readback_sha256});
     requireThat(!jobGaps.has(child.run_id) && ![...jobGaps.values()].some(c=>c.side===child.side && c.case_label===child.case_label),
       "NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
     jobGaps.set(child.run_id,child);
+  }
+  for (const file of (value.job_followup_files??[]) as string[]) {
+    const followup=await loadJobFollowupReviewSource(file,{tenant_id:value.tenant_id,reviewer_actor_id:value.reviewer_actor_id,
+      comparison_config_file:comparisonPath,readback_sha256:identity.readback_sha256});
+    requireThat((value.job_gap_review_files as string[]).includes(followup.parent_file) && jobGaps.has(followup.diagnostic_run_id) &&
+      !jobFollowups.has(followup.diagnostic_run_id),"JOB_FOLLOWUP_QA_PARENT_CHANGED");
+    jobFollowups.set(followup.diagnostic_run_id,followup);
   }
   const assertInstalled = async () => {
     for (const [path, bytes] of installedFiles)
@@ -150,6 +163,12 @@ export async function loadNativeReplayReviewSource(filename: string) {
       "NATIVE_REVIEW_GAP_BINDING_CHANGED");
     await assertInstalled(); return result;
   }});
-  return { ...identity, tenant_id: value.tenant_id, reviewer_actor_id: value.reviewer_actor_id, jobGaps,
+  for (const [id,child] of jobFollowups) jobFollowups.set(id,{...child,async readCurrent(){
+    await assertInstalled();
+    const current=await child.readCurrent();
+    await assertInstalled();
+    return current;
+  }});
+  return { ...identity, tenant_id: value.tenant_id, reviewer_actor_id: value.reviewer_actor_id, jobGaps,jobFollowups,
     async readCurrent() { return (await readForHandoff()).review; }, readForHandoff };
 }
