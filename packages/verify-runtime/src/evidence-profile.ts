@@ -188,7 +188,9 @@ function evidenceActionSpace(bundle: ReviewableEvidenceInput, state: RunState) {
     i.allowed_dispositions=[(observed[service] as Json).presence==="NO_OBSERVATION"?"PARTIAL":"PROVIDED"];
   }
   const forecast=bundle.scope==="LOCAL_PLAN_FORECAST_REVIEW";
-  const canPropose=items.every(i=>i.ready) && (forecast?Boolean(readForecast(bundle,state)):bundle.scope === "LOCAL_ARCHIVED_EVIDENCE" || observed !== undefined);
+  const comparison=forecast?readForecast(bundle,state):undefined;
+  const canPropose=items.every(i=>i.ready) && (forecast?!!comparison&&
+    (bundle.reviewed_policy.policy_id!==forecastCatalogProfile||forecastActionCatalog(comparison).length>0):bundle.scope === "LOCAL_ARCHIVED_EVIDENCE" || observed !== undefined);
   const allowed_actions=[...(windows.length?["READ"]:[]),"CLARIFY",...(canPropose?[forecast?"PROPOSE_FOLLOWUP":"PROPOSE_EVIDENCE_RESPONSE"]:[]),"STOP"];
   return {items,materials,windows,canPropose,allowed_actions,observed};
 }

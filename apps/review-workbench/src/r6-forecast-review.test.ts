@@ -2,8 +2,9 @@ import assert from "node:assert/strict";
 import {randomUUID} from "node:crypto";
 import {test} from "node:test";
 import type {ForecastFollowup,ForecastReviewInput} from "@egap/contracts";
-import {assessForecastFollowup,buildForecastTask,digest,type RunState,type Json} from "@egap/verify-runtime/review-inputs";
+import {assessForecastFollowup,buildForecastTask,digest,forecastCatalogProfile,forecastProfile,type RunState,type Json} from "@egap/verify-runtime/review-inputs";
 import {compareR6Forecast} from "./r6-forecast-review.js";
+import {reviewRunId} from "./native-replay-run-id.js";
 
 import {forecastFixture as given} from "./r6-forecast-test-fixture.js";
 
@@ -46,6 +47,14 @@ function taskForComparison(unmatched:boolean) {
   const report=compareR6Forecast(review,source,installation);
   return {report,task:buildForecastTask(report)};
 }
+
+test("协议升级沿用原实验预算身份；原件与判词保持一致，变更提示的任务摘要独立",()=>{
+  const {report,task}=taskForComparison(false),updated=buildForecastTask(report,forecastCatalogProfile);
+  assert.deepEqual(task.materials,updated.materials);assert.notEqual(digest(task),digest(updated));
+  assert.equal(reviewRunId(forecastCatalogProfile,updated.historical_run_id,updated.source_bundle_sha256),
+    reviewRunId(forecastProfile,task.historical_run_id,task.source_bundle_sha256));
+  assert.throws(()=>buildForecastTask(report,"UNKNOWN_POLICY"),/FORECAST_REVIEW_SCOPE_DENIED/);
+});
 
 test("下一项调查只引用本轮完整读取的对应工况及阶段，保留其他可选调查",()=>{
   const {task,report}=taskForComparison(false),state=forecastReadState(task),receipt=String(state.read_receipts[0]!.receipt_ref);

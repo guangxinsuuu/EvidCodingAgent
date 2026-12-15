@@ -42,7 +42,7 @@ export async function runForecastFollowup(filename:string,mode:"run"|"status",ab
   const profile=v.schema_version===2?forecastCatalogProfile:forecastProfile;
   const raw=await current(),task=buildForecastTask(raw,profile),inputSha256=digest(task);
   // 提示协议升级不能给相同来源和父调查补发模型预算，旧账本只接受原任务摘要。
-  const id=reviewRunId(forecastProfile,task.historical_run_id,task.source_bundle_sha256);
+  const id=reviewRunId(profile,task.historical_run_id,task.source_bundle_sha256);
   const lease=await PhaseResultLease.acquire(databaseUrl,id),signal=AbortSignal.any([abort,lease.signal]);
   const authorize=async()=>{signal.throwIfAborted();await lease.assertHeld();await current();signal.throwIfAborted();};
   let journal:McpReadJournal|undefined,mcp:ReturnType<typeof createBoundedReadMcpServer>|undefined;
