@@ -31,4 +31,5 @@ export {repairRecheckReadStatus,validateRepairRecheckSource,repairRecheckDiagnos
   type RepairRecheckSourceBinding,type RepairRecheckSourcePort} from "./repair-recheck-source.js";
 export {buildRetainedPhasePlanReview,buildPhasePlanForQAReview,type PhaseReviewSnapshot} from "./phase-handoff.js";
 export { buildGitHubPhasePlanPreview, readPhasePreviewSnapshot } from "./phase-plan-preview.js";
+export {buildPostReplayPlanReview} from "./post-replay-plan-handoff.js";
 export { materialReadWindows, readWindowGaps } from "./read-windows.js";
