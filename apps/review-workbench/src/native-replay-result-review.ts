@@ -16,6 +16,8 @@ import { PHASE_WORKER_ROOT as root } from "./phase-result-worker.js";
 import { loadNativeReplayComparison } from "./native-replay-comparison-source.js";
 import { buildJobGapTask, loadNativeJobGapSource, type GapSelector } from "./native-replay-job-gap-source.js";
 import { loadJobFollowupSource,type JobFollowupSelector } from "./native-job-followup-source.js";
+import {loadLookupComponentSource,type LookupSelector} from "./lookup-component-source.js";
+import {assessLookup,buildLookupTask,lookupProfile,projectLookup} from "@egap/verify-runtime/review-inputs";
 
 const sha = (value: Buffer | string) => createHash("sha256").update(value).digest("hex");
 const hash = /^[a-f0-9]{64}$/;
@@ -25,7 +27,8 @@ type SharedSettings = { comparison_config_file: string; expected_readback_sha256
 type Settings = SharedSettings & ({ schema_version: 1 } | { schema_version: 2 | 3 | 5; runtime_ledger_dsn_file: string } |
   {schema_version:4; runtime_ledger_dsn_file:string; predecessor_review_run_id:string} |
   ({schema_version:6; runtime_ledger_dsn_file:string} & GapSelector) |
-  ({schema_version:7; runtime_ledger_dsn_file:string} & JobFollowupSelector));
+  ({schema_version:7; runtime_ledger_dsn_file:string} & JobFollowupSelector) |
+  ({schema_version:8; runtime_ledger_dsn_file:string} & LookupSelector));
 
 function reviewPolicy(version:Settings["schema_version"], sourceVersion:unknown) {
   switch (version) {
@@ -36,6 +39,7 @@ function reviewPolicy(version:Settings["schema_version"], sourceVersion:unknown)
     case 5: return replayCaseMatrixProfile;
     case 6: return jobGapProfile;
     case 7: return jobFollowupProfile;
+    case 8: return lookupProfile;
   }
 }
 
@@ -80,15 +84,17 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
   const matrix = settings?.schema_version === 5;
   const gap = settings?.schema_version === 6;
   const serviceReview=settings?.schema_version===7;
-  const recheck = settings?.schema_version === 3 || followup || matrix || gap || serviceReview;
+  const lookup=settings?.schema_version===8;
+  const recheck = settings?.schema_version === 3 || followup || matrix || gap || serviceReview || lookup;
   const limits=serviceReview ? {model_calls:4,reads:2,no_progress:2} : singleReadLimits;
-  const transport=serviceReview ? "MCP_JOB_FOLLOWUP" : gap ? "MCP_NATIVE_JOB_GAP" : "MCP_NATIVE_REPLAY_RESULT";
-  if ((!github && !recheck && settings?.schema_version !== 1) || Object.keys(settings).length !== (gap || serviceReview ? 8 : followup ? 6 : github || recheck ? 5 : 4) ||
+  const transport=lookup ? "MCP_COMPONENT_RESULT" : serviceReview ? "MCP_JOB_FOLLOWUP" : gap ? "MCP_NATIVE_JOB_GAP" : "MCP_NATIVE_REPLAY_RESULT";
+  if ((!github && !recheck && settings?.schema_version !== 1) || Object.keys(settings).length !== (gap || serviceReview || lookup ? 8 : followup ? 6 : github || recheck ? 5 : 4) ||
       typeof settings.comparison_config_file !== "string" || !isAbsolute(settings.comparison_config_file) ||
       typeof settings.expected_readback_sha256 !== "string" || !hash.test(settings.expected_readback_sha256) || !settings.model)
     throw new Error("NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
 
-  const comparison = serviceReview ? await loadJobFollowupSource(settings.comparison_config_file,settings.expected_readback_sha256,settings) :
+  const comparison = lookup ? await loadLookupComponentSource(settings.comparison_config_file,settings.expected_readback_sha256,settings) :
+    serviceReview ? await loadJobFollowupSource(settings.comparison_config_file,settings.expected_readback_sha256,settings) :
     gap ? await loadNativeJobGapSource(settings.comparison_config_file,settings.expected_readback_sha256,settings) :
     await loadNativeReplayComparison(settings.comparison_config_file, settings.expected_readback_sha256);
   const databaseFile = settings.schema_version === 1 ? comparison.settings.ledger_dsn_file : settings.runtime_ledger_dsn_file;
@@ -113,10 +119,11 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
   };
 
   const result = await readOriginal(abort);
-  const task = serviceReview ? buildJobFollowupTask(result) : gap ? buildJobGapTask(result) : buildNativeReplayTask(result,String(comparison.plan.bundle_digest),profile);
+  const task = lookup ? buildLookupTask(result) : serviceReview ? buildJobFollowupTask(result) : gap ? buildJobGapTask(result) : buildNativeReplayTask(result,String(comparison.plan.bundle_digest),profile);
   const inputSha256 = evidenceReviewDigest(task);
   // 调查身份由父原件、工况、版本侧确定。替换报告摘要、配置文件或模型均不能再领一次这项调查的预算。
-  const id = serviceReview ? reviewRunId(jobFollowupProfile,task.historical_run_id,String(result.probe_id)) :
+  const id = lookup ? reviewRunId(lookupProfile,task.historical_run_id,String(result.trial_id)) :
+    serviceReview ? reviewRunId(jobFollowupProfile,task.historical_run_id,String(result.probe_id)) :
     gap ? jobGapRunId(task.historical_run_id,settings.expected_readback_sha256,settings.side,settings.case_label) :
     reviewRunId(profile,task.historical_run_id,settings.expected_readback_sha256);
   const lease = await PhaseResultLease.acquire(databaseUrl,id);
@@ -157,8 +164,11 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
         task.materials.some(material=>receipt.material_ref === material.material_ref && receipt.fragment_sha256 === material.sha256 &&
           receipt.source_sha256 === material.sha256 && receipt.content === material.content));
       const response = operations.find(op=>op.status==="COMPLETED" && op.action_kind==="PROPOSE_EVIDENCE_RESPONSE");
-      const gapFacts = gap ? projectReplayJobGap(result,task) : undefined;
-      const serviceFacts=serviceReview ? projectJobFollowup(result,task) : undefined;
+      const lookupFacts=lookup?projectLookup(result,task):undefined;
+      if (lookupFacts && response && (reads.length!==1 || evidenceReviewDigest(assessLookup(lookupFacts))!==evidenceReviewDigest(response.lookup_assessment)))
+        throw new Error("LOOKUP_COMPONENT_RESPONSE_CHANGED");
+      const gapFacts = gap && task.scope==="LOCAL_NATIVE_REPLAY_OBSERVATION" ? projectReplayJobGap(result,task) : undefined;
+      const serviceFacts=serviceReview && task.scope==="LOCAL_NATIVE_REPLAY_OBSERVATION" ? projectJobFollowup(result,task) : undefined;
       if (serviceFacts && response) {
         const expected=jobFollowupAssessment(serviceFacts), assessment=response.job_followup_assessment;
         if (new Set(reads.map(r=>r.material_ref)).size!==2 || !assessment || Object.keys(assessment).length!==4 ||
@@ -171,7 +181,8 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
       return {status:"NATIVE_REPLAY_RESULT_REVIEW_SNAPSHOT",run_id:id,parent_run_id:task.historical_run_id,candidate_sha:task.candidate_sha,
         readback_sha256:settings.expected_readback_sha256,run_status:row.state.status,stop_reason:row.state.stop_reason,event_seq:row.state.event_seq,
         ...(followup ? {predecessor_review_run_id:settings.predecessor_review_run_id,predecessor_model_calls:limits.model_calls} : {}),
-        ...(serviceReview ? {service_observations:serviceFacts,probe_id:result.probe_id,probe_readback_sha256:result.readback_sha256,
+        ...(lookup ? {trial_id:result.trial_id,original_result_sha256:result.original_result_sha256,lookup_readback_sha256:result.readback_sha256,
+          verified_model_assessment:response?.lookup_assessment??null} : serviceReview ? {service_observations:serviceFacts,probe_id:result.probe_id,probe_readback_sha256:result.readback_sha256,
           verified_model_assessment:response?.job_followup_assessment??null} :
           gap ? {diagnostic_original:gapFacts,witness_sha256:result.witness_sha256,verified_model_assessment:response?.job_gap_assessment ?? null} :
           result.scope === replayCaseScope ? {repair_subject_sha256:result.repair_subject_sha256,case_verdicts:result.case_verdicts} :
@@ -199,11 +210,11 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
     mcp = createBoundedReadMcpServer({
       async list(runId) { await assertCurrent(); return archive.list(runId); },
       async read(input) { await assertCurrent(); return archive.read(input); },
-    },bearer,serviceReview ? "job_followup" : gap ? "native_job_gap" : "native_replay_result");
+    },bearer,lookup ? "component_result" : serviceReview ? "job_followup" : gap ? "native_job_gap" : "native_replay_result");
     const origin = await mcp.listen({host:"127.0.0.1",port:0});
     runtime = new Runtime({databaseUrl,model:settings.model,plannerPrompt:profile,
-      nativeReplayEvidenceReview:{runId:id,inputSha256},
-      evidenceReadPort:new McpArchiveReader(origin+"/mcp",bearer,comparison.timeoutMs+3_000,serviceReview ? "native.job.followup.read" : gap ? "native.replay.job_gap.read" : "native.replay.results.read"),
+      ...(lookup ? {componentEvidenceReview:{runId:id,inputSha256}} : {nativeReplayEvidenceReview:{runId:id,inputSha256}}),
+      evidenceReadPort:new McpArchiveReader(origin+"/mcp",bearer,comparison.timeoutMs+3_000,lookup ? "component.results.read" : serviceReview ? "native.job.followup.read" : gap ? "native.replay.job_gap.read" : "native.replay.results.read"),
       async assertEvidenceDispatchAllowed(runId) {
         if (runId !== id) throw new Error("NATIVE_REPLAY_EVIDENCE_SCOPE_DENIED");
         await assertCurrent();
@@ -212,6 +223,7 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
       new URL("phase-result-launch-store.js",import.meta.url),new URL("native-replay-comparison-source.js",import.meta.url),new URL("native-replay-run-id.js",import.meta.url),
       ...(gap ? [new URL("native-replay-job-gap-source.js",import.meta.url)] : []),
       ...(serviceReview ? [new URL("native-job-followup-source.js",import.meta.url)] : []),
+      ...(lookup ? [new URL("lookup-component-source.js",import.meta.url),join(root,"packages/verify-runtime/dist/business-packs/saas-lookup-component.js")] : []),
       ...comparison.dependencies,join(root,"tools/platform-boundary/saas_r6_post_reevaluation_originals.py"),
       join(root,"tools/platform-boundary/saas_r6_guarded_replay_readback.py"),
       join(root,"services/verify-agent/src/verify_agent/graph.py"),join(root,"services/verify-agent/src/verify_agent/runtime_port.py")];

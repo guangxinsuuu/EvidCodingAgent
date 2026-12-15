@@ -40,6 +40,14 @@ export type ComponentEvidenceReviewInput = EvidenceReviewTask<ComponentEvidenceT
 export type NativeReplayEvidenceReviewInput = EvidenceReviewTask<ComponentEvidenceTarget, "LOCAL_NATIVE_REPLAY_OBSERVATION">;
 export type ReviewableEvidenceInput = EvidenceReviewInput | ComponentEvidenceReviewInput | NativeReplayEvidenceReviewInput;
 export const componentObservationKind = "COMPONENT_EXPERIMENT_OBSERVATIONS";
+export const lookupComponentKind = "ORIGINAL_KEY_COMPONENT_OBSERVATIONS";
+type LookupJob = "J1" | "J2" | "OTHER" | "NO_ROW" | "UNOBSERVED";
+/** 只有已核对的组件观察才能支持同一工单的原键判断。UNKNOWN 与确实查无该键分别编码。 */
+export interface LookupComponentAssessment {
+  baseline_before:LookupJob; baseline_after:LookupJob; candidate_before:LookupJob; candidate_after:LookupJob;
+  stored_after:LookupJob; controls:"HELD"|"FAILED"|"UNOBSERVED";
+  conclusion:"LATER_REGRESSION"|"INITIAL_REGRESSION"|"PRESERVED_IN_COMPONENT"|"BASELINE_UNSUITABLE"|"CONTROL_FAILED"|"INCONCLUSIVE";
+}
 export const nativeReplayObservationKind = "NATIVE_REPLAY_TIMING_COMPARISON";
 export const nativeJobGapKind = "NATIVE_REPLAY_JOB_GAP_OBSERVATION";
 /** 两个服务独立取时、分别签收。材料类型与数据库固定对应，不能拿一边的读取替代另一边。 */
@@ -104,7 +112,7 @@ export type EvidenceDecisionProposal = EvidenceDecisionBasis & (
   | { action_kind: "CLARIFY"; payload: { question: string } }
   | { action_kind: "PROPOSE_EVIDENCE_RESPONSE"; payload: { items: EvidenceResponseItem[]; summary: string;
       native_replay_assessment?: NativeReplayAssessment; replay_case_assessment?: ReplayCaseAssessment; replay_job_gap_assessment?: ReplayJobGapAssessment;
-      job_followup_assessment?: JobFollowupAssessment } }
+      job_followup_assessment?: JobFollowupAssessment; lookup_assessment?:LookupComponentAssessment } }
   | { action_kind: "STOP"; payload: { reason: string } }
 );
 
@@ -125,7 +133,7 @@ const componentTarget = { tenant_id: text(), historical_run_id: text(), experime
   accepted_binding_sha256: hash, subject_sha256: hash, evidence_sha256: hash };
 function inputSchema(scope: ReviewableEvidenceInput["scope"], target: Record<string, unknown>) {
   const exactExperiment = scope !== "LOCAL_ARCHIVED_EVIDENCE";
-  const kind = !exactExperiment ? text() : scope === "LOCAL_COMPONENT_OBSERVATION" ? {const:componentObservationKind} :
+  const kind = !exactExperiment ? text() : scope === "LOCAL_COMPONENT_OBSERVATION" ? {enum:[componentObservationKind,lookupComponentKind]} :
     {enum:[nativeReplayObservationKind,nativeJobGapKind,...Object.values(jobFollowupKinds)]};
   const maxNative = scope === "LOCAL_NATIVE_REPLAY_OBSERVATION" ? 2 : 1;
   const schema = object({ schema_version: { const: 2 }, task_mode: { const: "EVIDENCE_REVIEW" }, scope: { const: scope },

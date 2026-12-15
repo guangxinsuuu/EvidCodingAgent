@@ -2,6 +2,17 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:egap:verify-agent:evidence-decision-proposal:2",
   "$defs": {
+    "lookupJob": {"enum":["J1","J2","OTHER","NO_ROW","UNOBSERVED"]},
+    "lookupAssessment": {
+      "type":"object","additionalProperties":false,
+      "properties":{
+        "baseline_before":{"$ref":"#/$defs/lookupJob"},"baseline_after":{"$ref":"#/$defs/lookupJob"},
+        "candidate_before":{"$ref":"#/$defs/lookupJob"},"candidate_after":{"$ref":"#/$defs/lookupJob"},
+        "stored_after":{"$ref":"#/$defs/lookupJob"},"controls":{"enum":["HELD","FAILED","UNOBSERVED"]},
+        "conclusion":{"enum":["LATER_REGRESSION","INITIAL_REGRESSION","PRESERVED_IN_COMPONENT","BASELINE_UNSUITABLE","CONTROL_FAILED","INCONCLUSIVE"]}
+      },
+      "required":["baseline_before","baseline_after","candidate_before","candidate_after","stored_after","controls","conclusion"]
+    },
     "jobFollowupAssessment": {
       "type": "object",
       "additionalProperties": false,
@@ -370,6 +381,7 @@
               "replay_job_gap_assessment": {
                 "$ref": "#/$defs/replayJobGapAssessment"
               },
+              "lookup_assessment": {"$ref":"#/$defs/lookupAssessment"},
               "job_followup_assessment": {
                 "$ref": "#/$defs/jobFollowupAssessment"
               }
