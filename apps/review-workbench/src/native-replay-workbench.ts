@@ -1,7 +1,7 @@
 import { isAbsolute, resolve } from "node:path";
 import pg from "pg";
 import { evidenceReviewDigest, parseNativeReplayEvidenceReviewInput, type EvidenceResponse } from "@egap/contracts";
-import { projectNativeReplayEvidence, type Json } from "@egap/verify-runtime/review-inputs";
+import { confirmedCaseDisagreements, projectNativeReplayEvidence, replayCaseScope, type Json } from "@egap/verify-runtime/review-inputs";
 import { assertLocalDatabase } from "./config.js";
 import { readPhasePrivateFile } from "./phase-result-mcp.js";
 import { PHASE_WORKER_ROOT as root } from "./phase-result-worker.js";
@@ -26,16 +26,37 @@ interface GraphSnapshot { run: StoredReview; responses: StoredResponse[] }
 interface ReviewIdentity { run_id: string; readback_sha256: string }
 
 /** 工作台的只读连接只读取一个已安装 Run。单个 MVCC 截面核对材料、MCP 回执和证据响应。 */
-async function readGraphSnapshot(databaseUrl: string, runId: string): Promise<GraphSnapshot> {
+async function readGraphSnapshot(databaseUrl: string, runId: string, isolated: boolean): Promise<GraphSnapshot> {
+  requireThat(uuid.test(runId), "NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
+  // 新安装只获准读指定 Run 的两个视图。唯一的 SQL 标识符由已校验 UUID 推导，浏览器不能传表名。
+  const schema = "egap_replay_" + runId.replaceAll("-","");
   const client = new pg.Client({ connectionString: databaseUrl, connectionTimeoutMillis: 3000,
     statement_timeout: 4000, query_timeout: 5000, application_name: "egap_native_replay_review_readonly" });
   try {
     await client.connect();
     await client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
+    // 工作台连接可能配置成了 Runtime 写者。只读事务保护这次查询，角色校验同时约束该凭据本身。
+    const { rows: [rights] } = await client.query<{readonly:boolean}>(`
+      SELECT NOT (has_schema_privilege('verify_runtime','CREATE') OR EXISTS (
+        SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        WHERE n.nspname='verify_runtime' AND c.relkind IN ('r','p','f') AND
+          (has_table_privilege(c.oid,'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER') OR
+           has_any_column_privilege(c.oid,'INSERT, UPDATE'))
+      )) AS readonly`);
+    requireThat(rights?.readonly, "NATIVE_REPLAY_REVIEW_READER_WRITE_PRIVILEGE");
+    if (isolated) {
+      const { rows: [scope] } = await client.query<{limited:boolean}>(`
+        SELECT has_schema_privilege($1,'USAGE') AND NOT has_schema_privilege($1,'CREATE') AND NOT EXISTS (
+          SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='verify_runtime' AND c.relkind IN ('r','p','f','v','m') AND has_any_column_privilege(c.oid,'SELECT')
+        ) AS limited`, [schema]);
+      requireThat(scope?.limited, "NATIVE_REPLAY_REVIEW_READER_UNSCOPED");
+    }
     const { rows: [run] } = await client.query<StoredReview>(
-      "SELECT bundle,bundle_digest,state FROM verify_runtime.runs WHERE id=$1", [runId]);
+      `SELECT bundle,bundle_digest,state FROM ${isolated ? schema+".review_run" : "verify_runtime.runs"} WHERE id=$1`, [runId]);
     requireThat(run, "NATIVE_REPLAY_REVIEW_RUN_UNAVAILABLE");
-    const { rows: responses } = await client.query<StoredResponse>(`
+    const { rows: responses } = await client.query<StoredResponse>(isolated ?
+      `SELECT operation_id,response FROM ${schema}.review_responses WHERE run_id=$1 LIMIT 2` : `
       SELECT id::text AS operation_id,result->'evidence_response' AS response
       FROM verify_runtime.operations
       WHERE run_id=$1 AND status='COMPLETED' AND proposal->>'action_kind'='PROPOSE_EVIDENCE_RESPONSE'
@@ -61,19 +82,24 @@ export function projectNativeReplayReview(original: Json, graph: GraphSnapshot, 
   const subject = (row: Json) => ({ commit: String(row.commit), tree: String(row.tree), trial_id: String(row.trial_id),
     originals_sha256: String(row.originals_sha256) });
   const observations = facts.observations as Record<"baseline" | "candidate", Json[]>;
-  const forecast = facts.forecast_matched as Json;
+  const forecast = facts.forecast_matched;
+  const casewise = facts.scope === replayCaseScope;
   const pairedCases = observations.baseline.map((old, index) => {
     const current = observations.candidate[index]!;
-    const stages = (row: Json) => ({ before_reevaluation: row.before_reevaluation === true,
-      after_reevaluation: row.after_reevaluation === true });
-    return { case: String(old.case), baseline: stages(old), candidate: stages(current) };
+    const stages = (row: Json) => ({ before_reevaluation: row.before_reevaluation as boolean | null,
+      after_reevaluation: row.after_reevaluation as boolean | null,
+      ...(casewise ? {early_job_role:row.early_job_role,observed_job_role:row.observed_job_role,gaps:row.gaps} : {}) });
+    return { case: String(old.case), baseline: stages(old), candidate: stages(current),
+      ...(casewise ? {verdict:(facts.case_verdicts as Json)[String(old.case)]} : {}) };
   });
 
   const hasResponse = state.status === "PLANNED" && state.stop_reason === "EVIDENCE_RESPONSE_PROPOSED";
   requireThat(responses.length === (hasResponse ? 1 : 0));
-  let graphReview: { status: "NOT_PROPOSED"; qa_acceptance: "NOT_EVALUATED" } |
+  let graphReview: { status: "NOT_PROPOSED"; qa_acceptance: "NOT_EVALUATED"; stop_reason?: "NO_PROGRESS_LIMIT" | "DISCOVERY_BUDGET_EXHAUSTED" } |
     { status: "PROPOSED"; qa_acceptance: "NOT_EVALUATED"; disposition: "PROVIDED" | "PARTIAL"; response_sha256: string; mcp_read_ref: string }
     = { status: "NOT_PROPOSED", qa_acceptance: "NOT_EVALUATED" };
+  if (state.status === "STOPPED" && (state.stop_reason === "NO_PROGRESS_LIMIT" || state.stop_reason === "DISCOVERY_BUDGET_EXHAUSTED"))
+    graphReview.stop_reason=state.stop_reason;
   if (hasResponse) {
     const { operation_id, response } = responses[0]!;
     requireThat(record(response));
@@ -101,20 +127,31 @@ export function projectNativeReplayReview(original: Json, graph: GraphSnapshot, 
       typeof ref === "string" && /^read:[a-f0-9-]{36}$/.test(ref) && row.read_receipt_refs?.length === 1 &&
       row.read_receipt_refs[0] === ref && row.supporting_locations.length === 1 &&
       location?.material_ref === material.material_ref && location.start_line === 1 && location.end_line === 1 && receipts.length === 1);
+    const required = facts.required_gap_refs;
+    if (casewise && Array.isArray(required) && required.length)
+      requireThat(row.validated_disposition === "PARTIAL" && Array.isArray(row.remaining_gaps) &&
+        evidenceReviewDigest([...row.remaining_gaps].sort()) === evidenceReviewDigest([...required].sort()));
     graphReview = { status: "PROPOSED", qa_acceptance: "NOT_EVALUATED", disposition: row.validated_disposition,
       response_sha256, mcp_read_ref: ref };
   }
 
   const execution = facts.executed_by_this_plan === true ?
-    { origin: "THIS_PLAN" as const, permit_id: String(facts.execution_permit_id),
+    { origin: record(facts.repair_recheck) ? "SEALED_REPAIR_RECHECK" as const : "THIS_PLAN" as const, permit_id: String(facts.execution_permit_id),
       permit_binding_sha256: String(facts.execution_permit_binding_sha256),
+      ...(record(facts.repair_recheck) ? { repair_recheck: facts.repair_recheck } : {}),
       ...(record(facts.github_approval) ? { github_approval: facts.github_approval } : {}) } :
     { origin: "PREEXISTING_TRIALS" as const };
 
   return { ...identity, parent_run_id: bundle.historical_run_id, requirement_ref: "R6",
     plan_binding_sha256: material.provenance.accepted_binding_sha256, execution,
     baseline: subject(sides.baseline), candidate: subject(sides.candidate), cases: pairedCases,
-    forecast_matched: { baseline: forecast.baseline === true, candidate: forecast.candidate === true },
+    forecast_matched: record(forecast) ? { baseline: forecast.baseline === true, candidate: forecast.candidate === true } : null,
+    ...(casewise ? {required_gap_refs:facts.required_gap_refs,final_model_disagreements:state.status === "STOPPED" &&
+      Array.isArray(state.read_receipts) && state.read_receipts.some(receipt=>record(receipt) && receipt.status==="COMPLETED" &&
+        receipt.candidate_epoch===1 && receipt.transport==="MCP_NATIVE_REPLAY_RESULT" && receipt.source_sha256===material.sha256 &&
+        receipt.fragment_sha256===material.sha256 && receipt.material_ref===material.material_ref &&
+        receipt.content===material.content && receipt.start_line===1 && receipt.end_line===1) ?
+        confirmedCaseDisagreements(facts,state.latest_feedback) : []} : {}),
     scoped_counterexample: facts.scoped_counterexample === true, graph: graphReview,
     final_eligible: false, release_authorized: false } as const;
 }
@@ -137,7 +174,7 @@ export async function loadNativeReplayReviewSource(filename: string) {
   const installedPath = resolve(root, filename);
   const installed = await readPhasePrivateFile(installedPath, 16_384);
   const value: unknown = JSON.parse(installed.toString("utf8"));
-  requireThat(record(value) && Object.keys(value).length === 7 && value.schema_version === 1 &&
+  requireThat(record(value) && Object.keys(value).length === 7 && (value.schema_version === 1 || value.schema_version === 2) &&
     matches(value.run_id, uuid) && matches(value.readback_sha256, hash) && matches(value.tenant_id, person) &&
     matches(value.reviewer_actor_id, person) && typeof value.comparison_config_file === "string" &&
     isAbsolute(value.comparison_config_file) && typeof value.review_reader_dsn_file === "string" &&
@@ -159,7 +196,7 @@ export async function loadNativeReplayReviewSource(filename: string) {
   const readForHandoff = async (): Promise<NativeReplayReviewHandoff> => {
     await assertInstalled();
     const result = await comparison.read();
-    const graph = await readGraphSnapshot(databaseUrl, identity.run_id);
+    const graph = await readGraphSnapshot(databaseUrl, identity.run_id, value.schema_version === 2);
     const review = projectNativeReplayReview(result, graph, identity);
     await assertInstalled();
     return { result, review, parent_bundle_sha256: String(comparison.plan.bundle_digest), review_bundle_sha256: graph.run.bundle_digest };

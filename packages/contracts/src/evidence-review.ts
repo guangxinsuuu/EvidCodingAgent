@@ -74,10 +74,17 @@ export interface NativeReplayAssessment {
   forecast_matched: { baseline: boolean; candidate: boolean };
   scoped_counterexample: boolean;
 }
+/** 成对复验保留工单归属和未取得的观察。J1/J2 始终相对于当前工单。 */
+export type ReplayJobRole = "J1" | "J2" | "OTHER_CASE_J1" | "OTHER_CASE_J2" | "OTHER_UNATTRIBUTED_JOB" | "UNOBSERVED";
+export type ReplayCaseAssessment = Record<"late_usage" | "post_claim_usage", {
+  baseline_before: ReplayJobRole; baseline_after: ReplayJobRole; candidate_before: ReplayJobRole; candidate_after: ReplayJobRole;
+  comparison: "INCONCLUSIVE" | "COUNTEREXAMPLE" | "PRESERVED";
+}>;
 export type EvidenceDecisionProposal = EvidenceDecisionBasis & (
   | { action_kind: "READ"; payload: { material_ref: string; start_line: number; end_line: number } }
   | { action_kind: "CLARIFY"; payload: { question: string } }
-  | { action_kind: "PROPOSE_EVIDENCE_RESPONSE"; payload: { items: EvidenceResponseItem[]; summary: string; native_replay_assessment?: NativeReplayAssessment } }
+  | { action_kind: "PROPOSE_EVIDENCE_RESPONSE"; payload: { items: EvidenceResponseItem[]; summary: string;
+      native_replay_assessment?: NativeReplayAssessment; replay_case_assessment?: ReplayCaseAssessment } }
   | { action_kind: "STOP"; payload: { reason: string } }
 );
 

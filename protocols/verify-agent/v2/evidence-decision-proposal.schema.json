@@ -2,6 +2,30 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:egap:verify-agent:evidence-decision-proposal:2",
   "$defs": {
+    "replayJobRole": {
+      "enum": ["J1", "J2", "OTHER_CASE_J1", "OTHER_CASE_J2", "OTHER_UNATTRIBUTED_JOB", "UNOBSERVED"]
+    },
+    "replayCaseObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "baseline_before": { "$ref": "#/$defs/replayJobRole" },
+        "baseline_after": { "$ref": "#/$defs/replayJobRole" },
+        "candidate_before": { "$ref": "#/$defs/replayJobRole" },
+        "candidate_after": { "$ref": "#/$defs/replayJobRole" },
+        "comparison": { "enum": ["INCONCLUSIVE", "COUNTEREXAMPLE", "PRESERVED"] }
+      },
+      "required": ["baseline_before", "baseline_after", "candidate_before", "candidate_after", "comparison"]
+    },
+    "replayCaseAssessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "late_usage": { "$ref": "#/$defs/replayCaseObservation" },
+        "post_claim_usage": { "$ref": "#/$defs/replayCaseObservation" }
+      },
+      "required": ["late_usage", "post_claim_usage"]
+    },
     "nativeReplayStages": {
       "type": "object",
       "additionalProperties": false,
@@ -317,6 +341,9 @@
               },
               "native_replay_assessment": {
                 "$ref": "#/$defs/nativeReplayAssessment"
+              },
+              "replay_case_assessment": {
+                "$ref": "#/$defs/replayCaseAssessment"
               }
             },
             "required": [

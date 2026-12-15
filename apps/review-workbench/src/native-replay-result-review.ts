@@ -4,7 +4,7 @@ import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { evidenceReviewDigest, nativeReplayObservationKind, parseNativeReplayEvidenceReviewInput } from "@egap/contracts";
 import { Runtime, type RuntimeConfig } from "@egap/verify-runtime";
-import { nativeReplayPairIdentity, projectNativeReplayEvidence, verifyLocalModelIdentity, type Json } from "@egap/verify-runtime/review-inputs";
+import { nativeReplayPairIdentity, projectNativeReplayEvidence, replayCaseFollowup, replayCaseProfile, replayCaseScope, verifyLocalModelIdentity, type Json } from "@egap/verify-runtime/review-inputs";
 import { createVerifyServer } from "@egap/verify-runtime/server";
 import { assertLocalDatabase } from "./config.js";
 import { createBoundedReadMcpServer, McpArchiveReader, RegisteredArchive } from "./evidence-mcp.js";
@@ -19,7 +19,13 @@ const hash = /^[a-f0-9]{64}$/;
 // 一次 READ、一次解读、最多一次修正。重启恢复同一组额度，不重新发放。
 const limits = { model_calls: 3, reads: 1, no_progress: 2 };
 type SharedSettings = { comparison_config_file: string; expected_readback_sha256: string; model: RuntimeConfig["model"] };
-type Settings = SharedSettings & ({ schema_version: 1 } | { schema_version: 2; runtime_ledger_dsn_file: string });
+type Settings = SharedSettings & ({ schema_version: 1 } | { schema_version: 2 | 3; runtime_ledger_dsn_file: string } |
+  {schema_version:4; runtime_ledger_dsn_file:string; predecessor_review_run_id:string});
+
+function reviewRunId(profile:string, parent:string, readback:string) {
+  const key = evidenceReviewDigest([profile,parent,readback]);
+  return `${key.slice(0,8)}-${key.slice(8,12)}-5${key.slice(13,16)}-8${key.slice(17,20)}-${key.slice(20,32)}`;
+}
 
 /** 组合父计划和两侧原试验的身份。证据请求绑定本地已结算比较及新的只读子 Run。 */
 function buildTask(result: Json, parentBundleDigest: string, profile: string) {
@@ -29,8 +35,9 @@ function buildTask(result: Json, parentBundleDigest: string, profile: string) {
     accepted_binding_sha256:result.accepted_plan_binding_sha256, evidence_sha256:result.readback_sha256 };
   const candidate = String(result.candidate_sha), content = JSON.stringify(result), contentDigest = sha(content);
   const source = "r6-native-replay:" + String(result.readback_sha256);
+  const casewise = result.scope === replayCaseScope;
   const request_items = [{ item_id:"r6-native-timing-comparison", required:true, kind:nativeReplayObservationKind, target,
-    acceptance_criteria:["按两版和两种用量工况报告 J2 前后原 Job 是否仍被复用。",
+    acceptance_criteria:casewise ? ["逐案引用两版重评前后实际返回的 Job 归属。", "保留对照缺项，指出已成立的行为反例及其适用范围。"] : ["按两版和两种用量工况报告 J2 前后原 Job 是否仍被复用。",
       "保留实际对照与候选预测的分歧，并指出结论适用的业务范围。"] }];
   const identity = evidenceReviewDigest({target,candidate,content_sha256:contentDigest,request_items});
   const task = parseNativeReplayEvidenceReviewInput({ schema_version:2, task_mode:"EVIDENCE_REVIEW", scope:"LOCAL_NATIVE_REPLAY_OBSERVATION",
@@ -38,7 +45,7 @@ function buildTask(result: Json, parentBundleDigest: string, profile: string) {
     request_id:"native-replay-review:" + identity, request_spec_revision:1, request_spec_sha256:identity,
     case_id:target.experiment_id, case_scope_revision:1, task_id:"native-replay-observation:" + target.subject_sha256,
     obligation_id:"R6:ORIGINAL_REQUEST_AFTER_REEVALUATION", source_bundle_id:target.historical_run_id, source_bundle_sha256:parentBundleDigest,
-    goal:"复核已结算的原生重放对照，准确记录时序、版本和预测的关系。",
+    goal:casewise ? "核对封存修复候选的重放结果，分别记录每张工单的 Job、独立对照和未决义务。" : "复核已结算的原生重放对照，准确记录时序、版本和预测的关系。",
     reviewed_policy:{policy_id:profile,policy_version:"2",sha256:sha(profile)},
     authorized_manifest:{manifest_id:source,manifest_version:"1",sha256:result.readback_sha256},
     request_items, materials:[{material_ref:source, kind:nativeReplayObservationKind, title:"R6 重评前后原键重放的配对原件",
@@ -55,16 +62,20 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
   const config = await readPhasePrivateFile(filename,16_384);
   const settings = JSON.parse(config.toString("utf8")) as Settings;
   const github = settings?.schema_version === 2;
-  if ((!github && settings?.schema_version !== 1) || Object.keys(settings).length !== (github ? 5 : 4) ||
+  const followup = settings?.schema_version === 4;
+  const recheck = settings?.schema_version === 3 || followup;
+  if ((!github && !recheck && settings?.schema_version !== 1) || Object.keys(settings).length !== (followup ? 6 : github || recheck ? 5 : 4) ||
       typeof settings.comparison_config_file !== "string" || !isAbsolute(settings.comparison_config_file) ||
       typeof settings.expected_readback_sha256 !== "string" || !hash.test(settings.expected_readback_sha256) || !settings.model)
     throw new Error("NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
 
   const comparison = await loadNativeReplayComparison(settings.comparison_config_file, settings.expected_readback_sha256);
-  const databaseFile = github ? settings.runtime_ledger_dsn_file : comparison.settings.ledger_dsn_file;
-  if (comparison.github !== github || typeof databaseFile !== "string" || !isAbsolute(databaseFile))
+  const databaseFile = settings.schema_version === 1 ? comparison.settings.ledger_dsn_file : settings.runtime_ledger_dsn_file;
+  if (comparison.github !== github || comparison.recheck !== recheck || typeof databaseFile !== "string" || !isAbsolute(databaseFile))
     throw new Error("NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
-  const profile = github ? "GITHUB_R6_NATIVE_REPLAY_RESULT_REVIEW_V1" : "LOCAL_R6_NATIVE_REPLAY_RESULT_REVIEW_V2";
+  if (followup && comparison.settings.schema_version !== 3) throw new Error("REPLAY_CASE_PREDECESSOR_SCOPE_CHANGED");
+  const profile = followup ? replayCaseFollowup : recheck && comparison.settings.schema_version === 3 ? replayCaseProfile : recheck ? "SEALED_R6_REPAIR_RECHECK_REVIEW_V1" :
+    github ? "GITHUB_R6_NATIVE_REPLAY_RESULT_REVIEW_V1" : "LOCAL_R6_NATIVE_REPLAY_RESULT_REVIEW_V2";
   const database = await readPhasePrivateFile(databaseFile,16_384), databaseUrl = database.toString("utf8").trim();
   assertLocalDatabase(databaseUrl);
 
@@ -82,14 +93,29 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
 
   const result = await readOriginal(abort);
   const task = buildTask(result,String(comparison.plan.bundle_digest),profile), inputSha256 = evidenceReviewDigest(task);
-  const key = evidenceReviewDigest([profile,task.historical_run_id,result.readback_sha256]);
-  const id = `${key.slice(0,8)}-${key.slice(8,12)}-5${key.slice(13,16)}-8${key.slice(17,20)}-${key.slice(20,32)}`;
+  const id = reviewRunId(profile,task.historical_run_id,settings.expected_readback_sha256);
   const lease = await PhaseResultLease.acquire(databaseUrl,id);
   const signal = AbortSignal.any([abort,lease.signal]);
   let runtime: Runtime | undefined;
   let api: ReturnType<typeof createVerifyServer> | undefined;
   let mcp: ReturnType<typeof createBoundedReadMcpServer> | undefined;
   try {
+    // 只有同一份原件、已关闭的 V1 和已用完的修正机会能产生唯一 V2。刷新配置或重启不会再领额度。
+    if (followup) {
+      const priorId = reviewRunId(replayCaseProfile,task.historical_run_id,settings.expected_readback_sha256);
+      if (priorId !== settings.predecessor_review_run_id) throw new Error("REPLAY_CASE_PREDECESSOR_SCOPE_CHANGED");
+      const prior = await lease.settledParent(priorId);
+      const oldTask = buildTask(result,String(comparison.plan.bundle_digest),replayCaseProfile), previous = prior.state;
+      const original = oldTask.materials[0]!;
+      const priorReads = previous.read_receipts;
+      if (evidenceReviewDigest(oldTask) !== prior.bundle_digest || evidenceReviewDigest(prior.bundle) !== prior.bundle_digest ||
+          previous.run_id !== priorId || previous.stop_reason !== "NO_PROGRESS_LIMIT" || previous.model_calls_used !== limits.model_calls ||
+          !Array.isArray(priorReads) || priorReads.length !== 1 || priorReads[0]?.transport !== "MCP_NATIVE_REPLAY_RESULT" ||
+          priorReads[0].status !== "COMPLETED" || priorReads[0].source_sha256 !== original.sha256 ||
+          priorReads[0].fragment_sha256 !== original.sha256 || priorReads[0].content !== original.content ||
+          previous.reads_used !== limits.reads || (previous.latest_feedback as Json | null)?.error_code !== "NATIVE_REPLAY_ASSESSMENT_MISMATCH")
+        throw new Error("REPLAY_CASE_PREDECESSOR_NOT_REPAIRABLE");
+    }
     const assertCurrent = async () => {
       signal.throwIfAborted();
       await lease.assertHeld();
@@ -108,6 +134,9 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
       const sum = (field: string) => calls.reduce((total,call) => total + (Number(call.usage?.[field]) || 0),0);
       return {status:"NATIVE_REPLAY_RESULT_REVIEW_SNAPSHOT",run_id:id,parent_run_id:task.historical_run_id,candidate_sha:task.candidate_sha,
         readback_sha256:settings.expected_readback_sha256,run_status:row.state.status,stop_reason:row.state.stop_reason,event_seq:row.state.event_seq,
+        ...(followup ? {predecessor_review_run_id:settings.predecessor_review_run_id,predecessor_model_calls:limits.model_calls} : {}),
+        ...(result.scope === replayCaseScope ? {repair_subject_sha256:result.repair_subject_sha256,case_verdicts:result.case_verdicts} :
+          recheck ? {repair_recheck:result.repair_recheck} : {}),
         exact_mcp_read_refs:reads.map(receipt=>receipt.receipt_ref),model_calls:calls.length,known_prompt_tokens:sum("prompt_tokens"),
         known_output_tokens:sum("output_tokens"),model_decisions:modelDecisions,
         evidence_response_proposed:operations.some(op=>op.status==="COMPLETED"&&op.action_kind==="PROPOSE_EVIDENCE_RESPONSE"),
@@ -118,7 +147,7 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
     if (await lease.exists()) {
       // 已结算结果可由升级后的只读程序复核。活跃 Run 仍走同一 Worker 与预算的原凭据校验。
       const settled = await snapshot(false,false);
-      if (settled.run_status === "PLANNED" && settled.stop_reason === "EVIDENCE_RESPONSE_PROPOSED" &&
+      if (settled.run_status === "STOPPED" || settled.run_status === "PLANNED" && settled.stop_reason === "EVIDENCE_RESPONSE_PROPOSED" &&
           settled.evidence_response_proposed && settled.exact_mcp_read_refs.length === 1) return settled;
     }
 
@@ -135,7 +164,7 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
     const origin = await mcp.listen({host:"127.0.0.1",port:0});
     runtime = new Runtime({databaseUrl,model:settings.model,plannerPrompt:profile,
       nativeReplayEvidenceReview:{runId:id,inputSha256},
-      evidenceReadPort:new McpArchiveReader(origin+"/mcp",bearer,github?26_000:15_000,"native.replay.results.read"),
+      evidenceReadPort:new McpArchiveReader(origin+"/mcp",bearer,comparison.timeoutMs+3_000,"native.replay.results.read"),
       async assertEvidenceDispatchAllowed(runId) {
         if (runId !== id) throw new Error("NATIVE_REPLAY_EVIDENCE_SCOPE_DENIED");
         await assertCurrent();

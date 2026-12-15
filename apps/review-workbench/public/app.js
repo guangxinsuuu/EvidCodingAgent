@@ -409,14 +409,20 @@ function renderNativeReplayList(main, items) {
 
 /** QA 证据页与源码负责人待审页使用同一时序表示。输入来自服务端独立核对的原观测。 */
 function nativeReplayTimingTable(cases) {
-  const reused = value => value ? '复用 J1' : '未复用 J1';
+  const roles = { J1: '本工单 J1', J2: '本工单 J2', OTHER_CASE_J1: '另一测试工单的 J1',
+    OTHER_CASE_J2: '另一测试工单的 J2', OTHER_UNATTRIBUTED_JOB: '归属未确认的 Job' };
+  const stage = (value, role) => value === null ? '未取得观察' : role && roles[role] ?
+    (value ? '复用 ' : '未复用，返回') + roles[role] : value ? '复用 J1' : '未复用 J1';
+  const verdict = { COUNTEREXAMPLE: '限定反例', INCONCLUSIVE: '对照未定', PRESERVED: '保留约定行为' };
+  const perCase = cases.some(row => row.verdict);
   const labels = { late_usage: '原申请前发生、迟到的用量', post_claim_usage: '原申请后发生的用量' };
   return el('div', { class: 'table-wrap' }, el('table', { class: 'stage-table', 'aria-label': 'R6 重评前后原请求重放结果' },
-    el('thead', {}, el('tr', {}, ['工况', '基线·重评前', '基线·重评后', '候选·重评前', '候选·重评后']
+    el('thead', {}, el('tr', {}, ['工况', '基线·重评前', '基线·重评后', '候选·重评前', '候选·重评后', ...(perCase ? ['对照结果'] : [])]
       .map(label => el('th', { scope: 'col' }, label)))),
     el('tbody', {}, cases.map(row => el('tr', {}, el('th', { scope: 'row' }, labels[row.case] ?? row.case),
-      ...[row.baseline, row.candidate].flatMap(side => [side.before_reevaluation, side.after_reevaluation])
-        .map(value => el('td', {}, reused(value))))))));
+      ...[row.baseline, row.candidate].flatMap(side => [stage(side.before_reevaluation, side.early_job_role),
+        stage(side.after_reevaluation, side.observed_job_role)]).map(value => el('td', {}, value)),
+      ...(perCase ? [el('td', {}, verdict[row.verdict])] : []))))));
 }
 
 /** 服务端核对原件和 MCP 引用。页面保留实际时序、对应版本和读回凭据。 */
@@ -424,28 +430,42 @@ function renderNativeReplayReview(main, view) {
   const matched = value => value ? '匹配' : '失配';
   const grid = nativeReplayTimingTable(view.cases);
   const original = view.execution.origin === 'THIS_PLAN';
+  const repair = view.execution.origin === 'SEALED_REPAIR_RECHECK' ? view.execution.repair_recheck : undefined;
   const approval = view.execution.github_approval;
   const proposed = view.graph.status === 'PROPOSED';
+  const field = { comparison:'成对结论', baseline_before:'基线重评前', baseline_after:'基线重评后', candidate_before:'候选重评前', candidate_after:'候选重评后' };
+  const evidenceValue = {PRESERVED:'保留约定行为',INCONCLUSIVE:'对照未定',COUNTEREXAMPLE:'限定反例',UNOBSERVED:'未取得观察',
+    OTHER_CASE_J1:'另一工单的 J1',OTHER_CASE_J2:'另一工单的 J2',OTHER_UNATTRIBUTED_JOB:'Job 归属未定',J1:'本工单 J1',J2:'本工单 J2'};
   const code = value => el('code', {}, value);
   main.replaceChildren(pageHeading('', 'R6 原键重放对照', '核对重评产生新 Job 后，原请求键是否仍指向最初的 J1。',
     el('a', { href: '#/native-replay' }, '返回对照列表')),
     panel('实际观察', '', [grid, factList([
-      ['本轮工况', view.scoped_counterexample ? '观察到限定反例' : '本次对照未见限定反例'],
-      ['基线预测', matched(view.forecast_matched.baseline)], ['候选预测', matched(view.forecast_matched.candidate)]
+      ['本轮工况', view.scoped_counterexample ? '观察到限定反例' : view.cases.some(row=>row.verdict === 'INCONCLUSIVE') ?
+        '仍有工况缺少可判定对照' : '本次对照未见限定反例'],
+      ...(view.forecast_matched ? [['基线预测', matched(view.forecast_matched.baseline)], ['候选预测', matched(view.forecast_matched.candidate)]] : [])
     ])]),
     panel('来源与范围', '', factList([
       ['比较基线 B', code(view.baseline.commit)], ['候选 C', code(view.candidate.commit)],
       ['父计划 Run', code(view.parent_run_id)], ['已接受计划摘要', code(view.plan_binding_sha256)],
       ['原件摘要', code(view.readback_sha256)], ['基线试验', code(view.baseline.trial_id)], ['候选试验', code(view.candidate.trial_id)],
-      ['执行来源', original ? '由该父计划派发' : '复用已存在的原生试验'],
+      ['执行来源', repair ? '封存修复后的独立复验' : original ? '由该父计划派发' : '复用已存在的原生试验'],
+      ...(repair ? [['修复输入 C0', code(repair.repair_input.commit)], ['封存修复票摘要', code(repair.subject_sha256)],
+        ['原 Finding', code(repair.source_finding)], ['独立审计摘要', code(repair.audit_sha256)],
+        ['本轮 R6 结果', ({ SCOPED_R6_REPLAY_PRESERVED: '两组工况保留约定行为', SCOPED_R6_REPLAY_RECHECK_REQUIRES_REVIEW: '已确认行为反例，需复核',
+          SCOPED_R6_REPLAY_RECHECK_INCONCLUSIVE: '对照材料仍有缺项' })[repair.business_verdict]]] : []),
       ...(approval ? [['原 GitHub PR', `#${approval.source.pull_request}`],
         ['目标分支与提交', [code(approval.source.target_ref), ' ', code(approval.source.target_commit)]],
         ['批准摘要', code(approval.approval_binding_sha256)]] : []),
-      ...(original ? [['执行许可', code(view.execution.permit_id)], ['许可绑定摘要', code(view.execution.permit_binding_sha256)]] : [])
+      ...(original || repair ? [['执行许可', code(view.execution.permit_id)], ['许可绑定摘要', code(view.execution.permit_binding_sha256)]] : [])
     ])),
     panel('Verify Agent 回执', '', factList([
-      ['审查 Run', code(view.run_id)], ['证据响应', proposed ? ({ PROVIDED: '已提供', PARTIAL: '部分提供' }[view.graph.disposition]) : '尚未提交'],
+      ['审查 Run', code(view.run_id)], ['证据响应', proposed ? ({ PROVIDED: '已提供', PARTIAL: '部分提供' }[view.graph.disposition]) :
+        ({ NO_PROGRESS_LIMIT: '连续提案未通过核对，审查已停止', DISCOVERY_BUDGET_EXHAUSTED: '审查额度已用完，尚无有效提案' }[view.graph.stop_reason] ?? '尚未提交')],
       ...(proposed ? [['MCP 原件读取', code(view.graph.mcp_read_ref)], ['响应摘要', code(view.graph.response_sha256)]] : []),
+      ...(view.final_model_disagreements ?? []).map(difference=>[
+        (difference.case === 'late_usage' ? '迟到用量' : '申请后用量')+' · '+field[difference.field],
+        '原件支持「'+evidenceValue[difference.observed]+'」，模型最后提议「'+evidenceValue[difference.proposed]+'」'
+      ]),
       ['QA', '未裁决']
     ])));
 }

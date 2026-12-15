@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { evidenceReviewDigest, nativeReplayObservationKind, type EvidenceResponse } from "@egap/contracts";
-import { digest, nativeReplayPairIdentity } from "@egap/verify-runtime/review-inputs";
+import { digest, nativeReplayPairIdentity, nativeReplayTransitionChecks } from "@egap/verify-runtime/review-inputs";
+import { projectReplayRepairAudit } from "./native-replay-recheck-source.js";
 import { projectNativeReplayReview } from "./native-replay-workbench.js";
 import { createReviewServer } from "./server.js";
 import { ReviewStore } from "./store.js";
@@ -86,6 +87,46 @@ test("GitHub 试验对照只显示可信批准和 PR 归属", () => {
     assert.doesNotMatch(JSON.stringify(view.execution), /private request field/);
     assert.equal(view.release_authorized, false);
   }
+});
+
+test("封存修复将原 PR 批准留在来源链，分开核对时点、快照与副作用", () => {
+  const { original } = comparisonFixture(true);
+  const { readback_sha256: _previous, ...comparison } = original;
+  const subject = sha("sealed repair"), permit = comparison.execution_permit_id;
+  const originals = Object.fromEntries((["baseline","candidate"] as const).map(side => {
+    const trial = comparison.sides[side];
+    const cases = trial.observations.map(row => ({
+      case: row.case, status: side === "baseline" ? "SCOPED_PRESERVED" : "SCOPED_COUNTEREXAMPLE",
+      checks: Object.fromEntries(nativeReplayTransitionChecks.map(key=>[key,
+        key === "ordinary_retries_reuse_original_job" ? row.after_reevaluation : true])),
+      no_new_jobs_deliveries_or_model_calls: !(side === "candidate" && row.case === "late_usage"),
+    }));
+    const output = { candidate_sha: trial.commit, trial_id: trial.trial_id, cases,
+      result: side === "baseline" ? "SCOPED_PRESERVED" : "SCOPED_COUNTEREXAMPLE" };
+    trial.originals_sha256 = digest(output);
+    return [side,output];
+  }));
+  const gitObject = (row: {commit:string;tree:string}) => ({commit:row.commit,tree:row.tree});
+  const review = { schema_version:1, status:"GITHUB_R6_REPLAY_RECHECK_AUDITED", run_id:comparison.run_id,
+    readback:{ ...comparison, readback_sha256:digest(comparison) }, repair_subject_sha256:subject,
+    source_finding:"replay-finding:"+sha("finding"), source_repair_approval_sha256:sha("repair owner"),
+    original_comparison_sha256:sha("C0 observations"), repair_input:{commit:"e".repeat(40),tree:"f".repeat(40)},
+    execution_permit_id:permit, execution_permit_binding_sha256:comparison.execution_permit_binding_sha256,
+    baseline:gitObject(comparison.sides.baseline), candidate:gitObject(comparison.sides.candidate),
+    business_verdict:"SCOPED_R6_REPLAY_RECHECK_REQUIRES_REVIEW", post_replay_originals:originals,
+    execution_permission_now:"REVOKED", final_eligible:false, release_authorized:false, current_candidate_coverage:[] };
+  const project = (body:typeof review) => projectReplayRepairAudit({...body,audit_sha256:digest(body)},
+    {audit:digest(body),subject,permit});
+  const projected = project(review);
+  assert.equal(projected.scope,"GUARDED_NATIVE_REPAIR_RECHECK");
+  assert.equal(projected.github_approval,undefined);
+  assert.deepEqual((projected.repair_recheck as {candidate_violations:unknown}).candidate_violations,[
+    {case:"late_usage",checks:["ordinary_retries_reuse_original_job","no_new_jobs_deliveries_or_model_calls"]},
+    {case:"post_claim_usage",checks:["ordinary_retries_reuse_original_job"]}]);
+  assert.throws(()=>project({...review,candidate:review.repair_input}),/REPLAY_REPAIR_COMPARISON_CHANGED/);
+  assert.throws(()=>project({...review,business_verdict:"SCOPED_R6_REPLAY_PRESERVED"}),/REPLAY_REPAIR_VERDICT_CHANGED/);
+  assert.throws(()=>project({...review,execution_permission_now:"ACTIVE"}),/REPLAY_REPAIR_AUDIT_BINDING_CHANGED/);
+  assert.throws(()=>project({...review,business_verdict:"SCOPED_R6_REPLAY_RECHECK_INCONCLUSIVE"}),/REPLAY_REPAIR_AUDIT_INCONCLUSIVE/);
 });
 
 test("仅指定租户的 QA 能打开原生试验并触发独立原件读取", async t => {

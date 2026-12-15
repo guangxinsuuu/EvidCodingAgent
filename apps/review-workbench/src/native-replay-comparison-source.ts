@@ -4,6 +4,7 @@ import { promisify } from "node:util";
 import type { Json } from "@egap/verify-runtime/review-inputs";
 import { readPhasePrivateFile } from "./phase-result-mcp.js";
 import { PHASE_WORKER_ROOT as root } from "./phase-result-worker.js";
+import { loadReplayRepairComparison } from "./native-replay-recheck-source.js";
 
 const execute = promisify(execFile);
 const hash = /^[a-f0-9]{64}$/;
@@ -16,6 +17,14 @@ function record(value: unknown): value is Json {
 export async function loadNativeReplayComparison(filename: string, expectedDigest: string) {
   const bytes = await readPhasePrivateFile(filename, 16_384);
   const settings: unknown = JSON.parse(bytes.toString("utf8"));
+  if (record(settings) && (settings.schema_version === 2 || settings.schema_version === 3) && hash.test(expectedDigest)) {
+    const source = await loadReplayRepairComparison(filename, bytes, settings);
+    return { ...source, async read(signal?: AbortSignal) {
+      const result = await source.read(signal);
+      if (result.readback_sha256 !== expectedDigest) throw new Error("NATIVE_REPLAY_COMPARISON_CHANGED");
+      return result;
+    } };
+  }
   if (!record(settings) || settings.schema_version !== 1 || !record(settings.plan) ||
       !hash.test(String(settings.plan.bundle_digest)) || !hash.test(expectedDigest))
     throw new Error("NATIVE_REPLAY_COMPARISON_CONFIG_INVALID");
@@ -28,7 +37,7 @@ export async function loadNativeReplayComparison(filename: string, expectedDiges
     if (!bytes.equals(await readPhasePrivateFile(filename, 16_384))) throw new Error("NATIVE_REPLAY_REVIEW_INSTALLATION_CHANGED");
   };
 
-  return { settings, plan, github, dependencies, timeoutMs, assertInstalled,
+  return { settings, plan, github, recheck: false, dependencies, timeoutMs, assertInstalled,
     async read(signal?: AbortSignal) {
       await assertInstalled();
       const { stdout } = await execute(join(root, "tools/product-boundary/.venv/bin/python"), [reader, "--config", filename],

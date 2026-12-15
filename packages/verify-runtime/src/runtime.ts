@@ -19,6 +19,7 @@ import { assessReviewBasis } from "./review-planning.js";
 import { buildEvidenceResponse, componentEvidencePrompt, evidenceProposalError, evidenceProfilePrompt, evidenceShapeHint,
   nativeReplayResponseIssues, observedComponent, observedNativeReplay } from "./evidence-profile.js";
 import { nativeReplayEvidencePrompt } from "./business-packs/saas-native-replay-evidence.js";
+import { caseFollowupPrompt, replayCaseFollowup, replayCaseProfile, replayCasePrompt } from "./business-packs/saas-replay-case-evidence.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import type { PoolClient } from "pg";
@@ -55,6 +56,11 @@ interface CallRow {
 }
 type CallSnapshot = CallRow & { run_status: RunState["status"] };
 type BoundOriginalOrigin = "PHASE_RESULT_INTAKE" | "REPAIR_RECHECK_INTAKE";
+/** 把同一版提示词用于实际调用和运行身份的摘要，避免恢复时换用别的审查协议。 */
+function replayReviewPrompt(profile: string) {
+  if (profile === replayCaseFollowup) return caseFollowupPrompt;
+  return profile === replayCaseProfile ? replayCasePrompt : nativeReplayEvidencePrompt;
+}
 type DecisionCommand = { command_id:string; based_on_decision_revision:number };
 type IntakeRead = {
   proposal_id:string;candidate_epoch:number;action_kind:"READ";
@@ -145,6 +151,7 @@ export class Runtime {
       "business-packs/saas-commercial-assertions.js", "business-packs/saas-commercial-decimal.js",
       "business-packs/saas-post-reevaluation-planning.js",
       "business-packs/saas-native-replay-evidence.js",
+      "business-packs/saas-replay-case-evidence.js",
       "business-packs/saas-support-phase-fixtures.js", "business-packs/saas-reevaluation-admission-evidence.js",
       "business-packs/saas-support-admission-effect.js", "business-packs/ml-inference-planning.js",
       "business-packs/ml-lease-recovery-finding.js", "business-packs/ml-lease-settlement-evidence.js",
@@ -164,7 +171,7 @@ export class Runtime {
       model_action_encoding:config.reviewPlanningMode==="DIRECT_DRAFT"?null:modelActionEncoding,
       model_server_profile_sha256:config.model.serverProfileDigest??null,
       review_prompt_sha256: sha(config.reviewPlanningMode === "DIRECT_DRAFT" ? reviewPrompt : capabilityFirstPrompt), review_action_schema_sha256: digest(reviewDecisionProposalSchema), review_request_schema_sha256: digest(reviewRequestSchema),
-      evidence_prompt_sha256: sha(config.nativeReplayEvidenceReview ? nativeReplayEvidencePrompt :
+      evidence_prompt_sha256: sha(config.nativeReplayEvidenceReview ? replayReviewPrompt(config.plannerPrompt) :
         config.componentEvidenceReview ? componentEvidencePrompt : evidenceProfilePrompt),
       evidence_read_transport: config.nativeReplayEvidenceReview ? "MCP_NATIVE_REPLAY_RESULT" :
         config.componentEvidenceReview ? "MCP_COMPONENT_RESULT" : config.evidenceReadPort ? "MCP_ARCHIVE" : "PINNED_MEMORY",
@@ -860,7 +867,7 @@ export class Runtime {
             recheck.schema_version===7?saasFollowUpRecheckPrompt:
               isRepairRecheckDiagnostic(recheck.schema_version)?repairRecheckDiagnosticPrompt:repairRecheckPrompt) :
             (row.bundle.task_mode === "EVIDENCE_REVIEW" ? (row.bundle.scope === "LOCAL_NATIVE_REPLAY_OBSERVATION"
-              ? nativeReplayEvidencePrompt : row.bundle.scope === "LOCAL_COMPONENT_OBSERVATION"
+              ? replayReviewPrompt(this.config.plannerPrompt) : row.bundle.scope === "LOCAL_COMPONENT_OBSERVATION"
                 ? componentEvidencePrompt : evidenceProfilePrompt) + "\n" + evidenceShapeHint() :
               row.bundle.schema_version === 2 ? (promptProjection?.text??reviewPrompt) : this.config.plannerPrompt + "\n" + modelShapeHint()) },
           { role: "user", content: JSON.stringify({ context_view: modelView,
