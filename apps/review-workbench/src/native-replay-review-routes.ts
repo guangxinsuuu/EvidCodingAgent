@@ -21,9 +21,25 @@ export function registerNativeReplayReviewRoutes(app: FastifyInstance, sources: 
       return reply.code(400).send({ error_code: "NATIVE_REPLAY_REVIEW_ARGUMENTS_DENIED" });
     // Python 比对和 PostgreSQL 读取各自有截止时间，只有通过鉴权的详情使用较长的连接时间。
     reply.raw.socket?.setTimeout?.(42_000);
-    try { return await source.readCurrent(); }
+    try {
+      const current=await source.readCurrent();
+      if (!source.jobGaps?.size) return current;
+      return {...current,job_gap_investigations:[...source.jobGaps.values()].map(({run_id,side,case_label})=>({run_id,side,case_label}))};
+    }
     catch {
       return reply.code(503).send({ error_code: "NATIVE_REPLAY_REVIEW_UNAVAILABLE" });
     }
+  });
+  app.get<{ Params:{run:string;child:string} }>(path+"/:run/investigations/:child",{exposeHeadRoute:false},async(request,reply)=>{
+    const source=sources.get(request.params.run);
+    if (!source || !canReadNativeReplayReview(request.reviewActor,source))
+      return reply.code(404).send({error_code:"NATIVE_REPLAY_REVIEW_NOT_FOUND"});
+    const child=source.jobGaps?.get(request.params.child);
+    if (!child) return reply.code(404).send({error_code:"NATIVE_REPLAY_REVIEW_NOT_FOUND"});
+    if (request.url!==path+"/"+source.run_id+"/investigations/"+child.run_id)
+      return reply.code(400).send({error_code:"NATIVE_REPLAY_REVIEW_ARGUMENTS_DENIED"});
+    reply.raw.socket?.setTimeout?.(42_000);
+    try {return await child.readCurrent();}
+    catch {return reply.code(503).send({error_code:"NATIVE_REPLAY_REVIEW_UNAVAILABLE"});}
   });
 }

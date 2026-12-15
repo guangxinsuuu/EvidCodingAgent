@@ -1,3 +1,4 @@
+import {reviewRunId,jobGapRunId} from "./native-replay-run-id.js";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
@@ -35,12 +36,7 @@ function reviewPolicy(version:Settings["schema_version"], sourceVersion:unknown)
   }
 }
 
-/** 同一份原件只有一个首审预算。改变提示协议仍竞争同一把锁和同一账本主键，已登记输入必须完全相同。 */
-export function reviewRunId(profile:string, parent:string, readback:string) {
-  const admissionProfile = profile === replayCaseMatrixProfile ? replayCaseProfile : profile;
-  const key = evidenceReviewDigest([admissionProfile,parent,readback]);
-  return `${key.slice(0,8)}-${key.slice(8,12)}-5${key.slice(13,16)}-8${key.slice(17,20)}-${key.slice(20,32)}`;
-}
+export {reviewRunId} from "./native-replay-run-id.js";
 
 /** 组合父计划和两侧原试验的身份。证据请求绑定本地已结算比较及新的只读子 Run。 */
 export function buildNativeReplayTask(result: Json, parentBundleDigest: string, profile: string) {
@@ -113,8 +109,8 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
   const task = gap ? buildJobGapTask(result) : buildNativeReplayTask(result,String(comparison.plan.bundle_digest),profile);
   const inputSha256 = evidenceReviewDigest(task);
   // 调查身份由父原件、工况、版本侧确定。替换报告摘要、配置文件或模型均不能再领一次这项调查的预算。
-  const admission = gap ? evidenceReviewDigest([settings.expected_readback_sha256,settings.side,settings.case_label,"observe.j1"]) : settings.expected_readback_sha256;
-  const id = reviewRunId(profile,task.historical_run_id,admission);
+  const id = gap ? jobGapRunId(task.historical_run_id,settings.expected_readback_sha256,settings.side,settings.case_label) :
+    reviewRunId(profile,task.historical_run_id,settings.expected_readback_sha256);
   const lease = await PhaseResultLease.acquire(databaseUrl,id);
   const signal = AbortSignal.any([abort,lease.signal]);
   let runtime: Runtime | undefined;
@@ -196,7 +192,7 @@ export async function runNativeReplayResultReview(filename: string, abort: Abort
         await assertCurrent();
       }});
     const sources = [new URL(import.meta.url),new URL("evidence-mcp.js",import.meta.url),new URL("evidence-worker.js",import.meta.url),
-      new URL("phase-result-launch-store.js",import.meta.url),new URL("native-replay-comparison-source.js",import.meta.url),
+      new URL("phase-result-launch-store.js",import.meta.url),new URL("native-replay-comparison-source.js",import.meta.url),new URL("native-replay-run-id.js",import.meta.url),
       ...(gap ? [new URL("native-replay-job-gap-source.js",import.meta.url)] : []),
       ...comparison.dependencies,join(root,"tools/platform-boundary/saas_r6_post_reevaluation_originals.py"),
       join(root,"tools/platform-boundary/saas_r6_guarded_replay_readback.py"),

@@ -277,10 +277,14 @@ async function renderRoute() {
       if (version !== state.routeVersion) return;
       if (parts[1]) renderPhasePlanReview(main, data); else renderPhasePlanList(main, data.items);
     } else if (kind === 'native-replay') {
-      const route = parts[1] ? `/native-replay-reviews/${encodeURIComponent(parts[1])}` : '/native-replay-reviews';
+      const investigation = parts.length === 4 && parts[2] === 'investigations' && parts[3];
+      if (parts.length > 2 && !investigation) { replaceContent(main, notice('无法识别此调查链接。', 'warn')); return; }
+      const parentRoute = parts[1] ? `/native-replay-reviews/${encodeURIComponent(parts[1])}` : '/native-replay-reviews';
+      const route = investigation ? parentRoute + '/investigations/' + encodeURIComponent(investigation) : parentRoute;
       const data = await api(route, parts[1] ? { timeoutMs: 44000 } : undefined);
       if (version !== state.routeVersion) return;
-      if (parts[1]) renderNativeReplayReview(main, data); else renderNativeReplayList(main, data.items);
+      if (investigation) renderJobGapReview(main, data, parts[1]);
+      else if (parts[1]) renderNativeReplayReview(main, data); else renderNativeReplayList(main, data.items);
     } else if (kind === 'wording' && state.session.wording_reviews_enabled) {
       const route = parts[1] ? `/wording-reviews/${encodeURIComponent(parts[1])}` : '/wording-reviews';
       const data = await api(route);
@@ -446,6 +450,9 @@ function renderNativeReplayReview(main, view) {
         '仍有工况缺少可判定对照' : '本次对照未见限定反例'],
       ...(view.forecast_matched ? [['基线预测', matched(view.forecast_matched.baseline)], ['候选预测', matched(view.forecast_matched.candidate)]] : [])
     ])]),
+    ...(view.job_gap_investigations?.length ? [panel('关联调查', '', view.job_gap_investigations.map(item =>
+      el('a', { href: '#/native-replay/'+view.run_id+'/investigations/'+item.run_id },
+        (item.side==='baseline'?'基线':'候选')+' · '+(item.case_label==='late_usage'?'迟到用量':'申请后用量')+' · 首个 Job 等待调查')))] : []),
     panel('来源与范围', '', factList([
       ['比较基线 B', code(view.baseline.commit)], ['候选 C', code(view.candidate.commit)],
       ['父计划 Run', code(view.parent_run_id)], ['已接受计划摘要', code(view.plan_binding_sha256)],
@@ -471,6 +478,30 @@ function renderNativeReplayReview(main, view) {
       ]),
       ['QA', '未裁决']
     ])));
+}
+
+/** 只展示同一观察时点的有界字段。原件事实与模型最后的分歧各自有明确来源。 */
+function renderJobGapReview(main, view, parent) {
+  const outlet=view.original_outlet, graph=view.graph;
+  const fields={reply_bytes:'上游回复字节',after_identity:'调用后模型身份',model_result:'出口执行结果',next_read:'下一项调查'};
+  const label={RECORDED:'已保存',UNOBSERVED:'未观察到',MATCHED:'已匹配',DIFFERENT:'与登记值不同',
+    UNCONFIRMED:'未确认',CONFIRMED:'已确认',REJECTED:'已拒绝',ORIGINAL_JOB_AND_GATEWAY:'原 Job 与 Gateway',REGISTERED_MODEL_OUTLET:'已登记模型出口'};
+  const value=k=>label[k]??k;
+  main.replaceChildren(pageHeading('','首个 Job 等待调查','',
+    el('a',{href:'#/native-replay/'+parent},'返回原键重放对照')),
+    panel('原始观察','',factList([
+      ['适用范围',(view.side==='baseline'?'基线':'候选')+' · '+(view.case==='late_usage'?'迟到用量':'申请后用量')],
+      ['观察时间',view.observed_at],['被观察版本',el('code',{},view.version_sha)],['工单状态',view.job_state],
+      ['上游 HTTP',outlet?.upstream_http_status??'未观察到'],['出口操作',outlet?.state??'未观察到'],
+      ['上游回复字节',outlet?.response_bytes_captured?'已保存':'未观察到'],
+      ['调用前模型身份',value(outlet?.before_identity??'UNOBSERVED')],['调用后模型身份',value(outlet?.after_identity??'UNOBSERVED')],
+      ['原件摘要',el('code',{},view.witness_sha256)]])),
+    panel('Verify Agent 调查','',factList([
+      ['调查 Run',el('code',{},view.run_id)],['调查状态',({PROPOSED:'已提交证据响应',STOPPED:'已停止，尚无有效响应',PENDING:'等待调查结算'})[graph.status]],
+      ['模型调用',String(graph.model_calls)],['MCP 读取',graph.mcp_read_ref?el('code',{},graph.mcp_read_ref):'尚无完整回执'],
+      ...(graph.assessment?Object.entries(graph.assessment).map(([k,v])=>[fields[k],value(v)]):[]),
+      ...graph.disagreements.map(row=>[fields[row.field],'原件支持「'+value(row.observed)+'」，模型提议「'+value(row.proposed)+'」']),
+      ['QA','未裁决']])));
 }
 function renderPhasePlanReview(main, view) {
   const plan = view.draft?.binding, scope = plan?.scope, observation = scope?.planned_observation;

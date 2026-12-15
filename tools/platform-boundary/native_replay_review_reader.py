@@ -53,7 +53,8 @@ def install(config: Path, run_id: UUID, tenant: str, reviewer: str, postgres_con
     require(config.is_absolute() and config.resolve() == config and config.is_relative_to(ROOT / "artifacts") and
             all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}", field) for field in (tenant, reviewer)), "NATIVE_REVIEW_SCOPE_INVALID")
     settings = json.loads(read_private(config, limit=16384))
-    require(settings.get("schema_version") in {3, 4} and re.fullmatch(r"[a-f0-9]{64}", settings["expected_readback_sha256"]),
+    gap = settings.get("schema_version") == 6
+    require(settings.get("schema_version") in {3, 4, 5, 6} and re.fullmatch(r"[a-f0-9]{64}", settings["expected_readback_sha256"]),
             "NATIVE_REVIEW_GRAPH_INSTALL_REQUIRED")
     admin = read_private(Path(settings["runtime_ledger_dsn_file"]), limit=16384).decode().strip()
     database = local_url(admin)
@@ -65,13 +66,26 @@ def install(config: Path, run_id: UUID, tenant: str, reviewer: str, postgres_con
     access = {"schema_version": 2, "run_id": str(run_id), "readback_sha256": settings["expected_readback_sha256"],
               "tenant_id": tenant, "reviewer_actor_id": reviewer, "comparison_config_file": settings["comparison_config_file"],
               "review_reader_dsn_file": str(credential)}
+    if gap:
+        require(settings["side"] in {"baseline","candidate"} and settings["case_label"] in {"late_usage","post_claim_usage"}
+                and re.fullmatch(r"[a-f0-9]{64}",settings["expected_witness_sha256"]), "NATIVE_REVIEW_GAP_SCOPE_INVALID")
+        access.update(kind="WAITING_JOB_QA",side=settings["side"],case_label=settings["case_label"],
+                      expected_witness_sha256=settings["expected_witness_sha256"])
     with psycopg.connect(admin, connect_timeout=4) as conn:
         conn.execute("SET LOCAL lock_timeout='4s'")
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 96513))", (schema,))
         row = conn.execute("SELECT bundle,bundle_digest,state FROM verify_runtime.runs WHERE id=%s", (run_id,)).fetchone()
         require(row and digest(row[0]) == row[1] and row[0].get("scope") == "LOCAL_NATIVE_REPLAY_OBSERVATION" and
-                row[0]["authorized_manifest"]["sha256"] == settings["expected_readback_sha256"] and row[2]["run_id"] == str(run_id),
+                row[0]["authorized_manifest"]["sha256"] == settings["expected_witness_sha256" if gap else "expected_readback_sha256"]
+                and row[2]["run_id"] == str(run_id),
                 "NATIVE_REVIEW_GRAPH_BINDING_CHANGED")
+        if gap:
+            material = row[0]["materials"][0]
+            source = json.loads(material["content"])
+            require(row[0]["obligation_id"] == "R6:WAITING_FIRST_JOB" and material["kind"] == "NATIVE_REPLAY_JOB_GAP_OBSERVATION" and
+                    source["witness_sha256"] == digest({k:v for k,v in source.items() if k != "witness_sha256"}) == access["expected_witness_sha256"] and
+                    source["parent_readback_sha256"] == row[0]["source_bundle_sha256"] == access["readback_sha256"] and
+                    (source["side"],source["case"]) == (access["side"],access["case_label"]), "NATIVE_REVIEW_GAP_SCOPE_INVALID")
         exists_role, exists_schema = conn.execute("SELECT to_regrole(%s) IS NOT NULL,to_regnamespace(%s) IS NOT NULL",
                                                    (role, schema)).fetchone()
         require((not exists_schema or exists_role) and (not exists_role or credential.is_file()), "NATIVE_REVIEW_INSTALL_CONFLICT")
@@ -108,10 +122,12 @@ def install(config: Path, run_id: UUID, tenant: str, reviewer: str, postgres_con
             conn.execute(sql.SQL("CREATE SCHEMA {}").format(scope))
             conn.execute(sql.SQL("CREATE VIEW {}.review_run WITH (security_barrier=true) AS "
                                  "SELECT id,bundle,bundle_digest,state FROM verify_runtime.runs WHERE id={}").format(scope, sql.Literal(run_id)))
+            # 只有等待调查的只读身份可见同一成功操作中的四个结构化判断。拒绝的提案和原始模型输出不在视图中。
+            columns = sql.SQL(",proposal->'payload'->'replay_job_gap_assessment' AS assessment") if gap else sql.SQL("")
             conn.execute(sql.SQL("CREATE VIEW {}.review_responses WITH (security_barrier=true) AS "
-                                 "SELECT run_id,id::text AS operation_id,result->'evidence_response' AS response FROM verify_runtime.operations "
+                                 "SELECT run_id,id::text AS operation_id,result->'evidence_response' AS response{} FROM verify_runtime.operations "
                                  "WHERE run_id={} AND status='COMPLETED' AND proposal->>'action_kind'='PROPOSE_EVIDENCE_RESPONSE'")
-                         .format(scope, sql.Literal(run_id)))
+                         .format(scope, columns, sql.Literal(run_id)))
             conn.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(scope, sql.Identifier(role)))
             conn.execute(sql.SQL("GRANT SELECT ON {}.review_run,{}.review_responses TO {}").format(scope, scope, sql.Identifier(role)))
 
@@ -120,16 +136,34 @@ def install(config: Path, run_id: UUID, tenant: str, reviewer: str, postgres_con
         scope = sql.Identifier(schema)
         rows = observer.execute(sql.SQL("SELECT id,bundle_digest FROM {}.review_run LIMIT 2").format(scope)).fetchall()
         require(rows == [(run_id, row[1])] and not observer.execute("""
-            SELECT has_schema_privilege(%s,'CREATE') OR EXISTS (
+            SELECT current_user<>%s OR has_schema_privilege(%s,'CREATE') OR EXISTS (
               SELECT 1 FROM pg_class c JOIN pg_namespace n ON c.relnamespace=n.oid
-              WHERE n.nspname='verify_runtime' AND c.relkind IN ('r','p','f','v','m')
+              WHERE (n.nspname='verify_runtime' OR (n.nspname<>%s AND n.nspname ~ '^egap_replay_[0-9a-f]{32}$'))
+              AND c.relkind IN ('r','p','f','v','m')
               AND has_any_column_privilege(c.oid,'SELECT, INSERT, UPDATE')
-            )""", (schema,)).fetchone()[0], "NATIVE_REVIEW_READER_UNSCOPED")
+            )""", (role,schema,schema)).fetchone()[0], "NATIVE_REVIEW_READER_UNSCOPED")
         require(not observer.execute(sql.SQL("SELECT EXISTS (SELECT 1 FROM {}.review_responses WHERE run_id<>%s)").format(scope),
                                      (run_id,)).fetchone()[0], "NATIVE_REVIEW_READER_UNSCOPED")
     expected = json.dumps(access, ensure_ascii=False).encode()
     require(json.loads(install_file(installed, expected)) == access, "NATIVE_REVIEW_ASSIGNMENT_CHANGED")
     return {"status": "RUN_SCOPED_QA_READER_INSTALLED", "run_id": str(run_id), "workbench_source_file": str(installed)}
+
+
+def link_job_gap(parent_file: Path, child_file: Path):
+    """在同一位指定 QA 的父审查下登记调查链接。产出新的安装描述，原审查入口可继续照常使用。"""
+    require(all(p.is_absolute() and p.resolve()==p and p.is_relative_to(ROOT/"artifacts") for p in (parent_file, child_file)),
+            "NATIVE_REVIEW_GAP_SCOPE_INVALID")
+    parent = json.loads(read_private(parent_file,limit=16384))
+    child = json.loads(read_private(child_file,limit=16384))
+    require(parent.get("schema_version") in {2,3} and "kind" not in parent and child.get("kind")=="WAITING_JOB_QA" and
+            parent["run_id"] != child["run_id"] and all(parent[k]==child[k] for k in
+            ("tenant_id","reviewer_actor_id","readback_sha256","comparison_config_file")), "NATIVE_REVIEW_GAP_ASSIGNMENT_CHANGED")
+    files = sorted(set([*parent.get("job_gap_review_files",[]),str(child_file)]))
+    require(1 <= len(files) <= 4, "NATIVE_REVIEW_GAP_SCOPE_INVALID")
+    combined = {**parent,"schema_version":3,"job_gap_review_files":files}
+    path = parent_file.parent / ("qa-replay-with-jobs-"+digest(combined)+".private.json")
+    require(json.loads(install_file(path,json.dumps(combined).encode()))==combined,"NATIVE_REVIEW_ASSIGNMENT_CHANGED")
+    return str(path)
 
 
 if __name__ == "__main__":
@@ -139,9 +173,13 @@ if __name__ == "__main__":
     p.add_argument("--tenant-id", required=True)
     p.add_argument("--reviewer-actor-id", required=True)
     p.add_argument("--postgres-container", help="仅独立本机实验的 PG 容器，可在 Runtime 角色无 CREATEROLE 时建立低权限登录")
+    p.add_argument("--parent-review-file",type=Path,help="把本次工单调查关联到同一人已获分配的父审查")
     args = p.parse_args()
     try:
-        print(json.dumps(install(args.graph_config, args.run_id, args.tenant_id, args.reviewer_actor_id, args.postgres_container)))
+        result = install(args.graph_config, args.run_id, args.tenant_id, args.reviewer_actor_id, args.postgres_container)
+        if args.parent_review_file:
+            result["parent_workbench_source_file"] = link_job_gap(args.parent_review_file, Path(result["workbench_source_file"]))
+        print(json.dumps(result))
     except Exception as error:
         print(json.dumps({"status": "NATIVE_REVIEW_READER_UNAVAILABLE", "error_code": getattr(error, "code", type(error).__name__)}))
         raise SystemExit(2) from None
