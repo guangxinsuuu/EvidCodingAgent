@@ -110,7 +110,7 @@ def last_poll_observation(observed):
     return result
 
 
-def read_job_gap(config, reader_file, permit_id, expected_readback, side, label):
+def resolve_job_gap(config, reader_file, permit_id, expected_readback, side, label):
     """封存的 B/C 原件 → 已缺失的首 Job 义务 → 同一许可的受理和最后一次有界观察。重读不派发任何操作。"""
     require(side in SIDES and label in CASES and re.fullmatch(r"[0-9a-f]{64}",expected_readback), "REPLAY_GAP_SELECTOR_INVALID")
     pair = read_cases(config,permit_id,reader_file)
@@ -162,7 +162,17 @@ def read_job_gap(config, reader_file, permit_id, expected_readback, side, label)
             "admission_receipt_sha256":digest(actions[label+".submit"]["receipt"]),"observation_receipt_sha256":digest(actions[polls[-1]]["receipt"]),
             **project_waiting_job(basis,case,job,last_poll_observation(observed)),"paired_verdict":pair["case_verdicts"][label],
             "coverage_updated":False,"release_authorized":False}
-    return {**body,"witness_sha256":digest(body)}
+    public = {**body,"witness_sha256":digest(body)}
+    # 只有独立探针需要真实查询键。MCP 和公开 CLI 通过 read_job_gap 只能取得上面的脱敏观察。
+    original = observed["result"]["result"]["job"]
+    target = {key:original[key] for key in ("job_id","tenant_id","ticket_id","ticket_revision")}
+    return public, {"job":target,"basis":basis,"product_repo":Path(controller.phase[side]["product_repo"])}
+
+
+def read_job_gap(config, reader_file, permit_id, expected_readback, side, label):
+    """从已关闭的许可重建可交给模型的观察，保留私有工单标识和数据库连线的边界。"""
+    public, _ = resolve_job_gap(config, reader_file, permit_id, expected_readback, side, label)
+    return public
 
 
 if __name__ == "__main__":
