@@ -2,6 +2,17 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "urn:egap:verify-agent:evidence-decision-proposal:2",
   "$defs": {
+    "jobFollowupAssessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "support_progress": { "enum": ["AWAITING_RECONCILIATION", "IN_PROGRESS", "DONE", "FAILED", "UNOBSERVED"] },
+        "gateway_outcome": { "enum": ["UNCONFIRMED", "COMPLETE", "FAILED", "UNOBSERVED"] },
+        "draft_visibility": { "enum": ["NEITHER", "SUPPORT_ONLY", "GATEWAY_ONLY", "BOTH", "UNDETERMINED"] },
+        "next_step": { "enum": ["TRACE_ORIGINAL_RECONCILIATION", "INSPECT_DELIVERY", "INSPECT_RECORDED_FAILURE", "OBTAIN_MISSING_OBSERVATION"] }
+      },
+      "required": ["support_progress", "gateway_outcome", "draft_visibility", "next_step"]
+    },
     "replayJobGapAssessment": {
       "type": "object",
       "additionalProperties": false,
@@ -358,6 +369,9 @@
               },
               "replay_job_gap_assessment": {
                 "$ref": "#/$defs/replayJobGapAssessment"
+              },
+              "job_followup_assessment": {
+                "$ref": "#/$defs/jobFollowupAssessment"
               }
             },
             "required": [

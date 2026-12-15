@@ -28,6 +28,7 @@ function fixture() {
     fragment_sha256:material.sha256,content:material.content};
   const graph:GraphSnapshot={run:{bundle:task,bundle_digest:digest(task),state:{run_id:id,model_calls_used:3,reads_used:1,
     read_receipts:[receipt],status:"STOPPED",stop_reason:"NO_PROGRESS_LIMIT",latest_feedback:{error_code:"NATIVE_REPLAY_ASSESSMENT_MISMATCH",
+      rejected_action:{action_kind:"PROPOSE_EVIDENCE_RESPONSE",payload:{replay_job_gap_assessment:{reply_bytes:"UNOBSERVED",after_identity:"UNOBSERVED"}}},
       issues:[{path:"/payload/replay_job_gap_assessment/reply_bytes",observed:"RECORDED",proposed:"UNOBSERVED"},
         {path:"/payload/replay_job_gap_assessment/after_identity",observed:"UNOBSERVED",proposed:"private message"}]}}},responses:[]};
   return {id,original,task,location,receipt,graph};
@@ -39,6 +40,8 @@ test("QA 能核对停止调查的原件与分歧，拒绝错 Run、错工具和�
   assert.equal(view.graph.mcp_read_ref,receipt.receipt_ref);
   assert.deepEqual(view.graph.disagreements,[{field:"reply_bytes",observed:"RECORDED",proposed:"UNOBSERVED"}]);
   assert.doesNotMatch(JSON.stringify(view),/private message|request_sha256|original-waiting-job/);
+  delete (graph.run.state.latest_feedback as Json).rejected_action;
+  assert.deepEqual(projectJobGapReview(original,graph,id).graph.disagreements,[]);
   assert.throws(()=>projectJobGapReview(original,graph,randomUUID()),/GAP_BINDING_CHANGED/);
   receipt.transport="MCP_ARCHIVE";
   assert.throws(()=>projectJobGapReview(original,graph,id),/GAP_BINDING_CHANGED/);

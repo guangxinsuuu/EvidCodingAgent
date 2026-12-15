@@ -14,6 +14,7 @@ export {projectReevaluationAdmission,saasReevaluationAdmissionPolicyDigest} from
 export {nativeReplayPairIdentity,nativeReplayTransitionChecks,projectNativeReplayEvidence} from "./business-packs/saas-native-replay-evidence.js";
 export {confirmedCaseDisagreements,replayCaseProfile,replayCaseFollowup,replayCaseMatrixProfile,replayCaseScope} from "./business-packs/saas-replay-case-evidence.js";
 export {jobGapAssessment,jobGapScope,jobGapProfile,projectReplayJobGap,replayJobGapSubject} from "./business-packs/saas-replay-job-gap.js";
+export {buildJobFollowupTask,jobFollowupProfile,jobFollowupAssessment,projectJobFollowup} from "./business-packs/saas-job-followup.js";
 export {saasPostReevaluationPlanning} from "./business-packs/saas-post-reevaluation-planning.js";
 export {mlInvalidImageResultProfile} from "./business-packs/ml-invalid-image-finding.js";
 export {mlQueueCapacityResultProfile,mlQueueCapacityFindingPolicyDigest} from "./business-packs/ml-queue-capacity-finding.js";

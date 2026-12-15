@@ -42,6 +42,17 @@ export type ReviewableEvidenceInput = EvidenceReviewInput | ComponentEvidenceRev
 export const componentObservationKind = "COMPONENT_EXPERIMENT_OBSERVATIONS";
 export const nativeReplayObservationKind = "NATIVE_REPLAY_TIMING_COMPARISON";
 export const nativeJobGapKind = "NATIVE_REPLAY_JOB_GAP_OBSERVATION";
+/** 两个服务独立取时、分别签收。材料类型与数据库固定对应，不能拿一边的读取替代另一边。 */
+export const jobFollowupKinds = {support:"NATIVE_SUPPORT_JOB_SNAPSHOT",gateway:"NATIVE_GATEWAY_CALL_SNAPSHOT"} as const;
+export function isJobFollowupKind(kind:unknown):boolean {
+  return kind===jobFollowupKinds.support || kind===jobFollowupKinds.gateway;
+}
+export interface JobFollowupAssessment {
+  support_progress:"AWAITING_RECONCILIATION"|"IN_PROGRESS"|"DONE"|"FAILED"|"UNOBSERVED";
+  gateway_outcome:"UNCONFIRMED"|"COMPLETE"|"FAILED"|"UNOBSERVED";
+  draft_visibility:"NEITHER"|"SUPPORT_ONLY"|"GATEWAY_ONLY"|"BOTH"|"UNDETERMINED";
+  next_step:"TRACE_ORIGINAL_RECONCILIATION"|"INSPECT_DELIVERY"|"INSPECT_RECORDED_FAILURE"|"OBTAIN_MISSING_OBSERVATION";
+}
 export type EvidenceDisposition = "PROVIDED" | "PARTIAL" | "UNAVAILABLE" | "CONFLICTING";
 export type EvidenceUnavailableReason = "NOT_CAPTURED_IN_PINNED_ARCHIVE" | "NOT_FOUND_IN_AUTHORIZED_SOURCES" | "ACCESS_DENIED" | "SOURCE_UNREACHABLE";
 export interface EvidenceLocation { material_ref: string; receipt_ref: string; start_line: number; end_line: number }
@@ -92,7 +103,8 @@ export type EvidenceDecisionProposal = EvidenceDecisionBasis & (
   | { action_kind: "READ"; payload: { material_ref: string; start_line: number; end_line: number } }
   | { action_kind: "CLARIFY"; payload: { question: string } }
   | { action_kind: "PROPOSE_EVIDENCE_RESPONSE"; payload: { items: EvidenceResponseItem[]; summary: string;
-      native_replay_assessment?: NativeReplayAssessment; replay_case_assessment?: ReplayCaseAssessment; replay_job_gap_assessment?: ReplayJobGapAssessment } }
+      native_replay_assessment?: NativeReplayAssessment; replay_case_assessment?: ReplayCaseAssessment; replay_job_gap_assessment?: ReplayJobGapAssessment;
+      job_followup_assessment?: JobFollowupAssessment } }
   | { action_kind: "STOP"; payload: { reason: string } }
 );
 
@@ -114,7 +126,8 @@ const componentTarget = { tenant_id: text(), historical_run_id: text(), experime
 function inputSchema(scope: ReviewableEvidenceInput["scope"], target: Record<string, unknown>) {
   const exactExperiment = scope !== "LOCAL_ARCHIVED_EVIDENCE";
   const kind = !exactExperiment ? text() : scope === "LOCAL_COMPONENT_OBSERVATION" ? {const:componentObservationKind} :
-    {enum:[nativeReplayObservationKind,nativeJobGapKind]};
+    {enum:[nativeReplayObservationKind,nativeJobGapKind,...Object.values(jobFollowupKinds)]};
+  const maxNative = scope === "LOCAL_NATIVE_REPLAY_OBSERVATION" ? 2 : 1;
   const schema = object({ schema_version: { const: 2 }, task_mode: { const: "EVIDENCE_REVIEW" }, scope: { const: scope },
     tenant_id: text(), candidate_sha: commit, historical_run_id: text(), request_id: text(), request_spec_revision: revision,
     request_spec_sha256: hash, case_id: text(), case_scope_revision: revision, task_id: text(), obligation_id: text(),
@@ -124,9 +137,9 @@ function inputSchema(scope: ReviewableEvidenceInput["scope"], target: Record<str
     continuation: { anyOf: [{ type: "null" }, object({ predecessor_run_id: text(), predecessor_request_spec_revision: revision,
       read_receipt_refs: { type: "array", maxItems: 32, uniqueItems: true, items: text() },
       remaining_gaps: { type: "array", maxItems: 32, uniqueItems: true, items: text(1500) }, human_answer: text(2000) })] },
-    request_items: { type: "array", minItems: 1, maxItems: exactExperiment ? 1 : 20, items: object({ item_id: text(), kind, target: object(target),
+    request_items: { type: "array", minItems: 1, maxItems: exactExperiment ? maxNative : 20, items: object({ item_id: text(), kind, target: object(target),
       required: { type: "boolean" }, acceptance_criteria: { type: "array", minItems: 1, maxItems: 20, uniqueItems: true, items: text(1500) } }) },
-    materials: { type: "array", minItems: exactExperiment ? 1 : 0, maxItems: exactExperiment ? 1 : 100,
+    materials: { type: "array", minItems: exactExperiment ? 1 : 0, maxItems: exactExperiment ? maxNative : 100,
       items: object({ material_ref: text(), kind, title: text(500), sha256: hash, content: { type: "string", maxLength: exactExperiment ? 40_000 : 300_000 },
         provenance: object({ ...target, candidate_sha: commit, source_ref: text(), source_sha256: hash }) }) },
   });
@@ -162,10 +175,16 @@ export function parseNativeReplayEvidenceReviewInput(value: unknown): NativeRepl
   return checkExperimentEvidenceInput(value);
 }
 function checkExperimentEvidenceInput<Input extends ComponentEvidenceReviewInput | NativeReplayEvidenceReviewInput>(value: Input): Input {
-  const [item] = value.request_items, [material] = value.materials;
-  if (!item?.required || !material || item.kind !== material.kind || value.continuation || value.source_bundle_id !== value.historical_run_id ||
-      material.provenance.source_sha256 !== material.sha256 || Object.keys(item.target).some(key =>
-        material.provenance[key as keyof ComponentEvidenceTarget] !== item.target[key as keyof ComponentEvidenceTarget])) invalid();
+  if (value.continuation || value.source_bundle_id !== value.historical_run_id) invalid();
+  const paired=value.materials.some(m=>isJobFollowupKind(m.kind));
+  if (value.materials.length!==(paired?2:1) || value.request_items.length!==value.materials.length ||
+      paired && !Object.values(jobFollowupKinds).every(kind=>value.materials.some(m=>m.kind===kind))) invalid();
+  for (const material of value.materials) {
+    const item=value.request_items.find(i=>i.kind===material.kind);
+    if (!item?.required || material.provenance.source_sha256 !== material.sha256 || Object.keys(item.target).some(key =>
+      material.provenance[key as keyof ComponentEvidenceTarget] !== item.target[key as keyof ComponentEvidenceTarget])) invalid();
+    if (paired && evidenceReviewDigest(item.target)!==evidenceReviewDigest(value.request_items[0]!.target)) invalid();
+  }
   return checkEvidenceInput(value);
 }
 function checkEvidenceInput<Input extends ReviewableEvidenceInput>(value: Input): Input {

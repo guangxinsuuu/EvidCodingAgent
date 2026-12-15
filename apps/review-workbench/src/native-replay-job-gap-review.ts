@@ -37,10 +37,15 @@ export function projectJobGapReview(original:Json,graph:GraphSnapshot,runId:stri
   const differences:{field:keyof ReplayJobGapAssessment;observed:string;proposed:string}[]=[];
   if (state.status==="STOPPED" && reads.length===1 && record(feedback) && feedback.error_code==="NATIVE_REPLAY_ASSESSMENT_MISMATCH" &&
       Array.isArray(feedback.issues)) {
+    // 对照保存的原提案；单独的诊断字段不足以把一种判断归给模型。
+    const rejected=feedback.rejected_action;
+    const proposed=record(rejected) && rejected.action_kind==="PROPOSE_EVIDENCE_RESPONSE" && record(rejected.payload) ?
+      rejected.payload.replay_job_gap_assessment : undefined;
     for (const field of Object.keys(values) as (keyof ReplayJobGapAssessment)[]) {
       const issue=feedback.issues.find(row=>record(row) && row.path==="/payload/replay_job_gap_assessment/"+field);
       if (record(issue) && issue.observed===assessment[field] && typeof issue.proposed==="string" && issue.proposed!==issue.observed &&
-          values[field].includes(issue.proposed)) differences.push({field,observed:assessment[field],proposed:issue.proposed});
+          record(proposed) && proposed[field]===issue.proposed && values[field].includes(issue.proposed))
+        differences.push({field,observed:assessment[field],proposed:issue.proposed});
     }
   }
   return {run_id:runId,witness_sha256:original.witness_sha256,parent_readback_sha256:bundle.source_bundle_sha256,
