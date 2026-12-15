@@ -32,7 +32,7 @@ import { Store, type RunRow } from "./store.js";
 import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequirements, modelBodySchema, modelShapeHint } from "./context.js";
 import {verifiedReadReceipt} from "./working-evidence.js";
 import {componentReadRecovery,componentRecoveryBudget,recoverableReadBlock,recoverComponentRead} from "./component-read-recovery.js";
-import {forecastProfile,forecastPrompt,buildForecastTask,assessForecastFollowup} from "./business-packs/saas-forecast-followup.js";
+import {forecastProfile,forecastCatalogProfile,forecastPolicyPrompt,buildForecastTask,assessForecastFollowup} from "./business-packs/saas-forecast-followup.js";
 import {parseForecastReviewInput} from "@egap/contracts";
 import {materialReadWindows,readWindowGaps} from "./read-windows.js";
 import {singlePlanningPrerequisite} from "./investigation-reading.js";
@@ -145,7 +145,7 @@ export class Runtime {
       config.assertEvidenceDispatchAllowed,"READ_RECOVERY_REQUIRES_BOUND_COMPONENT_READER",400);
     this.store = new Store(config.databaseUrl);
     requireThat(!config.forecastEvidenceReview || !this.project&&!config.componentEvidenceReview&&!config.nativeReplayEvidenceReview&&
-      config.plannerPrompt===forecastProfile&&config.assertEvidenceDispatchAllowed&&config.evidenceReadPort?.lookupReceipt&&
+      [forecastProfile,forecastCatalogProfile].includes(config.plannerPrompt??"")&&config.assertEvidenceDispatchAllowed&&config.evidenceReadPort?.lookupReceipt&&
       /^[a-f0-9-]{36}$/.test(config.forecastEvidenceReview.runId)&&/^[a-f0-9]{64}$/.test(config.forecastEvidenceReview.inputSha256),
       "FORECAST_REVIEW_REQUIRES_BOUND_READER",400);
     const modules = Object.fromEntries(["runtime.js", "store.js", "context.js", "model.js", "server.js", "types.js", "product-authority.js", "source-authority.js", "upstream-inputs.js", "planning-confirmation.js", "check-quality.js", "check-binding.js", "capability-authority.js",
@@ -193,7 +193,7 @@ export class Runtime {
       model_action_encoding:config.reviewPlanningMode==="DIRECT_DRAFT"?null:modelActionEncoding,
       model_server_profile_sha256:config.model.serverProfileDigest??null,
       review_prompt_sha256: sha(config.reviewPlanningMode === "DIRECT_DRAFT" ? reviewPrompt : capabilityFirstPrompt), review_action_schema_sha256: digest(reviewDecisionProposalSchema), review_request_schema_sha256: digest(reviewRequestSchema),
-      evidence_prompt_sha256: sha(config.forecastEvidenceReview?forecastPrompt:config.nativeReplayEvidenceReview ? replayReviewPrompt(config.plannerPrompt) :
+      evidence_prompt_sha256: sha(config.forecastEvidenceReview?forecastPolicyPrompt(config.plannerPrompt!):config.nativeReplayEvidenceReview ? replayReviewPrompt(config.plannerPrompt) :
         config.componentEvidenceReview ? (isLookupProfile(config.plannerPrompt) ?
           componentSystemPrompt(config.plannerPrompt,componentEvidencePrompt)+"\n"+lookupShapeHint : componentEvidencePrompt) : evidenceProfilePrompt),
       evidence_read_transport: config.forecastEvidenceReview?"MCP_PLAN_FORECAST":config.nativeReplayEvidenceReview ? (config.plannerPrompt===jobFollowupProfile ? "MCP_JOB_FOLLOWUP" : config.plannerPrompt === jobGapProfile ? "MCP_NATIVE_JOB_GAP" : "MCP_NATIVE_REPLAY_RESULT") :
@@ -531,7 +531,8 @@ export class Runtime {
     if(bundle.task_mode==="EVIDENCE_REVIEW"&&bundle.scope==="LOCAL_PLAN_FORECAST_REVIEW"){
       const installed=this.config.forecastEvidenceReview;
       requireThat(installed?.runId===id&&installed.inputSha256===digest(bundle)&&this.config.assertEvidenceDispatchAllowed&&
-        digest(buildForecastTask(JSON.parse(bundle.materials[0]!.content)))===installed.inputSha256,"FORECAST_REVIEW_SCOPE_DENIED",403);
+        bundle.reviewed_policy.policy_id===this.config.plannerPrompt&&
+        digest(buildForecastTask(JSON.parse(bundle.materials[0]!.content),this.config.plannerPrompt))===installed.inputSha256,"FORECAST_REVIEW_SCOPE_DENIED",403);
       try {await this.config.assertEvidenceDispatchAllowed(id);} catch {throw new RuntimeError("SOURCE_FORECAST_UNAVAILABLE",503);}
       return [];
     }
@@ -921,7 +922,7 @@ export class Runtime {
       const request = { model: this.config.model.name, stream: false, format: modelBodySchema(row.bundle, s),
         options: { temperature: 0, seed: this.config.model.seed ?? 19, num_ctx: 16384, num_predict: this.config.model.maxOutputTokens },
         keep_alive: "5m", messages: [
-          { role: "system", content: row.bundle.task_mode==="EVIDENCE_REVIEW"&&row.bundle.scope==="LOCAL_PLAN_FORECAST_REVIEW"?forecastPrompt:recheck ? (recheck.schema_version===6?saasR6DiagnosticPrompt:
+          { role: "system", content: row.bundle.task_mode==="EVIDENCE_REVIEW"&&row.bundle.scope==="LOCAL_PLAN_FORECAST_REVIEW"?forecastPolicyPrompt(row.bundle.reviewed_policy.policy_id):recheck ? (recheck.schema_version===6?saasR6DiagnosticPrompt:
             recheck.schema_version===7?saasFollowUpRecheckPrompt:
               isRepairRecheckDiagnostic(recheck.schema_version)?repairRecheckDiagnosticPrompt:repairRecheckPrompt) :
             (row.bundle.task_mode === "EVIDENCE_REVIEW" ? (row.bundle.scope === "LOCAL_NATIVE_REPLAY_OBSERVATION"

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {assessForecastFollowup,readForecast} from "./business-packs/saas-forecast-followup.js";
+import {assessForecastFollowup,forecastActionCatalog,forecastCatalogProfile,readForecast} from "./business-packs/saas-forecast-followup.js";
 import { forecastMaterialKind,DecisionProposalError,evidenceDecisionProposalSchema, evidenceReviewDigest, isJobFollowupKind, jobFollowupKinds, lookupComponentKind, nativeJobGapKind, nativeReplayObservationKind, type EvidenceDecisionProposal, type EvidenceResponse,
   type ReviewableEvidenceInput, type EvidenceMaterial, type EvidenceRequestItem, type EvidenceObjectTarget,
   type EvidenceDisposition, type ValidatedEvidenceResponseItem } from "@egap/contracts";
@@ -202,7 +202,9 @@ export function evidenceContext(bundle: ReviewableEvidenceInput, state: RunState
       candidate:bundle.candidate_sha,allowed_actions:space.allowed_actions,read_windows:space.windows,
       ...(facts?{comparison:{source_mode:facts.source_mode,comparison_scope:facts.comparison_scope,receipt_ref:facts.read_ref,
         rows:facts.rows.map(({receipt_set_sha256,...r})=>({...r,has_native_receipt:receipt_set_sha256!==null}))}}:{}),
-      ...(feedback?.status==="REJECTED"||feedback?.status==="INVALID"?{revision:{code:feedback.error_code??"INVALID_FORMAT",issues:feedback.validation_issues}}:{}),
+      ...(facts&&bundle.reviewed_policy.policy_id===forecastCatalogProfile?{action_catalog:forecastActionCatalog(facts)}:{}),
+      ...(feedback?.status==="REJECTED"||feedback?.status==="INVALID"?{revision:{code:feedback.error_code??"INVALID_FORMAT",issues:feedback.validation_issues,
+        ...(bundle.reviewed_policy.policy_id===forecastCatalogProfile&&isRecord(feedback.rejected_action)?{previous_selection:feedback.rejected_action.payload}:{})}}:{}),
       business_dispatch:false,release_authorized:false};
   }
   if (bundle.reviewed_policy.policy_id===lookupControlProfile && bundle.scope==="LOCAL_COMPONENT_OBSERVATION") {
@@ -263,6 +265,13 @@ export function evidenceModelSchema(bundle?: ReviewableEvidenceInput, state?: Ru
       const props=payload.properties as Json;
       props.receipt_ref={const:comparison.read_ref};
       props.row_ref={type:"string",enum:comparison.rows.map(row=>row.row_ref)};
+      if(bundle.reviewed_policy.policy_id===forecastCatalogProfile){
+        const options=forecastActionCatalog(comparison);
+        if(!options.length)return [];
+        // 避免“基线记录 + 追踪候选”等不可达组合。observed_after 保留完整枚举供独立核对。
+        payload={oneOf:options.map(option=>({...payload,properties:{...props,
+          next_step:{const:option.next_step},row_ref:{type:"string",enum:option.target_rows}}}))};
+      }
     }
     if(action==="PROPOSE_EVIDENCE_RESPONSE"&&space) {
       const payloadProps=payload.properties as Json;

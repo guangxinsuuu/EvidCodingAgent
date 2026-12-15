@@ -4,7 +4,7 @@ import {isAbsolute,join} from "node:path";
 import {pathToFileURL} from "node:url";
 import type {ForecastFollowup} from "@egap/contracts";
 import {Runtime,type RuntimeConfig} from "@egap/verify-runtime";
-import {assessForecastFollowup,buildForecastTask,digest,forecastProfile,verifyLocalModelIdentity,type Json,type RunState} from "@egap/verify-runtime/review-inputs";
+import {assessForecastFollowup,buildForecastTask,digest,forecastCatalogProfile,forecastProfile,verifyLocalModelIdentity,type Json,type RunState} from "@egap/verify-runtime/review-inputs";
 import {createVerifyServer} from "@egap/verify-runtime/server";
 import {assertLocalDatabase} from "./config.js";
 import {createBoundedReadMcpServer,McpArchiveReader,RegisteredArchive} from "./evidence-mcp.js";
@@ -26,7 +26,7 @@ function check(v:unknown,code:string):asserts v {if(!v)throw new Error(code);}
 export async function runForecastFollowup(filename:string,mode:"run"|"status",abort:AbortSignal) {
   const config=await readPhasePrivateFile(filename,16_384),v=JSON.parse(config.toString("utf8")) as {
     schema_version:number;forecast_config_file:string;expected_review_sha256:string;model:RuntimeConfig["model"]};
-  check(v&&Object.keys(v).length===4&&v.schema_version===1&&isAbsolute(v.forecast_config_file)&&
+  check(v&&Object.keys(v).length===4&&[1,2].includes(v.schema_version)&&isAbsolute(v.forecast_config_file)&&
     /^[a-f0-9]{64}$/.test(v.expected_review_sha256)&&v.model,"FORECAST_WORKER_CONFIG_INVALID");
   const installed=await readPhasePrivateFile(v.forecast_config_file,16_384),ledgerFile=JSON.parse(installed.toString("utf8")).ledger_dsn_file;
   check(typeof ledgerFile==="string"&&isAbsolute(ledgerFile),"FORECAST_WORKER_LEDGER_REQUIRED");
@@ -39,7 +39,9 @@ export async function runForecastFollowup(filename:string,mode:"run"|"status",ab
     check(raw.review_sha256===v.expected_review_sha256,"FORECAST_WORKER_SOURCE_CHANGED");
     return raw;
   }
-  const raw=await current(),task=buildForecastTask(raw),inputSha256=digest(task);
+  const profile=v.schema_version===2?forecastCatalogProfile:forecastProfile;
+  const raw=await current(),task=buildForecastTask(raw,profile),inputSha256=digest(task);
+  // 提示协议升级不能给相同来源和父调查补发模型预算，旧账本只接受原任务摘要。
   const id=reviewRunId(forecastProfile,task.historical_run_id,task.source_bundle_sha256);
   const lease=await PhaseResultLease.acquire(databaseUrl,id),signal=AbortSignal.any([abort,lease.signal]);
   const authorize=async()=>{signal.throwIfAborted();await lease.assertHeld();await current();signal.throwIfAborted();};
@@ -84,7 +86,7 @@ export async function runForecastFollowup(filename:string,mode:"run"|"status",ab
     archive.register(id,task.materials);
     mcp=createBoundedReadMcpServer(journal.wrap({async list(run){await authorize();return archive.list(run);},read:query=>archive.read(query)}),bearer,"forecast");
     const origin=await mcp.listen({host:"127.0.0.1",port:0});
-    runtime=new Runtime({databaseUrl,model:v.model,plannerPrompt:forecastProfile,forecastEvidenceReview:{runId:id,inputSha256},
+    runtime=new Runtime({databaseUrl,model:v.model,plannerPrompt:profile,forecastEvidenceReview:{runId:id,inputSha256},
       assertEvidenceDispatchAllowed:async run=>{check(run===id,"FORECAST_WORKER_RUN_CHANGED");await authorize();},
       evidenceReadPort:new McpArchiveReader(origin+"/mcp",bearer,20_000,"forecast.read_comparison")});
     const sources=[new URL(import.meta.url),new URL("r6-forecast-review.js",import.meta.url),new URL("evidence-mcp.js",import.meta.url),
