@@ -1,4 +1,18 @@
-import type {Json,Material} from "./types.js";
+import type {Json,Material,RunState} from "./types.js";
+
+/** 选择实验和导航调用者共用同一读取条件。多页回执可合并，缺页及错版本回执不可补齐来源。 */
+export function completeStructureRead(material:Material,receipts:RunState["read_receipts"]):boolean {
+  const total=material.content.split("\n").length;
+  let through=0;
+  const bound=receipts.filter(r=>r.status==="COMPLETED"&&r.material_ref===material.material_ref&&
+    r.source_sha256===material.sha256&&r.git_commit===material.git_commit&&Number.isSafeInteger(r.start_line)&&
+    Number.isSafeInteger(r.end_line)&&Number(r.start_line)>=1&&Number(r.start_line)<=Number(r.end_line)&&Number(r.end_line)<=total);
+  for(const receipt of bound.sort((a,b)=>Number(a.start_line)-Number(b.start_line))) {
+    if(Number(receipt.start_line)>through+1)break;
+    through=Math.max(through,Number(receipt.end_line));
+  }
+  return through===total;
+}
 
 /** 装配器用 1 基闭区间表示两侧相同的语法行。展开后才能分别追踪 B、C 的源码坐标。 */
 export function comparedSource(structure:Material) {

@@ -11,6 +11,7 @@ import difflib
 import hashlib
 import json
 from .returned_query import returned_query_projection
+from .caller_navigation import caller_navigation
 
 PARSER = "python-ast-structure.v1"
 MAX_NODES = 12000
@@ -244,6 +245,10 @@ def source_structure_material(change, materials, baseline_sha, candidate_sha):
                         "meaning": "EXACT_SAME_SERIALIZED_SYNTAX_NOT_BEHAVIOR_EQUIVALENCE"})
                 else:
                     rows.extend(structures[1][c:d])
+    # 在行引用编码之后追加跨文件导航。两侧引用原来的结构行号不变，
+    # 导航行指向既有材料，不能新增 Git、网络或文件系统读取范围。
+    for index, side in enumerate(sides):
+        rows.extend(caller_navigation(change["path"], side["side"], side["git_commit"], structures[index], materials))
     encoded, size = [], 0
     for index, row in enumerate(rows):
         line = _line(row)

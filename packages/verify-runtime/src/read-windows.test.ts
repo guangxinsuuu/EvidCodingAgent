@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import {test} from "node:test";
 import {materialReadWindows,readWindowGaps} from "./read-windows.js";
-import type {Material,ReleaseBundle,RunState} from "./types.js";
+import {sha,type Material,type ReleaseBundle,type RunState} from "./types.js";
 
 function fixture() {
   const source:Material={material_ref:"candidate:changed.py",kind:"CANDIDATE_SOURCE",path:"changed.py",title:"changed.py",
@@ -12,6 +12,31 @@ function fixture() {
   const bundle:Pick<ReleaseBundle,"changes"|"materials">={materials:[source,structure],changes:[{candidate_material_ref:source.material_ref,source_structure_material_ref:structure.material_ref}]};
   return {source,structure,bundle,state:{read_receipts:[]} as Pick<RunState,"read_receipts">};
 }
+
+test("跨文件调用窗口绑定完整结构回执和同版本原文；没有调用者的 READ 不计为已有观察",()=>{
+  const f=fixture(),other={...f.source,path:"service.py",material_ref:"candidate:service.py",
+    content:"def run():\n    prior = store.lookup(key)\n    if prior: return prior\n    return new()"};
+  other.sha256=sha(other.content);f.bundle.materials.push(other);
+  const original=f.structure.content,hint={kind:"TYPED_CALLSITE_NAVIGATION",authority:"STATIC_SOURCE_WINDOW_ONLY",
+    target_scope:"Ledger.lookup",caller_scope:"Service.run",source_side:"candidate",material_ref:other.material_ref,
+    git_commit:other.git_commit,source_sha256:other.sha256,start_line:2,end_line:3,fragment_sha256:sha(other.content.split("\n").slice(1,3).join("\n"))};
+  const install=(row:unknown)=>{
+    f.structure.content=original+"\n"+JSON.stringify(row);f.structure.sha256=sha(f.structure.content);
+    return {status:"COMPLETED",material_ref:f.structure.material_ref,git_commit:f.structure.git_commit,source_sha256:f.structure.sha256};
+  };
+  const first=install(hint),last=f.structure.content.split("\n").length;
+  const windows=()=>materialReadWindows(f.bundle,f.state,other);
+  assert.equal(windows()[0]!.purpose,"REMAINING_SOURCE");
+  f.state.read_receipts=[{...first,start_line:1,end_line:last-1}];
+  assert.equal(windows()[0]!.purpose,"REMAINING_SOURCE");
+  f.state.read_receipts.push({...first,start_line:last,end_line:last});
+  assert.deepEqual(windows()[0],{start_line:2,end_line:3,purpose:"TYPED_CALLSITE",scope:"Service.run → Ledger.lookup"});
+  assert.equal(f.state.read_receipts.some(r=>r.material_ref===other.material_ref),false);
+  for(const changed of [{git_commit:"c".repeat(40)},{fragment_sha256:"d".repeat(64)},{source_side:"baseline"},{end_line:10}]) {
+    const receipt=install({...hint,...changed});f.state.read_receipts=[{...receipt,start_line:1,end_line:last}];
+    assert.equal(windows()[0]!.purpose,"REMAINING_SOURCE");
+  }
+});
 
 test("变化函数在原生可读窗口首位，剩余源码完整保留且无重复行",()=>{
   const f=fixture(), windows=materialReadWindows(f.bundle,f.state,f.source);

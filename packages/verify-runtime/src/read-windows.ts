@@ -1,11 +1,39 @@
-import type { Json, Material, ReleaseBundle, RunState } from "./types.js";
+import {sha,type Json,type Material,type ReleaseBundle,type RunState} from "./types.js";
+import {completeStructureRead} from "./source-structure-sides.js";
 
 export interface ReadWindow {
   start_line:number; end_line:number;
-  purpose:"CHANGED_FUNCTION"|"RELATED_DEFINITION"|"SOURCE_DEFINITION"|"REMAINING_SOURCE"|"RECALL_RECEIPT";
+  purpose:"CHANGED_FUNCTION"|"RELATED_DEFINITION"|"SOURCE_DEFINITION"|"TYPED_CALLSITE"|"REMAINING_SOURCE"|"RECALL_RECEIPT";
   scope?:string;
 }
 const maxBytes=12_000;
+
+/** 已读结构的调用点 → 当前同侧原件中的可选窄窗口。版本、原件和片段逐字匹配才展示；
+ * 导航本身不会登记对调用者的 READ，也不会改变实验或发布准入。 */
+function callerRanges(bundle:Pick<ReleaseBundle,"changes"|"materials">,state:Pick<RunState,"read_receipts">,
+  material:Material,lines:string[]):ReadWindow[] {
+  const side=material.kind==="BASELINE_SOURCE"?"baseline":material.kind==="CANDIDATE_SOURCE"?"candidate":null;
+  if(!side||!state.read_receipts.length)return [];
+  const result:ReadWindow[]=[];
+  const scopedName=/^[A-Za-z_][A-Za-z0-9_]{0,79}\.[A-Za-z_][A-Za-z0-9_]{0,79}$/;
+  for(const change of bundle.changes) {
+    const structure=bundle.materials.find(m=>m.material_ref===change.source_structure_material_ref&&m.kind==="STATIC_SOURCE_STRUCTURE");
+    if(!structure||!completeStructureRead(structure,state.read_receipts))continue;
+    for(const line of structure.content.split("\n")) {
+      if(!line.includes("TYPED_CALLSITE_NAVIGATION"))continue;
+      let row:Json;
+      try { row=JSON.parse(line) as Json; } catch {continue;}
+      if(row?.kind!=="TYPED_CALLSITE_NAVIGATION"||row.authority!=="STATIC_SOURCE_WINDOW_ONLY"||row.source_side!==side||
+        row.material_ref!==material.material_ref||row.git_commit!==material.git_commit||row.source_sha256!==material.sha256||
+        typeof row.caller_scope!=="string"||!scopedName.test(row.caller_scope)||typeof row.target_scope!=="string"||
+        !scopedName.test(row.target_scope)||!Number.isSafeInteger(row.start_line)||!Number.isSafeInteger(row.end_line))continue;
+      const start=Number(row.start_line),end=Number(row.end_line);
+      if(start<1||end<start||end-start>=16||end>lines.length||sha(lines.slice(start-1,end).join("\n"))!==row.fragment_sha256)continue;
+      result.push({start_line:start,end_line:end,purpose:"TYPED_CALLSITE",scope:row.caller_scope+" → "+row.target_scope});
+    }
+  }
+  return result;
+}
 
 /** 单行不能在现有按行 READ 中再拆分；明确展示缺口，避免“没有窗口”被当成已读。 */
 export function readWindowGaps(material:Material):Json[] {
@@ -77,7 +105,8 @@ export function materialReadWindows(bundle:Pick<ReleaseBundle,"changes"|"materia
     for(let n=start;n<=end;n++)covered.add(n);
   }
   const windows:ReadWindow[]=[],emitted=new Set<number>();
-  const ranges=[...focusedRanges(bundle,material),{start_line:1,end_line:lines.length,purpose:"REMAINING_SOURCE" as const}];
+  const ranges=[...callerRanges(bundle,state,material,lines),...focusedRanges(bundle,material),
+    {start_line:1,end_line:lines.length,purpose:"REMAINING_SOURCE" as const}];
   for(const range of ranges) {
     let start:number|null=null,end=0,bytes=0;
     const flush=()=>{if(start!==null)windows.push({...range,start_line:start,end_line:end});start=null;bytes=0;};

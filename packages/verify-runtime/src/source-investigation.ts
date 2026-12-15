@@ -1,5 +1,6 @@
 import { requireThat, type Json, type ReleaseBundle, type RunState } from "./types.js";
 import {validateInvocationAnalysis,invocationRelevance} from "./invocation-relevance.js";
+import {completeStructureRead} from "./source-structure-sides.js";
 
 /** 当前方向绑定规则和实际差异。关闭对应假设后不再约束这条待查范围。 */
 export function focusedRequirement(bundle: ReleaseBundle, state: RunState, diffRef?: string): string | undefined {
@@ -54,15 +55,9 @@ export function sourceInvestigation(bundle: ReleaseBundle, state: RunState, diff
   const change = bundle.changes.find(c => c.diff_material_ref === diffRef);
   const material = bundle.materials.find(m => m.material_ref === change?.source_structure_material_ref);
   if (!material) return {required: false, status: "LEGACY_NO_STRUCTURE_VIEW"};
-  let through = 0;
-  for (const receipt of state.read_receipts.filter(r => r.status === "COMPLETED" &&
-    r.material_ref === material.material_ref && r.source_sha256 === material.sha256 && r.git_commit === material.git_commit)
-    .sort((a, b) => Number(a.start_line) - Number(b.start_line))) {
-    if (Number(receipt.start_line) > through + 1) break;
-    through = Math.max(through, Number(receipt.end_line));
-  }
-  return {required: true, status: through >= material.content.split("\n").length ? "READ_COMPLETE" : "READ_REQUIRED",
+  const read=completeStructureRead(material,state.read_receipts);
+  return {required: true, status: read ? "READ_COMPLETE" : "READ_REQUIRED",
     diff_ref: diffRef, material_ref: material.material_ref, source_sha256: material.sha256,
-    ...(through>=material.content.split("\n").length ? {invocation_relevance:invocationRelevance(bundle,diffRef)} : {}),
+    ...(read ? {invocation_relevance:invocationRelevance(bundle,diffRef)} : {}),
     purpose: "Inspect changed function conditions and early exits before selecting an observation. Syntax is not reachability or business proof."};
 }
