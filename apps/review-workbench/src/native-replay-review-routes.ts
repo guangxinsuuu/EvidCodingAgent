@@ -23,12 +23,21 @@ export function registerNativeReplayReviewRoutes(app: FastifyInstance, sources: 
     reply.raw.socket?.setTimeout?.(42_000);
     try {
       const current=await source.readCurrent();
-      if (!source.jobGaps?.size) return current;
-      return {...current,job_gap_investigations:[...source.jobGaps.values()].map(({run_id,side,case_label})=>({run_id,side,case_label}))};
+      return {...current,...(source.jobGaps?.size?{job_gap_investigations:[...source.jobGaps.values()].map(({run_id,side,case_label})=>({run_id,side,case_label}))}:{}),
+        ...(source.lookupComponent?{lookup_component_available:true}:{})};
     }
     catch {
       return reply.code(503).send({ error_code: "NATIVE_REPLAY_REVIEW_UNAVAILABLE" });
     }
+  });
+  app.get<{Params:{run:string}}>(path+"/:run/lookup",{exposeHeadRoute:false},async(request,reply)=>{
+    const source=sources.get(request.params.run);
+    if (!source || !canReadNativeReplayReview(request.reviewActor,source) || !source.lookupComponent)
+      return reply.code(404).send({error_code:"NATIVE_REPLAY_REVIEW_NOT_FOUND"});
+    if(request.url!==path+"/"+source.run_id+"/lookup") return reply.code(400).send({error_code:"NATIVE_REPLAY_REVIEW_ARGUMENTS_DENIED"});
+    reply.raw.socket?.setTimeout?.(42_000);
+    try{return await source.lookupComponent.readCurrent();}
+    catch{return reply.code(503).send({error_code:"NATIVE_REPLAY_REVIEW_UNAVAILABLE"});}
   });
   app.get<{ Params:{run:string;child:string} }>(path+"/:run/investigations/:child",{exposeHeadRoute:false},async(request,reply)=>{
     const source=sources.get(request.params.run);

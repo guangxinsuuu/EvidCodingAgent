@@ -279,12 +279,14 @@ async function renderRoute() {
     } else if (kind === 'native-replay') {
       const serviceFollowup=parts.length===5 && parts[4]==='followup' && parts[2]==='investigations' && !!parts[3];
       const investigation = (parts.length === 4 || serviceFollowup) && parts[2] === 'investigations' && parts[3];
-      if (parts.length > 2 && !investigation) { replaceContent(main, notice('无法识别此调查链接。', 'warn')); return; }
+      const lookup = parts.length===3 && parts[2]==='lookup';
+      if (parts.length > 2 && !investigation && !lookup) { replaceContent(main, notice('无法识别此调查链接。', 'warn')); return; }
       const parentRoute = parts[1] ? `/native-replay-reviews/${encodeURIComponent(parts[1])}` : '/native-replay-reviews';
-      const route = investigation ? parentRoute + '/investigations/' + encodeURIComponent(investigation)+(serviceFollowup?'/followup':'') : parentRoute;
+      const route = lookup ? parentRoute+'/lookup' : investigation ? parentRoute + '/investigations/' + encodeURIComponent(investigation)+(serviceFollowup?'/followup':'') : parentRoute;
       const data = await api(route, parts[1] ? { timeoutMs: 44000 } : undefined);
       if (version !== state.routeVersion) return;
-      if (serviceFollowup) renderJobServiceFollowup(main,data,parts[1],investigation);
+      if (lookup) renderLookupReview(main,data,parts[1]);
+      else if (serviceFollowup) renderJobServiceFollowup(main,data,parts[1],investigation);
       else if (investigation) renderJobGapReview(main, data, parts[1]);
       else if (parts[1]) renderNativeReplayReview(main, data); else renderNativeReplayList(main, data.items);
     } else if (kind === 'wording' && state.session.wording_reviews_enabled) {
@@ -452,6 +454,7 @@ function renderNativeReplayReview(main, view) {
         '仍有工况缺少可判定对照' : '本次对照未见限定反例'],
       ...(view.forecast_matched ? [['基线预测', matched(view.forecast_matched.baseline)], ['候选预测', matched(view.forecast_matched.candidate)]] : [])
     ])]),
+    ...(view.lookup_component_available ? [el('a',{href:'#/native-replay/'+view.run_id+'/lookup'},'查看原键查找组件实验')] : []),
     ...(view.job_gap_investigations?.length ? [panel('关联调查', '', view.job_gap_investigations.map(item =>
       el('a', { href: '#/native-replay/'+view.run_id+'/investigations/'+item.run_id },
         (item.side==='baseline'?'基线':'候选')+' · '+(item.case_label==='late_usage'?'迟到用量':'申请后用量')+' · 首个 Job 等待调查')))] : []),
@@ -483,6 +486,32 @@ function renderNativeReplayReview(main, view) {
 }
 
 /** 只展示同一观察时点的有界字段。原件事实与模型最后的分歧各自有明确来源。 */
+function renderLookupReview(main,view,parent) {
+  const show=value=>({HELD:'两类负对照均符合预期',FAILED:'观察到负对照失配',UNOBSERVED:'未取得观察',
+    LATER_REGRESSION:'加入后续修订后出现偏差',INITIAL_REGRESSION:'首次查找已偏离原键',PRESERVED_IN_COMPONENT:'限定组件内保持原键',
+    BASELINE_UNSUITABLE:'基线未保持原键',CONTROL_FAILED:'负对照失配，版本比较未定',INCONCLUSIVE:'原件不足，比较未定',
+    NO_ROW:'确实未查到记录',OTHER:'其他返回值'})[value]??value;
+  const labels={controls:'负对照',conclusion:'组件结论',baseline_before:'基线 · 原始阶段',baseline_after:'基线 · 后续阶段',
+    candidate_before:'候选 · 原始阶段',candidate_after:'候选 · 后续阶段',stored_after:'后续阶段的原键映射'};
+  const outcome=(matches,expected)=>matches===null?'未观察':matches?expected:'与预期不符';
+  const grid=el('div',{class:'table-wrap'},el('table',{class:'stage-table','aria-label':'原键查找分组观察'},
+    el('thead',{},el('tr',{},['版本','工单阶段','数据库原键','方法返回','未登记的键','原键与冲突请求'].map(label=>el('th',{scope:'col'},label)))),
+    el('tbody',{},view.cells.map(c=>el('tr',{},[c.side==='baseline'?'基线 B':'候选 C1',c.stage==='original_only'?'仅有 J1':'已有 J1、J2',
+      show(c.saved_key_job),show(c.returned_job),outcome(c.missing_key_as_expected,'未查到记录'),outcome(c.changed_request_as_expected,'返回指纹冲突')].map(value=>el('td',{},value)))))));
+  const graph=view.graph,code=value=>el('code',{},String(value));
+  main.replaceChildren(pageHeading('','原键查找组件实验','复核同一工单新增修订前后，两版实际查询方法是否返回初次受理的 Job。',
+    el('a',{href:'#/native-replay/'+parent},'返回原键重放对照')),
+    panel('独立观察','', [grid,factList([['对照',show(view.independent_assessment.controls)],['限定结论',show(view.independent_assessment.conclusion)]])]),
+    panel('Verify Agent 复核','',factList([['处理结果',({PROPOSED:'已提交限定响应',STOPPED:'已停止，尚无有效响应',PENDING:'待结算'})[graph.status]],
+      ['模型调用',String(graph.model_calls)],['MCP 读取',graph.mcp_read_ref?code(graph.mcp_read_ref):'未取得'],
+      ...(graph.verified_assessment?[['已核对的模型判断',show(graph.verified_assessment.conclusion)]]:[]),
+      ...graph.disagreements.map(d=>[labels[d.field],'原件支持「'+show(d.supported)+'」，模型提议「'+show(d.proposed)+'」']),
+      ['QA','未裁决']])),
+    panel('实验来源','',factList([['需求',view.obligation],['基线',code(view.baseline_sha)],['候选',code(view.candidate_sha)],
+      ['实验计划',code(view.plan_sha256)],['组件结果',code(view.result_sha256)],['重建原件',code(view.readback_sha256)]])));
+}
+
+/** 展示首次受理 Job 在原观察时点的模型出口与未完成项。 */
 function renderJobGapReview(main, view, parent) {
   const outlet=view.original_outlet, graph=view.graph;
   const fields={reply_bytes:'上游回复字节',after_identity:'调用后模型身份',model_result:'出口执行结果',next_read:'下一项调查'};

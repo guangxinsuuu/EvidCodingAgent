@@ -55,7 +55,8 @@ def install(config: Path, run_id: UUID, tenant: str, reviewer: str, postgres_con
     settings = json.loads(read_private(config, limit=16384))
     gap = settings.get("schema_version") == 6
     services = settings.get("schema_version") == 7
-    require(settings.get("schema_version") in {3, 4, 5, 6, 7} and re.fullmatch(r"[a-f0-9]{64}", settings["expected_readback_sha256"]),
+    lookup = settings.get("schema_version") == 8
+    require(settings.get("schema_version") in {3, 4, 5, 6, 7, 8} and re.fullmatch(r"[a-f0-9]{64}", settings["expected_readback_sha256"]),
             "NATIVE_REVIEW_GRAPH_INSTALL_REQUIRED")
     admin = read_private(Path(settings["runtime_ledger_dsn_file"]), limit=16384).decode().strip()
     database = local_url(admin)
@@ -83,12 +84,19 @@ def install(config: Path, run_id: UUID, tenant: str, reviewer: str, postgres_con
             re.fullmatch(r"[a-f0-9]{64}",settings["expected_probe_sha256"]),"JOB_FOLLOWUP_QA_PARENT_CHANGED")
         access.update(kind="ORIGINAL_JOB_SERVICES_QA",job_review_source_file=str(parent_path),expected_probe_sha256=settings["expected_probe_sha256"],
                       probe_origin=settings["probe_origin"])
+    if lookup:
+        require(all(re.fullmatch(r"[a-f0-9]{64}",settings[k]) for k in ("lookup_plan_sha256","lookup_result_sha256")) and
+                re.fullmatch(r"[a-f0-9]{40}",settings["lookup_harness_commit"]),"LOOKUP_QA_INSTALL_INVALID")
+        access.update(kind="ORIGINAL_KEY_COMPONENT_QA",lookup_profile="R6_ORIGINAL_KEY_COMPONENT_REVIEW_V1",
+                      **{k:settings[k] for k in ("lookup_plan_sha256","lookup_result_sha256","lookup_harness_commit")})
     with psycopg.connect(admin, connect_timeout=4) as conn:
         conn.execute("SET LOCAL lock_timeout='4s'")
         conn.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 96513))", (schema,))
         row = conn.execute("SELECT bundle,bundle_digest,state FROM verify_runtime.runs WHERE id=%s", (run_id,)).fetchone()
-        require(row and digest(row[0]) == row[1] and row[0].get("scope") == "LOCAL_NATIVE_REPLAY_OBSERVATION" and
-                row[0]["authorized_manifest"]["sha256"] == settings["expected_probe_sha256" if services else "expected_witness_sha256" if gap else "expected_readback_sha256"]
+        scope_name="LOCAL_COMPONENT_OBSERVATION" if lookup else "LOCAL_NATIVE_REPLAY_OBSERVATION"
+        manifest_key="lookup_result_sha256" if lookup else "expected_probe_sha256" if services else "expected_witness_sha256" if gap else "expected_readback_sha256"
+        require(row and digest(row[0]) == row[1] and row[0].get("scope") == scope_name and
+                row[0]["authorized_manifest"]["sha256"] == settings[manifest_key]
                 and row[2]["run_id"] == str(run_id),
                 "NATIVE_REVIEW_GRAPH_BINDING_CHANGED")
         if gap:
@@ -103,6 +111,14 @@ def install(config: Path, run_id: UUID, tenant: str, reviewer: str, postgres_con
                     row[0]["obligation_id"]=="R6:ORIGINAL_JOB_RECONCILIATION" and len(row[0]["materials"])==2 and
                     {m["kind"] for m in row[0]["materials"]}=={"NATIVE_SUPPORT_JOB_SNAPSHOT","NATIVE_GATEWAY_CALL_SNAPSHOT"},
                     "JOB_FOLLOWUP_QA_PARENT_CHANGED")
+        if lookup:
+            material=row[0]["materials"][0];source=json.loads(material["content"]);readback=source.pop("readback_sha256")
+            require(len(row[0]["materials"])==1 and material["kind"]=="ORIGINAL_KEY_COMPONENT_OBSERVATIONS" and
+                    row[0]["obligation_id"]=="R6:ORIGINAL_OPERATION_KEY_AFTER_REEVALUATION" and row[0]["reviewed_policy"]["policy_id"]==access["lookup_profile"] and
+                    digest(source)==readback==material["provenance"]["evidence_sha256"] and source["parent_run_id"]==row[0]["historical_run_id"] and
+                    source["candidate_sha"]==row[0]["candidate_sha"] and source["parent_readback_sha256"]==access["readback_sha256"] and
+                    source["plan_sha256"]==access["lookup_plan_sha256"] and source["original_result_sha256"]==access["lookup_result_sha256"],
+                    "LOOKUP_QA_INSTALL_INVALID")
         exists_role, exists_schema = conn.execute("SELECT to_regrole(%s) IS NOT NULL,to_regnamespace(%s) IS NOT NULL",
                                                    (role, schema)).fetchone()
         require((not exists_schema or exists_role) and (not exists_role or credential.is_file()), "NATIVE_REVIEW_INSTALL_CONFLICT")
@@ -139,9 +155,9 @@ def install(config: Path, run_id: UUID, tenant: str, reviewer: str, postgres_con
             conn.execute(sql.SQL("CREATE SCHEMA {}").format(scope))
             conn.execute(sql.SQL("CREATE VIEW {}.review_run WITH (security_barrier=true) AS "
                                  "SELECT id,bundle,bundle_digest,state FROM verify_runtime.runs WHERE id={}").format(scope, sql.Literal(run_id)))
-            # 只有等待调查的只读身份可见同一成功操作中的四个结构化判断。拒绝的提案和原始模型输出不在视图中。
-            columns = sql.SQL(",proposal->'payload'->'job_followup_assessment' AS assessment") if services else (
-                sql.SQL(",proposal->'payload'->'replay_job_gap_assessment' AS assessment") if gap else sql.SQL(""))
+            # 子审查只公开该 Run 成功操作的限定判断。模型原始输出留在 Runtime 账本；页面独立复核公开字段。
+            assessment_field="lookup_assessment" if lookup else "job_followup_assessment" if services else "replay_job_gap_assessment" if gap else None
+            columns=sql.SQL(",proposal->'payload'->{} AS assessment").format(sql.Literal(assessment_field)) if assessment_field else sql.SQL("")
             conn.execute(sql.SQL("CREATE VIEW {}.review_responses WITH (security_barrier=true) AS "
                                  "SELECT run_id,id::text AS operation_id,result->'evidence_response' AS response{} FROM verify_runtime.operations "
                                  "WHERE run_id={} AND status='COMPLETED' AND proposal->>'action_kind'='PROPOSE_EVIDENCE_RESPONSE'")
@@ -173,17 +189,22 @@ def link_job_gap(parent_file: Path, child_file: Path):
             "NATIVE_REVIEW_GAP_SCOPE_INVALID")
     parent = json.loads(read_private(parent_file,limit=16384))
     child = json.loads(read_private(child_file,limit=16384))
-    require(parent.get("schema_version") in {2,3,4} and "kind" not in parent and child.get("kind") in {"WAITING_JOB_QA","ORIGINAL_JOB_SERVICES_QA"} and
+    require(parent.get("schema_version") in {2,3,4,5} and "kind" not in parent and child.get("kind") in {"WAITING_JOB_QA","ORIGINAL_JOB_SERVICES_QA","ORIGINAL_KEY_COMPONENT_QA"} and
             parent["run_id"] != child["run_id"] and all(parent[k]==child[k] for k in
             ("tenant_id","reviewer_actor_id","readback_sha256","comparison_config_file")), "NATIVE_REVIEW_GAP_ASSIGNMENT_CHANGED")
     # 后续记录只能挂到同一父审查里已经分配的原工单，不能靠增加一条目录记录扩大 QA 范围。
     services=child["kind"]=="ORIGINAL_JOB_SERVICES_QA"
     if services:
         require(child["job_review_source_file"] in parent.get("job_gap_review_files",[]),"JOB_FOLLOWUP_QA_PARENT_CHANGED")
-    field="job_followup_files" if services else "job_gap_review_files"
-    files = sorted(set([*parent.get(field,[]),str(child_file)]))
-    require(1 <= len(files) <= 4, "NATIVE_REVIEW_GAP_SCOPE_INVALID")
-    combined = {**parent,"schema_version":4 if services or parent.get("job_followup_files") else 3,field:files}
+    if child["kind"]=="ORIGINAL_KEY_COMPONENT_QA":
+        # 组件实验可独立挂到原审查，不要求同一工单先出现等待故障；也不能覆盖其他已分配的实验。
+        require(parent.get("lookup_component_file",str(child_file))==str(child_file),"LOOKUP_QA_ASSIGNMENT_CHANGED")
+        combined={**parent,"schema_version":5,"lookup_component_file":str(child_file)}
+    else:
+        field="job_followup_files" if services else "job_gap_review_files"
+        files = sorted(set([*parent.get(field,[]),str(child_file)]))
+        require(1 <= len(files) <= 4, "NATIVE_REVIEW_GAP_SCOPE_INVALID")
+        combined = {**parent,"schema_version":5 if parent.get("lookup_component_file") else 4 if services or parent.get("job_followup_files") else 3,field:files}
     path = parent_file.parent / ("qa-replay-with-jobs-"+digest(combined)+".private.json")
     require(json.loads(install_file(path,json.dumps(combined).encode()))==combined,"NATIVE_REVIEW_ASSIGNMENT_CHANGED")
     return str(path)

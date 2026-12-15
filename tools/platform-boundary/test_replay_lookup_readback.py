@@ -4,10 +4,12 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
 
 from phase_evidence import EvidenceError,digest
 from replay_lookup_lab import SIDES,STAGES,observe,verdict
 from replay_lookup_readback import reconstruct
+from native_replay_review_reader import link_job_gap
 
 
 class ReadbackTests(TestCase):
@@ -76,3 +78,22 @@ class ReadbackTests(TestCase):
         self.put("candidate.id.json",spec);self.put("cleaned.json",{"trial_id":self.plan["trial_id"],"result_sha256":digest("other")})
         with self.assertRaisesRegex(EvidenceError,"SETTLEMENT_INCOMPLETE"):self.read()
         with self.assertRaisesRegex(EvidenceError,"RESULT_CHANGED"):reconstruct(self.directory,self.plan,self.plan_sha,digest("other"))
+
+    def test_lookup_assignment_is_independent_of_waiting_job_and_preserves_existing_links(self):
+        data=self.directory/"artifacts";data.mkdir(mode=0o700)
+        common={"tenant_id":"tenant","reviewer_actor_id":"qa","readback_sha256":digest("pair"),"comparison_config_file":"registered"}
+        def entry(name,extras):
+            p=data/name;p.write_text(json.dumps({**common,**extras}));p.chmod(0o600);return p
+        parent=entry("parent",{"schema_version":2,"run_id":"first"})
+        child=entry("component",{"kind":"ORIGINAL_KEY_COMPONENT_QA","run_id":"lookup"})
+        wait=entry("gap",{"kind":"WAITING_JOB_QA","run_id":"gap"})
+        with patch("native_replay_review_reader.ROOT",self.directory):
+            first=Path(link_job_gap(parent,child));joined=Path(link_job_gap(first,wait))
+            self.assertEqual(json.loads(first.read_bytes())["lookup_component_file"],str(child))
+            self.assertEqual(json.loads(joined.read_bytes())["job_gap_review_files"],[str(wait)])
+            self.assertEqual(json.loads(joined.read_bytes())["schema_version"],5)
+            self.assertEqual(link_job_gap(joined,child),str(joined))
+            with self.assertRaisesRegex(EvidenceError,"ASSIGNMENT_CHANGED"):
+                link_job_gap(joined,entry("replacement",{"kind":"ORIGINAL_KEY_COMPONENT_QA","run_id":"another"}))
+            with self.assertRaisesRegex(EvidenceError,"ASSIGNMENT_CHANGED"):
+                link_job_gap(parent,entry("foreign",{"kind":"ORIGINAL_KEY_COMPONENT_QA","run_id":"lookup","tenant_id":"other"}))

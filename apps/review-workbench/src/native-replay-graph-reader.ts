@@ -1,5 +1,5 @@
 import pg from "pg";
-import { evidenceReviewDigest, type EvidenceResponse, type NativeReplayEvidenceReviewInput } from "@egap/contracts";
+import { evidenceReviewDigest, type ComponentEvidenceReviewInput,type EvidenceResponse, type NativeReplayEvidenceReviewInput } from "@egap/contracts";
 import type {Json} from "@egap/verify-runtime/review-inputs";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -61,10 +61,11 @@ export async function readGraphSnapshot(databaseUrl: string, runId: string, isol
   }
 }
 
-type Transport = "MCP_NATIVE_REPLAY_RESULT" | "MCP_NATIVE_JOB_GAP" | "MCP_JOB_FOLLOWUP";
+type Transport = "MCP_NATIVE_REPLAY_RESULT" | "MCP_NATIVE_JOB_GAP" | "MCP_JOB_FOLLOWUP" | "MCP_COMPONENT_RESULT";
+type ExperimentReview=NativeReplayEvidenceReviewInput|ComponentEvidenceReviewInput;
 
 /** 比较器和单个 Job 调查共享回执核对。每个调用方固定自己的 MCP 工具身份。 */
-export function exactNativeReads(graph:GraphSnapshot,bundle:NativeReplayEvidenceReviewInput,transport:Transport):Json[] {
+export function exactNativeReads(graph:GraphSnapshot,bundle:ExperimentReview,transport:Transport):Json[] {
   const receipts=graph.run.state.read_receipts;
   return Array.isArray(receipts) ? receipts.filter((r:unknown):r is Json =>
     record(r) && matches(r.receipt_ref,/^read:[a-f0-9-]{36}$/) && r.status==="COMPLETED" && r.candidate_epoch===1 &&
@@ -73,7 +74,7 @@ export function exactNativeReads(graph:GraphSnapshot,bundle:NativeReplayEvidence
 }
 
 /** 只读视图中的成功操作必须与当前 Run 的材料、请求、原件摘要及唯一引用一致。 */
-export function checkedNativeResponse(graph:GraphSnapshot,bundle:NativeReplayEvidenceReviewInput,runId:string,transport:Transport) {
+export function checkedNativeResponse(graph:GraphSnapshot,bundle:ExperimentReview,runId:string,transport:Transport) {
   const {state}=graph.run, {responses}=graph;
   const hasResponse=state.status==="PLANNED" && state.stop_reason==="EVIDENCE_RESPONSE_PROPOSED";
   requireThat(state.run_id===runId && responses.length===(hasResponse ? 1 : 0));

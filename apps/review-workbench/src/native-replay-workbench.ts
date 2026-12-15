@@ -8,6 +8,7 @@ import { PHASE_WORKER_ROOT as root } from "./phase-result-worker.js";
 import { loadNativeReplayComparison } from "./native-replay-comparison-source.js";
 import {loadJobGapReviewSource, type JobGapReviewSource} from "./native-replay-job-gap-review.js";
 import {loadJobFollowupReviewSource,type ServiceReviewSource} from "./native-job-followup-review.js";
+import {loadLookupReviewSource,type LookupReviewSource} from "./lookup-component-review.js";
 
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const hash = /^[a-f0-9]{64}$/;
@@ -92,6 +93,7 @@ export interface NativeReplayReviewSource extends ReviewIdentity {
   reviewer_actor_id: string;
   jobGaps?: ReadonlyMap<string, JobGapReviewSource>;
   jobFollowups?:ReadonlyMap<string,ServiceReviewSource>;
+  lookupComponent?:LookupReviewSource;
   readCurrent(): Promise<ReturnType<typeof projectNativeReplayReview>>;
 }
 
@@ -107,16 +109,17 @@ export async function loadNativeReplayReviewSource(filename: string) {
   const installedPath = resolve(root, filename);
   const installed = await readPhasePrivateFile(installedPath, 16_384);
   const value: unknown = JSON.parse(installed.toString("utf8"));
-  const services=record(value) && value.schema_version===4;
-  requireThat(record(value) && (services || value.schema_version === 3 ? Object.keys(value).length===(services?9:8) && Array.isArray(value.job_gap_review_files) &&
-    value.job_gap_review_files.length>=1 && value.job_gap_review_files.length<=4 && value.job_gap_review_files.every(p=>typeof p==="string" && isAbsolute(p)) :
-    Object.keys(value).length === 7 && (value.schema_version === 1 || value.schema_version === 2)) &&
+  requireThat(record(value),"NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
+  const lookup=value.schema_version===5,services=value.schema_version===4 || lookup && Object.hasOwn(value,"job_followup_files");
+  const gaps=value.schema_version===3 || services || lookup && Object.hasOwn(value,"job_gap_review_files");
+  const validFiles=(v:unknown)=>Array.isArray(v) && v.length>=1 && v.length<=4 && v.every(p=>typeof p==="string" && isAbsolute(p));
+  requireThat([1,2,3,4,5].includes(Number(value.schema_version)) && typeof value.schema_version==="number" &&
+    Object.keys(value).length===7+Number(gaps)+Number(services)+Number(lookup) && (!gaps || validFiles(value.job_gap_review_files)) &&
+    (!services || validFiles(value.job_followup_files)) && (!lookup || typeof value.lookup_component_file==="string" && isAbsolute(value.lookup_component_file)) &&
     matches(value.run_id, uuid) && matches(value.readback_sha256, hash) && matches(value.tenant_id, person) &&
     matches(value.reviewer_actor_id, person) && typeof value.comparison_config_file === "string" &&
     isAbsolute(value.comparison_config_file) && typeof value.review_reader_dsn_file === "string" &&
     isAbsolute(value.review_reader_dsn_file), "NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
-  if (services) requireThat(Array.isArray(value.job_followup_files) && value.job_followup_files.length>=1 && value.job_followup_files.length<=4 &&
-    value.job_followup_files.every(p=>typeof p==="string" && isAbsolute(p)),"NATIVE_REPLAY_REVIEW_CONFIG_INVALID");
   const identity = { run_id: value.run_id, readback_sha256: value.readback_sha256 };
   const comparisonPath = value.comparison_config_file, readerPath = value.review_reader_dsn_file;
   const comparison = await loadNativeReplayComparison(comparisonPath, identity.readback_sha256);
@@ -169,6 +172,15 @@ export async function loadNativeReplayReviewSource(filename: string) {
     await assertInstalled();
     return current;
   }});
+  const component=lookup?await loadLookupReviewSource(String(value.lookup_component_file),{tenant_id:value.tenant_id,reviewer_actor_id:value.reviewer_actor_id,
+    comparison_config_file:comparisonPath,readback_sha256:identity.readback_sha256}):undefined;
   return { ...identity, tenant_id: value.tenant_id, reviewer_actor_id: value.reviewer_actor_id, jobGaps,jobFollowups,
+    ...(component?{lookupComponent:{...component,async readCurrent(){
+      const {review}=await readForHandoff(),v=await component.readCurrent();
+      requireThat(review.execution.origin==="SEALED_REPAIR_RECHECK" && v.parent_readback_sha256===review.readback_sha256 &&
+        v.plan_run_id===review.parent_run_id && v.candidate_sha===review.candidate.commit && v.baseline_sha===review.baseline.commit &&
+        v.repair_subject_sha256===review.execution.repair_recheck?.subject_sha256,"LOOKUP_QA_PARENT_CHANGED");
+      await assertInstalled();return v;
+    }}}:{}),
     async readCurrent() { return (await readForHandoff()).review; }, readForHandoff };
 }
