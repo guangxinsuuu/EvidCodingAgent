@@ -65,7 +65,43 @@ pgTest("MCP等待不持有Run行锁，取消可以立即完成且迟到内容不
   }});runtime=configured.runtime;id=configured.id;
   const pending=runtime.submit(id,await next(runtime,id));await entered.promise;
   const cancelled=await runtime.cancel(id);assert.equal(cancelled.status,"CANCELLED");release.resolve();
-  assert.equal((await pending).status,"CANCELLED");const after=await runtime.projection(id);assert.deepEqual(after.read_receipts,[]);assert.equal(after.reads_used,1);
+  const op=await pending;assert.equal(op.status,"CANCELLED");
+  const after=await runtime.projection(id);assert.deepEqual(after.read_receipts,[]);assert.equal(after.reads_used,1);
+  const privateResult=(await runtime.store.pool.query("SELECT result FROM verify_runtime.operations WHERE id=$1",[op.operation_id])).rows[0].result;
+  assert.equal(privateResult.discarded_receipt.content,configured.bundle.materials[0]!.content);
+  const visible=op.result as Json;assert.match(String(visible.discarded_receipt_sha256),/^[a-f0-9]{64}$/);
+  assert(!Object.hasOwn(visible,"discarded_receipt"));assert(!Object.hasOwn(after.latest_feedback as Json,"discarded_receipt"));
+  assert.deepEqual((after.operations as Json[])[0]!.result,visible);
+});
+
+pgTest("恢复两项排队读取：等待首个回执时第二项仍可撤销，并发轮询不会提前派发",async t=>{
+  const entered=deferred<void>(),release=deferred<void>();let reads=0;
+  const h=await setup(t,{read:async req=>{
+    reads++;entered.resolve();await release.promise;
+    const m=h.bundle.materials[0]!;return {...req,content:m.content,segment_sha256:sha(m.content)};
+  }});
+  const draft=await next(h.runtime,h.id) as Json,ids=[randomUUID(),randomUUID()];
+  // 模拟控制面已登记两项、Worker 在调用外部 MCP 前退出。只在本测试的 Run 中布置这条队列。
+  await h.runtime.store.transaction(async c=>{
+    const {state}=await h.runtime.store.lock(c,h.id);state.reads_used+=2;
+    for(const [i,op] of ids.entries()){
+      const p={...draft,proposal_id:i===0?draft.proposal_id:randomUUID()};
+      await c.query("INSERT INTO verify_runtime.operations(id,run_id,proposal_id,operation_key,proposal,status,created_at) VALUES($1,$2,$3,$4,$5,'QUEUED',now()+$6*interval '1 second')",
+        [op,h.id,p.proposal_id,"queued-restore-"+i,p,i]);
+      await c.query("INSERT INTO verify_runtime.outbox(id,run_id,kind,status) VALUES($1,$2,'READ','PENDING')",[op,h.id]);
+    }
+    await c.query("UPDATE verify_runtime.calls SET applied=true WHERE run_id=$1",[h.id]);await h.runtime.store.save(c,state);
+  });
+  const pending=h.runtime.projection(h.id);
+  try{
+    await entered.promise;const polling=await h.runtime.projection(h.id);
+    assert.deepEqual((polling.operations as Json[]).map(o=>o.status),["DISPATCHED","QUEUED"]);assert.equal(reads,1);
+    assert.equal((await h.runtime.cancel(h.id)).status,"CANCELLED");
+  } finally {release.resolve();await pending;}
+  const end=await h.runtime.reconcileProjection(h.id);assert.equal(reads,1);assert.equal(end.reads_used,2);
+  assert.deepEqual(end.read_receipts,[]);assert.deepEqual((end.operations as Json[]).map(o=>o.status),["CANCELLED","CANCELLED"]);
+  const events=await h.runtime.store.pool.query("SELECT payload->>'operation_id' AS op FROM verify_runtime.events WHERE run_id=$1 AND kind='READ_DISPATCHED'",[h.id]);
+  assert.deepEqual(events.rows,[{op:ids[0]}]);
 });
 pgTest("错误MCP字节不能成为证据；不确定读取持有预算并阻塞后续动作",async t=>{
   const first=await setup(t,{read:async req=>({...req,content:"wrong bytes",segment_sha256:sha("wrong bytes")})});

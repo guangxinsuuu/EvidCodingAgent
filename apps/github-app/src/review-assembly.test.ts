@@ -419,6 +419,7 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
   const publications = new GitHubPublicationStore(inbox);
   let snapshot = original;
   let modelRequests = 0, postCount = 0;
+  let beforeModelResponse:(()=>Promise<void>)|undefined;
   const prerequisitePolicy=assembler.planningPrerequisiteReads;
   // 夹具源码结构只有一页。Draft 路径自动取证，已就绪的对照路径保留原模型 READ。
   const plannedCalls=prerequisitePolicy ? 5 : 6;
@@ -433,6 +434,7 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     modelRequests++;
+    if(beforeModelResponse)await beforeModelResponse();
     const wire = JSON.parse(Buffer.concat(chunks).toString("utf8"));
     const context = JSON.parse(wire.messages[1].content).context_view as Json;
     const phaseStep=modelRequests+(prerequisitePolicy&&modelRequests>=3 ? 1 : 0);
@@ -788,6 +790,25 @@ async function runLocalReview(assembler: GitHubReleaseAssembler, admission: Proj
     snapshot = original;
     const back = await enqueue();
     assert.equal(back.revision, 4, "版本移走后再回来须分配新身份，不能复用撤下的检查");
+    // 模型已经收到请求，再由新的签名投递更换目标。只有原 Run 能保存这次消耗。
+    // 完成响应不能在旧 Graph 产生可执行提案，也不能推进新 PR 的覆盖。
+    let newerRun="",late:Json|undefined;
+    beforeModelResponse=async()=>{
+      beforeModelResponse=undefined;snapshot={...original,target_sha:newTarget};
+      newerRun=(await enqueue()).run_id;
+    };
+    assert(await plan(async(id,bearer)=>{
+      const s=await runtime.reconcileProjection(id);
+      late=await runtime.decide(id,{command_id:String(s.next_command_id),based_on_decision_revision:Number(s.decision_basis_revision)},bearer.split(".")[1]);
+    }));
+    assert.notEqual(newerRun,"");assert.notEqual(newerRun,back.run_id);
+    assert.equal(late?.status,"COMPLETED");assert.equal(late.run_status,"CANCELLED");assert(!Object.hasOwn(late,"proposal"));
+    const discarded=await runtime.reconcileProjection(back.run_id);
+    assert.equal(discarded.stop_reason,"REGISTERED_REVIEW_SUPERSEDED");assert.equal(discarded.model_calls_used,1);
+    assert.equal(discarded.pending_decision,null);assert.deepEqual(discarded.current_candidate_coverage,[]);
+    const costs=await inbox.pool.query("SELECT status,applied,raw_response IS NOT NULL AS captured,usage->>'prompt_tokens' AS input,usage->>'output_tokens' AS output FROM verify_runtime.calls WHERE run_id=$1",[back.run_id]);
+    assert.deepEqual(costs.rows,[{status:"COMPLETED",applied:false,captured:true,input:"42",output:"23"}]);
+    assert.equal(modelRequests,3);assert.equal(postCount,1);
   } finally {
     await receiver.close();
     await runtimeServer.close();

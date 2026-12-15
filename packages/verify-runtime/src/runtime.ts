@@ -79,6 +79,12 @@ type IntakeRead = {
   ({origin:"PLANNING_PREREQUISITE"; window_ref:string; focus:string} & DecisionCommand));
 interface OperationRow { id: string; proposal: RuntimeProposal|IntakeRead; status: string; result: Json | null }
 
+/** 丢弃的原件只留给私有审计。兼容历史行，工作台和 Graph 都只收到原因与摘要。 */
+function visibleReceipt(result:Json|null):Json|null {
+  if(!result||!Object.hasOwn(result,"discarded_receipt"))return result;
+  return {status:result.status,error_code:result.error_code,discarded_receipt_sha256:digest(result.discarded_receipt)};
+}
+
 /** 权限失效不抹掉 Provider 已报告的消耗；非法或缺失计数保留 null，不能记成零。 */
 function observedLocalUsage(raw:string):Json|null {
   try {
@@ -520,6 +526,17 @@ export class Runtime {
     await this.assertExecutionLease(client,id,executionLease);
     return true;
   }
+  /**
+   * 外部调用已经发生。收件时先锁注册审查、再锁 Run，沿用派发顺序。
+   * 换候选会撤销工作；仅换 Worker 则允许原回执落在同一 Run，由当前领取者继续处理。
+   */
+  private async lockForReceipt(client:PoolClient,id:string):Promise<RunRow> {
+    const fence=this.config.registeredRunFence;
+    const current=!fence||await fence.mayDispatch(client,id,this.project!.scopeDigest);
+    const row=await this.store.lock(client,id);
+    if(!current)await this.cancelActiveRun(client,row.state,"REGISTERED_REVIEW_SUPERSEDED");
+    return row;
+  }
   private nextCommand(state: RunState): string { return `decision:${state.decision_basis_revision}:${state.model_calls_used}`; }
   /** 上游原件的使用权限独立于 Run token；历史缓存、已读回执和模型上下文均不能绕过撤权。
    * 网络在事务外执行。授权与远端撤销不是分布式原子操作，按调用边界前后复核；
@@ -589,7 +606,7 @@ export class Runtime {
       const { bundle, state } = await this.store.lock(c, id);
       const calls = await c.query<CallRow>("SELECT * FROM verify_runtime.calls WHERE run_id=$1 ORDER BY created_at,id", [id]);
       const ops = await c.query<OperationRow>("SELECT * FROM verify_runtime.operations WHERE run_id=$1 ORDER BY created_at,id", [id]);
-      const pending = calls.rows.find(call => call.status === "COMPLETED" && !call.applied && call.basis === state.decision_basis_revision);
+      const pending = state.status==="ACTIVE"&&calls.rows.find(call => call.status === "COMPLETED" && !call.applied && call.basis === state.decision_basis_revision);
       const inFlight = calls.rows.find(call => ["RESERVED", "DISPATCHED"].includes(call.status));
       // Runtime 已重新授权当前来源。即使模型超时，也能读到独立反例的依据与精确范围。
       // 这里只投影原观察，不登记 Finding，不改变候选覆盖。
@@ -599,7 +616,7 @@ export class Runtime {
       // 同一规则判断，避免调用方只看确认文件存在就把 PENDING 假定为已确认。
       const planningBasis = bundle.task_mode === "RELEASE_VERIFICATION" && bundle.schema_version === 2
         ? assessReviewBasis(bundle, state.planning_confirmation) : undefined;
-      return { ...state, context_view_ref: contextRef(bundle, state),
+      return { ...state, latest_feedback:visibleReceipt(state.latest_feedback), context_view_ref: contextRef(bundle, state),
         ...(planningBasis ? { planning_basis: { eligible_requirement_refs: planningBasis.eligible_requirement_refs } } : {}),
         next_command_id: inFlight?.command_id ?? this.nextCommand(state),
         pending_decision: pending ? { model_call_id: pending.id, status: "COMPLETED", proposal: pending.proposal } : null,
@@ -621,7 +638,7 @@ export class Runtime {
               componentRecoveryBudget(ops.rows) : "LOCAL_STATE_ONLY", CLEANUP: "NO_SUT_RESOURCES" } },
         model_calls: calls.rows.map(call => ({ model_call_id: call.id, status: call.status, basis: call.basis, applied: call.applied,
           transport_observation:call.transport_observation })),
-        operations: ops.rows.map(op => ({ operation_id: op.id, status: op.status, action_kind: op.proposal.action_kind, result: op.result })),
+        operations: ops.rows.map(op => ({ operation_id: op.id, status: op.status, action_kind: op.proposal.action_kind, result: visibleReceipt(op.result) })),
         ...(phaseEvidence?{phase_evidence_assessment:{status:phaseEvidence.status,reason:phaseEvidence.reason,
           ...(phaseEvidence.required_rule_material_ref?{required_rule_material_ref:phaseEvidence.required_rule_material_ref}:{}),
           ...(phaseEvidence.basis?{basis_ref:phaseEvidence.basis.ref,requirement_ref:phaseEvidence.basis.requirement_ref,
@@ -1019,7 +1036,7 @@ export class Runtime {
       await this.cancelEvidenceDispatch(id, registered.id, raw); return this.getCall(registered.id);
     }
     await this.store.transaction(async c => {
-      const row = await this.store.lock(c, id); const s = row.state;
+      const row = await this.lockForReceipt(c, id); const s = row.state;
       let proposal: RuntimeProposal | null = null; let usage: Json | null = null;
       let validationIssues: DecisionProposalError["issues"] = [];
       let repairAction: ReviewRepairAction | undefined;
@@ -1086,7 +1103,7 @@ export class Runtime {
       await this.store.event(c, s, "MODEL_RECEIPT", { model_call_id: registered.id, status, http_status:httpStatus, raw_sha256: sha(raw) });
       await this.store.save(c, s);
     });
-    return this.getCall(registered.id);
+    return this.getCall(registered.id,executionLease);
   }
   private async evidenceAuthorizationValid(id: string): Promise<boolean> {
     if (!this.config.assertEvidenceDispatchAllowed && !this.config.phaseResultSource && !this.config.repairRecheckSource) return true;
@@ -1114,11 +1131,20 @@ export class Runtime {
       await this.store.event(c,state,"EVIDENCE_DISPATCH_CANCELLED",{model_call_id:callId}); await this.store.save(c,state);
     });
   }
-  private async getCall(id: string): Promise<Json> {
+  private async getCall(id: string,executionLease?:string): Promise<Json> {
     const row = (await this.store.pool.query<CallSnapshot>(`
       SELECT c.*, r.state->>'status' AS run_status
       FROM verify_runtime.calls c JOIN verify_runtime.runs r ON r.id=c.run_id WHERE c.id=$1
     `, [id])).rows[0]!;
+    if(this.config.registeredRunFence&&executionLease&&row.run_status==="ACTIVE"){
+      // 允许旧调用结算，响应中的下一步提案只给当前领取者。新领取者可按原 command 取回。
+      await this.store.transaction(async client=>{
+        if(!await this.registeredReviewCurrent(client,row.run_id,executionLease)){
+          const {state}=await this.store.lock(client,row.run_id);
+          await this.cancelActiveRun(client,state,"REGISTERED_REVIEW_SUPERSEDED");row.run_status=state.status;
+        }
+      });
+    }
     return this.callProjection(row);
   }
   private feedback(bundle:RunRow["bundle"],state: RunState, result: Json, progress: boolean): void {
@@ -1578,33 +1604,40 @@ export class Runtime {
     await this.drainReads(id,executionLease);
     return this.operation(id, admitted);
   }
-  /**
-   * READ 准入/预留已在 submit 的短事务完成。此处再以短事务领取，网络 MCP 在事务外执行，
-   * 最后短事务重检撤销并登记回执。并发 projection 不会重复派发同一 operation。
-   * 进程在派发后崩溃时保留 UNKNOWN 和预算，不把未知副作用当失败重试。
-   */
-  private async drainReads(id: string,executionLease?:string): Promise<void> {
-    const reserved = await this.store.transaction(async c => {
+  /** 每次只领取最早的一项，后续 READ 留在 QUEUED，直到上一项回执入账并重新检查租约。 */
+  private async claimNextRead(id:string,executionLease?:string) {
+    return this.store.transaction(async c => {
       const current = await this.registeredReviewCurrent(c,id,executionLease);
       const row = await this.store.lock(c, id);
       if (!current) await this.cancelActiveRun(c, row.state, "REGISTERED_REVIEW_SUPERSEDED");
-      const queued = await c.query<OperationRow>("SELECT * FROM verify_runtime.operations WHERE run_id=$1 AND status='QUEUED' ORDER BY created_at", [id]);
-      const work: { op: OperationRow; bundle: RunRow["bundle"]; epoch: number }[] = [];
+      const queued = await c.query<OperationRow>("SELECT * FROM verify_runtime.operations WHERE run_id=$1 AND proposal->>'action_kind'='READ' AND status IN ('QUEUED','DISPATCHED') ORDER BY created_at,id", [id]);
+      const inFlight=queued.rows.some(op=>op.status==="DISPATCHED");
       for (const op of queued.rows) {
-        if (op.proposal.action_kind !== "READ") continue;
+        if (op.status!=="QUEUED") continue;
         if (row.state.status !== "ACTIVE" || op.proposal.candidate_epoch !== row.state.candidate_epoch || row.state.config_digest !== this.configDigest) {
           await c.query("UPDATE verify_runtime.operations SET status='CANCELLED',result=$2 WHERE id=$1", [op.id, {status:"CANCELLED",error_code:"AUTHORIZATION_REVOKED"}]);
           await c.query("UPDATE verify_runtime.outbox SET status='CANCELLED' WHERE id=$1", [op.id]);
           continue;
         }
+        if(inFlight)return null;
         await c.query("UPDATE verify_runtime.operations SET status='DISPATCHED',deadline=now()+interval '30 seconds' WHERE id=$1", [op.id]);
         await c.query("UPDATE verify_runtime.outbox SET status='DISPATCHED' WHERE id=$1", [op.id]);
         await this.store.event(c, row.state, "READ_DISPATCHED", {operation_id:op.id});
-        work.push({ op, bundle: row.bundle, epoch: row.state.candidate_epoch });
+        await this.store.save(c,row.state);
+        return {op,bundle:row.bundle,epoch:row.state.candidate_epoch};
       }
-      await this.store.save(c, row.state); return work;
+      return null;
     });
-    for (const {op,bundle,epoch} of reserved) {
+  }
+  /**
+   * submit 先预留限额。MCP 网络等待在事务外；超时保留原操作和用量。
+   * 等待期间换 PR 后只保留原回执供审计，后续队列不会沿用旧权限。
+   */
+  private async drainReads(id: string,executionLease?:string): Promise<void> {
+    for(;;){
+      const next=await this.claimNextRead(id,executionLease);
+      if(!next)return;
+      const {op,bundle,epoch}=next;
       const p = op.proposal;
       if (p.action_kind !== "READ") continue;
       const m = bundle.materials.find(m => m.material_ref === p.payload.material_ref)!;
@@ -1661,7 +1694,7 @@ export class Runtime {
         result = {status,error_code:error instanceof RuntimeError ? error.code : "MCP_READ_UNCERTAIN"};
       }
       await this.store.transaction(async c => {
-        const {state} = await this.store.lock(c,id);
+        const {state} = await this.lockForReceipt(c,id);
         const current = (await c.query<{status:string}>("SELECT status FROM verify_runtime.operations WHERE id=$1",[op.id])).rows[0];
         // 已对账为 UNKNOWN 的迟到回执只保留审计事件，不重新激活已终止的 run。
         if (current?.status !== "DISPATCHED") { await this.store.event(c,state,"LATE_READ_RECEIPT",{operation_id:op.id,status,discarded_receipt:result}); await this.store.save(c,state); return; }
@@ -1679,8 +1712,8 @@ export class Runtime {
         if("origin" in p) {
           // 收到外部动作的原件会更新判断依据。系统操作不经过模型，因而不消耗
           // 发现/修正/收口轮次，也不参与基于模型选择的停滞计数。
-          state.latest_feedback=result;state.decision_basis_revision++;
-        } else this.feedback(bundle,state,result,status === "COMPLETED");
+          state.latest_feedback=visibleReceipt(result);state.decision_basis_revision++;
+        } else this.feedback(bundle,state,visibleReceipt(result)!,status === "COMPLETED");
         await this.store.event(c,state,"READ_RECEIPT",{operation_id:op.id,status}); await this.store.save(c,state);
       });
     }
@@ -1689,7 +1722,7 @@ export class Runtime {
     await this.sourceAccess(runId);
     const op = (await this.store.pool.query<OperationRow>("SELECT * FROM verify_runtime.operations WHERE run_id=$1 AND id=$2", [runId, id])).rows[0];
     requireThat(op, "OPERATION_NOT_FOUND", 404);
-    return { operation_id: op.id, status: op.status, result: op.result };
+    return { operation_id: op.id, status: op.status, result: visibleReceipt(op.result) };
   }
   async cancel(id: string,executionLease?:string): Promise<Json> {
     await this.store.transaction(async c => {
