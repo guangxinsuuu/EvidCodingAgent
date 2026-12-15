@@ -1,4 +1,5 @@
 import pg from "pg";
+import {readForecastOrigins} from "./forecast-origin-audit.js";
 import {randomBytes,randomUUID} from "node:crypto";
 import {link,lstat,mkdir,open,realpath,unlink} from "node:fs/promises";
 import path from "node:path";
@@ -72,7 +73,7 @@ export class PhaseResultLease {
     await requireUnresolvedSaasModelCall(this.client,previousRunId,callId);
   }
   /** 原审查与已记账的消耗在同一个只读截面中取得。无需启动凭据，也不结算迟到操作。 */
-  async auditSnapshot(parentRunId:string) {
+  async auditSnapshot(parentRunId:string,verifyForecastOrigins=false) {
     await this.assertHeld();
     await this.client.query("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY");
     try {
@@ -104,7 +105,8 @@ export class PhaseResultLease {
           ...(call.transport_failure?{transport_phase:stableCode(call.transport_phase),
             transport_failure:stableCode(call.transport_failure)}:{})};
       });
-      return {row,calls:ownCalls,planningCalls:calls.filter(call=>call.run_id===parentRunId),operations,modelDecisions};
+      const forecastOrigins=verifyForecastOrigins?await readForecastOrigins(this.client,this.runId,row.state):null;
+      return {row,calls:ownCalls,planningCalls:calls.filter(call=>call.run_id===parentRunId),operations,modelDecisions,forecastOrigins};
     } finally {await this.client.query("ROLLBACK");}
   }
   async close():Promise<void> {

@@ -17,6 +17,7 @@ import {WordingReviewStore} from "./wording-reviews.js";
 import {loadLocalWordingReviewSource} from "./wording-review-source.js";
 import {loadR6PostReplayReaders} from "./r6-post-replay-evidence.js";
 import {loadNativeReplayReviewSource,type NativeReplayReviewSource} from "./native-replay-workbench.js";
+import {loadFrozenForecastSource,visibleForecast,type FrozenForecastSource} from "./forecast-review-routes.js";
 
 /**
  * 启动：私密配置 → v1/v2 审查 schema → 固定历史材料/原件登记 → 同源 HTTP。
@@ -34,6 +35,12 @@ export async function main(): Promise<void> {
     nativeReplayReviews.set(source.run_id, source);
   }
   const store = new ReviewStore(config.database_url);
+  const forecastReviews=new Map<string,FrozenForecastSource>();
+  for(const file of config.forecast_review_files??[]){
+    const source=await loadFrozenForecastSource(file);
+    if(forecastReviews.has(source.run_id)||!config.identities.some(i=>visibleForecast(i.actor,source)))throw new Error("FORECAST_REVIEW_ASSIGNMENT_INVALID");
+    forecastReviews.set(source.run_id,source);
+  }
   const workflow = new WorkflowStore(store.pool);
   const repairs = config.repair_reviews === undefined ? undefined : new RepairApprovalStore(store.pool);
   const repairResults = new Map<string,RepairResultReader>();
@@ -43,7 +50,7 @@ export async function main(): Promise<void> {
   const phaseResults = new Map<string,GitHubPhaseResultReader>();
   const wordingReviews = config.wording_review_files?.length ? new WordingReviewStore(store.pool) : undefined;
   const origin = `http://127.0.0.1:${config.port}`;
-  const app = createReviewServer(store,{origin,identities:config.identities,workflow,nativeReplayReviews,...(repairs?{repairs,repairResults,r6PostReplayReaders}:{}),
+  const app = createReviewServer(store,{origin,identities:config.identities,workflow,nativeReplayReviews,forecastReviews,...(repairs?{repairs,repairResults,r6PostReplayReaders}:{}),
     ...(phasePlans?{phasePlans,phaseResults}:{}),...(wordingReviews?{wordingReviews}:{})});
   try {
     await store.migrate();

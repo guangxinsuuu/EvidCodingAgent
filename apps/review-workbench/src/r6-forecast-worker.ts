@@ -48,7 +48,7 @@ export async function runForecastFollowup(filename:string,mode:"run"|"status",ab
   let journal:McpReadJournal|undefined,mcp:ReturnType<typeof createBoundedReadMcpServer>|undefined;
   let runtime:Runtime|undefined,api:ReturnType<typeof createVerifyServer>|undefined;
   async function snapshot(graphStarted:boolean,interrupted:boolean){
-    const {row,calls,operations,modelDecisions}=await lease.auditSnapshot(task.historical_run_id);
+    const {row,calls,operations,modelDecisions,forecastOrigins}=await lease.auditSnapshot(task.historical_run_id,true);
     await authorize();
     check(row.bundle_digest===inputSha256&&digest(row.bundle)===inputSha256,"FORECAST_WORKER_RUN_CHANGED");
     const state=row.state as unknown as RunState,material=task.materials[0]!;
@@ -57,6 +57,9 @@ export async function runForecastFollowup(filename:string,mode:"run"|"status",ab
       r.start_line===1&&r.end_line===1&&r.proves_scoped_execution_observations===false);
     const approved=operations.filter(o=>o.status==="COMPLETED"&&o.action_kind==="PROPOSE_FOLLOWUP");
     check(approved.length<=1&&reads.length===state.read_receipts.length&&reads.length<=1,"FORECAST_WORKER_RECEIPTS_CHANGED");
+    const received=forecastOrigins?.turns.filter(t=>t.action_kind==="READ"&&t.operation_status==="COMPLETED");
+    check(received&&received.length===reads.length&&reads.every(r=>received.some(t=>r.receipt_ref==="read:"+t.operation_id)),
+      "FORECAST_WORKER_MODEL_READ_CHANGED");
     const op=approved[0];
     if(op){
       const checked=assessForecastFollowup(task,state,op.forecast_payload as unknown as ForecastFollowup);
@@ -69,7 +72,7 @@ export async function runForecastFollowup(filename:string,mode:"run"|"status",ab
       source_mode:raw.source_mode,review_sha256:v.expected_review_sha256,source_readback_sha256:task.source_bundle_sha256,
       run_status:state.status,stop_reason:state.stop_reason,event_seq:state.event_seq,model_calls:state.model_calls_used,reads_used:state.reads_used,
       exact_read_refs:reads.map(r=>r.receipt_ref),known_prompt_tokens:sum("prompt_tokens"),known_output_tokens:sum("output_tokens"),
-      model_decisions:modelDecisions,followup:op?.followup??null,graph_started:graphStarted,graph_interrupted:interrupted,
+      model_decisions:modelDecisions,model_origin:forecastOrigins,followup:op?.followup??null,graph_started:graphStarted,graph_interrupted:interrupted,
       business_dispatched:false,current_candidate_coverage:[],final_eligible:false,release_authorized:false};
   }
   try {
@@ -90,7 +93,7 @@ export async function runForecastFollowup(filename:string,mode:"run"|"status",ab
       assertEvidenceDispatchAllowed:async run=>{check(run===id,"FORECAST_WORKER_RUN_CHANGED");await authorize();},
       evidenceReadPort:new McpArchiveReader(origin+"/mcp",bearer,20_000,"forecast.read_comparison")});
     const sources=[new URL(import.meta.url),new URL("r6-forecast-review.js",import.meta.url),new URL("evidence-mcp.js",import.meta.url),
-      new URL("mcp-read-journal.js",import.meta.url),new URL("native-replay-result-review.js",import.meta.url),
+      new URL("mcp-read-journal.js",import.meta.url),new URL("native-replay-result-review.js",import.meta.url),new URL("forecast-origin-audit.js",import.meta.url),
       new URL("evidence-worker.js",import.meta.url),new URL("phase-result-launch-store.js",import.meta.url),
       join(PHASE_WORKER_ROOT,"services/verify-agent/src/verify_agent/graph.py"),join(PHASE_WORKER_ROOT,"services/verify-agent/src/verify_agent/runtime_port.py")];
     const code=digest(await Promise.all(sources.map(async f=>digest((await readFile(f)).toString("utf8")))));

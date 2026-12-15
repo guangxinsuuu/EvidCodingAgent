@@ -86,7 +86,7 @@ export function readForecast(bundle:ForecastReviewInput,state:RunState) {
 }
 
 /** 目录与准入使用相同的适用范围。可选动作可以帮助模型选择，观测值仍须由模型从该行自行读取。 */
-export function forecastActionCatalog(view:NonNullable<ReturnType<typeof readForecast>>) {
+export function forecastActionCatalog(view:Pick<NonNullable<ReturnType<typeof readForecast>>,"comparison_scope"|"rows">) {
   const eligible=(row:ForecastRow,step:ForecastFollowup["next_step"])=>{
     if(view.comparison_scope==="SAME_CANDIDATE_ONLY")
       return step==="OBTAIN_MATCHING_BASELINE"&&row.side==="baseline"&&row.after==="VERSION_NOT_TESTED";
@@ -103,16 +103,29 @@ export function forecastActionCatalog(view:NonNullable<ReturnType<typeof readFor
   });
 }
 
-/** Gate 独立检查模型选择，完整保留实测缺项。模型可以在多个真实未决问题之间选择。 */
-export function assessForecastFollowup(bundle:ForecastReviewInput,state:RunState,payload:ForecastFollowup) {
-  const view=readForecast(bundle,state);
-  if(!view||payload.receipt_ref!==view.read_ref)return {issue:"CITE_CURRENT_COMPARISON_READ"};
+/** 在线决策与封存交接共用同一业务判定。调用方各自核验 READ 身份，此处只比较事实与动作的前提。 */
+function assessChoice(view:Pick<NonNullable<ReturnType<typeof readForecast>>,"comparison_scope"|"rows">,payload:ForecastFollowup) {
   const row=view.rows.find(r=>r.row_ref===payload.row_ref);
   if(!row||row.after!==payload.observed_after)return {issue:"CHECK_AFTER_VALUE_AND_VERSION_FOR_SELECTED_ROW"};
   const step=payload.next_step;
   if(!forecastActionCatalog(view).some(a=>a.next_step===step&&a.target_rows.includes(row.row_ref)))
     return {issue:view.comparison_scope==="SAME_CANDIDATE_ONLY"?"COMPARISON_NEEDS_ITS_REQUESTED_BASELINE":"CHOOSE_A_STEP_SUPPORTED_BY_THIS_CASE_AND_SIDE"};
-  return {proposal:{row_ref:row.row_ref,observed_after:row.after,next_step:step,read_ref:view.read_ref,
+  return {row};
+}
+
+/** 冻结文件的读取者独立核对已接受动作，仍由上层验证 Run、来源摘要和原 READ 回执。 */
+export function recordedForecastChoiceIssue(raw:Json,payload:ForecastFollowup) {
+  return assessChoice({comparison_scope:String(raw.comparison_scope),rows:rows(raw)},payload).issue??null;
+}
+
+/** Gate 独立检查模型选择，完整保留实测缺项。模型可以在多个真实未决问题之间选择。 */
+export function assessForecastFollowup(bundle:ForecastReviewInput,state:RunState,payload:ForecastFollowup) {
+  const view=readForecast(bundle,state);
+  if(!view||payload.receipt_ref!==view.read_ref)return {issue:"CITE_CURRENT_COMPARISON_READ"};
+  const choice=assessChoice(view,payload);
+  if(!choice.row)return {issue:choice.issue};
+  const row=choice.row;
+  return {proposal:{row_ref:row.row_ref,observed_after:row.after,next_step:payload.next_step,read_ref:view.read_ref,
     source_run_id:JSON.parse(bundle.materials[0]!.content).source_run_id,source_readback_sha256:view.source_readback_sha256,
     source_receipt_set_sha256:row.receipt_set_sha256,application:"PROPOSAL_ONLY",dispatch_authorized:false,current_candidate_coverage:[],release_authorized:false}};
 }

@@ -207,6 +207,7 @@ function shell(active, pageTitle) {
   if (state.session.phase_plan_reviews_enabled) navItems.push(['06', '实验计划审查', '#/phase-plans', 'phase-plans']);
   if (state.session.wording_reviews_enabled) navItems.push(['', '客服文案审查', '#/wording', 'wording']);
   if (state.session.native_replay_reviews_enabled) navItems.push(['', '原键重放对照', '#/native-replay', 'native-replay']);
+  if (state.session.forecast_reviews_enabled) navItems.push(['', '实验预测复盘', '#/forecasts', 'forecasts']);
   const sidebar = el('aside', { class: 'sidebar' }, brand(), el('div', { class: 'sidebar-caption' }, '审查工作流'), el('nav', { 'aria-label': '主导航' }, navItems.map(([number, text, href, key]) => href ? el('a', { class: `nav-link ${active === key ? 'active' : ''}`, href, 'aria-current': active === key ? 'page' : undefined }, el('span', { class: 'nav-index' }, number), text) : el('span', { class: `nav-link ${active === key ? 'active' : 'disabled'}`, 'aria-current': active === key ? 'page' : undefined }, el('span', { class: 'nav-index' }, number), text))), el('div', { class: 'sidebar-footer' }, el('strong', {}, el('span', { class: 'lab-dot' }), '本地实验 · 首版工作台'), el('p', {}, '候选、证据与决定逐项关联。'), el('p', {}, '材料确认不授予修复或发布权限。')));
   const main = el('main', { class: 'main', id: 'main-content', tabIndex: '-1' });
   const top = el('header', { class: 'topbar' }, el('div', { class: 'crumbs' }, el('span', {}, '工程审查'), el('span', { 'aria-hidden': 'true' }, '/'), el('b', {}, pageTitle)), el('div', { class: 'identity' }, el('span', { class: 'avatar', 'aria-hidden': 'true' }, actor.role === 'QA' ? 'QA' : actor.role === 'SOURCE' ? '源' : '业'), el('div', { class: 'identity-text' }, actor.display_name, el('small', {}, `${roles[actor.role] || actor.role} · 实验身份`)), button('退出', logout, 'subtle')));
@@ -254,8 +255,8 @@ async function renderRoute() {
   const version = ++state.routeVersion;
   const parts = location.hash.replace(/^#\/?/, '').split('/');
   const kind = parts[0] || 'tasks';
-  const active = ['repairs', 'phase-plans', 'wording', 'native-replay'].includes(kind) ? kind : kind === 'cases' || kind === 'history' ? 'history' : kind === 'tasks' && parts[1] ? 'task' : kind === 'evidence' ? 'evidence' : 'tasks';
-  const main = shell(active, kind === 'native-replay' ? '原键重放对照' : kind === 'wording' ? '客服文案审查' : kind === 'phase-plans' ? '实验计划审查' : kind === 'repairs' ? '修复审批' : kind === 'cases' ? '历史审查详情' : kind === 'history' ? '历史材料' : kind === 'evidence' ? '证据详情' : parts[1] ? '任务处理' : '我的任务');
+  const active = ['repairs', 'phase-plans', 'wording', 'native-replay', 'forecasts'].includes(kind) ? kind : kind === 'cases' || kind === 'history' ? 'history' : kind === 'tasks' && parts[1] ? 'task' : kind === 'evidence' ? 'evidence' : 'tasks';
+  const main = shell(active, kind === 'forecasts' ? '实验预测复盘' : kind === 'native-replay' ? '原键重放对照' : kind === 'wording' ? '客服文案审查' : kind === 'phase-plans' ? '实验计划审查' : kind === 'repairs' ? '修复审批' : kind === 'cases' ? '历史审查详情' : kind === 'history' ? '历史材料' : kind === 'evidence' ? '证据详情' : parts[1] ? '任务处理' : '我的任务');
   loading(main);
   try {
     if (kind === 'repairs' && state.session.repair_reviews_enabled) {
@@ -276,6 +277,11 @@ async function renderRoute() {
       const data = await api(route, parts[1] ? { timeoutMs: 35000 } : undefined);
       if (version !== state.routeVersion) return;
       if (parts[1]) renderPhasePlanReview(main, data); else renderPhasePlanList(main, data.items);
+    } else if (kind === 'forecasts' && state.session.forecast_reviews_enabled) {
+      if(parts.length>2){replaceContent(main,notice('无法识别此复盘链接。','warn'));return;}
+      const data=await api(parts[1]?'/forecast-reviews/'+encodeURIComponent(parts[1]):'/forecast-reviews');
+      if(version!==state.routeVersion)return;
+      if(parts[1]) renderForecastReview(main,data);else renderForecastList(main,data.items);
     } else if (kind === 'native-replay') {
       const serviceFollowup=parts.length===5 && parts[4]==='followup' && parts[2]==='investigations' && !!parts[3];
       const investigation = (parts.length === 4 || serviceFollowup) && parts[2] === 'investigations' && parts[3];
@@ -406,6 +412,40 @@ function renderPhasePlanList(main, items) {
     panel('分配给我的计划', '', items.length ? items.map(item => el('div', { class: 'evidence-item' },
       el('a', { href: `#/phase-plans/${item.id}` }, `Run ${short(item.run_id)}`),
       el('p', {}, phasePlanStatuses[item.status] ?? item.status))) : el('p', {}, '当前没有分配给你的实验计划。')));
+}
+
+function renderForecastList(main,items) {
+  main.replaceChildren(pageHeading('','实验预测复盘','查看分配给你的客服实验调查。'),
+    panel('已封存的调查','',items.length?items.map(i=>el('div',{class:'evidence-item'},
+      el('a',{href:'#/forecasts/'+i.run_id},short(i.requested_baseline_sha)+' → '+short(i.candidate_sha)),
+      el('p',{},i.comparison_scope==='SAME_CANDIDATE_ONLY'?'缺少本计划要求的基线原件':'基线和候选均有对应原件',' · ',date(i.as_of)))):el('p',{},'没有可查看的调查。')));
+}
+
+/** 将两侧实际阶段、模型原提案和门禁的决定并排展示。页面只读取固定时点的交接件。 */
+function renderForecastReview(main,v) {
+  const cases={late_usage:'迟到用量',post_claim_usage:'申请后用量'};
+  const steps={OBTAIN_MATCHING_BASELINE:'取得对应基线',TRACE_CANDIDATE_RETURN:'追踪候选返回',
+    COMPLETE_MISSING_OBSERVATION:'补齐阶段观察',REVIEW_PAIRED_CASE:'交由 QA 审查成对结果'};
+  const explanations={CHOOSE_A_STEP_SUPPORTED_BY_THIS_CASE_AND_SIDE:'本行的版本或阶段不支持该动作',
+    COMPARISON_NEEDS_ITS_REQUESTED_BASELINE:'需要取得本次计划所要求的基线',
+    CHECK_AFTER_VALUE_AND_VERSION_FOR_SELECTED_ROW:'提案中的复评后状态与原件不符',CITE_CURRENT_COMPARISON_READ:'缺少本轮准确的读取回执'};
+  const verdict={INCONCLUSIVE:'未定',PRESERVED:'限定保持',COUNTEREXAMPLE:'限定反例',VERSION_NOT_TESTED:'缺基线'};
+  const observed=(value,row)=>row.after_forecast==='VERSION_NOT_TESTED'?'缺此版本原件':value===null?'缺阶段观察':value?'重用 J1':'未重用 J1';
+  const selected=ref=>{const row=v.rows.find(r=>r.row_ref===ref);return row?cases[row.case]+' / '+(row.side==='baseline'?'基线':'候选'):ref;};
+  const table=el('div',{class:'table-scroll'},el('table',{},el('thead',{},el('tr',{},
+    ['工况 / 版本','复评后预测','复评前实测','复评后实测','成对结果'].map(l=>el('th',{scope:'col'},l)))),
+    el('tbody',{},v.rows.map(r=>el('tr',{},el('th',{scope:'row'},selected(r.row_ref)),el('td',{},r.expected_after?'重用 J1':'未重用 J1'),
+      el('td',{},observed(r.before,r)),el('td',{},observed(r.after,r)),el('td',{},verdict[r.paired]))))));
+  main.replaceChildren(pageHeading('','客服原请求重放','封存于 '+date(v.as_of),el('a',{href:'#/forecasts'},'返回调查列表')),
+    panel('计划和实际观察','', [table,factList([['计划基线',v.requested_baseline_sha],['原件基线',v.observed_baseline_sha],['候选版本',v.candidate_sha]])]),
+    panel('Agent 的后续调查','', [notice(v.followup?'已受理调查提案 · '+steps[v.followup.next_step]:'本次调查结束，未形成可受理的后续动作。',v.followup?'':'warn'),
+      ...v.turns.map((t,i)=>el('div',{class:'evidence-item'},el('strong',{},'第 '+(i+1)+' 轮 · ',
+        t.action==='READ'?'读取对照原件':steps[t.selection?.next_step]??t.action??'模型返回'),
+        el('p',{},t.selection?selected(t.selection.row_ref)+' · ':'',t.status==='REJECTED'?'已拒绝 · '+(explanations[t.error_code]??t.error_code):t.status==='COMPLETED'?'已登记':t.call_status))),
+      factList([['模型调用',String(v.model_calls)],['已知输入 / 输出 token',v.known_prompt_tokens+' / '+v.known_output_tokens]])]),
+    panel('证据来源','', [factList([['原件读取方式',v.source_mode==='LIVE_READBACK'?'封存前已实时回读':'封存前已核对指定归档'],
+      ['规划 Run',v.plan_run_id],['业务观察 Run',v.source_run_id],['MCP 回执',v.exact_read_refs.join('、')||'未取得'],['原件摘要',v.source_readback_sha256],
+      ['执行与发布','本交接没有授予执行或发布权限']])]));
 }
 
 function renderNativeReplayList(main, items) {

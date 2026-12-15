@@ -98,6 +98,9 @@ jobs:
           export EGAP_FINAL_ROLE_TEST_DATABASE_URL="$EGAP_VERIFY_TEST_DATABASE_URL"
           export EGAP_GITHUB_TEST_ASSEMBLER_PYTHON="$GITHUB_WORKSPACE/tools/registry/.venv/bin/python"
           export EGAP_GITHUB_TEST_GRAPH_PYTHON="$GITHUB_WORKSPACE/services/verify-agent/.venv/bin/python"
+          # 宿主预装的 Chrome 只在独立临时目录中验收工作台的合成会话。
+          EGAP_REVIEW_TEST_CHROME="$(command -v google-chrome)"
+          export EGAP_REVIEW_TEST_CHROME
           export EGAP_STATUS_TEST_DATABASE_FILE="$RUNNER_TEMP/egap-test-database.private"
           (umask 077 && printf '%s\n' "$EGAP_VERIFY_TEST_DATABASE_URL" > "$EGAP_STATUS_TEST_DATABASE_FILE")
           PYTHONPATH=tools/platform-boundary tools/product-boundary/.venv/bin/python -m unittest -q test_phase_result_reader test_github_approved_phase

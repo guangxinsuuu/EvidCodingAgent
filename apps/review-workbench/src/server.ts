@@ -15,6 +15,7 @@ import {registerWordingReviewRoutes} from "./wording-review-routes.js";
 import type {R6PostReplayReader} from "./r6-post-replay-evidence.js";
 import type {NativeReplayReviewSource} from "./native-replay-workbench.js";
 import {canReadNativeReplayReview,registerNativeReplayReviewRoutes} from "./native-replay-review-routes.js";
+import {registerForecastReviewRoutes,visibleForecast,type FrozenForecastSource} from "./forecast-review-routes.js";
 
 export interface WebOptions {
   origin:string;identities:LocalIdentity[];assets?:URL;workflow?:WorkflowStore;repairs?:RepairApprovalStore;phasePlans?:PhasePlanReviewStore;
@@ -23,6 +24,7 @@ export interface WebOptions {
   repairResults?:ReadonlyMap<string,RepairResultReader>;
   r6PostReplayReaders?:ReadonlyMap<string,R6PostReplayReader>;
   nativeReplayReviews?:ReadonlyMap<string,NativeReplayReviewSource>;
+  forecastReviews?:ReadonlyMap<string,FrozenForecastSource>;
 }
 
 /**
@@ -82,6 +84,7 @@ export function createReviewServer(store: ReviewStore, options: WebOptions): Fas
       ...(options.phasePlans?.hasReviews(session.actor)?{phase_plan_reviews_enabled:true}:{}),
       ...(options.nativeReplayReviews && [...options.nativeReplayReviews.values()].some(source=>canReadNativeReplayReview(session.actor,source))?
         {native_replay_reviews_enabled:true}:{}),
+      ...(options.forecastReviews&&[...options.forecastReviews.values()].some(source=>visibleForecast(session.actor,source))?{forecast_reviews_enabled:true}:{}),
       ...(options.wordingReviews?.hasReviews(session.actor)?{wording_reviews_enabled:true}:{}) };
   }
   app.get("/api/v1/session", async request => sessionView(sessions.get(sessionCookie(request.headers.cookie))!));
@@ -99,6 +102,7 @@ export function createReviewServer(store: ReviewStore, options: WebOptions): Fas
   if (options.repairs) registerRepairReviewRoutes(app,options.repairs,options.repairResults,options.r6PostReplayReaders);
   if (options.phasePlans) registerPhasePlanReviewRoutes(app,options.phasePlans,options.phaseResults);
   if (options.nativeReplayReviews?.size) registerNativeReplayReviewRoutes(app,options.nativeReplayReviews);
+  if(options.forecastReviews?.size)registerForecastReviewRoutes(app,options.forecastReviews);
   if (options.wordingReviews) registerWordingReviewRoutes(app,options.wordingReviews);
   app.setErrorHandler((error, _request, reply) => {
     const status = typeof (error as { statusCode?: unknown }).statusCode === "number" ? (error as { statusCode: number }).statusCode : 500;
