@@ -16,7 +16,7 @@ export async function loadLookupComponentSource(file:string,parent:string,select
   const original=await loadNativeReplayComparison(file,parent), cfg=original.settings;
   if (!original.recheck || cfg.schema_version!==3) throw new Error("LOOKUP_COMPONENT_PARENT_CHANGED");
   const directory=join(root,"tools/platform-boundary"),reader=join(directory,"replay_lookup_readback.py");
-  return {...original,dependencies:[...original.dependencies,reader,join(directory,"replay_lookup_component.py"),join(directory,"replay_lookup_lab.py")],
+  return {...original,dependencies:[...original.dependencies,reader,join(directory,"replay_lookup_component.py"),join(directory,"replay_lookup_lab.py"),join(directory,"lookup_trial_lifecycle.py")],
     async read(signal?:AbortSignal):Promise<Json> {
       await original.assertInstalled();
       const {stdout}=await execute(join(root,"tools/product-boundary/.venv/bin/python"),[reader,"--config",String(cfg.recheck_config_file),

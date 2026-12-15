@@ -7,12 +7,11 @@ from pathlib import Path
 import re
 from uuid import UUID
 
-from phase_evidence import ROOT,digest,read_private,require
-from replay_lookup_component import AREA,git,selection
+from phase_evidence import digest,read_private,require
+from replay_lookup_component import AREA,selection
 from replay_lookup_lab import SIDES,STAGES,verdict
 
 HASH=re.compile(r"[0-9a-f]{64}")
-HARNESS={"runner_sha256":"replay_lookup_lab.py","probe_sha256":"replay_lookup_probe.py","fixture_sha256":"replay_lookup_fixture.sql"}
 FIELDS=("returned_job","new_key_has_no_result","changed_fingerprint_conflicts")
 
 
@@ -85,11 +84,8 @@ def reconstruct(directory,plan,plan_sha,result_sha):
 
 
 def read_original(args):
-    plan,*_=selection(args.config,args.permit_reader_dsn_file,args.permit_id,args.parent_sha256)
     require(re.fullmatch(r"[a-f0-9]{40}",args.harness_commit) and all(HASH.fullmatch(v) for v in (args.plan_sha256,args.result_sha256)),"LOOKUP_READBACK_INSTALLATION_INVALID")
-    # 已清理的试验按原 Git 对象验证；后续升级本机 Runner 不会改变历史计划，也不能通过这个入口再启动它。
-    for key,name in HARNESS.items():
-        plan[key]=sha256(git(ROOT,"show",args.harness_commit+":tools/platform-boundary/"+name)).hexdigest()
+    plan,*_=selection(args.config,args.permit_reader_dsn_file,args.permit_id,args.parent_sha256,harness_commit=args.harness_commit)
     return reconstruct(AREA/plan["trial_id"],plan,args.plan_sha256,args.result_sha256)
 
 

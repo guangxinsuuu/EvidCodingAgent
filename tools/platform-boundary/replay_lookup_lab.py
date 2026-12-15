@@ -11,6 +11,7 @@ from hashlib import sha256
 
 from native_replay_review_reader import install_file
 from phase_evidence import canonical,digest,read_private,require
+from lookup_trial_lifecycle import allowed,creation_ticket,finish_stop,request_stop,start_ticket,stopped_result,stopping
 
 STAGES=("original_only","new_revision_present")
 SIDES=("baseline","candidate")
@@ -59,6 +60,10 @@ class Trial:
         fmt='{{.Id}}|{{.Image}}|{{index .Config.Labels "'+LABEL+'.plan"}}|{{index .Config.Labels "'+LABEL+'.role"}}|{{.HostConfig.NetworkMode}}|{{.State.Status}}'
         actual=docker("inspect","--format",fmt,identifier).decode().split("|")
         require(actual[:5]==[identifier,image,self.identity,role,network] and len(actual)==6,"LOOKUP_CONTAINER_SCOPE_CHANGED")
+        nonce=creation_ticket(self,role,image,network)
+        if nonce:
+            label='{{index .Config.Labels "'+LABEL+'.creation"}}'
+            require(docker("inspect","--format",label,identifier)==nonce.encode(),"LOOKUP_CREATION_IDENTITY_CHANGED")
         return identifier,actual[5]
 
     def container(self,role,image,network,args,env=None):
@@ -66,19 +71,29 @@ class Trial:
         current=self.inspect(role,image,network)
         if not current:
             require(not id_file.exists(),"LOOKUP_ORIGINAL_CONTAINER_MISSING")
-            docker("create","--pull","never","--name",self.prefix+"-"+role,"--label",LABEL+".plan="+self.identity,"--label",LABEL+".role="+role,
-                   "--network",network,"--read-only","--cap-drop","ALL","--security-opt","no-new-privileges","--pids-limit","96",
-                   "--cpus","1","--memory","384m","--log-opt","max-size=128k","--log-opt","max-file=1",*args,env=env)
+            require(not creation_ticket(self,role,image,network),"LOOKUP_CREATION_UNCONFIRMED")
+            def create():
+                nonce=creation_ticket(self,role,image,network,create=True)
+                docker("create","--pull","never","--name",self.prefix+"-"+role,"--label",LABEL+".plan="+self.identity,"--label",LABEL+".role="+role,
+                       "--label",LABEL+".creation="+nonce,"--network",network,"--read-only","--cap-drop","ALL","--security-opt","no-new-privileges","--pids-limit","96",
+                       "--cpus","1","--memory","384m","--log-opt","max-size=128k","--log-opt","max-file=1",*args,env=env)
+            allowed(self,create)
             current=self.inspect(role,image,network)
         require(current,"LOOKUP_CONTAINER_UNAVAILABLE")
         identifier,state=current
+        require(id_file.exists() or creation_ticket(self,role,image,network),"LOOKUP_UNOWNED_CONTAINER")
         saved(id_file,{"id":identifier,"image":image,"network":network})
         if state=="created":
-            docker("start",identifier)
+            def start():
+                start_ticket(self,role,identifier,create=True)
+                docker("start",identifier)
+            allowed(self,start)
         elif role=="database":
             require(state=="running","LOOKUP_ORIGINAL_DATABASE_STOPPED")
         else:
             require(state in {"running","exited"},"LOOKUP_ORIGINAL_CONTAINER_UNSETTLED")
+        if state!="created" and creation_ticket(self,role,image,network):
+            require(start_ticket(self,role,identifier),"LOOKUP_ORIGINAL_START_NOT_REGISTERED")
         return identifier
 
     def cleanup(self):
@@ -90,7 +105,7 @@ class Trial:
             if not current:continue
             identifier,state=current
             require(identifier==spec["id"],"LOOKUP_CONTAINER_SCOPE_CHANGED")
-            if state=="running":docker("stop","-t","5",identifier)
+            if state in {"running","paused","restarting"}:docker("stop","-t","5",identifier)
             docker("rm","-v",identifier)
             require(not self.inspect(role,spec["image"],spec["network"]),"LOOKUP_CLEANUP_INCOMPLETE")
 
@@ -111,7 +126,7 @@ class Trial:
             time.sleep(.25)
         else:require(False,"LOOKUP_DATABASE_NOT_READY")
         def sql(db,query):
-            return docker("exec","-i","--user","postgres",identifier,"psql","-X","-w","-qAt","-v","ON_ERROR_STOP=1","-U","postgres","-d",db,data=query)
+            return allowed(self,lambda:docker("exec","-i","--user","postgres",identifier,"psql","-X","-w","-qAt","-v","ON_ERROR_STOP=1","-U","postgres","-d",db,data=query))
         role=sql("postgres",b"SELECT count(*) FROM pg_roles WHERE rolname='lookup_reader';")
         if role==b"0":
             sql("postgres",("BEGIN; CREATE ROLE lookup_reader LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT CONNECTION LIMIT 4 PASSWORD '"+
@@ -181,44 +196,71 @@ def verdict(sides):
     return "SCOPED_LOOKUP_PRESERVED" if sides["candidate"]["stages"]["new_revision_present"]["returned_job"]=="J1" else "SCOPED_LATER_LOOKUP_MISMATCH"
 
 
-def evaluate(area,plan,ddl,fixture,driver,mode):
-    """CLI → 同一计划租约 → 初始化或恢复原资源 → 独立观察 → 封存结果 → 按身份清理三只临时容器。"""
+def run_component(trial,ddl,fixture,driver):
+    """长租约内复用同一原进程并收集回执。结果的写入和停止意图在同一个短锁内决出顺序。"""
+    plan,directory=trial.plan,trial.directory
+    database,password,sql=trial.database(ddl,fixture)
+    before=observe(sql);saved(directory/"before.json",before)
+    sides={}
+    for side in SIDES:
+        path=directory/(side+".result.json")
+        if not path.exists():
+            observation=trial.product(side,database,password,driver)
+            envelope={"side":side,"plan_sha256":trial.identity,"observation":observation}
+            saved(path,{**envelope,"receipt_sha256":digest(envelope)})
+        receipt=json.loads(read_private(path)); envelope={k:v for k,v in receipt.items() if k!="receipt_sha256"}
+        require(envelope["plan_sha256"]==trial.identity and envelope["side"]==side and receipt["receipt_sha256"]==digest(envelope),"LOOKUP_RESULT_CHANGED")
+        sides[side]=envelope["observation"]
+    after=observe(sql);require(before==after,"LOOKUP_CONTROL_STORAGE_CHANGED")
+    body={"schema_version":1,"scope":plan["scope"],"trial_id":plan["trial_id"],"plan_sha256":trial.identity,"parent_readback_sha256":plan["parent_readback_sha256"],
+          "candidate_sha":plan["versions"]["candidate"]["commit"],"baseline_sha":plan["versions"]["baseline"]["commit"],"assertion":plan["assertion"],
+          "observed_storage":after,"before_sha256":digest(before),"after_sha256":digest(after),"sides":sides,"component_verdict":verdict(sides),
+          "full_product_reexecuted":False,"business_dispatched":False,"current_candidate_coverage":[],"release_authorized":False}
+    outcome={**body,"result_sha256":digest(body)}
+    allowed(trial,lambda:saved(directory/"result.json",outcome))
+    return outcome
+
+
+def pending_stop(trial):
+    return {"status":"LOOKUP_STOP_REQUESTED","trial_id":trial.plan["trial_id"],"plan_sha256":trial.identity,
+            "cleanup_complete":False,"component_verdict":None,"current_candidate_coverage":[],"release_authorized":False}
+
+
+def evaluate(area,plan,ddl,fixture,driver,mode,expected_plan=None):
+    """CLI → 固定实验长锁 → 原资源与观察 → 成功结算或有界停止。停止必须指明原计划摘要。"""
+    require(mode in {"run","status","cleanup","stop"},"LOOKUP_COMMAND_INVALID")
     directory=area/plan["trial_id"]
     if mode=="run":directory.mkdir(mode=0o700,parents=True,exist_ok=True)
     require(directory.is_dir() and directory.resolve()==directory and directory.stat().st_uid==os.getuid() and
             not directory.stat().st_mode&0o077,"LOOKUP_JOURNAL_UNAVAILABLE")
+    trial=Trial(directory,plan)
+    if mode=="stop":request_stop(trial,expected_plan)
     flags=os.O_NOFOLLOW|os.O_NONBLOCK|(os.O_RDONLY if mode=="status" else os.O_RDWR|os.O_CREAT)
     with os.fdopen(os.open(directory/"lock",flags,0o600),"rb") as lock:
         try:fcntl.flock(lock,fcntl.LOCK_NB|(fcntl.LOCK_SH if mode=="status" else fcntl.LOCK_EX))
-        except BlockingIOError:require(False,"LOOKUP_TRIAL_IN_PROGRESS")
-        trial=Trial(directory,plan)
+        except BlockingIOError:
+            if mode in {"stop","status"} and stopping(trial):return pending_stop(trial)
+            require(False,"LOOKUP_TRIAL_IN_PROGRESS")
         manifest=directory/"plan.json";result=directory/"result.json"
-        if mode=="run":saved(manifest,plan)
+        if mode=="run" and not manifest.exists():saved(manifest,plan)
         require(json.loads(read_private(manifest))==plan,"LOOKUP_JOURNAL_CONFLICT")
+        if stopping(trial):
+            if (directory/"stopped.json").exists():return stopped_result(trial)
+            return pending_stop(trial) if mode=="status" else finish_stop(trial)
+        require(not (directory/"stopped.json").exists(),"LOOKUP_STOP_SETTLEMENT_CHANGED")
         if result.exists():
             outcome=json.loads(read_private(result));body={k:v for k,v in outcome.items() if k!="result_sha256"}
             require(digest(body)==outcome["result_sha256"] and body["plan_sha256"]==trial.identity and body["trial_id"]==plan["trial_id"],"LOOKUP_RESULT_CHANGED")
         else:
             if mode=="status":return {"status":"LOOKUP_TRIAL_PENDING","trial_id":plan["trial_id"],"plan_sha256":trial.identity}
             require(mode=="run","LOOKUP_UNSETTLED_RESOURCES_PRESERVED")
-            database,password,sql=trial.database(ddl,fixture)
-            before=observe(sql);saved(directory/"before.json",before)
-            sides={}
-            for side in SIDES:
-                path=directory/(side+".result.json")
-                if not path.exists():
-                    observation=trial.product(side,database,password,driver)
-                    envelope={"side":side,"plan_sha256":trial.identity,"observation":observation}
-                    saved(path,{**envelope,"receipt_sha256":digest(envelope)})
-                receipt=json.loads(read_private(path)); envelope={k:v for k,v in receipt.items() if k!="receipt_sha256"}
-                require(envelope["plan_sha256"]==trial.identity and envelope["side"]==side and receipt["receipt_sha256"]==digest(envelope),"LOOKUP_RESULT_CHANGED")
-                sides[side]=envelope["observation"]
-            after=observe(sql);require(before==after,"LOOKUP_CONTROL_STORAGE_CHANGED")
-            body={"schema_version":1,"scope":plan["scope"],"trial_id":plan["trial_id"],"plan_sha256":trial.identity,"parent_readback_sha256":plan["parent_readback_sha256"],
-                  "candidate_sha":plan["versions"]["candidate"]["commit"],"baseline_sha":plan["versions"]["baseline"]["commit"],"assertion":plan["assertion"],
-                  "observed_storage":after,"before_sha256":digest(before),"after_sha256":digest(after),"sides":sides,"component_verdict":verdict(sides),
-                  "full_product_reexecuted":False,"business_dispatched":False,"current_candidate_coverage":[],"release_authorized":False}
-            outcome={**body,"result_sha256":digest(body)};saved(result,outcome)
-        if mode!="status" and not (directory/"cleaned.json").exists():
-            trial.cleanup();saved(directory/"cleaned.json",{"trial_id":plan["trial_id"],"result_sha256":outcome["result_sha256"]})
-        return {"status":"LOOKUP_COMPONENT_RESULT","cleanup_complete":(directory/"cleaned.json").exists(),"result":outcome}
+            try:outcome=run_component(trial,ddl,fixture,driver)
+            except Exception:
+                if stopping(trial):return finish_stop(trial)
+                raise
+        cleaned=directory/"cleaned.json"
+        expected={"trial_id":plan["trial_id"],"result_sha256":outcome["result_sha256"]}
+        if mode!="status" and not cleaned.exists():
+            trial.cleanup();saved(cleaned,expected)
+        if cleaned.exists():require(json.loads(read_private(cleaned))==expected,"LOOKUP_CLEANUP_RECEIPT_CHANGED")
+        return {"status":"LOOKUP_COMPONENT_RESULT","cleanup_complete":cleaned.exists(),"result":outcome}

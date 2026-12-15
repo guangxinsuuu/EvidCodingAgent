@@ -48,6 +48,7 @@ class ComponentTests(TestCase):
         with TemporaryDirectory() as tmp:
             trial=Trial(Path(tmp).resolve(),{"trial_id":digest("component")})
             identifier="2"*64;image="sha256:"+"3"*64;network="container:"+"4"*64
+            binding=trial.directory/"candidate.id.json";binding.write_text(json.dumps({"id":identifier,"image":image,"network":network},sort_keys=True,separators=(",",":")));binding.chmod(0o600)
             with patch.object(trial,"inspect",return_value=(identifier,"exited")),patch("replay_lookup_lab.docker") as docker:
                 self.assertEqual(trial.container("candidate",image,network,[]),identifier)
                 docker.assert_not_called()
