@@ -12,6 +12,9 @@ import {evidenceReviewDigest as digest,type ForecastFollowup} from "@egap/contra
 import {baselineHistoryFacts,baselineHistoryProfile,buildForecastTask,forecastProfile,keyProbeFacts,keyProbeProfile} from "@egap/verify-runtime/review-inputs";
 import {attachKeyProbeHandoff} from "./r6-key-probe-handoff.js";
 import {keyProbeFixture} from "./r6-key-probe-test-fixture.js";
+import {httpReviewFixture} from "./r6-http-review-test-fixture.js";
+import {projectHttpReviewHandoff} from "./r6-http-review-handoff.js";
+import {assessHttpChoice,httpReplayFacts,httpReplayProfile} from "@egap/verify-runtime/review-inputs";
 import {loadFrozenForecastSource} from "./forecast-review-routes.js";
 import {reviewRunId} from "./native-replay-run-id.js";
 import {projectForecastHandoff} from "./r6-forecast-handoff.js";
@@ -92,6 +95,43 @@ test("补件只绑定请求 C0 的原调查；重写保护字段、观察或来�
   await assert.rejects(source.read(),/REGISTRATION_CHANGED/);
 });
 
+/** 用父方法的回执构造这条测试证据链；HTTP 原件与模型提案各自携带独立的权限与阶段。 */
+function httpFixture(method:ReturnType<typeof attachKeyProbeHandoff>,pin:string){
+  const {material_sha256:_ignore,...base}=httpReviewFixture();
+  const raw={...base,plan_run_id:method.plan_run_id,plan_binding_sha256:method.plan_binding_sha256,method_intake_run:method.intake_run_id,
+    method_read_ref:method.receipt_ref,method_result_sha256:method.result_sha256,baseline_sha:method.baseline_sha,candidate_sha:method.candidate_sha};
+  const material={...raw,material_sha256:digest(raw)},f=httpReplayFacts(material),ref="read:"+randomUUID();
+  const snapshot={status:"PLAN_FORECAST_FOLLOWUP_SNAPSHOT",run_id:reviewRunId(httpReplayProfile,f.plan_run_id,f.result_sha256),
+    plan_run_id:f.plan_run_id,candidate_sha:f.candidate_sha,source_mode:"MATCHED_HTTP_REPLAY",review_sha256:method.review_sha256,source_readback_sha256:f.result_sha256,
+    run_status:"ACTIVE",stop_reason:null,event_seq:4,reads_used:1,model_calls:0,known_prompt_tokens:0,known_output_tokens:0,model_decisions:[],
+    exact_read_refs:[ref],http_observation:{...f,read_receipt_ref:ref,material_ref:"http-replay:"+f.result_sha256},http_followup:null,followup:null,
+    model_origin:null,business_dispatched:false,current_candidate_coverage:[],final_eligible:false,release_authorized:false};
+  return {schema_version:1,kind:"FROZEN_R6_HTTP_REVIEW",method_packet_sha256:pin,material,snapshot};
+}
+test("HTTP 交接区分未决快照、结算提案及无结论终态；只在相同原调查逐层安装",async t=>{
+  const {original,extra}=supplementFixture(),parent=projectForecastHandoff(original),packet=methodFixture(parent,extra);
+  const method=attachKeyProbeHandoff(parent,extra,packet),pin=digest(packet),http=httpFixture(method,pin),s=http.snapshot;
+  const h=projectHttpReviewHandoff(method,pin,http);assert.equal(h.decision_state,"ORIGINAL_RECEIVED");assert.equal(h.pairs.length,12);assert.equal(h.followup,null);
+  const choice={row_ref:"OTHER_TICKET_REEVALUATED.ORIGINAL_KEY",baseline_status:202,candidate_status:202,baseline_result:"J1",candidate_result:"OTHER_J2",next_step:"REFER_SCOPED_REGRESSION"} as const;
+  const accepted=assessHttpChoice(s.http_observation,choice).proposal;assert(accepted);
+  const done={...s,run_status:"PLANNED",stop_reason:"EVIDENCE_RESPONSE_PROPOSED",model_calls:1,known_prompt_tokens:10,http_followup:accepted,
+    model_decisions:[{call_status:"COMPLETED",action_kind:"PROPOSE_EVIDENCE_RESPONSE",operation_status:"COMPLETED",applied:true,error_code:null}]};
+  assert.equal(projectHttpReviewHandoff(method,pin,{...http,snapshot:done}).followup?.row_ref,choice.row_ref);
+  for(const invalid of [{...s,run_id:randomUUID()},{...s,exact_read_refs:[method.receipt_ref]},{...s,model_calls:1},
+    {...s,final_eligible:true},{...done,http_followup:{...accepted,candidate_result:"J1"}},{...done,run_status:"ACTIVE"}])
+    assert.throws(()=>projectHttpReviewHandoff(method,pin,{...http,snapshot:invalid}),/INVALID/);
+  assert.throws(()=>projectHttpReviewHandoff({...method,receipt_ref:"read:"+randomUUID()},pin,http),/INVALID/);
+  const stopped={...s,run_status:"STOPPED",stop_reason:"NO_PROGRESS_LIMIT",model_calls:1,
+    model_decisions:[{call_status:"COMPLETED",action_kind:"PROPOSE_EVIDENCE_RESPONSE",operation_status:"REJECTED",applied:true,error_code:"HTTP_REPLAY_CHOICE_MISMATCH"}]};
+  assert.equal(projectHttpReviewHandoff(method,pin,{...http,snapshot:stopped}).decision_state,"CLOSED_WITHOUT_PROPOSAL");
+  const dir=await mkdtemp(join(await realpath(tmpdir()),"egap-http-install-"));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const install={schema_version:4,tenant_id:"tenant",reviewer_actor_id:"qa",run_id:parent.run_id,packet_file:join(dir,"original"),packet_sha256:digest(original),
+    history_file:join(dir,"history"),history_sha256:digest(extra),method_file:join(dir,"method"),method_sha256:pin,http_file:join(dir,"http"),http_sha256:digest(http)};
+  for(const [p,obj] of [[install.packet_file,original],[install.history_file,extra],[install.method_file,packet],[install.http_file,http],[join(dir,"install"),install]] as const)
+    await writeFile(p,JSON.stringify(obj),{mode:0o600});
+  const registered=await loadFrozenForecastSource(join(dir,"install"));assert.deepEqual((await registered.read()).http_supplement,h);
+  await writeFile(install.http_file,JSON.stringify({...http,snapshot:done}));await assert.rejects(registered.read(),/PACKET_CHANGED/);
+});
 test("方法对照的安装、旧补件与新回执各自绑定；同候选不同调查或篡改均停止交付",async t=>{
   const {original,extra}=supplementFixture(),parent=projectForecastHandoff(original),packet=methodFixture(parent,extra);
   const h=attachKeyProbeHandoff(parent,extra,packet);
@@ -181,7 +221,9 @@ test("浏览器从登录进入分配的调查，显示缺基线并能返回列�
   skip:!process.env.EGAP_REVIEW_TEST_CHROME,timeout:70_000,
 },async t=>{
   const {original,extra}=supplementFixture(),parent=projectForecastHandoff(original);
-  const view={...parent,history_supplement:attachHistoryHandoff(parent,extra),method_supplement:attachKeyProbeHandoff(parent,extra,methodFixture(parent,extra))};
+  const packet=methodFixture(parent,extra),method=attachKeyProbeHandoff(parent,extra,packet),pin=digest(packet);
+  const view={...parent,history_supplement:attachHistoryHandoff(parent,extra),method_supplement:method,
+    http_supplement:projectHttpReviewHandoff(method,pin,httpFixture(method,pin))};
   const qa:Actor={id:"qa-browser",role:"QA",tenant_id:"browser-test",display_name:"实验 QA"};
   const reserve=createServer();reserve.listen(0,"127.0.0.1");await once(reserve,"listening");
   const address=reserve.address();assert.ok(address&&typeof address==="object");
@@ -243,6 +285,10 @@ test("浏览器从登录进入分配的调查，显示缺基线并能返回列�
   await evaluate("Array.from(document.querySelectorAll('summary')).find(s=>s.textContent.includes('查看负对照')).click()");
   assert.equal(await evaluate("document.querySelector('details[open] tbody').rows.length"),6);
   assert.ok(String(await evaluate("document.querySelector('details[open]').innerText")).includes("指纹冲突"));
+  assert.ok(text.includes("202 · 另一张工单的 J2")&&text.includes("已收取原件，等待模型选择")&&text.includes(view.http_supplement.receipt_ref));
+  await evaluate("Array.from(document.querySelectorAll('summary')).find(s=>s.textContent.includes('查看 HTTP 身份与冲突对照')).click()");
+  assert.equal(await evaluate(`document.querySelector('table[aria-label="HTTP 身份与冲突对照"] tbody').rows.length`),6);
+  assert.ok(String(await evaluate("document.querySelector('main').innerText")).includes("身份核查 0 次，产品查询 0 次"));
   await evaluate("Array.from(document.querySelectorAll('a')).find(a=>a.textContent.includes('返回调查列表')).click()");
   await until(async()=>await evaluate("!!"+detailLink)?true:undefined);
 });

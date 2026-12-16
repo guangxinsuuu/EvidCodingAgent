@@ -4,35 +4,16 @@ import {mkdir,mkdtemp,readFile,realpath,rm,writeFile} from "node:fs/promises";
 import {createServer} from "node:http";
 import {join,resolve} from "node:path";
 import {test} from "node:test";
-import {httpReplayKind,type HttpReplayChoice} from "@egap/contracts";
+import type {HttpReplayChoice} from "@egap/contracts";
 import {Runtime} from "@egap/verify-runtime";
 import {createVerifyServer} from "@egap/verify-runtime/server";
-import {assessHttpChoice,buildHttpReplayTask,digest,httpCases,httpReplayFacts,httpReplayProfile,httpReplayScope,keyStages,observedHttpReplay,type Json,type RunState} from "@egap/verify-runtime/review-inputs";
+import {assessHttpChoice,buildHttpReplayTask,digest,httpReplayFacts,httpReplayProfile,observedHttpReplay,type Json,type RunState} from "@egap/verify-runtime/review-inputs";
 import {McpArchiveReader,RegisteredArchive,createBoundedReadMcpServer} from "./evidence-mcp.js";
 import {launchGraph} from "./evidence-worker.js";
 import {McpReadJournal} from "./mcp-read-journal.js";
 
-type Variant="NEW"|"CONTROL"|"INHERITED"|"HEALTHY";
-const rowId=(stage:number,caseIndex:number)=>keyStages[stage]+"."+httpCases[caseIndex];
-/** 合成协议样本可移动退化位置或使控制失效，防止门禁把公开案例的一行写成答案。 */
-function fixture(variant:Variant="NEW",introducedAt=2){
-  const cases=keyStages.flatMap((stage,i)=>httpCases.map((_,j)=>{
-    function arm(candidate:boolean){
-      const expected=["J1","J1","OPERATION_KEY_CONFLICT","UNAUTHORIZED"][j]!;
-      let observed=expected;
-      if(j===1&&i===0&&variant!=="HEALTHY")observed="J2";
-      if(j===0&&i===introducedAt&&candidate&&(variant==="NEW"||variant==="CONTROL"))observed="OTHER_J2";
-      const controlLost=variant==="CONTROL"&&j===3&&i===1&&candidate;
-      return {http_status:[202,202,409,401][j]!,observed,identity_checks:j===3?0:1,
-        product_lookups:controlLost?1:j===3?0:1,receipt_sha256:digest({stage,j,candidate,variant})};
-    }
-    return {row_ref:rowId(i,j),baseline:arm(false),candidate:arm(true)};
-  }));
-  const raw={kind:httpReplayKind,scope:httpReplayScope,identity_source:"INJECTED_TEST_IDENTITY",plan_run_id:randomUUID(),plan_binding_sha256:"1".repeat(64),
-    method_intake_run:randomUUID(),method_read_ref:"read:"+randomUUID(),method_result_sha256:"2".repeat(64),plan_sha256:"3".repeat(64),result_sha256:"4".repeat(64),
-    baseline_sha:"a".repeat(40),candidate_sha:"b".repeat(40),cases,full_service_dispatched:false,current_candidate_coverage:[],final_eligible:false,release_authorized:false};
-  return {...raw,material_sha256:digest(raw)};
-}
+import {httpReviewFixture as fixture,rowId} from "./r6-http-review-test-fixture.js";
+
 function observed(raw:ReturnType<typeof fixture>){
   const task=buildHttpReplayTask(raw),m=task.materials[0]!,id="read:"+randomUUID();
   const receipt={status:"COMPLETED",transport:"MCP_HTTP_REPLAY",read_origin:"MATCHED_HTTP_ORIGINAL",proves_scoped_execution_observations:true,
