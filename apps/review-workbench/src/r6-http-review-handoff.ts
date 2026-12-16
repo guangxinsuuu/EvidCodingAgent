@@ -73,8 +73,24 @@ export async function sealHttpReviewHandoff(configFile:string,outFile:string){
   return {packet_sha256:digest(packet),intake_run_id:view.intake_run_id,receipt_ref:view.receipt_ref,decision_state:view.decision_state,event_seq:view.event_seq};
 }
 
+/** 工程师发起的下一项事务实验只能拿到封存版本和原调查的证据身份。 */
+export async function readHttpAdmissionInput(httpFile:string,httpPin:string,methodFile:string,methodPin:string){
+  const packet=JSON.parse((await readPhasePrivateFile(httpFile,65_536)).toString("utf8"));
+  const method=JSON.parse((await readPhasePrivateFile(methodFile,65_536)).toString("utf8"));
+  check(digest(packet)===httpPin&&digest(method)===methodPin);
+  const h=projectHttpReviewHandoff(projectKeyProbeHandoff(method),methodPin,packet);
+  return {kind:"R6_ADMISSION_TRANSACTION_INPUT",http_packet_sha256:httpPin,method_packet_sha256:methodPin,http_plan_sha256:h.plan_sha256,
+    http_result_sha256:h.result_sha256,http_intake_run:h.intake_run_id,http_read_ref:h.receipt_ref,method_read_ref:h.method_read_ref,
+    baseline_sha:h.baseline_sha,candidate_sha:h.candidate_sha,decision_state:h.decision_state,release_authorized:false};
+}
+
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
-  void(async()=>{const [cfg,out]=process.argv.slice(2);check(process.argv.length===4&&cfg&&out&&isAbsolute(cfg)&&isAbsolute(out));
+  void(async()=>{const [cfg,out,pin,method,methodPin]=process.argv.slice(2);
+    if(cfg==="inspect-admission"){
+      check(process.argv.length===7&&out&&isAbsolute(out)&&method&&isAbsolute(method)&&pin&&hash.test(pin)&&methodPin&&hash.test(methodPin));
+      process.stdout.write(JSON.stringify(await readHttpAdmissionInput(out,pin,method,methodPin))+"\n");return;
+    }
+    check(process.argv.length===4&&cfg&&out&&isAbsolute(cfg)&&isAbsolute(out));
     process.stdout.write(JSON.stringify(await sealHttpReviewHandoff(cfg,out))+"\n");
   })().catch(()=>{process.stderr.write("HTTP_REVIEW_HANDOFF_UNAVAILABLE\n");process.exitCode=2;});
 }

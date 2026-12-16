@@ -95,6 +95,7 @@ jobs:
         run: |
           # 此连接只指向本次编排的合成数据库。三个应用用同一库验证真实事务交接。
           export EGAP_VERIFY_TEST_DATABASE_URL="postgresql://egap_ci:isolated_fixture_password@127.0.0.1:$EGAP_CI_POSTGRES_PORT/egap_ci"
+          PYTHONPATH=tools/platform-boundary services/genai-support-sut/.venv/bin/python -B -m unittest -q test_replay_admission_transactions
           export EGAP_REVIEW_TEST_DATABASE_URL="$EGAP_VERIFY_TEST_DATABASE_URL"
           export EGAP_GITHUB_TEST_DATABASE_URL="$EGAP_VERIFY_TEST_DATABASE_URL"
           export EGAP_FINAL_ROLE_TEST_DATABASE_URL="$EGAP_VERIFY_TEST_DATABASE_URL"

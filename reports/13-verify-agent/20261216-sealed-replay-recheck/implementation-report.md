@@ -270,6 +270,19 @@ Runtime 对尚未发出的 READ 使用可过期的准备租约。Worker 等待�
 
 本机真实 HTTP 会话验收得到匿名 401、未分配 QA 详情 404、获分配 QA 200，两次读取相同。指定 QA 同时可见的另一项发布调查没有获得这份补件。此次授权只涉及查看证据。
 
+## 原生受理事务、故障恢复与原键重放
+
+给定上述 HTTP 原件后，工程师登记了独立复验 `f556b0955cb1be2db686460c29fa45b363af8dea06ed1c66073837c72479590a`。这次用两版产品共同的原生 `IntegrationStore.admit` 创建业务行，每个版本的查找方法取自对应 Git 树。每侧使用独立 PostgreSQL 会话的临时表，受理各自提交或回滚。使用合成受理上下文，未派发队列或调用身份、客服、计费和模型服务。
+
+| 实际操作 | 可复核结果 |
+| --- | --- |
+| 在写入 Job 之后或写入 outbox 之后分别中断 | 两版共 4 个事务在 PostgreSQL 中均为 `aborted`。7 张受观察表均回到零行。 |
+| 首次提交后，仅凭同一请求重试，再提交同输入的备用键 | 两版各得到一个 J1、一条待发 outbox 和一个 ACCEPTED 事件。备用键同样指向 J1。 |
+| 另一张工单先受理再根据新用量重评 | 两版分别创建该工单的 J1、J2。总共 6 个真实 Job，每个都有一条待发 outbox 和一个 ACCEPTED 事件。 |
+| 比较其他工单重评前的原键、重评后的原键、重评后的备用键 | C0 依次返回本工单 J1、J1、J1。C1 返回本工单 J1、另一工单 J2、本工单 J1。数据库中原键仍绑定本工单 J1。 |
+
+14 次受理覆盖 10 个已提交事务和 4 个已回滚事务，6 次产品查找取得实际结果。由 PostgreSQL 自身的 `pg_xact_status` 核对各事务。结果 SHA-256 为 `e1f90ece9f896e3f7cf1572b0cb9d47e4692dba6567a23aefd6b45cfac7b00b0`。重复执行 `status → run → status`，6 份原件的 inode、修改时间和大小均保持一致。该结果把问题收窄到既有申请的查找路径，完整服务级复验及发布授权仍待取得。[HTTP 原件回流 CI](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49686673390) · [QA 工作台 CI](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49687549628)
+
 ## 阅读入口
 
 - `apps/review-workbench/src/github-replay-repair-custody.ts` 核对修复来源。随后 `tools/platform-boundary/github_r6_replay_recheck.py` 将封存票与本轮部署、许可和原批准关联。
