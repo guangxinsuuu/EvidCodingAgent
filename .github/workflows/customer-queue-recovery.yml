@@ -1,0 +1,85 @@
+name: Customer queue recovery
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'services/genai-support-sut/**'
+      - 'packages/contracts/src/support*.ts'
+      - 'datasets/genai-support/synthetic-v1/**'
+      - 'tools/platform-boundary/replay_admission_transactions.py'
+      - '.github/workflows/customer-queue-recovery.yml'
+  pull_request:
+    paths:
+      - 'services/genai-support-sut/**'
+      - 'packages/contracts/src/support*.ts'
+      - 'datasets/genai-support/synthetic-v1/**'
+      - 'tools/platform-boundary/replay_admission_transactions.py'
+      - '.github/workflows/customer-queue-recovery.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  delivery:
+    name: Committed jobs, Redis notifications and worker recovery
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    services:
+      postgres:
+        image: postgres:16-alpine@sha256:a0aa83bb6b608d6d3471e79745b6be0fd25f09d1ae6a2ad87bb4b0074816ffbf
+        env:
+          POSTGRES_USER: queue_ci
+          POSTGRES_PASSWORD: isolated_queue_fixture
+          POSTGRES_DB: support_delivery_test
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U queue_ci -d support_delivery_test"
+          --health-interval 3s --health-timeout 3s --health-retries 12
+      redis:
+        image: redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+        ports:
+          - 6379/tcp
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 3s --health-timeout 3s --health-retries 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405
+        with:
+          python-version: '3.14'
+      - name: Restore locked customer service dependencies
+        run: |
+          python -m pip install --disable-pip-version-check uv==0.13.7
+          uv sync --project services/genai-support-sut --locked --no-dev
+      - name: Exercise real PostgreSQL and Redis with a controlled HTTP gateway
+        env:
+          QUEUE_PG_PORT: ${{ job.services.postgres.ports[5432] }}
+          QUEUE_REDIS_PORT: ${{ job.services.redis.ports[6379] }}
+          PYTHONPATH: services/genai-support-sut/src:services/genai-support-sut/tests
+        run: |
+          services/genai-support-sut/.venv/bin/python -B - <<'PY'
+          import json, os, tempfile, unittest
+          from pathlib import Path
+          # 每个 CI 作业有独占容器，测试仍限制为指定数据库、DB2 和自己创建的 Job。
+          config = {"delivery_database_url": f"postgresql://queue_ci:isolated_queue_fixture@127.0.0.1:{int(os.environ['QUEUE_PG_PORT'])}/support_delivery_test",
+                    "redis_url": f"redis://127.0.0.1:{int(os.environ['QUEUE_REDIS_PORT'])}/2"}
+          with tempfile.TemporaryDirectory(dir=os.environ["RUNNER_TEMP"]) as folder:
+              path = Path(folder) / "delivery.private.json"
+              with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+                  json.dump(config, f)
+              os.environ["EGAP_SUPPORT_DELIVERY_CONFIG"] = str(path)
+              suite = unittest.defaultTestLoader.loadTestsFromName("test_delivery_integration.DeliveryIntegrationTests")
+              result = unittest.TextTestRunner(verbosity=2).run(suite)
+              if result.testsRun < 6 or result.skipped or not result.wasSuccessful():
+                  raise SystemExit(1)
+          PY

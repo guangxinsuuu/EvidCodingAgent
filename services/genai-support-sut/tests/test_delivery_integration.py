@@ -27,6 +27,7 @@ from genai_support.config import DEFAULT_FIXTURE_PATH
 from genai_support.fixtures import load_fixture_bundle
 from genai_support.relay import CONSUMER_GROUP, STREAM_KEY, Relay
 from genai_support.store import Store
+from genai_support.integrations.persistence import IntegrationStore
 from genai_support.worker import GatewayClient, Worker
 
 
@@ -162,6 +163,7 @@ class DeliveryIntegrationTests(unittest.TestCase):
         self.owned_heartbeats = []
         self.owns_stream = False
         self.owns_ticket = False
+        self.native_ticket = None
         self.addCleanup(self.cleanup_owned_resources)
         if not self.redis.set(OWNER_KEY, self.identity, nx=True, ex=300):
             self.fail("delivery Redis test scope is already owned")
@@ -180,10 +182,17 @@ class DeliveryIntegrationTests(unittest.TestCase):
     def cleanup_owned_resources(self) -> None:
         if self.owned_jobs or self.owned_heartbeats or self.owns_ticket:
             with psycopg.connect(self.dsn) as conn:
+                if self.native_ticket is not None:
+                    # 原生受理还会绑定请求键和来源快照，先按本例的 Job 和工单删除外键引用。
+                    for table in ("external_request_keys", "external_operations"):
+                        conn.execute(f"DELETE FROM egap_support.{table} WHERE tenant_id='tenant-a' AND job_id=ANY(%s)", (self.owned_jobs,))
+                    conn.execute("DELETE FROM egap_support.external_inputs WHERE tenant_id='tenant-a' AND ticket_id=%s", (self.native_ticket,))
                 for table in ("support_job_events", "support_job_attempts", "support_dispatch_outbox", "support_jobs"):
                     # 表名是本代码固定白名单；数据值始终绑定参数，只删除本例记录。
                     conn.execute(f"DELETE FROM egap_support.{table} WHERE job_id=ANY(%s)", (self.owned_jobs,))
                 conn.execute("DELETE FROM egap_support.support_service_heartbeats WHERE owner=ANY(%s)", (self.owned_heartbeats,))
+                if self.native_ticket is not None:
+                    conn.execute("DELETE FROM egap_support.support_tickets WHERE tenant_id='tenant-a' AND ticket_id=%s", (self.native_ticket,))
                 if self.owns_ticket:
                     conn.execute("DELETE FROM egap_support.support_tickets WHERE tenant_id='tenant-a' AND ticket_id=%s", (self.ticket,))
         if self.owns_stream:
@@ -241,6 +250,58 @@ class DeliveryIntegrationTests(unittest.TestCase):
         self.assertEqual(self.scalar("SELECT count(*) FROM egap_support.support_job_events WHERE job_id=%s AND kind='DONE'", (job_id,)), 1)
         self.assertEqual(self.scalar("SELECT count(*) FROM egap_support.support_job_attempts WHERE job_id=%s", (job_id,)), 1)
         self.assertEqual(self.redis.xpending(STREAM_KEY, CONSUMER_GROUP)["pending"], 0)
+
+    def assert_native_admission_recovers_ack(self, *, ack_reached_redis: bool) -> None:
+        """原生受理 → outbox → 真 Redis → Worker 提交 DONE。在 ACK 两侧中断并从新 Worker 恢复。"""
+        store = IntegrationStore(self.dsn)
+        store.migrate()
+        conversation = int(self.identity[:12], 16)
+        ticket = f"cw:10:{conversation}"
+        self.assertEqual(self.scalar("SELECT count(*) FROM egap_support.support_tickets WHERE tenant_id='tenant-a' AND ticket_id=%s", (ticket,)), 0)
+        args = dict(tenant="tenant-a", key="delivery-" + self.identity, request_sha="1" * 64, subject="delivery-test",
+                    account=10, conversation=conversation, contact=30, invoice="delivery-invoice",
+                    message_sha="a" * 64, context={"ticket": {}, "usage": {"charges_usage": []}}, receipts=[])
+        admitted = store.admit(**args)
+        job = admitted["job_id"]
+        self.owned_jobs.append(job)
+        self.native_ticket = ticket
+        self.assertFalse(admitted["reused"])
+        self.assertEqual(self.relay().run_once(), 1)
+        gateway = ScriptedGateway()
+        real_ack = self.redis.xack
+
+        def interrupt_ack(*values):
+            # 两种断点从调用方看都丢了回执，只有 Redis 的 pending 和 DB 终态能区分。
+            self.assertEqual(self.store.get_job_status(job), "DONE")
+            if ack_reached_redis:
+                self.assertEqual(real_ack(*values), 1)
+            raise ConnectionError("controlled ACK interruption")
+
+        with gateway.serving() as client:
+            with patch.object(self.redis, "xack", side_effect=interrupt_ack), self.assertRaisesRegex(ConnectionError, "ACK interruption"):
+                self.worker(client).run_once()
+            self.assertEqual(self.redis.xpending(STREAM_KEY, CONSUMER_GROUP)["pending"], int(not ack_reached_redis))
+            self.assertEqual(IntegrationStore(self.dsn).admit(**args), {"job_id": job, "reused": True})
+            restarted = self.worker(client, suffix="-restart")
+            outcome = restarted.run_once()["status"]
+            if not ack_reached_redis:
+                # XAUTOCLAIM 仅能领取达到最小空闲时长的通知；按真实队列结果有界等待。
+                until = time.monotonic() + 2
+                while outcome == "IDLE" and time.monotonic() < until:
+                    outcome = restarted.run_once()["status"]
+            self.assertEqual(outcome, "IDLE" if ack_reached_redis else "TERMINAL_DUPLICATE")
+        self.assertEqual(self.redis.xpending(STREAM_KEY, CONSUMER_GROUP)["pending"], 0)
+        self.assertEqual(gateway.post_count, 1)
+        self.assertEqual(self.scalar("SELECT count(*) FROM egap_support.support_job_events WHERE job_id=%s AND kind='DONE'", (job,)), 1)
+        self.assertEqual(self.scalar("SELECT count(*) FROM egap_support.support_dispatch_outbox WHERE job_id=%s AND dispatched_at IS NOT NULL", (job,)), 1)
+        self.assertEqual(self.scalar("SELECT count(*) FROM egap_support.support_job_attempts WHERE job_id=%s", (job,)), 1)
+        self.assertEqual(Store(self.dsn).get_job("tenant-a", job)["draft"]["ticket_id"], ticket)
+
+    def test_native_admission_done_before_ack_reclaims_original(self) -> None:
+        self.assert_native_admission_recovers_ack(ack_reached_redis=False)
+
+    def test_native_admission_lost_ack_reply_preserves_done(self) -> None:
+        self.assert_native_admission_recovers_ack(ack_reached_redis=True)
 
     def test_real_pending_and_expired_claim_are_recovered_with_new_fence(self) -> None:
         job_id = self.create_job()
