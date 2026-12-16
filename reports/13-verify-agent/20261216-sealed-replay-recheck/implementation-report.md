@@ -221,6 +221,20 @@ Runtime 对尚未发出的 READ 使用可过期的准备租约。Worker 等待�
 
 工作台通过 `pnpm review:r6-history-handoff` 独立封存了补件 `d04c4ea4291e9ca9471c1ed7091815dde66508e08397223b2681624787e67e45`。以指定 QA 登录后连续两次读取修复调查，均取得原调查的三次模型调用和补件的一张 MCP 回执。发布调查使用同一 C1，但不属于这份补件，详情保持其原有四行。匿名请求返回 401，另一租户访问两个详情均返回 404。两份原模型交接文件保留原摘要。历史 READ 丢包后复用旧回执的实库回归已通过。[GitHub CI](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49677497265)
 
+## 让 C0 和 C1 在相同数据上重放原键与备用键
+
+从已封存的补件定位 C0 与 C1 的 Git 树，先固定计划 `8a20febc9f4ef567be3ded0d881ff10731489317aa73aa2974b583aab9489494`，再运行。两侧使用各自 Git 对象中真实的 `IntegrationStore.operation` 方法，连接适配器只接受已登记的两条查询。PostgreSQL 16.16 按三份真实产品迁移建连接级临时表。每个阶段使用同一租户、两种指向 J1 的键，并保持相同的行集给两版读取。数据库行集由独立 SQL 在调用前后核对。业务要求是原申请键继续返回首次受理的 J1。
+
+| 数据状态 | C0 原键 / 备用键 | C1 原键 / 备用键 |
+| --- | --- | --- |
+| 工单 A 只有 J1 | J1 / J1 | J1 / J1 |
+| 工单 A 新增 J2 | J2 / J2 | J2 / J1 |
+| A 仍只有 J1，同租户的另一张工单完成重评 | J1 / J1 | **另一张工单的 J2** / J1 |
+
+三组中两版均正确处理了缺失键和冲突指纹，合计 12 个对照。共调用 24 次方法、执行 36 条产品 SELECT，三个阶段的前后摘要都相同，临时表已回滚。结果摘要为 `bb708ffb2f47a7d80f680414eb89d97125bbcbe80267461d49e04117720854e1`。状态查询返回同一结果。第三行给出查找方法层的同输入反例，第二行同时说明备用键和原键的修复结果不同。客服 HTTP、异步 Worker、计费和模型投递仍需独立服务级配对复验。
+
+模型的提示词现在要等提供方身份查询、来源权限、PR 版本和 Worker 租约全部核对后才派发。准备中撤回可阻止 POST；已经发送的请求仍按原身份收件。第一次 CI 查出一个旧版适配器撤回码的兼容问题，并遇到 Chrome 冷启动超时。修复后，真实 PostgreSQL、签名 PR 协议和 Chrome 回归均通过。[GitHub CI](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49679911486)
+
 ## 阅读入口
 
 - `apps/review-workbench/src/github-replay-repair-custody.ts` 核对修复来源。随后 `tools/platform-boundary/github_r6_replay_recheck.py` 将封存票与本轮部署、许可和原批准关联。

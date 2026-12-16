@@ -41,6 +41,16 @@ export function attachHistoryHandoff(parent:Parent,packet:unknown) {
   return v;
 }
 
+/** 向限定的组件探针交接 Git 提交与树。调用方提供操作员安装的原件摘要，不接受模型给出的版本。 */
+export async function readHistoryPair(packetFile:string,pin:string){
+  const packet=JSON.parse((await readPhasePrivateFile(packetFile,65_536)).toString("utf8"));
+  check(digest(packet)===pin);
+  const v=projectHistoryHandoff(packet),b=packet.history.requested_baseline,c=packet.history.repair_candidate;
+  return {kind:"R6_HISTORY_QUERY_PROBE_INPUT",packet_sha256:pin,history_sha256:v.history_sha256,receipt_ref:v.receipt_ref,
+    intake_run_id:v.intake_run_id,plan_run_id:v.plan_run_id,plan_binding_sha256:v.plan_binding_sha256,
+    baseline:{commit:b.commit,tree:b.tree},candidate:{commit:c.commit,tree:c.tree},requires_paired_service_recheck:true};
+}
+
 /** 操作员用同一 schema 3 安装复读数据库和归档，将终态快照发布成单独、只写一次的补件。 */
 export async function sealHistoryHandoff(configFile:string,outFile:string) {
   const cfg=await readPhasePrivateFile(configFile,16384),v=JSON.parse(cfg.toString("utf8"));
@@ -57,7 +67,12 @@ export async function sealHistoryHandoff(configFile:string,outFile:string) {
 
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
   void (async()=>{
-    const [cfg,out]=process.argv.slice(2);check(process.argv.length===4&&cfg&&out&&isAbsolute(cfg)&&isAbsolute(out));
+    const [cfg,out,pin]=process.argv.slice(2);
+    if(cfg==="inspect-pair"){
+      check(process.argv.length===5&&out&&isAbsolute(out)&&pin&&/^[a-f0-9]{64}$/.test(pin));
+      process.stdout.write(JSON.stringify(await readHistoryPair(out,pin))+"\n");return;
+    }
+    check(process.argv.length===4&&cfg&&out&&isAbsolute(cfg)&&isAbsolute(out));
     process.stdout.write(JSON.stringify(await sealHistoryHandoff(cfg,out))+"\n");
   })().catch(()=>{process.stderr.write("HISTORY_HANDOFF_UNAVAILABLE\n");process.exitCode=2;});
 }

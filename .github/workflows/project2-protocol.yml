@@ -103,7 +103,7 @@ jobs:
           export EGAP_REVIEW_TEST_CHROME
           export EGAP_STATUS_TEST_DATABASE_FILE="$RUNNER_TEMP/egap-test-database.private"
           (umask 077 && printf '%s\n' "$EGAP_VERIFY_TEST_DATABASE_URL" > "$EGAP_STATUS_TEST_DATABASE_FILE")
-          PYTHONPATH=tools/platform-boundary tools/product-boundary/.venv/bin/python -m unittest -q test_phase_result_reader test_github_approved_phase
+          PYTHONPATH=tools/platform-boundary tools/product-boundary/.venv/bin/python -m unittest -q test_phase_result_reader test_github_approved_phase test_replay_key_probe
           node --test --test-concurrency=2 \
             packages/contracts/dist/verify.test.js packages/contracts/dist/review-*.test.js \
             packages/verify-runtime/dist/*.test.js apps/review-workbench/dist/*.test.js \
