@@ -460,8 +460,17 @@ function renderAdmissionSupplement(v) {
     el('thead',{},el('tr',{},['请求','保存的 Job','C0 返回','C1 返回','与 HTTP 观察一致'].map(s=>el('th',{scope:'col'},s)))),
     el('tbody',{},v.rows.map((row,i)=>el('tr',{},el('th',{scope:'row'},inputs[i]),el('td',{},label[row.stored_job]),
       el('td',{},label[row.baseline]),el('td',{},label[row.candidate]),el('td',{},row.agrees_with_http?'是':'需复核')))));
+  const queryCount=entry=>entry?entry.rows+' 行':'未执行';
+  const traces=v.rows.every(row=>row.lookup_trace)?[el('details',{},el('summary',{},'查看两版 SQL 命中行数'),
+    el('div',{class:'table-wrap'},el('table',{class:'stage-table','aria-label':'两次查找的分步回执'},
+      el('thead',{},el('tr',{},['请求','版本','原键查询','关联 Job 查询','方法返回'].map(s=>el('th',{scope:'col'},s)))),
+      el('tbody',{},v.rows.flatMap((row,i)=>['baseline','candidate'].map(side=>{
+        const trace=row.lookup_trace[side];
+        return el('tr',{},el('th',{scope:'row'},inputs[i]),el('td',{},side==='baseline'?'C0':'C1'),el('td',{},queryCount(trace.saved_key)),
+          el('td',{},queryCount(trace.related_job)),el('td',{},label[row[side]]));
+      }))))))]:[];
   return panel('原生受理与事务恢复','工程师使用合成请求调用两版产品的受理方法，PostgreSQL 记录了提交与回滚。',[
-    el('div',{class:'table-wrap'},table),
+    el('div',{class:'table-wrap'},table),...traces,
     ...(v.investigation?[el('p',{},'原申请键仍绑定本工单 J1。可从 ',el('code',{},v.investigation.symbol),' 排查返回值与绑定不一致的原因。')]:[]),
     factList([['已回滚 / 已提交事务',v.observed.rollback_checks+' / '+v.observed.committed_transactions],
       ['各有一条待发 outbox 的 Job',String(v.observed.jobs_with_single_pending_outbox)],

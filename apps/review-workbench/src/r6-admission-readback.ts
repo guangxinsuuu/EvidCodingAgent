@@ -38,7 +38,8 @@ function readSide(row:Json,version:Json,side:string){
     same(w.inside,counts(1,1,n,0,0,0,1))&&same(w.after_rollback,counts(0,0,0,0,0,0,0)));
   check(same(row.initial_counts,counts(1,1,1,1,2,1,1))&&same(row.final_counts,counts(2,3,3,3,4,3,3))&&
     Array.isArray(row.rows)&&row.rows.length===3&&Array.isArray(row.key_bindings)&&row.key_bindings.length===4&&
-    Array.isArray(row.arms)&&row.arms.length===3&&Array.isArray(version.query_sha256));
+    Array.isArray(row.arms)&&row.arms.length===3&&Array.isArray(version.query_sha256)&&version.query_sha256.length===2&&
+    version.query_sha256.every(q=>typeof q==="string"&&h.test(q))&&version.query_sha256[0]!==version.query_sha256[1]);
   for(const [i,x] of row.rows.entries())check(obj(x)&&typeof x.job_id==="string"&&roles[x.job_id]===["J1","OTHER_J1","OTHER_J2"][i]&&
     x.ticket_id===(i===0?"cw:10:20":"cw:10:21")&&x.ticket_revision===(i===2?2:1)&&x.status==="QUEUED"&&x.accepted===1&&x.pending===1);
   for(const [i,x] of row.key_bindings.entries())check(obj(x)&&x.operation_key===["alias","original","other","other-reevaluate"][i]&&
@@ -48,8 +49,15 @@ function readSide(row:Json,version:Json,side:string){
       arm.observed===(roles[String(arm.job_id)]??"UNKNOWN_JOB")&&typeof arm.observed==="string"&&Array.isArray(arm.query_receipts)&&
       arm.query_receipts.length>=1&&arm.query_receipts.length<=2);
     const queries=version.query_sha256 as unknown[];
-    for(const [n,q] of arm.query_receipts.entries())check(obj(q)&&q.query_sha256===queries[n]&&(q.row_count===0||q.row_count===1));
-    return {observed:arm.observed,arm_sha256:byteHash(JSON.stringify(arm))};
+    const trace=arm.query_receipts.map((q,n)=>{
+      check(obj(q)&&q.query_sha256===queries[n]&&(q.row_count===0||q.row_count===1));
+      return {query_sha256:String(q.query_sha256),rows:q.row_count as 0|1};
+    });
+    // 两个已审核方法都先取原键；匹配的原键才触发第二次查询。后一次查空也可能返回原键中的 Job。
+    // 保留“未执行”和“执行后零行”的差别，供 QA 核对主键和备用键在同一候选上的不同路径。
+    const [key,related]=trace;check(key);
+    check(key.rows===0?related===undefined&&arm.job_id===null:related!==undefined);
+    return {observed:arm.observed,trace:{saved_key:key,related_job:related??null},arm_sha256:byteHash(JSON.stringify(arm))};
   });
   return {arms,transactions,postgres_version:row.postgres_version,side_sha256:byteHash(JSON.stringify(row))};
 }
@@ -87,6 +95,7 @@ export async function readAdmissionEvidence(http:HttpView,httpPin:string,methodP
   const rows=httpRows.map((ref,i)=>{
     const ingress=http.pairs.find(p=>p.row_ref===ref);check(ingress);
     return {row_ref:ref,stored_job:"J1",baseline:b.arms[i]!.observed,candidate:c.arms[i]!.observed,
+      lookup_trace:{baseline:b.arms[i]!.trace,candidate:c.arms[i]!.trace},
       baseline_arm_sha256:b.arms[i]!.arm_sha256,candidate_arm_sha256:c.arms[i]!.arm_sha256,
       agrees_with_http:ingress.baseline.http_status===202&&ingress.candidate.http_status===202&&ingress.baseline.observed===b.arms[i]!.observed&&ingress.candidate.observed===c.arms[i]!.observed};
   });

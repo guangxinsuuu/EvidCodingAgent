@@ -139,13 +139,17 @@ test("冻结事务原件可独立复核，跨调查、复用 XID 或多算 outbo
   const method=attachKeyProbeHandoff(parent,extra,packet),httpPacket=httpFixture(method,methodPin);
   const http=projectHttpReviewHandoff(method,methodPin,httpPacket),httpPin=digest(httpPacket);
   const base=await mkdtemp(join(await realpath(tmpdir()),"egap-tx-handoff-"));t.after(()=>rm(base,{recursive:true,force:true}));
-  for(const damage of [undefined,"OUTBOX","XID","PARENT","BODY"] as const){
+  for(const damage of [undefined,"OUTBOX","XID","PARENT","BODY","MISSING_QUERY","UNREAD_KEY","MISSING_KEY"] as const){
     const dir=join(base,damage??"normal"),{pin,resultPin}=await installAdmissionFixture(dir,http,httpPin,methodPin,damage);
     const read=()=>readAdmissionEvidence(http,httpPin,methodPin,pin,resultPin,dir);
-    if(damage&&damage!=="BODY"){await assert.rejects(read(),/BINDING_INVALID/);continue;}
+    if(damage&&damage!=="BODY"&&damage!=="MISSING_KEY"){await assert.rejects(read(),/BINDING_INVALID/);continue;}
     const view=await read();assert.deepEqual(view.observed.baseline_observed,["J1","J1","J1"]);
     assert.equal(view.investigation?.symbol??null,damage?null:"IntegrationStore.operation");
-    assert.equal(view.rows[1]!.agrees_with_http,!damage);assert.equal(view.repair_authorized,false);assert.deepEqual(view.current_candidate_coverage,[]);
+    assert.equal(view.rows[1]!.agrees_with_http,damage!=="BODY");assert.equal(view.repair_authorized,false);assert.deepEqual(view.current_candidate_coverage,[]);
+    const trace=view.rows[2]!.lookup_trace.candidate;
+    assert.equal(trace.saved_key.rows,damage==="MISSING_KEY"?0:1);
+    assert.equal(trace.related_job?.rows??null,damage==="MISSING_KEY"?null:0);
+    assert.equal(view.rows[1]!.lookup_trace.candidate.related_job?.rows,1);
     await assert.rejects(readAdmissionEvidence({...http,intake_run_id:randomUUID()},httpPin,methodPin,pin,resultPin,dir),/BINDING_INVALID/);
     await writeFile(join(dir,pin,"candidate","OTHER_TICKET_REEVALUATED.started.private.json"),"{}");await assert.rejects(read(),/BINDING_INVALID/);
   }
@@ -308,6 +312,11 @@ test("浏览器从登录进入分配的调查，显示缺基线并能返回列�
   assert.ok(String(await evaluate("document.querySelector('details[open]').innerText")).includes("指纹冲突"));
   assert.ok(text.includes("202 · 另一张工单的 J2")&&text.includes("已收取原件，等待模型选择")&&text.includes(view.http_supplement.receipt_ref));
   assert.ok(text.includes("原生受理与事务恢复")&&text.includes("IntegrationStore.operation")&&text.includes(view.admission_supplement.result_sha256));
+  await evaluate("Array.from(document.querySelectorAll('summary')).find(s=>s.textContent.includes('查看两版 SQL 命中行数')).click()");
+  const rowCells=await evaluate(`Array.from(document.querySelector('table[aria-label="两次查找的分步回执"] tbody').rows,r=>Array.from(r.cells,c=>c.innerText))`);
+  assert(Array.isArray(rowCells));assert.equal(rowCells.length,6);
+  assert.deepEqual(rowCells[3],["另一工单重评后 · 原键","C1","1 行","1 行","另一张工单的 J2"]);
+  assert.deepEqual(rowCells[5],["另一工单重评后 · 备用键","C1","1 行","0 行","本工单 J1"]);
   await evaluate("Array.from(document.querySelectorAll('summary')).find(s=>s.textContent.includes('查看 HTTP 身份与冲突对照')).click()");
   assert.equal(await evaluate(`document.querySelector('table[aria-label="HTTP 身份与冲突对照"] tbody').rows.length`),6);
   assert.ok(String(await evaluate("document.querySelector('main').innerText")).includes("身份核查 0 次，产品查询 0 次"));
