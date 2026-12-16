@@ -73,7 +73,7 @@ jobs:
       - name: Test Graph and business registry contracts
         run: |
           pnpm test:verify:python
-          PYTHONPATH=tools/platform-boundary services/genai-support-sut/.venv/bin/python -B -m unittest -q test_replay_http_probe
+          PYTHONPATH=tools/platform-boundary services/genai-support-sut/.venv/bin/python -B -m unittest -q test_replay_http_probe test_replay_queue_source_map
           pnpm test:registry
           pnpm test:support
           python -m unittest discover -s tools/model-boundary -p test_proxy.py -q

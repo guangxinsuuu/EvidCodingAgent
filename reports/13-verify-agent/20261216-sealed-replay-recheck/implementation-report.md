@@ -295,6 +295,12 @@ Runtime 对尚未发出的 READ 使用可过期的准备租约。Worker 等待�
 
 MCP 原件读取的两种断线窗口也已验证，使用真实 TCP、PostgreSQL 与来源端 SQLite 日志。若来源已封存、仅响应丢失，双端重启后按原操作 ID 恢复一次，后续一次模型协议替身调用只引用该回执。若发送前断线，来源查询返回 `NOT_OBSERVED`，Run 保持阻塞，模型调用数为零。上述恢复均未再次派发读取，也未增加候选覆盖。
 
+## 队列 CI 的源码适用范围与离线复核
+
+两版封存的客服仓库与运行 6 项队列测试的提交 `f6ca223` 分别比较了 13 个文件，每版有 10 个文件逐字节一致，包括 relay、存储、协议、三份迁移和依赖锁。Worker 文件、配置文件和受理持久化模块的文件内容存在差异。进一步检查函数语法，`Worker.run_once`、`_next_message`、`_ack_terminal` 和 `IntegrationStore.admit` 两版都与 CI 对应实现一致，`GatewayClient.__init__` 存在差异。因此两版实际网关的构造、连接与对账仍需要候选服务级验证。这项登记只提供源码比较，保留零候选覆盖。两次从同一计划读取 Git 对象得到相同结果摘要 `57da69bcbdd5f1c4f029dce46dd069e1975086dbd1ab75d90e2a1ff725b07ecd`。[真实队列运行](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49689074847)
+
+停止本轮专用 PostgreSQL 后，工作台只读来源两次从封存文件得到相同事务与 SQL 观察。另一调查没有取得事务材料。原件可离线复核，新的在线调查仍需单独取得数据库和产品服务的可用性。
+
 ## 阅读入口
 
 - `apps/review-workbench/src/github-replay-repair-custody.ts` 核对修复来源。随后 `tools/platform-boundary/github_r6_replay_recheck.py` 将封存票与本轮部署、许可和原批准关联。
