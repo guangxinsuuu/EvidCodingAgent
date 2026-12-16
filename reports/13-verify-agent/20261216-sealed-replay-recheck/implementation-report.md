@@ -241,6 +241,8 @@ Runtime 对尚未发出的 READ 使用可过期的准备租约。Worker 等待�
 
 `MATCHED_KEY_PROBE_OBSERVED` 登记了 24 次已执行方法调用、36 次 SQL、12 个符合约定的负对照和 4 处方法返回差异。Graph 使用一次 MCP 读取、零次模型调用，结论范围为该产品方法及其 PostgreSQL 行为。重开 Worker 后分别执行 status 和 run，快照完全相同，事件序号保持 5。在专用 PostgreSQL 上另行模拟回包丢失，重启按原操作查询一次即恢复，来源端读取计数保持 1。[同输入实验的 GitHub CI](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49680760192)
 
+工作台已为原修复调查 `3539153e-4220-5612-83da-aedc063f5585` 封存方法补件 `c833ab7d848d28c42e707f08b1ae507cd77a09724e6fde766ba6a4ccb3bf90f8`。12 组同输入对照中，一组出现 C1 新增偏离，一组在 C1 恢复，一组两版均偏离，其余九组均符合。指定 QA 在真实回环 HTTP 会话中两次读取获 200，另一租户获 404，匿名获 401。同一候选的发布调查保留原范围。工作台可展开核对缺失键和冲突指纹，提供本轮 MCP 回执及结果摘要。[Graph 接入 CI](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49682394386)
+
 ## 阅读入口
 
 - `apps/review-workbench/src/github-replay-repair-custody.ts` 核对修复来源。随后 `tools/platform-boundary/github_r6_replay_recheck.py` 将封存票与本轮部署、许可和原批准关联。

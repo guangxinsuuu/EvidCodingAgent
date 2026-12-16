@@ -9,7 +9,9 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {test} from "node:test";
 import {evidenceReviewDigest as digest,type ForecastFollowup} from "@egap/contracts";
-import {baselineHistoryFacts,baselineHistoryProfile,buildForecastTask,forecastProfile} from "@egap/verify-runtime/review-inputs";
+import {baselineHistoryFacts,baselineHistoryProfile,buildForecastTask,forecastProfile,keyProbeFacts,keyProbeProfile} from "@egap/verify-runtime/review-inputs";
+import {attachKeyProbeHandoff} from "./r6-key-probe-handoff.js";
+import {keyProbeFixture} from "./r6-key-probe-test-fixture.js";
 import {loadFrozenForecastSource} from "./forecast-review-routes.js";
 import {reviewRunId} from "./native-replay-run-id.js";
 import {projectForecastHandoff} from "./r6-forecast-handoff.js";
@@ -57,6 +59,17 @@ function supplementFixture(){
   return {original:packetFixture(true,true,f.sources.comparison),extra:{schema_version:1,kind:"FROZEN_R6_BASELINE_SUPPLEMENT",history,intake}};
 }
 
+function methodFixture(parent:ReturnType<typeof projectForecastHandoff>,extra:ReturnType<typeof supplementFixture>["extra"]){
+  const h=attachHistoryHandoff(parent,extra),b=extra.history.requested_baseline,c=extra.history.repair_candidate;
+  const f=keyProbeFixture({kind:"R6_HISTORY_QUERY_PROBE_INPUT",packet_sha256:digest(extra),history_sha256:h.history_sha256,receipt_ref:h.receipt_ref,
+    intake_run_id:h.intake_run_id,plan_run_id:h.plan_run_id,plan_binding_sha256:h.plan_binding_sha256,baseline:{commit:b.commit,tree:b.tree},
+    candidate:{commit:c.commit,tree:c.tree},requires_paired_service_recheck:true});
+  const facts=keyProbeFacts(f.raw),ref="read:"+randomUUID();
+  const intake={...extra.intake,status:"PLAN_FORECAST_FOLLOWUP_SNAPSHOT",run_id:reviewRunId(keyProbeProfile,h.plan_run_id,f.resultSha),
+    source_mode:"MATCHED_PRODUCT_METHOD_EXPERIMENT",stop_reason:"MATCHED_KEY_PROBE_OBSERVED",source_readback_sha256:f.resultSha,exact_read_refs:[ref],
+    key_probe_observation:{receipt_ref:ref,...facts}};
+  return {schema_version:1,kind:"FROZEN_R6_MATCHED_METHOD_SUPPLEMENT",history_packet_sha256:digest(extra),material:f.raw,intake};
+}
 test("补件只绑定请求 C0 的原调查；重写保护字段、观察或来源都会拒绝",async t=>{
   const {original,extra}=supplementFixture(),parent=projectForecastHandoff(original);
   const v=attachHistoryHandoff(parent,extra);
@@ -77,6 +90,26 @@ test("补件只绑定请求 C0 的原调查；重写保护字段、观察或来�
   await put(history_file,{...extra,invalid:true});await assert.rejects(source.read(),/PACKET_CHANGED/);
   await put(history_file,extra);await put(registration_file,{...registration,reviewer_actor_id:"different"});
   await assert.rejects(source.read(),/REGISTRATION_CHANGED/);
+});
+
+test("方法对照的安装、旧补件与新回执各自绑定；同候选不同调查或篡改均停止交付",async t=>{
+  const {original,extra}=supplementFixture(),parent=projectForecastHandoff(original),packet=methodFixture(parent,extra);
+  const h=attachKeyProbeHandoff(parent,extra,packet);
+  assert.equal(h.pairs.length,12);assert.equal(h.pairs.filter(p=>p.relation==="CANDIDATE_REGRESSION").length,1);
+  assert.deepEqual([h.matched_controls,h.scoped_counterexamples,h.method_calls,h.product_selects],[12,1,24,36]);
+  assert.throws(()=>attachKeyProbeHandoff({...parent,run_id:randomUUID()},extra,packet),/INVALID/);
+  for(const patch of [{final_eligible:true},{model_calls:1},{exact_read_refs:extra.intake.exact_read_refs},
+    {key_probe_observation:{...packet.intake.key_probe_observation,matched_controls:99}}])
+    assert.throws(()=>attachKeyProbeHandoff(parent,extra,{...packet,intake:{...packet.intake,...patch}}),/INVALID/);
+  const dir=await mkdtemp(join(await realpath(tmpdir()),"egap-method-handoff-"));t.after(()=>rm(dir,{recursive:true,force:true}));
+  const packet_file=join(dir,"original"),history_file=join(dir,"history"),method_file=join(dir,"method"),cfg=join(dir,"install");
+  const put=(p:string,v:unknown)=>writeFile(p,JSON.stringify(v),{mode:0o600});
+  const reg={schema_version:3,tenant_id:"tenant",reviewer_actor_id:"qa",run_id:parent.run_id,packet_file,packet_sha256:digest(original),
+    history_file,history_sha256:digest(extra),method_file,method_sha256:digest(packet)};
+  await put(packet_file,original);await put(history_file,extra);await put(method_file,packet);await put(cfg,reg);
+  const source=await loadFrozenForecastSource(cfg),detail=await source.read();assert.deepEqual(detail.method_supplement,h);
+  await put(method_file,{...packet,history_packet_sha256:digest("other")});await assert.rejects(source.read(),/PACKET_CHANGED/);
+  await put(method_file,packet);await put(cfg,{...reg,method_file:history_file});await assert.rejects(source.read(),/REGISTRATION_CHANGED/);
 });
 
 test("封存复盘逐格区分基线缺件与实际失败，复查获受理提案的业务前提",()=>{
@@ -148,7 +181,7 @@ test("浏览器从登录进入分配的调查，显示缺基线并能返回列�
   skip:!process.env.EGAP_REVIEW_TEST_CHROME,timeout:70_000,
 },async t=>{
   const {original,extra}=supplementFixture(),parent=projectForecastHandoff(original);
-  const view={...parent,history_supplement:attachHistoryHandoff(parent,extra)};
+  const view={...parent,history_supplement:attachHistoryHandoff(parent,extra),method_supplement:attachKeyProbeHandoff(parent,extra,methodFixture(parent,extra))};
   const qa:Actor={id:"qa-browser",role:"QA",tenant_id:"browser-test",display_name:"实验 QA"};
   const reserve=createServer();reserve.listen(0,"127.0.0.1");await once(reserve,"listening");
   const address=reserve.address();assert.ok(address&&typeof address==="object");
@@ -201,11 +234,15 @@ test("浏览器从登录进入分配的调查，显示缺基线并能返回列�
   const href="#/forecasts/"+view.run_id,detailLink="document.querySelector('a[href=\""+href+"\"]')";
   await until(async()=>await evaluate("!!"+detailLink)?true:undefined);
   await evaluate(detailLink+".click()");
-  await until(async()=>await evaluate("document.querySelectorAll('tbody tr').length===4")?true:undefined);
+  await until(async()=>await evaluate(`!!document.querySelector('table[aria-label="产品方法同输入对照"]')`)?true:undefined);
   const text=String(await evaluate("document.querySelector('main').innerText"));
   assert.ok(text.includes("缺此版本原件")&&text.includes("已受理调查提案")&&text.includes(view.candidate_sha));
   assert.ok(text.includes("补充取得的 C0 历史原件")&&text.includes(view.history_supplement.receipt_ref)&&
     text.includes("2026-02-01T00:00:00Z")&&text.includes("同条件配对复验"));
+  assert.ok(text.includes("仅另一张工单重评后")&&text.includes("另一张工单的 J2")&&text.includes("C1 新增偏离")&&text.includes(view.method_supplement.receipt_ref));
+  await evaluate("Array.from(document.querySelectorAll('summary')).find(s=>s.textContent.includes('查看负对照')).click()");
+  assert.equal(await evaluate("document.querySelector('details[open] tbody').rows.length"),6);
+  assert.ok(String(await evaluate("document.querySelector('details[open]').innerText")).includes("指纹冲突"));
   await evaluate("Array.from(document.querySelectorAll('a')).find(a=>a.textContent.includes('返回调查列表')).click()");
   await until(async()=>await evaluate("!!"+detailLink)?true:undefined);
 });

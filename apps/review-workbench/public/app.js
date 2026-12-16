@@ -418,7 +418,7 @@ function renderForecastList(main,items) {
   main.replaceChildren(pageHeading('','实验预测复盘','查看分配给你的客服实验调查。'),
     panel('已封存的调查','',items.length?items.map(i=>el('div',{class:'evidence-item'},
       el('a',{href:'#/forecasts/'+i.run_id},short(i.requested_baseline_sha)+' → '+short(i.candidate_sha)),
-      el('p',{},i.has_baseline_history?'另附 C0 历史观察，仍待同条件复验':i.comparison_scope==='SAME_CANDIDATE_ONLY'?'缺少本计划要求的基线原件':'基线和候选均有对应原件',' · ',date(i.as_of)))):el('p',{},'没有可查看的调查。')));
+      el('p',{},i.has_matched_method?'已取得 C0、C1 同输入方法对照':i.has_baseline_history?'另附 C0 历史观察，仍待同条件复验':i.comparison_scope==='SAME_CANDIDATE_ONLY'?'缺少本计划要求的基线原件':'基线和候选均有对应原件',' · ',date(i.as_of)))):el('p',{},'没有可查看的调查。')));
 }
 
 /** 将两侧实际阶段、模型原提案和门禁的决定并排展示。页面只读取固定时点的交接件。 */
@@ -438,6 +438,7 @@ function renderForecastReview(main,v) {
       el('td',{},observed(r.before,r)),el('td',{},observed(r.after,r)),el('td',{},verdict[r.paired]))))));
   main.replaceChildren(pageHeading('','客服原请求重放','封存于 '+date(v.as_of),el('a',{href:'#/forecasts'},'返回调查列表')),
     panel('计划和实际观察',v.history_supplement?'下表保留模型作出决定时能看到的原件。':'', [table,factList([['计划基线',v.requested_baseline_sha],['原件基线',v.observed_baseline_sha],['候选版本',v.candidate_sha]])]),
+    ...(v.method_supplement?[renderMethodSupplement(v.method_supplement)]:[]),
     ...(v.history_supplement?[renderBaselineSupplement(v.history_supplement,cases)]:[]),
     panel('Agent 的后续调查','', [notice(v.followup?'已受理调查提案 · '+steps[v.followup.next_step]:'本次调查结束，未形成可受理的后续动作。',v.followup?'':'warn'),
       ...v.turns.map((t,i)=>el('div',{class:'evidence-item'},el('strong',{},'第 '+(i+1)+' 轮 · ',
@@ -447,6 +448,26 @@ function renderForecastReview(main,v) {
     panel('证据来源','', [factList([['原件读取方式',v.source_mode==='LIVE_READBACK'?'封存前已实时回读':'封存前已核对指定归档'],
       ['规划 Run',v.plan_run_id],['业务观察 Run',v.source_run_id],['MCP 回执',v.exact_read_refs.join('、')||'未取得'],['原件摘要',v.source_readback_sha256],
       ['执行与发布','本交接没有授予执行或发布权限']])]));
+}
+
+/** 服务端按同一输入配对。优先显示改变行为的键，并允许 QA 展开缺失键及冲突指纹的对照。 */
+function renderMethodSupplement(v) {
+  const stage={ORIGINAL_ONLY:'尚未重评',SAME_TICKET_REEVALUATED:'本工单重评后',OTHER_TICKET_REEVALUATED:'仅另一张工单重评后'};
+  const input={ORIGINAL_KEY:'原申请键',DUPLICATE_INPUT_ALIAS:'同输入备用键',ABSENT_KEY:'缺失键',CONFLICTING_FINGERPRINT:'指纹冲突'};
+  const result={J1:'本工单 J1',J2:'本工单 J2',OTHER_J1:'另一张工单的 J1',OTHER_J2:'另一张工单的 J2',NO_ROW:'查无记录',CONFLICT:'拒绝冲突'};
+  const relation={BOTH_MATCH:'两版均符合',CANDIDATE_REGRESSION:'C1 新增偏离',CANDIDATE_RECOVERY:'C1 恢复约定行为',BOTH_DIVERGE:'两版均偏离'};
+  const controls=v.pairs.filter(p=>p.input==='ABSENT_KEY'||p.input==='CONFLICTING_FINGERPRINT');
+  function comparison(rows,label) {
+    return el('div',{class:'table-wrap'},el('table',{class:'stage-table','aria-label':label},
+      el('thead',{},el('tr',{},['重评阶段 / 输入','约定','C0 实测','C1 实测','变更结果'].map(s=>el('th',{scope:'col'},s)))),
+      el('tbody',{},rows.map(p=>el('tr',{},el('th',{scope:'row'},stage[p.stage]+' / '+input[p.input]),
+        el('td',{},result[p.expected]),el('td',{},result[p.baseline]),el('td',{},result[p.candidate]),el('td',{},relation[p.relation]))))));
+  }
+  return panel('同输入的方法对照','两版产品在同一 PostgreSQL 数据状态下处理相同的键。服务级发布复验仍待完成。',[
+    comparison(v.pairs.filter(p=>!controls.includes(p)),'产品方法同输入对照'),
+    el('details',{},el('summary',{},'查看负对照 · '+v.matched_controls+' / '+(controls.length*2)+' 个符合约定'),comparison(controls,'缺失键与指纹冲突对照')),
+    factList([['产品方法调用',String(v.method_calls)],['实际 SQL 查询',String(v.product_selects)],['与约定不符的方法返回',String(v.scoped_counterexamples)],
+      ['Verify Agent 补证 Run',v.intake_run_id],['本次 MCP 回执',v.receipt_ref],['结果原件摘要',v.result_sha256]])]);
 }
 
 /** 旧试验中的 C0 和修复试验中的 C1 各自标明账期与阶段，避免把两个归档显示成新完成的成对实验。 */
