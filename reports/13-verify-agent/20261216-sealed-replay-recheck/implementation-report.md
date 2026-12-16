@@ -301,6 +301,8 @@ MCP 原件读取的两种断线窗口也已验证，使用真实 TCP、PostgreSQ
 
 停止本轮专用 PostgreSQL 后，工作台只读来源两次从封存文件得到相同事务与 SQL 观察。另一调查没有取得事务材料。原件可离线复核，新的在线调查仍需单独取得数据库和产品服务的可用性。
 
+同一入口的 `--impact` 可将源码比较转成按本次变更选测的输入。对上述 13 个文件，C0→C1 仅持久化模块发生变化；在登记的函数中，仅 `IntegrationStore.operation` 的语法发生变化。Worker 与配置文件是两版相对于队列 CI 共有的差异。在当前服务资源恢复后，应优先复验原申请键和同输入备用键在另一工单重评后的返回归属，单独核对候选自身的网关连接。投影保留原源码摘要，复读两次得到 `06ccbfc0e2fc88420409610fdd6bfbe05eed6e1b98d1abc83c356c5e1ba48c13`。这个输入可供后续规划，尚未被当前 Run 的真实模型消费。[工作台与恢复协议验收](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49691860662)
+
 ## 阅读入口
 
 - `apps/review-workbench/src/github-replay-repair-custody.ts` 核对修复来源。随后 `tools/platform-boundary/github_r6_replay_recheck.py` 将封存票与本轮部署、许可和原批准关联。

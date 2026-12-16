@@ -73,14 +73,48 @@ def inspect(config, pin, platform_commit):
     return {"result": result, "result_sha256": digest(result)}
 
 
+def candidate_impact(envelope):
+    """把同一份源码对照投影成选测依据，区分此次改动与两版共同存在的 CI 环境差异。"""
+    source = envelope["result"]
+    require(envelope["result_sha256"] == digest(source), "QUEUE_SOURCE_MAP_DIGEST_CHANGED")
+    baseline, candidate = (source["sides"][s] for s in ("baseline", "candidate"))
+    before, after = baseline["files"], candidate["files"]
+    require(before.keys() == after.keys(), "QUEUE_SOURCE_FILE_SET_CHANGED")
+    changed, methods_changed, shared_drift, outside_methods = [], [], [], []
+    for path in sorted(before):
+        left, right = before[path], after[path]
+        require(left["platform_sha256"] == right["platform_sha256"], "QUEUE_SOURCE_PLATFORM_MISMATCH")
+        if left["product_sha256"] == right["product_sha256"]:
+            if left["product_sha256"] != left["platform_sha256"]:
+                shared_drift.append(path)
+            continue
+        changed.append(path)
+        old, new = left.get("methods", {}), right.get("methods", {})
+        require(old.keys() == new.keys(), "QUEUE_SOURCE_METHOD_SET_CHANGED")
+        delta = [symbol for symbol in sorted(old) if old[symbol]["product_sha256"] != new[symbol]["product_sha256"]]
+        methods_changed.extend({"file": path, "symbol": symbol} for symbol in delta)
+        if not delta:
+            outside_methods.append(path)
+    return {"scope": "QUEUE_CHANGE_IMPACT", "source_map_sha256": envelope["result_sha256"],
+            "baseline_sha": baseline["commit"], "candidate_sha": candidate["commit"],
+            "compared_file_count": len(before), "changed_files": changed, "changed_tracked_methods": methods_changed,
+            "changed_files_without_tracked_method_change": outside_methods, "shared_platform_file_differences": shared_drift,
+            "current_candidate_coverage": [], "final_eligible": False}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--plan-sha256", required=True)
     parser.add_argument("--platform-commit", required=True)
+    parser.add_argument("--impact", action="store_true", help="输出 C0→C1 的选测依据，引用原源码对照摘要")
     args = parser.parse_args()
     try:
-        print(json.dumps(inspect(args.config, args.plan_sha256, args.platform_commit), sort_keys=True))
+        original = inspect(args.config, args.plan_sha256, args.platform_commit)
+        if args.impact:
+            result = candidate_impact(original)
+            original = {"impact": result, "impact_sha256": digest(result)}
+        print(json.dumps(original, sort_keys=True))
     except (OSError, ValueError, KeyError, SyntaxError, subprocess.SubprocessError) as error:
         print(json.dumps({"status": "QUEUE_SOURCE_COMPARISON_UNAVAILABLE", "code": getattr(error, "code", type(error).__name__)}))
         raise SystemExit(2)
