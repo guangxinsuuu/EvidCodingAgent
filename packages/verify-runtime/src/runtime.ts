@@ -21,7 +21,7 @@ import { buildEvidenceResponse, componentEvidencePrompt, evidenceProposalError, 
 import { nativeReplayEvidencePrompt } from "./business-packs/saas-native-replay-evidence.js";
 import { caseFollowupPrompt, caseMatrixPrompt, replayCaseFollowup, replayCaseMatrixProfile, replayCaseProfile, replayCasePrompt } from "./business-packs/saas-replay-case-evidence.js";
 import { jobGapProfile, jobGapPrompt } from "./business-packs/saas-replay-job-gap.js";
-import { isJobFollowupKind,lookupComponentKind,nativeJobGapKind } from "@egap/contracts";
+import { isJobFollowupKind,keyProbeKind,lookupComponentKind,nativeJobGapKind } from "@egap/contracts";
 import {componentSystemPrompt,isLookupProfile,lookupControlProfile,lookupIssues,lookupShapeHint} from "./business-packs/saas-lookup-component.js";
 import {jobFollowupProfile,jobFollowupPrompt} from "./business-packs/saas-job-followup.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
@@ -33,7 +33,9 @@ import { contextRef, contextView, evidenceRefs, finalEligibility, groundedRequir
 import {verifiedReadReceipt} from "./working-evidence.js";
 import {componentReadRecovery,componentRecoveryBudget,recoverableReadBlock,recoverComponentRead} from "./component-read-recovery.js";
 import {forecastProfile,forecastCatalogProfile,forecastPolicyPrompt,buildForecastTask,assessForecastFollowup} from "./business-packs/saas-forecast-followup.js";
-import {baselineHistoryProfile,buildBaselineHistoryTask,observedBaselineHistory} from "./business-packs/saas-baseline-history.js";
+import {baselineHistoryProfile,buildBaselineHistoryTask} from "./business-packs/saas-baseline-history.js";
+import {buildKeyProbeTask,keyProbeProfile} from "./business-packs/saas-key-probe.js";
+import {evidenceIntake} from "./registered-evidence-intake.js";
 import {parseForecastReviewInput} from "@egap/contracts";
 import {materialReadWindows,readWindowGaps} from "./read-windows.js";
 import {singlePlanningPrerequisite} from "./investigation-reading.js";
@@ -77,7 +79,7 @@ type DecisionCommand = { command_id:string; based_on_decision_revision:number };
 type IntakeRead = {
   proposal_id:string;candidate_epoch:number;action_kind:"READ";
   payload:{material_ref:string;start_line:number;end_line:number};
-} & ({origin:BoundOriginalOrigin} | ({origin:"BASELINE_HISTORY_INTAKE"} & DecisionCommand) |
+} & ({origin:BoundOriginalOrigin} | ({origin:"BASELINE_HISTORY_INTAKE"|"MATCHED_KEY_PROBE_INTAKE"} & DecisionCommand) |
   ({origin:"PLANNING_PREREQUISITE"; window_ref:string; focus:string} & DecisionCommand));
 interface OperationRow { id: string; proposal: RuntimeProposal|IntakeRead; status: string; result: Json | null }
 // 准备阶段只查权限，允许崩溃后有界重领。写入 DISPATCHED 后只能等回执或按原 ID 对账。
@@ -152,8 +154,10 @@ export class Runtime {
       /^[a-f0-9-]{36}$/.test(config.nativeReplayEvidenceReview.runId) && /^[a-f0-9]{64}$/.test(config.nativeReplayEvidenceReview.inputSha256),
       "NATIVE_REPLAY_EVIDENCE_REQUIRES_BOUND_READER",400);
     requireThat(config.componentReadReceiptRecovery===undefined || config.componentReadReceiptRecovery===componentReadRecovery &&
-      config.componentEvidenceReview && isLookupProfile(config.plannerPrompt) && config.evidenceReadPort?.lookupReceipt &&
+      config.componentEvidenceReview && (isLookupProfile(config.plannerPrompt)||config.plannerPrompt===keyProbeProfile) && config.evidenceReadPort?.lookupReceipt &&
       config.assertEvidenceDispatchAllowed,"READ_RECOVERY_REQUIRES_BOUND_COMPONENT_READER",400);
+    requireThat(config.plannerPrompt!==keyProbeProfile||config.componentReadReceiptRecovery===componentReadRecovery,
+      "MATCHED_KEY_PROBE_REQUIRES_RECOVERABLE_READER",400);
     this.store = new Store(config.databaseUrl);
     requireThat(!config.forecastEvidenceReview || !this.project&&!config.componentEvidenceReview&&!config.nativeReplayEvidenceReview&&
       [forecastProfile,forecastCatalogProfile,baselineHistoryProfile].includes(config.plannerPrompt??"")&&config.assertEvidenceDispatchAllowed&&config.evidenceReadPort?.lookupReceipt&&
@@ -167,6 +171,10 @@ export class Runtime {
     modules["working-evidence.js"]=sha(readFileSync(new URL("working-evidence.js",import.meta.url),"utf8"));
     if(config.forecastEvidenceReview)
       modules["business-packs/saas-forecast-followup.js"]=sha(readFileSync(new URL("business-packs/saas-forecast-followup.js",import.meta.url),"utf8"));
+    if(evidenceIntake(config.plannerPrompt))
+      modules["registered-evidence-intake.js"]=sha(readFileSync(new URL("registered-evidence-intake.js",import.meta.url),"utf8"));
+    if(config.plannerPrompt===keyProbeProfile)
+      modules["business-packs/saas-key-probe.js"]=sha(readFileSync(new URL("business-packs/saas-key-probe.js",import.meta.url),"utf8"));
     if(config.plannerPrompt===baselineHistoryProfile)
       modules["business-packs/saas-baseline-history.js"]=sha(readFileSync(new URL("business-packs/saas-baseline-history.js",import.meta.url),"utf8"));
     if(config.componentReadReceiptRecovery||config.forecastEvidenceReview)
@@ -206,12 +214,12 @@ export class Runtime {
       model_action_encoding:config.reviewPlanningMode==="DIRECT_DRAFT"?null:modelActionEncoding,
       model_server_profile_sha256:config.model.serverProfileDigest??null,
       review_prompt_sha256: sha(config.reviewPlanningMode === "DIRECT_DRAFT" ? reviewPrompt : capabilityFirstPrompt), review_action_schema_sha256: digest(reviewDecisionProposalSchema), review_request_schema_sha256: digest(reviewRequestSchema),
-      evidence_prompt_sha256: sha(config.plannerPrompt===baselineHistoryProfile?baselineHistoryProfile:
+      evidence_prompt_sha256: sha(evidenceIntake(config.plannerPrompt)?config.plannerPrompt:
         config.forecastEvidenceReview?forecastPolicyPrompt(config.plannerPrompt!):config.nativeReplayEvidenceReview ? replayReviewPrompt(config.plannerPrompt) :
         config.componentEvidenceReview ? (isLookupProfile(config.plannerPrompt) ?
           componentSystemPrompt(config.plannerPrompt,componentEvidencePrompt)+"\n"+lookupShapeHint : componentEvidencePrompt) : evidenceProfilePrompt),
       evidence_read_transport: config.forecastEvidenceReview?(config.plannerPrompt===baselineHistoryProfile?"MCP_BASELINE_HISTORY":"MCP_PLAN_FORECAST"):config.nativeReplayEvidenceReview ? (config.plannerPrompt===jobFollowupProfile ? "MCP_JOB_FOLLOWUP" : config.plannerPrompt === jobGapProfile ? "MCP_NATIVE_JOB_GAP" : "MCP_NATIVE_REPLAY_RESULT") :
-        config.componentEvidenceReview ? "MCP_COMPONENT_RESULT" : config.evidenceReadPort ? "MCP_ARCHIVE" : "PINNED_MEMORY",
+        config.plannerPrompt===keyProbeProfile?"MCP_KEY_PROBE":config.componentEvidenceReview ? "MCP_COMPONENT_RESULT" : config.evidenceReadPort ? "MCP_ARCHIVE" : "PINNED_MEMORY",
       ...(config.componentEvidenceReview ? {component_evidence_review: config.componentEvidenceReview} : {}),
       ...(config.forecastEvidenceReview?{forecast_evidence_review:config.forecastEvidenceReview}:{}),
       ...(config.componentReadReceiptRecovery ? {component_read_receipt_recovery:config.componentReadReceiptRecovery} : {}),
@@ -308,16 +316,15 @@ export class Runtime {
     await this.authorizeSources(bundle,id);
     requireThat(/^[0-9a-f-]{36}$/.test(id) && token.length >= 32, "INVALID_RUN_IDENTITY", 400);
     const bounds = { model_calls: 12, reads: 8, no_progress: 3 };
-    const history=this.config.plannerPrompt===baselineHistoryProfile;
-    if(history)requireThat(this.config.forecastEvidenceReview&&bundle.task_mode==="EVIDENCE_REVIEW"&&
-      bundle.scope==="LOCAL_PLAN_FORECAST_REVIEW"&&limits.model_calls===0&&limits.reads===1&&limits.no_progress===1&&
-      (limits.plan_repairs??0)===0,"BASELINE_HISTORY_READ_ONLY_BUDGET_REQUIRED",400);
+    const intake=evidenceIntake(this.config.plannerPrompt);
+    if(intake)requireThat(bundle.task_mode==="EVIDENCE_REVIEW"&&bundle.scope===intake.scope&&
+      limits.model_calls===0&&limits.reads===1&&limits.no_progress===1&&(limits.plan_repairs??0)===0,intake.budgetError,400);
     for (const key of ["model_calls", "reads", "no_progress"] as const)
-      requireThat(Number.isInteger(limits[key]) && limits[key] >= (history&&key==="model_calls"?0:1) && limits[key] <= bounds[key], "INVALID_BUDGET", 400);
+      requireThat(Number.isInteger(limits[key]) && limits[key] >= (intake&&key==="model_calls"?0:1) && limits[key] <= bounds[key], "INVALID_BUDGET", 400);
     const reviewMode = bundle.task_mode === "RELEASE_VERIFICATION" && bundle.schema_version === 2;
     const closeReserve = reviewMode ? 1 : 0;
     const repairs = bundle.task_mode === "EVIDENCE_REVIEW" ? 0 : limits.plan_repairs ?? Math.min(1, limits.model_calls - 1 - closeReserve);
-    requireThat(Number.isInteger(repairs) && repairs >= 0 && repairs <= 2 && (history?repairs===0:repairs < limits.model_calls - closeReserve), "INVALID_BUDGET", 400);
+    requireThat(Number.isInteger(repairs) && repairs >= 0 && repairs <= 2 && (intake?repairs===0:repairs < limits.model_calls - closeReserve), "INVALID_BUDGET", 400);
     limits = { ...limits, plan_repairs: repairs };
     const state: RunState = { run_id: id, status: "ACTIVE", candidate_epoch: 1, decision_basis_revision: 1,
       event_seq: 0, config_digest: this.configDigest, limits, model_calls_used: 0, reads_used: 0,
@@ -577,7 +584,10 @@ export class Runtime {
         (bundle.reviewed_policy.policy_id === jobGapProfile) === (this.config.plannerPrompt === jobGapProfile) &&
         isJobFollowupKind(bundle.materials[0]?.kind)===(this.config.plannerPrompt===jobFollowupProfile) &&
         (bundle.reviewed_policy.policy_id===jobFollowupProfile)===(this.config.plannerPrompt===jobFollowupProfile),"NATIVE_REPLAY_EVIDENCE_SCOPE_DENIED",403);
-      if (!native) requireThat((bundle.materials[0]?.kind===lookupComponentKind)===isLookupProfile(this.config.plannerPrompt) &&
+      if (!native) requireThat((bundle.materials[0]?.kind===keyProbeKind)===(this.config.plannerPrompt===keyProbeProfile) &&
+        (bundle.reviewed_policy.policy_id===keyProbeProfile)===(this.config.plannerPrompt===keyProbeProfile) &&
+        (this.config.plannerPrompt!==keyProbeProfile || digest(buildKeyProbeTask(JSON.parse(bundle.materials[0]!.content)))===binding.inputSha256) &&
+        (bundle.materials[0]?.kind===lookupComponentKind)===isLookupProfile(this.config.plannerPrompt) &&
         isLookupProfile(bundle.reviewed_policy.policy_id)===isLookupProfile(this.config.plannerPrompt) &&
         (!isLookupProfile(this.config.plannerPrompt) || bundle.reviewed_policy.policy_id===this.config.plannerPrompt),"COMPONENT_EVIDENCE_REVIEW_SCOPE_DENIED",403);
       try { await this.config.assertEvidenceDispatchAllowed(id); }
@@ -693,11 +703,11 @@ export class Runtime {
     requireThat(binding?.runId===id&&port?.lookupReceipt,
       "READ_RECOVERY_NOT_INSTALLED",403);
     return recoverComponentRead({store:this.store,configDigest:this.configDigest,binding,source:this.config.plannerPrompt===baselineHistoryProfile?
-      "BASELINE_HISTORY":forecast?"PLAN_FORECAST":"LOOKUP_COMPONENT",
+      "BASELINE_HISTORY":this.config.plannerPrompt===keyProbeProfile?"KEY_PROBE":forecast?"PLAN_FORECAST":"LOOKUP_COMPONENT",
       lookup:port.lookupReceipt.bind(port),
       authorize:()=>this.evidenceAuthorizationValid(id),
       feedback:(row,receipt)=>{
-        if(this.config.plannerPrompt===baselineHistoryProfile){row.state.latest_feedback=receipt;row.state.decision_basis_revision++;}
+        if(evidenceIntake(this.config.plannerPrompt)){row.state.latest_feedback=receipt;row.state.decision_basis_revision++;}
         else this.feedback(row.bundle,row.state,receipt,true);
       }});
   }
@@ -868,20 +878,20 @@ export class Runtime {
         return { ...existing.rows[0], run_status: s.status };
       }
       if (!mayDispatch) return null;
-      const history=this.config.plannerPrompt===baselineHistoryProfile;
-      if(this.config.planningPrerequisiteReads||history) {
+      const intake=evidenceIntake(this.config.plannerPrompt);
+      if(this.config.planningPrerequisiteReads||intake) {
         // Graph 响应丢失或重启时，对账同一个前置动作；状态已经推进也能找回原 ID。
         const prior=(await c.query<{id:string;basis:number}>(`SELECT id,proposal->'based_on_decision_revision' AS basis
           FROM verify_runtime.operations WHERE run_id=$1 AND proposal->>'origin'=$3
-            AND proposal->>'command_id'=$2`,[id,command.command_id,history?"BASELINE_HISTORY_INTAKE":"PLANNING_PREREQUISITE"])).rows[0];
+            AND proposal->>'command_id'=$2`,[id,command.command_id,intake?.origin??"PLANNING_PREREQUISITE"])).rows[0];
         if(prior){
           requireThat(prior.basis===command.based_on_decision_revision,"COMMAND_ID_CONFLICT");
-          return {prerequisiteId:prior.id,history};
+          return {prerequisiteId:prior.id,readStatus:intake?.read};
         }
       }
-      if(history&&s.status==="STOPPED"&&s.latest_feedback?.command_id===command.command_id){
+      if(intake&&s.status==="STOPPED"&&s.latest_feedback?.command_id===command.command_id){
         requireThat(s.latest_feedback.based_on_decision_revision===command.based_on_decision_revision,"COMMAND_ID_CONFLICT");
-        return {status:"BASELINE_HISTORY_RECORDED" as const,run_status:"STOPPED",closure:s.latest_feedback};
+        return {status:intake.closed,run_status:"STOPPED",closure:s.latest_feedback};
       }
       const recorded=s.scoped_recheck_closure;
       if(recorded?.command_id===command.command_id) {
@@ -897,21 +907,21 @@ export class Runtime {
       requireThat(command.based_on_decision_revision === s.decision_basis_revision && command.command_id === this.nextCommand(s), "STALE_DECISION");
       const pending = await c.query("SELECT id FROM verify_runtime.calls WHERE run_id=$1 AND (status IN ('RESERVED','DISPATCHED') OR (status='COMPLETED' AND applied=false)) UNION ALL SELECT id FROM verify_runtime.operations WHERE run_id=$1 AND status IN ('QUEUED','DISPATCHED')", [id]);
       requireThat(pending.rowCount === 0, "DECISION_ALREADY_PENDING");
-      if(history){
-        // 独立补证工作只允许同一主图读取一份已登记材料。前一个模型调查的决定与预算仍属于原 Run。
-        requireThat(row.bundle.task_mode==="EVIDENCE_REVIEW"&&row.bundle.scope==="LOCAL_PLAN_FORECAST_REVIEW"&&
-          s.limits.model_calls===0&&s.limits.reads===1&&s.model_calls_used===0,"BASELINE_HISTORY_INTAKE_SCOPE_CHANGED");
+      if(intake){
+        // 每次补证独立占用一次 READ。恢复或重复决策必须沿用已登记的操作及版本。
+        requireThat(row.bundle.task_mode==="EVIDENCE_REVIEW"&&row.bundle.scope===intake.scope&&
+          s.limits.model_calls===0&&s.limits.reads===1&&s.model_calls_used===0,"REGISTERED_INTAKE_SCOPE_CHANGED");
         if(s.reads_used===0){
           const m=row.bundle.materials[0]!;
           const opId=await this.reserveIntakeRead(c,s,{proposal_id:randomUUID(),candidate_epoch:s.candidate_epoch,action_kind:"READ",
-            origin:"BASELINE_HISTORY_INTAKE",...command,payload:{material_ref:m.material_ref,start_line:1,end_line:1}},"BASELINE_HISTORY_READ_RESERVED");
-          requireThat(opId,"BASELINE_HISTORY_OPERATION_CHANGED");return {prerequisiteId:opId,history:true};
+            origin:intake.origin,...command,payload:{material_ref:m.material_ref,start_line:1,end_line:1}},intake.read+"_RESERVED");
+          requireThat(opId,"REGISTERED_INTAKE_OPERATION_CHANGED");return {prerequisiteId:opId,readStatus:intake.read};
         }
-        const observation=observedBaselineHistory(row.bundle,s);
-        s.status="STOPPED";s.stop_reason=observation?"HISTORICAL_BASELINE_OBSERVED":"HISTORICAL_BASELINE_NOT_CONFIRMED";
+        const observation=intake.observe(row.bundle,s);
+        s.status="STOPPED";s.stop_reason=observation?intake.confirmed:intake.missing;
         const closure={...command,observation:observation??null,status:s.stop_reason};s.latest_feedback=closure;s.decision_basis_revision++;
         await this.store.event(c,s,s.stop_reason,{receipt_ref:observation?.receipt_ref??null,history_sha256:observation?.history_sha256??null});
-        await this.store.save(c,s);return {status:"BASELINE_HISTORY_RECORDED" as const,run_status:"STOPPED",closure};
+        await this.store.save(c,s);return {status:intake.closed,run_status:"STOPPED",closure};
       }
       const closed=await this.recordScopedNativeRecheck(c,row,command)??await this.recordNativePhasePreservation(c,row,command);
       if(closed)return closed;
@@ -1041,7 +1051,7 @@ export class Runtime {
     if("prerequisiteId" in registered){
       await this.drainReads(id,executionLease);
       const operation=await this.operation(id,registered.prerequisiteId);
-      return {status:("history" in registered&&registered.history)?"BASELINE_HISTORY_READ":"PLANNING_PREREQUISITE_READ",
+      return {status:registered.readStatus??"PLANNING_PREREQUISITE_READ",
         operation_id:operation.operation_id,operation_status:operation.status};
     }
     if (registered.status !== "RESERVED") return this.callProjection(registered);
@@ -1803,7 +1813,7 @@ export class Runtime {
           evidence_kind:historyRead?"HISTORICAL_BASELINE_COMPARISON":forecastRead?"HISTORICAL_PLAN_FORECAST_COMPARISON":recheckRead ? "CURRENT_REPAIR_RECHECK_OBSERVATION" : phaseRead ? "CURRENT_PHASE_EXPERIMENT_OBSERVATION" :
             componentRead ? "CURRENT_COMPONENT_OBSERVATION" : followupRead ? "ORIGINAL_JOB_SERVICE_SNAPSHOT" : gapRead ? "RECORDED_WAITING_JOB_OBSERVATION" : nativeReplayRead ? "CURRENT_NATIVE_REPLAY_COMPARISON" :
             bundle.task_mode === "EVIDENCE_REVIEW" ? "PINNED_ARCHIVED_EVIDENCE" : "PINNED_MATERIAL_EXCERPT",
-          transport:historyRead?"MCP_BASELINE_HISTORY":forecastRead?"MCP_PLAN_FORECAST":recheckRead ? "MCP_REPAIR_RECHECK" : phaseRead ? "MCP_PHASE_RESULT" : componentRead ? "MCP_COMPONENT_RESULT" :
+          transport:componentRead&&m.kind===keyProbeKind?"MCP_KEY_PROBE":historyRead?"MCP_BASELINE_HISTORY":forecastRead?"MCP_PLAN_FORECAST":recheckRead ? "MCP_REPAIR_RECHECK" : phaseRead ? "MCP_PHASE_RESULT" : componentRead ? "MCP_COMPONENT_RESULT" :
             nativeReplayRead ? (followupRead ? "MCP_JOB_FOLLOWUP" : gapRead ? "MCP_NATIVE_JOB_GAP" : "MCP_NATIVE_REPLAY_RESULT") :
             bundle.task_mode === "EVIDENCE_REVIEW" && this.config.evidenceReadPort ? "MCP_ARCHIVE" : bundle.task_mode==="RELEASE_VERIFICATION"&&bundle.external_sources&&sourceAuthorization.length ? "SOURCE_HTTP_REAUTHORIZED_SNAPSHOT" : "PINNED_MEMORY",
           ...(recheckRead||phaseRead||componentRead||nativeReplayRead ? {proves_scoped_execution_observations:true,proves_full_business_correctness:false} : {}),

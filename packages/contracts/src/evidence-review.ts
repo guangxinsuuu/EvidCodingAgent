@@ -49,6 +49,7 @@ export interface ForecastFollowup {
 }
 export const componentObservationKind = "COMPONENT_EXPERIMENT_OBSERVATIONS";
 export const lookupComponentKind = "ORIGINAL_KEY_COMPONENT_OBSERVATIONS";
+export const keyProbeKind = "MATCHED_PRODUCT_KEY_LOOKUP";
 type LookupJob = "J1" | "J2" | "OTHER" | "NO_ROW" | "UNOBSERVED";
 /** 只有已核对的组件观察才能支持同一工单的原键判断。UNKNOWN 与确实查无该键分别编码。 */
 export interface LookupComponentAssessment {
@@ -143,7 +144,7 @@ const componentTarget = { tenant_id: text(), historical_run_id: text(), experime
 function inputSchema(scope: ReviewableEvidenceInput["scope"], target: Record<string, unknown>) {
   const exactExperiment = scope !== "LOCAL_ARCHIVED_EVIDENCE";
   const kind = !exactExperiment ? text() : scope==="LOCAL_PLAN_FORECAST_REVIEW" ? {enum:[forecastMaterialKind,baselineHistoryKind]} :
-    scope === "LOCAL_COMPONENT_OBSERVATION" ? {enum:[componentObservationKind,lookupComponentKind]} :
+    scope === "LOCAL_COMPONENT_OBSERVATION" ? {enum:[componentObservationKind,lookupComponentKind,keyProbeKind]} :
     {enum:[nativeReplayObservationKind,nativeJobGapKind,...Object.values(jobFollowupKinds)]};
   const maxNative = scope === "LOCAL_NATIVE_REPLAY_OBSERVATION" ? 2 : 1;
   const schema = object({ schema_version: { const: 2 }, task_mode: { const: "EVIDENCE_REVIEW" }, scope: { const: scope },

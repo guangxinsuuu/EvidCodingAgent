@@ -235,6 +235,12 @@ Runtime 对尚未发出的 READ 使用可过期的准备租约。Worker 等待�
 
 模型的提示词现在要等提供方身份查询、来源权限、PR 版本和 Worker 租约全部核对后才派发。准备中撤回可阻止 POST；已经发送的请求仍按原身份收件。第一次 CI 查出一个旧版适配器撤回码的兼容问题，并遇到 Chrome 冷启动超时。修复后，真实 PostgreSQL、签名 PR 协议和 Chrome 回归均通过。[GitHub CI](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49679911486)
 
+## 同输入实验回到 Verify Agent
+
+修复计划 `80bf6296-2848-41e7-a89d-8c1dbd6b0349` 下的 Python LangGraph 新建只读子任务 `08bc8b71-0b5c-54f8-80ea-c07e773fc0cd`。Graph 经 `component.read_key_probe` 取得回执 `read:83cddc51-e486-49d2-a426-2f9abb715f51`。材料逐行绑定 Git 版本、阶段、输入、预期与实测 Job、原件摘要和两次查询的实际行数。备用键二次查询为零行时，产品仍能沿用第一次查到的 J1。
+
+`MATCHED_KEY_PROBE_OBSERVED` 登记了 24 次已执行方法调用、36 次 SQL、12 个符合约定的负对照和 4 处方法返回差异。Graph 使用一次 MCP 读取、零次模型调用，结论范围为该产品方法及其 PostgreSQL 行为。重开 Worker 后分别执行 status 和 run，快照完全相同，事件序号保持 5。在专用 PostgreSQL 上另行模拟回包丢失，重启按原操作查询一次即恢复，来源端读取计数保持 1。[同输入实验的 GitHub CI](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49680760192)
+
 ## 阅读入口
 
 - `apps/review-workbench/src/github-replay-repair-custody.ts` 核对修复来源。随后 `tools/platform-boundary/github_r6_replay_recheck.py` 将封存票与本轮部署、许可和原批准关联。

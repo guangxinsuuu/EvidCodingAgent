@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {assessForecastFollowup,forecastActionCatalog,forecastCatalogProfile,readForecast} from "./business-packs/saas-forecast-followup.js";
-import {baselineHistoryProfile,observedBaselineHistory} from "./business-packs/saas-baseline-history.js";
+import {evidenceIntake} from "./registered-evidence-intake.js";
 import { forecastMaterialKind,DecisionProposalError,evidenceDecisionProposalSchema, evidenceReviewDigest, isJobFollowupKind, jobFollowupKinds, lookupComponentKind, nativeJobGapKind, nativeReplayObservationKind, type EvidenceDecisionProposal, type EvidenceResponse,
   type ReviewableEvidenceInput, type EvidenceMaterial, type EvidenceRequestItem, type EvidenceObjectTarget,
   type EvidenceDisposition, type ValidatedEvidenceResponseItem } from "@egap/contracts";
@@ -197,9 +197,10 @@ function evidenceActionSpace(bundle: ReviewableEvidenceInput, state: RunState) {
 }
 /** 同一 Graph 的 profile 投影：目录先入上下文；正文只能经受控 READ 回执进入。 */
 export function evidenceContext(bundle: ReviewableEvidenceInput, state: RunState): Json {
-  if(bundle.scope==="LOCAL_PLAN_FORECAST_REVIEW"&&bundle.reviewed_policy.policy_id===baselineHistoryProfile){
-    const observation=observedBaselineHistory(bundle,state);
-    return {profile:baselineHistoryProfile,requested_plan:bundle.historical_run_id,candidate:bundle.candidate_sha,
+  const intake=evidenceIntake(bundle.reviewed_policy.policy_id);
+  if(intake&&bundle.scope===intake.scope){
+    const observation=intake.observe(bundle,state);
+    return {profile:bundle.reviewed_policy.policy_id,requested_plan:bundle.historical_run_id,candidate:bundle.candidate_sha,
       material_ref:bundle.materials[0]!.material_ref,observation:observation??null,model_budget:0,release_authorized:false};
   }
   const {materials,...task}=bundle,space=evidenceActionSpace(bundle,state);

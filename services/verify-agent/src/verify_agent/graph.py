@@ -109,7 +109,7 @@ max_iterations 只是进程保护，不增加模型/读取预算，也不把暂�
         try:
             response = runtime.decide(state["run_id"], command_id, projection["decision_basis_revision"])
             status = response.get("status")
-            if status in {"PLANNING_PREREQUISITE_READ", "BASELINE_HISTORY_READ"}:
+            if status in {"PLANNING_PREREQUISITE_READ", "BASELINE_HISTORY_READ", "MATCHED_KEY_PROBE_READ"}:
                 # Runtime 已从当前目录取唯一的前置窗口。记录操作身份，回读投影后再让 Agent 决策。
                 # 这里的轮数仅保护 Graph 循环，模型费用和 READ 预算仍由对应 Runtime 账本记录。
                 if (not isinstance(response.get("operation_id"), str) or response.get("proposal") is not None
@@ -121,7 +121,7 @@ max_iterations 只是进程保护，不增加模型/读取预算，也不把暂�
                         "trace": trace(state, "decide_next_action", status=status, action_kind="READ",
                                        operation_id=response["operation_id"], operation_status=response["operation_status"])}
             # FAILED 是已收到 Provider 拒绝；回读 Runtime 的 BLOCKED，不让模型自修服务故障。
-            scoped_closures = {"SCOPED_RECHECK_RECORDED", "SCOPED_PHASE_PRESERVATION_RECORDED", "BASELINE_HISTORY_RECORDED"}
+            scoped_closures = {"SCOPED_RECHECK_RECORDED", "SCOPED_PHASE_PRESERVATION_RECORDED", "BASELINE_HISTORY_RECORDED", "MATCHED_KEY_PROBE_RECORDED"}
             # RESERVED 正在核对模型身份和当前来源权限。回读同一命令后由调度器等待或恢复。
             if status not in {"COMPLETED", "INVALID", "UNKNOWN", "BLOCKED", "RESERVED", "DISPATCHED", "CANCELLED", "FAILED", *scoped_closures}:
                 raise ProtocolError("INVALID_MODEL_CALL_STATE")
