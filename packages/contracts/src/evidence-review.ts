@@ -50,6 +50,11 @@ export interface ForecastFollowup {
 export const componentObservationKind = "COMPONENT_EXPERIMENT_OBSERVATIONS";
 export const lookupComponentKind = "ORIGINAL_KEY_COMPONENT_OBSERVATIONS";
 export const keyProbeKind = "MATCHED_PRODUCT_KEY_LOOKUP";
+export const httpReplayKind = "MATCHED_HTTP_REPLAY_OBSERVATIONS";
+export interface HttpReplayChoice {
+  row_ref:string;baseline_status:number;candidate_status:number;baseline_result:string;candidate_result:string;
+  next_step:"REFER_SCOPED_REGRESSION"|"REQUEST_SERVICE_RECHECK"|"TRACE_SHARED_MISMATCH"|"INVESTIGATE_CONTROL";
+}
 type LookupJob = "J1" | "J2" | "OTHER" | "NO_ROW" | "UNOBSERVED";
 /** 只有已核对的组件观察才能支持同一工单的原键判断。UNKNOWN 与确实查无该键分别编码。 */
 export interface LookupComponentAssessment {
@@ -122,7 +127,7 @@ export type EvidenceDecisionProposal = EvidenceDecisionBasis & (
   | { action_kind:"PROPOSE_FOLLOWUP";payload:ForecastFollowup }
   | { action_kind: "PROPOSE_EVIDENCE_RESPONSE"; payload: { items: EvidenceResponseItem[]; summary: string;
       native_replay_assessment?: NativeReplayAssessment; replay_case_assessment?: ReplayCaseAssessment; replay_job_gap_assessment?: ReplayJobGapAssessment;
-      job_followup_assessment?: JobFollowupAssessment; lookup_assessment?:LookupComponentAssessment } }
+      job_followup_assessment?: JobFollowupAssessment; lookup_assessment?:LookupComponentAssessment; http_replay_choice?:HttpReplayChoice } }
   | { action_kind: "STOP"; payload: { reason: string } }
 );
 
@@ -144,7 +149,7 @@ const componentTarget = { tenant_id: text(), historical_run_id: text(), experime
 function inputSchema(scope: ReviewableEvidenceInput["scope"], target: Record<string, unknown>) {
   const exactExperiment = scope !== "LOCAL_ARCHIVED_EVIDENCE";
   const kind = !exactExperiment ? text() : scope==="LOCAL_PLAN_FORECAST_REVIEW" ? {enum:[forecastMaterialKind,baselineHistoryKind]} :
-    scope === "LOCAL_COMPONENT_OBSERVATION" ? {enum:[componentObservationKind,lookupComponentKind,keyProbeKind]} :
+    scope === "LOCAL_COMPONENT_OBSERVATION" ? {enum:[componentObservationKind,lookupComponentKind,keyProbeKind,httpReplayKind]} :
     {enum:[nativeReplayObservationKind,nativeJobGapKind,...Object.values(jobFollowupKinds)]};
   const maxNative = scope === "LOCAL_NATIVE_REPLAY_OBSERVATION" ? 2 : 1;
   const schema = object({ schema_version: { const: 2 }, task_mode: { const: "EVIDENCE_REVIEW" }, scope: { const: scope },

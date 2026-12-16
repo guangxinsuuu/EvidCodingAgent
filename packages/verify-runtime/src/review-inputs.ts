@@ -35,4 +35,5 @@ export {buildPostReplayPlanReview} from "./post-replay-plan-handoff.js";
 export {forecastProfile,forecastCatalogProfile,buildForecastTask,assessForecastFollowup,recordedForecastChoiceIssue} from "./business-packs/saas-forecast-followup.js";
 export {baselineHistoryProfile,buildBaselineHistoryTask,baselineHistoryFacts,observedBaselineHistory} from "./business-packs/saas-baseline-history.js";
 export {keyProbeProfile,buildKeyProbeTask,keyProbeFacts,keyExpected,keyInputs,keyStages,observedKeyProbe} from "./business-packs/saas-key-probe.js";
+export {httpReplayProfile,httpReplayScope,httpCases,buildHttpReplayTask,httpReplayFacts,observedHttpReplay,assessHttpChoice} from "./business-packs/saas-http-replay.js";
 export { materialReadWindows, readWindowGaps } from "./read-windows.js";

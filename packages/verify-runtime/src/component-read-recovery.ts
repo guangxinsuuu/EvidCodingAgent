@@ -1,6 +1,6 @@
 import {randomUUID} from "node:crypto";
 import type {PoolClient} from "pg";
-import {baselineHistoryKind,keyProbeKind,lookupComponentKind,forecastMaterialKind} from "@egap/contracts";
+import {baselineHistoryKind,httpReplayKind,keyProbeKind,lookupComponentKind,forecastMaterialKind} from "@egap/contracts";
 import {Store,type RunRow} from "./store.js";
 import {digest,requireThat,sha,type EvidenceReadPort,type Json,type RunState} from "./types.js";
 
@@ -21,13 +21,13 @@ export function recoverableReadBlock(state:RunState) {
 
 interface RecoveryOptions {
   store:Store;configDigest:string;binding:{runId:string;inputSha256:string};
-  source:"LOOKUP_COMPONENT"|"PLAN_FORECAST"|"BASELINE_HISTORY"|"KEY_PROBE";
+  source:"LOOKUP_COMPONENT"|"PLAN_FORECAST"|"BASELINE_HISTORY"|"KEY_PROBE"|"HTTP_REPLAY";
   lookup:NonNullable<EvidenceReadPort["lookupReceipt"]>;
   authorize:()=>Promise<boolean>;
   feedback:(row:RunRow,result:Json)=>void;
 }
 type PendingRead={
-  id:string;proposal:{action_kind:string;candidate_epoch:number;payload:{material_ref:string;start_line:number;end_line:number}};
+  id:string;proposal:{action_kind:string;candidate_epoch:number;origin?:string;payload:{material_ref:string;start_line:number;end_line:number}};
   result:Json&{receipt_reconciliation?:{attempts:number;attempt_id:string;expires_ms:number;outcome?:string}};
 };
 
@@ -40,7 +40,7 @@ async function pending(c:PoolClient,row:RunRow,config:RecoveryOptions) {
   const forecast=config.source==="PLAN_FORECAST"||config.source==="BASELINE_HISTORY";
   if(bundle.scope!==(forecast?"LOCAL_PLAN_FORECAST_REVIEW":"LOCAL_COMPONENT_OBSERVATION"))return;
   const material=bundle.materials[0];
-  const kind=config.source==="KEY_PROBE"?keyProbeKind:config.source==="BASELINE_HISTORY"?baselineHistoryKind:forecast?forecastMaterialKind:lookupComponentKind;
+  const kind=config.source==="HTTP_REPLAY"?httpReplayKind:config.source==="KEY_PROBE"?keyProbeKind:config.source==="BASELINE_HISTORY"?baselineHistoryKind:forecast?forecastMaterialKind:lookupComponentKind;
   if(bundle.materials.length!==1 || material?.kind!==kind || sha(material.content)!==material.sha256) return;
   const result=await c.query<PendingRead>(`SELECT o.id,o.proposal,o.result FROM verify_runtime.operations o
     JOIN verify_runtime.outbox b ON b.id=o.id AND b.run_id=o.run_id
@@ -50,6 +50,7 @@ async function pending(c:PoolClient,row:RunRow,config:RecoveryOptions) {
   const op=result.rows[0];
   if(result.rows.length!==1 || !op || op.proposal.action_kind!=="READ" || op.proposal.candidate_epoch!==state.candidate_epoch ||
       !["MCP_READ_UNCERTAIN","READ_RECONCILIATION_UNAVAILABLE"].includes(String(op.result?.error_code))) return;
+  if(config.source==="HTTP_REPLAY"&&op.proposal.origin!=="MATCHED_HTTP_ORIGINAL")return;
   const {material_ref,start_line,end_line}=op.proposal.payload;
   const lines=material.content.split("\n");
   if(material_ref!==material.material_ref || !Number.isSafeInteger(start_line)||!Number.isSafeInteger(end_line)||
@@ -106,8 +107,9 @@ export async function recoverComponentRead(options:RecoveryOptions):Promise<stri
       const receipt={status:"COMPLETED",receipt_ref:"read:"+stored.op.id,material_ref:input.material_ref,candidate_epoch:row.state.candidate_epoch,
         start_line:input.start_line,end_line:input.end_line,source_sha256:input.sha256,fragment_sha256:sha(content),content,
         evidence_kind:history?"HISTORICAL_BASELINE_COMPARISON":forecast?"HISTORICAL_PLAN_FORECAST_COMPARISON":"CURRENT_COMPONENT_OBSERVATION",
-        transport:keyProbe?"MCP_KEY_PROBE":history?"MCP_BASELINE_HISTORY":forecast?"MCP_PLAN_FORECAST":"MCP_COMPONENT_RESULT",provenance:material.provenance,
-        ...(history?{read_origin:"BASELINE_HISTORY_INTAKE"}:keyProbe?{read_origin:"MATCHED_KEY_PROBE_INTAKE"}:{}),
+        transport:options.source==="HTTP_REPLAY"?"MCP_HTTP_REPLAY":keyProbe?"MCP_KEY_PROBE":history?"MCP_BASELINE_HISTORY":forecast?"MCP_PLAN_FORECAST":"MCP_COMPONENT_RESULT",provenance:material.provenance,
+        ...(history?{read_origin:"BASELINE_HISTORY_INTAKE"}:keyProbe?{read_origin:"MATCHED_KEY_PROBE_INTAKE"}:
+          options.source==="HTTP_REPLAY"?{read_origin:"MATCHED_HTTP_ORIGINAL"}:{}),
         proves_scoped_execution_observations:!forecast,proves_current_business_behavior:false,proves_full_business_correctness:false,
         reconciliation:{protocol:componentReadRecovery,operation_id:stored.op.id,request_sha256:digest(input),binding_sha256:binding.inputSha256,
           prior_error_code:stored.op.result.error_code,attempts:marker.attempts}};

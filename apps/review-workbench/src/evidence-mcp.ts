@@ -9,6 +9,7 @@ const digest = (v: string): string => createHash("sha256").update(v).digest("hex
 const readScopes={
   baseline_history:{name:"egap-r6-baseline-history",list:"forecast.list_baseline_history",read:"forecast.read_baseline_history"},
   key_probe:{name:"egap-r6-matched-key-probe",list:"component.list_key_probe",read:"component.read_key_probe"},
+  http_replay:{name:"egap-r6-http-replay",list:"component.list_http_replay",read:"component.read_http_replay"},
   forecast:{name:"egap-r6-plan-forecast",list:"forecast.list_registered",read:"forecast.read_comparison"},
   archive:{name:"egap-registered-archive",list:"evidence.list_registered",read:"evidence.read_registered"},
   phase_result:{name:"egap-paired-phase-results",list:"phase.results.list",read:"phase.results.read"},

@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import {assessForecastFollowup,forecastActionCatalog,forecastCatalogProfile,readForecast} from "./business-packs/saas-forecast-followup.js";
 import {evidenceIntake} from "./registered-evidence-intake.js";
+import {httpReplayKind} from "@egap/contracts";
+import {assessHttpChoice,httpDecisionView,httpReplayProfile,httpReplayScope,observedHttpReplay} from "./business-packs/saas-http-replay.js";
 import { forecastMaterialKind,DecisionProposalError,evidenceDecisionProposalSchema, evidenceReviewDigest, isJobFollowupKind, jobFollowupKinds, lookupComponentKind, nativeJobGapKind, nativeReplayObservationKind, type EvidenceDecisionProposal, type EvidenceResponse,
   type ReviewableEvidenceInput, type EvidenceMaterial, type EvidenceRequestItem, type EvidenceObjectTarget,
   type EvidenceDisposition, type ValidatedEvidenceResponseItem } from "@egap/contracts";
@@ -23,7 +25,7 @@ function matchesItem(material: ReadableMaterial, item: ReadableItem): boolean {
     material.provenance[key as keyof typeof material.provenance] === value);
 }
 function receiptsFor(material: ReadableMaterial, state: RunState): Json[] {
-  const transport = material.kind===forecastMaterialKind?"MCP_PLAN_FORECAST":isJobFollowupKind(material.kind) ? "MCP_JOB_FOLLOWUP" : material.kind === nativeJobGapKind ? "MCP_NATIVE_JOB_GAP" : material.kind === nativeReplayObservationKind ? "MCP_NATIVE_REPLAY_RESULT" : "MCP_COMPONENT_RESULT";
+  const transport = material.kind===httpReplayKind?"MCP_HTTP_REPLAY":material.kind===forecastMaterialKind?"MCP_PLAN_FORECAST":isJobFollowupKind(material.kind) ? "MCP_JOB_FOLLOWUP" : material.kind === nativeJobGapKind ? "MCP_NATIVE_JOB_GAP" : material.kind === nativeReplayObservationKind ? "MCP_NATIVE_REPLAY_RESULT" : "MCP_COMPONENT_RESULT";
   return state.read_receipts.filter(r => r.material_ref === material.material_ref && r.source_sha256 === material.sha256 &&
     r.candidate_epoch === state.candidate_epoch &&
     (!("experiment_id" in material.provenance) || r.status === "COMPLETED" && r.transport === transport &&
@@ -42,6 +44,7 @@ function fullyRead(material: ReadableMaterial, state: RunState): boolean {
 export function observedComponent(bundle: ReviewableEvidenceInput, state: RunState): Json | undefined {
   if (bundle.scope !== "LOCAL_COMPONENT_OBSERVATION") return;
   const material = bundle.materials[0]!;
+  if(material.kind===httpReplayKind)return observedHttpReplay(bundle,state);
   const receipt = receiptsFor(material,state).find(row => row.content === material.content && row.start_line === 1 && row.end_line === 1);
   if (!receipt) return;
   let body: Json;
@@ -216,6 +219,14 @@ export function evidenceContext(bundle: ReviewableEvidenceInput, state: RunState
         ...(bundle.reviewed_policy.policy_id===forecastCatalogProfile&&isRecord(feedback.rejected_action)?{previous_selection:feedback.rejected_action.payload}:{})}}:{}),
       business_dispatch:false,release_authorized:false};
   }
+  if(bundle.reviewed_policy.policy_id===httpReplayProfile&&bundle.scope==="LOCAL_COMPONENT_OBSERVATION"){
+    const f=observedHttpReplay(bundle,state);
+    return {profile:httpReplayProfile,goal:task.goal,allowed_actions:space.allowed_actions,read_windows:space.windows,
+      ...(f?{observations:httpDecisionView(f)}:{}),
+      ...(feedback?.error_code==="HTTP_REPLAY_CHOICE_MISMATCH"?{revision:{issues:feedback.issues,
+        previous:(feedback.rejected_action as {payload?:{http_replay_choice?:unknown}}|undefined)?.payload?.http_replay_choice}}:{}),
+      authority:"LOCAL_HTTP_TEST_IDENTITY_FOLLOWUP_ONLY"};
+  }
   if (bundle.reviewed_policy.policy_id===lookupControlProfile && bundle.scope==="LOCAL_COMPONENT_OBSERVATION") {
     // 首轮只给版本、条款与可读窗口。读取后返回实际值和对照预期，修订只提示重查的列，不把判词写给模型。
     return {profile:"EVIDENCE_REVIEW",task:{goal:task.goal,candidate:task.candidate_sha,obligation:task.obligation_id},
@@ -307,7 +318,7 @@ export function evidenceModelSchema(bundle?: ReviewableEvidenceInput, state?: Ru
       payloadProps.items={type:"array",minItems:space.items.length,maxItems:space.items.length,uniqueItems:true,items:{oneOf:variants}};
     }
     if (action==="PROPOSE_EVIDENCE_RESPONSE") {
-      const {native_replay_assessment:assessment,replay_case_assessment:cases,replay_job_gap_assessment:gap,job_followup_assessment:followup,lookup_assessment:lookupSchema,...other}=payload.properties as Json;
+      const {native_replay_assessment:assessment,replay_case_assessment:cases,replay_job_gap_assessment:gap,job_followup_assessment:followup,lookup_assessment:lookupSchema,http_replay_choice:_http,...other}=payload.properties as Json;
       // 原生复核先提交事实字段，再生成注记。其余任务保持既有提案形状。
       const field=followupAssessment ? "job_followup_assessment" : gapAssessment ? "replay_job_gap_assessment" : caseAssessment ? "replay_case_assessment" : "native_replay_assessment";
       const revision=caseAssessment && bundle && usesCaseMatrix(bundle.reviewed_policy.policy_id) ?
@@ -323,6 +334,18 @@ export function evidenceModelSchema(bundle?: ReviewableEvidenceInput, state?: Ru
         }));
         payload.properties={[field]:followup,service_citations:{type:"object",additionalProperties:false,required:[...followupServices],properties:citations}};
         payload.required=[field,"service_citations"];
+      }
+      if(space?.observed?.scope===httpReplayScope&&bundle?.scope==="LOCAL_COMPONENT_OBSERVATION"&&state){
+        const f=observedHttpReplay(bundle,state)!;
+        const choice=structuredClone((schema.$defs as Json).httpReplayChoice) as Json;
+        const fields=choice.properties as Json;
+        fields.row_ref={type:"string",enum:f.rows.map(r=>r.row_ref)};
+        for(const key of ["baseline","candidate"] as const){
+          fields[key+"_status"]={type:"integer",enum:[...new Set(f.rows.map(r=>r[key].http_status))]};
+          fields[key+"_result"]={type:"string",enum:[...new Set(f.rows.map(r=>r[key].observed))]};
+        }
+        payload.properties={http_replay_choice:choice,receipt_ref:{const:f.read_receipt_ref}};
+        payload.required=["http_replay_choice","receipt_ref"];
       }
       if (lookup) {
         const revised=bundle?.reviewed_policy.policy_id===lookupControlProfile?
@@ -341,6 +364,15 @@ export function evidenceModelSchema(bundle?: ReviewableEvidenceInput, state?: Ru
 }
 /** 把模型引用的单张 MCP 回执还原为审查协议条目。来源完整性由原件决定，业务判断必须来自本轮模型。 */
 export function expandLookupAnswer(body:Json,bundle:ReviewableEvidenceInput,state:RunState):Json {
+  if(body.action_kind==="PROPOSE_EVIDENCE_RESPONSE"&&bundle.scope==="LOCAL_COMPONENT_OBSERVATION"&&bundle.materials[0]?.kind===httpReplayKind){
+    const f=observedHttpReplay(bundle,state),p=body.payload;
+    if(!f||!isRecord(p)||Object.keys(p).length!==2||!isRecord(p.http_replay_choice)||p.receipt_ref!==f.read_receipt_ref)
+      throw new DecisionProposalError([{keyword:"registeredHttpCitation",path:"/payload/receipt_ref"}]);
+    const loc={material_ref:f.material_ref,receipt_ref:f.read_receipt_ref,start_line:1,end_line:1};
+    return {...body,payload:{http_replay_choice:p.http_replay_choice,summary:"已提交绑定 HTTP 原观察的后续调查。",items:[{
+      item_id:bundle.request_items[0]!.item_id,proposed_disposition:"PROVIDED",evidence_refs:[f.material_ref],read_receipt_refs:[f.read_receipt_ref],
+      supporting_locations:[loc],remaining_gaps:[],unavailable_reason:null,explanation:"引用成对 HTTP 响应及原实验行。"}]}};
+  }
   if (body.action_kind!=="PROPOSE_EVIDENCE_RESPONSE" || bundle.materials[0]?.kind!==lookupComponentKind) return body;
   const facts=observedComponent(bundle,state),p=body.payload;
   if (!facts || !isRecord(p) || Object.keys(p).length!==2 || !isRecord(p.lookup_assessment) || p.receipt_ref!==facts.read_receipt_ref)
@@ -397,6 +429,12 @@ export function evidenceProposalError(bundle: ReviewableEvidenceInput, state: Ru
       p.payload.end_line > m.content.split("\n").length ? "READ_RANGE_INVALID" : null;
   }
   if (p.action_kind !== "PROPOSE_EVIDENCE_RESPONSE") return null;
+  if(bundle.scope==="LOCAL_COMPONENT_OBSERVATION"&&bundle.materials[0]?.kind===httpReplayKind){
+    const f=observedHttpReplay(bundle,state);
+    if(!f)return "HTTP_REPLAY_ORIGINAL_NOT_READ";
+    if(assessHttpChoice(f,p.payload.http_replay_choice).issues.length)return "HTTP_REPLAY_CHOICE_MISMATCH";
+    if(p.payload.items.some(i=>i.proposed_disposition!=="PROVIDED"||i.remaining_gaps.length))return "HTTP_REPLAY_SOURCE_INCOMPLETE";
+  }else if(p.payload.http_replay_choice)return "HTTP_REPLAY_CHOICE_SCOPE_INVALID";
   const lookup=bundle.scope==="LOCAL_COMPONENT_OBSERVATION" && bundle.materials[0]?.kind===lookupComponentKind;
   if (lookup) {
     const facts=observedComponent(bundle,state);

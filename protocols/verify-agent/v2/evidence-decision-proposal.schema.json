@@ -3,6 +3,18 @@
   "$id": "urn:egap:verify-agent:evidence-decision-proposal:2",
   "$defs": {
     "lookupJob": {"enum":["J1","J2","OTHER","NO_ROW","UNOBSERVED"]},
+    "httpReplayChoice": {
+      "type": "object", "additionalProperties": false,
+      "required": ["row_ref","baseline_status","candidate_status","baseline_result","candidate_result","next_step"],
+      "properties": {
+        "row_ref": {"type":"string","minLength":1,"maxLength":100},
+        "baseline_status": {"type":"integer","minimum":100,"maximum":599},
+        "candidate_status": {"type":"integer","minimum":100,"maximum":599},
+        "baseline_result": {"type":"string","minLength":1,"maxLength":40},
+        "candidate_result": {"type":"string","minLength":1,"maxLength":40},
+        "next_step": {"enum":["REFER_SCOPED_REGRESSION","REQUEST_SERVICE_RECHECK","TRACE_SHARED_MISMATCH","INVESTIGATE_CONTROL"]}
+      }
+    },
     "lookupAssessment": {
       "type":"object","additionalProperties":false,
       "properties":{
@@ -383,6 +395,7 @@
                 "$ref": "#/$defs/replayJobGapAssessment"
               },
               "lookup_assessment": {"$ref":"#/$defs/lookupAssessment"},
+              "http_replay_choice": {"$ref":"#/$defs/httpReplayChoice"},
               "job_followup_assessment": {
                 "$ref": "#/$defs/jobFollowupAssessment"
               }

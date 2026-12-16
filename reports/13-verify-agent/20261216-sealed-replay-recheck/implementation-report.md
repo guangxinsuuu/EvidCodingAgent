@@ -256,6 +256,14 @@ Runtime 对尚未发出的 READ 使用可过期的准备租约。Worker 等待�
 
 24 个真实回环 HTTP 请求触发 18 次测试身份检查、18 次产品查找及 30 次产品 SELECT。改发票但保留原键的 6 个请求都得到 409，缺失身份头的 6 个均得到 401 且未查库。三个阶段已回滚。结果摘要为 `10e2377d3a4019932a8b947b8c9ba4daddcd57400f506b2035f85a2a3b2a1d68`。首次封存时文件已写入，旧发布器以 16 KiB 上限回读 22,454 字节时返回错误。核对原阶段回执和原结果后恢复，重复 status、run 返回相同结果，8 份原件的 inode 和修改时间均保持。现已在写入前检查大小，JSON 实验回执上限 128 KiB，凭据上限 16 KiB。GitHub CI 已验证上一轮工作台表格和展开负对照的真实 Chrome 流程。[QA 工作台 CI](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49683350909)
 
+## 同一 Run 收取 HTTP 原件并保留模型决策预算
+
+原生 HTTP 实验的托管 CI 已通过。[GitHub Actions](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49684430927)
+
+`r6-forecast-worker collect` 从方法补证回执出发，复核原始 HTTP 请求、响应体摘要、SQL 和三个阶段的回滚，再通过 Python LangGraph、Runtime outbox 和 `component.read_http_replay` 收取 12 对观察。实际 Run 为 `78bef12f-8718-5a98-8fa1-975478c50968`，本次回执为 `read:64e9d7d8-e9a7-454f-85a8-fb3f11f30642`，来源 SHA-256 为 `10e2377d3a4019932a8b947b8c9ba4daddcd57400f506b2035f85a2a3b2a1d68`。依次执行收集、状态查询、再次收集，均为 `ACTIVE`，事件序号 4，1 次 READ、0 次模型调用。后续可在原 Run 使用两次模型决策额度。模型尚未针对这份实测材料提出后续调查，当前候选完整业务覆盖仍为空。
+
+独立回归使用真实 Python Graph、PostgreSQL、MCP 和程序化模型替身。原件读取后重启 Runtime，第一次选择两版共有的偏离被拒，模型入口收到具体反馈，第二次引用两版状态均为 202、候选返回另一张工单 J2 的实测形状，申请服务级复验。账本保留两次提案，一个引用和一次源端读取，重复运行无新事件。测试还移动了退化位置，覆盖失败的负对照优先、只有历史偏离和两版皆正常的分支。该结果验证协议与确定性门禁，真实模型在这个任务上的判断仍待测。
+
 ## 阅读入口
 
 - `apps/review-workbench/src/github-replay-repair-custody.ts` 核对修复来源。随后 `tools/platform-boundary/github_r6_replay_recheck.py` 将封存票与本轮部署、许可和原批准关联。
