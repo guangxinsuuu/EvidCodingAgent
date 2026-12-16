@@ -438,6 +438,7 @@ function renderForecastReview(main,v) {
       el('td',{},observed(r.before,r)),el('td',{},observed(r.after,r)),el('td',{},verdict[r.paired]))))));
   main.replaceChildren(pageHeading('','客服原请求重放','封存于 '+date(v.as_of),el('a',{href:'#/forecasts'},'返回调查列表')),
     panel('计划和实际观察',v.history_supplement?'下表保留模型作出决定时能看到的原件。':'', [table,factList([['计划基线',v.requested_baseline_sha],['原件基线',v.observed_baseline_sha],['候选版本',v.candidate_sha]])]),
+    ...(v.admission_supplement?[renderAdmissionSupplement(v.admission_supplement)]:[]),
     ...(v.http_supplement?[renderHttpSupplement(v.http_supplement)]:[]),
     ...(v.method_supplement?[renderMethodSupplement(v.method_supplement)]:[]),
     ...(v.history_supplement?[renderBaselineSupplement(v.history_supplement,cases)]:[]),
@@ -449,6 +450,22 @@ function renderForecastReview(main,v) {
     panel('证据来源','', [factList([['原件读取方式',v.source_mode==='LIVE_READBACK'?'封存前已实时回读':'封存前已核对指定归档'],
       ['规划 Run',v.plan_run_id],['业务观察 Run',v.source_run_id],['MCP 回执',v.exact_read_refs.join('、')||'未取得'],['原件摘要',v.source_readback_sha256],
       ['执行与发布','本交接没有授予执行或发布权限']])]));
+}
+
+/** 将数据库写入和实际查找并列。仅在两个实验一致且对照成立时才显示排查函数。 */
+function renderAdmissionSupplement(v) {
+  const label={J1:'本工单 J1',J2:'本工单 J2',OTHER_J1:'另一张工单的 J1',OTHER_J2:'另一张工单的 J2',UNKNOWN_JOB:'归属未确认'};
+  const inputs=['另一工单重评前 · 原键','另一工单重评后 · 原键','另一工单重评后 · 备用键'];
+  const table=el('table',{class:'stage-table','aria-label':'受理后的持久绑定与查找结果'},
+    el('thead',{},el('tr',{},['请求','保存的 Job','C0 返回','C1 返回','与 HTTP 观察一致'].map(s=>el('th',{scope:'col'},s)))),
+    el('tbody',{},v.rows.map((row,i)=>el('tr',{},el('th',{scope:'row'},inputs[i]),el('td',{},label[row.stored_job]),
+      el('td',{},label[row.baseline]),el('td',{},label[row.candidate]),el('td',{},row.agrees_with_http?'是':'需复核')))));
+  return panel('原生受理与事务恢复','工程师使用合成请求调用两版产品的受理方法，PostgreSQL 记录了提交与回滚。',[
+    el('div',{class:'table-wrap'},table),
+    ...(v.investigation?[el('p',{},'原申请键仍绑定本工单 J1。可从 ',el('code',{},v.investigation.symbol),' 排查返回值与绑定不一致的原因。')]:[]),
+    factList([['已回滚 / 已提交事务',v.observed.rollback_checks+' / '+v.observed.committed_transactions],
+      ['各有一条待发 outbox 的 Job',String(v.observed.jobs_with_single_pending_outbox)],
+      ['HTTP 对照回执',v.http_receipt_ref],['事务结果摘要',v.result_sha256]])]);
 }
 
 /** QA 能同时看到响应状态、Job 归属和对照的观测次数。模型是否已消费原件单独显示。 */

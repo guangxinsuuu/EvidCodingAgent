@@ -283,6 +283,12 @@ Runtime 对尚未发出的 READ 使用可过期的准备租约。Worker 等待�
 
 14 次受理覆盖 10 个已提交事务和 4 个已回滚事务，6 次产品查找取得实际结果。由 PostgreSQL 自身的 `pg_xact_status` 核对各事务。结果 SHA-256 为 `e1f90ece9f896e3f7cf1572b0cb9d47e4692dba6567a23aefd6b45cfac7b00b0`。重复执行 `status → run → status`，6 份原件的 inode、修改时间和大小均保持一致。该结果把问题收窄到既有申请的查找路径，完整服务级复验及发布授权仍待取得。[HTTP 原件回流 CI](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49686673390) · [QA 工作台 CI](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49687549628)
 
+## 队列确认丢失和 QA 的事务复核
+
+托管 CI 以真实 Redis Streams 和 PostgreSQL 运行产品的 Relay 和 Worker，6 项恢复测试全部通过。新增两项在结果已经保存之后分别中断：一种中断发生在 Redis 执行 XACK 之前，新 Worker 收回原消息并确认；另一种发生在 Redis 已经确认、Worker 尚未收到响应时，新 Worker 保持空闲。两种情况下数据库都只留下一次 Job 尝试、一个 DONE 事件、一条已确认的 outbox，受控网关也只收到一次 POST。网关响应使用测试替身，这组实验针对队列交付与恢复。两版候选的业务差异由上一节的原生事务实验单独测得。[Redis 与 PostgreSQL 的 6 项恢复实测](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49689074847) · [同期平台 CI](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49689074790)
+
+修复 QA 的工作台现可从 6 份封存原件独立复核上述 14 个事务和工单键，再把三个阶段分别与已收取的 HTTP 回执核对。只有两版的数据库都保留原键、C1 独自在另一工单重评后返回错单且备用键对照正常时，页面才将 `IntegrationStore.operation` 列为下一处调查位置。原件校验按 Python 生产端写入的字节进行，可复核带点号和下划线的迁移文件名。通过工作台真实 HTTP 接口检查，匿名访问得到 401，未分配该任务的 QA 得到 404，获分配 QA 连续两次读取均得到相同的 200 内容。同一 QA 名下另一项发布调查没有这份补件。此建议仅供定位，候选修复和发布仍需独立授权。
+
 ## 阅读入口
 
 - `apps/review-workbench/src/github-replay-repair-custody.ts` 核对修复来源。随后 `tools/platform-boundary/github_r6_replay_recheck.py` 将封存票与本轮部署、许可和原批准关联。

@@ -14,6 +14,8 @@ import {attachKeyProbeHandoff} from "./r6-key-probe-handoff.js";
 import {keyProbeFixture} from "./r6-key-probe-test-fixture.js";
 import {httpReviewFixture} from "./r6-http-review-test-fixture.js";
 import {projectHttpReviewHandoff} from "./r6-http-review-handoff.js";
+import {readAdmissionEvidence} from "./r6-admission-readback.js";
+import {installAdmissionFixture} from "./r6-admission-test-fixture.js";
 import {assessHttpChoice,httpReplayFacts,httpReplayProfile} from "@egap/verify-runtime/review-inputs";
 import {loadFrozenForecastSource} from "./forecast-review-routes.js";
 import {reviewRunId} from "./native-replay-run-id.js";
@@ -132,6 +134,22 @@ test("HTTP 交接区分未决快照、结算提案及无结论终态；只在相
   const registered=await loadFrozenForecastSource(join(dir,"install"));assert.deepEqual((await registered.read()).http_supplement,h);
   await writeFile(install.http_file,JSON.stringify({...http,snapshot:done}));await assert.rejects(registered.read(),/PACKET_CHANGED/);
 });
+test("冻结事务原件可独立复核，跨调查、复用 XID 或多算 outbox 均不能生成排查线索",async t=>{
+  const {original,extra}=supplementFixture(),parent=projectForecastHandoff(original),packet=methodFixture(parent,extra),methodPin=digest(packet);
+  const method=attachKeyProbeHandoff(parent,extra,packet),httpPacket=httpFixture(method,methodPin);
+  const http=projectHttpReviewHandoff(method,methodPin,httpPacket),httpPin=digest(httpPacket);
+  const base=await mkdtemp(join(await realpath(tmpdir()),"egap-tx-handoff-"));t.after(()=>rm(base,{recursive:true,force:true}));
+  for(const damage of [undefined,"OUTBOX","XID","PARENT","BODY"] as const){
+    const dir=join(base,damage??"normal"),{pin,resultPin}=await installAdmissionFixture(dir,http,httpPin,methodPin,damage);
+    const read=()=>readAdmissionEvidence(http,httpPin,methodPin,pin,resultPin,dir);
+    if(damage&&damage!=="BODY"){await assert.rejects(read(),/BINDING_INVALID/);continue;}
+    const view=await read();assert.deepEqual(view.observed.baseline_observed,["J1","J1","J1"]);
+    assert.equal(view.investigation?.symbol??null,damage?null:"IntegrationStore.operation");
+    assert.equal(view.rows[1]!.agrees_with_http,!damage);assert.equal(view.repair_authorized,false);assert.deepEqual(view.current_candidate_coverage,[]);
+    await assert.rejects(readAdmissionEvidence({...http,intake_run_id:randomUUID()},httpPin,methodPin,pin,resultPin,dir),/BINDING_INVALID/);
+    await writeFile(join(dir,pin,"candidate","OTHER_TICKET_REEVALUATED.started.private.json"),"{}");await assert.rejects(read(),/BINDING_INVALID/);
+  }
+});
 test("方法对照的安装、旧补件与新回执各自绑定；同候选不同调查或篡改均停止交付",async t=>{
   const {original,extra}=supplementFixture(),parent=projectForecastHandoff(original),packet=methodFixture(parent,extra);
   const h=attachKeyProbeHandoff(parent,extra,packet);
@@ -222,8 +240,11 @@ test("浏览器从登录进入分配的调查，显示缺基线并能返回列�
 },async t=>{
   const {original,extra}=supplementFixture(),parent=projectForecastHandoff(original);
   const packet=methodFixture(parent,extra),method=attachKeyProbeHandoff(parent,extra,packet),pin=digest(packet);
-  const view={...parent,history_supplement:attachHistoryHandoff(parent,extra),method_supplement:method,
-    http_supplement:projectHttpReviewHandoff(method,pin,httpFixture(method,pin))};
+  const packetHttp=httpFixture(method,pin),httpPin=digest(packetHttp),http=projectHttpReviewHandoff(method,pin,packetHttp);
+  const proofDir=await mkdtemp(join(await realpath(tmpdir()),"egap-browser-admission-"));t.after(()=>rm(proofDir,{recursive:true,force:true}));
+  const tx=await installAdmissionFixture(proofDir,http,httpPin,pin);
+  const view={...parent,history_supplement:attachHistoryHandoff(parent,extra),method_supplement:method,http_supplement:http,
+    admission_supplement:await readAdmissionEvidence(http,httpPin,pin,tx.pin,tx.resultPin,proofDir)};
   const qa:Actor={id:"qa-browser",role:"QA",tenant_id:"browser-test",display_name:"实验 QA"};
   const reserve=createServer();reserve.listen(0,"127.0.0.1");await once(reserve,"listening");
   const address=reserve.address();assert.ok(address&&typeof address==="object");
@@ -286,6 +307,7 @@ test("浏览器从登录进入分配的调查，显示缺基线并能返回列�
   assert.equal(await evaluate("document.querySelector('details[open] tbody').rows.length"),6);
   assert.ok(String(await evaluate("document.querySelector('details[open]').innerText")).includes("指纹冲突"));
   assert.ok(text.includes("202 · 另一张工单的 J2")&&text.includes("已收取原件，等待模型选择")&&text.includes(view.http_supplement.receipt_ref));
+  assert.ok(text.includes("原生受理与事务恢复")&&text.includes("IntegrationStore.operation")&&text.includes(view.admission_supplement.result_sha256));
   await evaluate("Array.from(document.querySelectorAll('summary')).find(s=>s.textContent.includes('查看 HTTP 身份与冲突对照')).click()");
   assert.equal(await evaluate(`document.querySelector('table[aria-label="HTTP 身份与冲突对照"] tbody').rows.length`),6);
   assert.ok(String(await evaluate("document.querySelector('main').innerText")).includes("身份核查 0 次，产品查询 0 次"));
