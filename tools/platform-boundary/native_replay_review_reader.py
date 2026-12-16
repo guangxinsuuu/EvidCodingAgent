@@ -18,8 +18,10 @@ from psycopg import sql
 from phase_evidence import ROOT, digest, read_private, require
 
 
-def install_file(path: Path, data: bytes) -> bytes:
+def install_file(path: Path, data: bytes, *, limit: int = 16_384) -> bytes:
     """先落完整的 0600 文件，再用硬链接独占发布。重复安装读取获胜者，避免换密码或覆盖他人配置。"""
+    # 在发布前检查大小。若已有获胜者，同一上限也适用于从磁盘读回的字节。
+    require(0 < limit <= 131_072 and len(data) <= limit, "PRIVATE_INSTALL_SIZE_LIMIT")
     fd, raw = tempfile.mkstemp(dir=path.parent, prefix=".review-install-")
     stage = Path(raw)
     try:
@@ -36,7 +38,7 @@ def install_file(path: Path, data: bytes) -> bytes:
                 os.close(directory)
         except FileExistsError:
             pass
-        return read_private(path, limit=16384)
+        return read_private(path, limit=limit)
     finally:
         stage.unlink(missing_ok=True)
 

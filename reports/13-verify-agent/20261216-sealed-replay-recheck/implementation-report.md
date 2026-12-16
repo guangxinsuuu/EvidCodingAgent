@@ -243,6 +243,19 @@ Runtime 对尚未发出的 READ 使用可过期的准备租约。Worker 等待�
 
 工作台已为原修复调查 `3539153e-4220-5612-83da-aedc063f5585` 封存方法补件 `c833ab7d848d28c42e707f08b1ae507cd77a09724e6fde766ba6a4ccb3bf90f8`。12 组同输入对照中，一组出现 C1 新增偏离，一组在 C1 恢复，一组两版均偏离，其余九组均符合。指定 QA 在真实回环 HTTP 会话中两次读取获 200，另一租户获 404，匿名获 401。同一候选的发布调查保留原范围。工作台可展开核对缺失键和冲突指纹，提供本轮 MCP 回执及结果摘要。[Graph 接入 CI](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49682394386)
 
+## 从原生客服 HTTP 入口复验
+
+前一轮 Verify Agent 的方法回执绑定了 C0 和 C1。新计划 `de60357c5cfde131bef03a896410ea413d5a1cb41ec5d496925389b964009fc3` 进一步观察 `POST /integrations/disputes` 的真实返回。每阶段用同一份 PostgreSQL 临时表向两个版本的 FastAPI 路由发出相同请求。路由、客户与工单绑定、提交逻辑、请求指纹和查询方法均与对应 Git 对象核对。身份使用注入的单个实验主体。此实验覆盖既有申请重放，Keycloak、Chatwoot、计费、异步 Worker 和模型投递仍由服务级实验分别验收。
+
+| 实际请求 | C0 HTTP / 返回 | C1 HTTP / 返回 |
+| --- | --- | --- |
+| 请求尚未重评，重放原键 | 202 / 本工单 J1 | 202 / 本工单 J1 |
+| 本工单已重评，重放原键 | 202 / 本工单 J2 | 202 / 本工单 J2 |
+| 本工单已重评，重放备用键 | 202 / 本工单 J2 | 202 / 本工单 J1 |
+| 只有另一张工单已重评，重放原键 | 202 / 本工单 J1 | **202 / 另一张工单的 J2** |
+
+24 个真实回环 HTTP 请求触发 18 次测试身份检查、18 次产品查找及 30 次产品 SELECT。改发票但保留原键的 6 个请求都得到 409，缺失身份头的 6 个均得到 401 且未查库。三个阶段已回滚。结果摘要为 `10e2377d3a4019932a8b947b8c9ba4daddcd57400f506b2035f85a2a3b2a1d68`。首次封存时文件已写入，旧发布器以 16 KiB 上限回读 22,454 字节时返回错误。核对原阶段回执和原结果后恢复，重复 status、run 返回相同结果，8 份原件的 inode 和修改时间均保持。现已在写入前检查大小，JSON 实验回执上限 128 KiB，凭据上限 16 KiB。GitHub CI 已验证上一轮工作台表格和展开负对照的真实 Chrome 流程。[QA 工作台 CI](https://github.com/guangxinsuuu/EvidCodingAgent/actions/runs/49683350909)
+
 ## 阅读入口
 
 - `apps/review-workbench/src/github-replay-repair-custody.ts` 核对修复来源。随后 `tools/platform-boundary/github_r6_replay_recheck.py` 将封存票与本轮部署、许可和原批准关联。

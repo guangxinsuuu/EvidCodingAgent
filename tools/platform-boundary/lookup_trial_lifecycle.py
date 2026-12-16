@@ -16,7 +16,9 @@ ROLES=("database","baseline","candidate")
 
 
 def write_once(path,value):
-    require(install_file(path,canonical(value))==canonical(value),"LOOKUP_JOURNAL_CONFLICT")
+    """凭据仍有独立的 16 KiB 上限。试验回执可包含多组 HTTP 实测，写回比较必须容纳同一份规范字节。"""
+    data=canonical(value)
+    require(install_file(path,data,limit=131_072)==data,"LOOKUP_JOURNAL_CONFLICT")
 
 
 def read(path):

@@ -66,8 +66,20 @@ export async function sealKeyProbeHandoff(configFile:string,outFile:string){
   return {packet_sha256:digest(packet),intake_run_id:view.intake_run_id,receipt_ref:view.receipt_ref};
 }
 
+/** HTTP 实验仅领取已核验的上一步身份和代码版本。业务期望仍由预登记的接口约定独立提供。 */
+export async function readKeyProbeExperimentInput(file:string,pin:string){
+  const packet=JSON.parse((await readPhasePrivateFile(file,65_536)).toString("utf8"));check(digest(packet)===pin);
+  const v=projectKeyProbeHandoff(packet);
+  return {kind:"R6_HTTP_REPLAY_EXPERIMENT_INPUT",packet_sha256:pin,plan_run_id:v.plan_run_id,plan_binding_sha256:v.plan_binding_sha256,
+    intake_run_id:v.intake_run_id,receipt_ref:v.receipt_ref,method_plan_sha256:v.plan_sha256,method_result_sha256:v.result_sha256,
+    history_packet_sha256:v.history_packet_sha256,baseline:packet.material.baseline,candidate:packet.material.candidate};
+}
+
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
-  void (async()=>{const [file,out]=process.argv.slice(2);check(process.argv.length===4&&file&&out&&isAbsolute(file)&&isAbsolute(out));
+  void (async()=>{const [file,out,pin]=process.argv.slice(2);
+    if(file==="inspect-http"){check(process.argv.length===5&&out&&isAbsolute(out)&&pin&&/^[a-f0-9]{64}$/.test(pin));
+      process.stdout.write(JSON.stringify(await readKeyProbeExperimentInput(out,pin))+"\n");return;}
+    check(process.argv.length===4&&file&&out&&isAbsolute(file)&&isAbsolute(out));
     process.stdout.write(JSON.stringify(await sealKeyProbeHandoff(file,out))+"\n");
   })().catch(()=>{process.stderr.write("KEY_PROBE_HANDOFF_UNAVAILABLE\n");process.exitCode=2;});
 }
