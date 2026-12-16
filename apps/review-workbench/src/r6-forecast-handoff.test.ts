@@ -145,7 +145,7 @@ test("只有分配的 QA 可以按登录会话读取原件，安装撤回或原�
 
 // 由 CI 的独立 Chrome 实例验证正常登录、列表点击、详情与返回。只在显式提供浏览器时启动。
 test("浏览器从登录进入分配的调查，显示缺基线并能返回列表",{
-  skip:!process.env.EGAP_REVIEW_TEST_CHROME,timeout:45_000,
+  skip:!process.env.EGAP_REVIEW_TEST_CHROME,timeout:70_000,
 },async t=>{
   const {original,extra}=supplementFixture(),parent=projectForecastHandoff(original);
   const view={...parent,history_supplement:attachHistoryHandoff(parent,extra)};
@@ -165,11 +165,16 @@ test("浏览器从登录进入分配的调查，显示缺基线并能返回列�
     "--user-data-dir="+dir,"about:blank"],{stdio:"ignore"});
   const ended=once(chrome,"exit");
   t.after(async()=>{chrome.kill();await ended;await rm(dir,{recursive:true,force:true,maxRetries:4,retryDelay:100});});
-  async function until<T>(read:()=>Promise<T|undefined>){
-    for(let i=0;i<100;i++){const value=await read();if(value!==undefined)return value;await delay(100);}
-    throw new Error("浏览器在等待页面或调试端口时超时");
+  async function until<T>(read:()=>Promise<T|undefined>,limitMs=10_000){
+    const deadline=performance.now()+limitMs;
+    while(performance.now()<deadline){
+      if(chrome.exitCode!==null||chrome.signalCode!==null)throw new Error("验收浏览器提前退出："+(chrome.exitCode??chrome.signalCode));
+      const value=await read();if(value!==undefined)return value;await delay(100);
+    }
+    throw new Error("验收浏览器等待超时："+limitMs+"ms");
   }
-  const devPort=await until(async()=>{try{return (await readFile(join(dir,"DevToolsActivePort"),"utf8")).split("\n")[0]||undefined;}catch{return;}});
+  // 共享 Runner 首次启动 Chrome 比后续页面导航慢，单独留出启动时间。
+  const devPort=await until(async()=>{try{return (await readFile(join(dir,"DevToolsActivePort"),"utf8")).split("\n")[0]||undefined;}catch{return;}},30_000);
   const targets=await (await fetch("http://127.0.0.1:"+devPort+"/json/list")).json() as Array<{type:string;webSocketDebuggerUrl:string}>;
   const target=targets.find(item=>item.type==="page");assert.ok(target);
   const ws=new WebSocket(target.webSocketDebuggerUrl);

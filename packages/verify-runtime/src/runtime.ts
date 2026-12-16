@@ -617,7 +617,8 @@ export class Runtime {
       try{await this.config.assertEvidenceDispatchAllowed(id);}
       catch(error){
         if(error instanceof RuntimeError)throw error;
-        if(error instanceof Error&&error.message==="EVIDENCE_REQUEST_NO_LONGER_DISPATCHABLE")
+        // 工作台的正式拒绝码及早期只读适配器的显式 withdrawn 均表示撤回；连接错误仍可重试。
+        if(error instanceof Error&&["EVIDENCE_REQUEST_NO_LONGER_DISPATCHABLE","withdrawn"].includes(error.message))
           throw new RuntimeError("EVIDENCE_AUTHORIZATION_REVOKED",403);
         throw new RuntimeError("SOURCE_ACCESS_UNAVAILABLE",503);
       }
